@@ -9,8 +9,8 @@
  *   Bottom: Input bar
  *
  * Usage:
- *   npx durable-copilot-tui --env .env.remote             # 4 embedded workers
- *   npx durable-copilot-tui remote --env .env.remote       # client-only (AKS)
+ *   npx durable-copilot-runtime-tui --env .env.remote             # 4 embedded workers
+ *   npx durable-copilot-runtime-tui remote --env .env.remote       # client-only (AKS)
  */
 
 import { DurableCopilotClient, DurableCopilotWorker } from "../dist/index.js";
@@ -85,6 +85,14 @@ function renderMarkdown(md) {
         // marked-terminal uses ANSI codes for styling, not blessed tags.
         // Strip curly braces so blessed doesn't misinterpret them as tags.
         rendered = rendered.replace(/\{/g, "(").replace(/\}/g, ")");
+        // Strip OSC 8 hyperlink sequences — blessed can't render them.
+        // Format: \x1b]8;;URL\x07LABEL\x1b]8;;\x07  (or \x1b\\ as terminator)
+        // Replace with: LABEL (URL) so the link text and URL are still readable.
+        rendered = rendered.replace(/\x1b\]8;;([^\x07\x1b]*)\x07([^\x1b]*)\x1b\]8;;\x07/g, "$2 ($1)");
+        rendered = rendered.replace(/\x1b\]8;;([^\x1b]*)\x1b\\([^\x1b]*)\x1b\]8;;\x1b\\/g, "$2 ($1)");
+        // Catch any remaining OSC 8 fragments
+        rendered = rendered.replace(/\x1b\]8;;[^\x07]*\x07/g, "");
+        rendered = rendered.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, "");
         return rendered;
     } catch {
         return md;
@@ -2760,7 +2768,8 @@ async function cleanup() {
     process.stderr.write = () => true;
     try { screen.destroy(); } catch {}
     // Write terminal reset directly to fd to bypass our suppression
-    const buf = Buffer.from("\x1b[?1049l\x1b[?25h"); // exit alt-screen, show cursor
+    // Disable mouse tracking modes + exit alt-screen + show cursor
+    const buf = Buffer.from("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1049l\x1b[?25h");
     try { fs.writeSync(1, buf); } catch {}
     await Promise.allSettled(workers.map(w => w.stop()));
     await client.stop();
