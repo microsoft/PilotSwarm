@@ -34,7 +34,7 @@ function setStatus(ctx: any, status: DurableSessionStatus, extra?: Record<string
  *
  * @internal
  */
-export function* durableSessionOrchestration_1_0_3(
+export function* durableSessionOrchestration_1_0_4(
     ctx: any,
     input: OrchestrationInput,
 ): Generator<any, string, any> {
@@ -639,7 +639,6 @@ export function* durableSessionOrchestration_1_0_3(
                 const activeCount = subAgents.filter(a => a.status === "running").length;
                 if (activeCount >= MAX_SUB_AGENTS) {
                     ctx.traceInfo(`[orch] spawn_agent denied: ${activeCount}/${MAX_SUB_AGENTS} agents running`);
-                    // Feed error back to the LLM
                     yield ctx.continueAsNew(continueInput({
                         prompt: `[SYSTEM: spawn_agent failed — you already have ${activeCount} running sub-agents (max ${MAX_SUB_AGENTS}). ` +
                             `Wait for some to complete before spawning more.]`,
@@ -652,7 +651,7 @@ export function* durableSessionOrchestration_1_0_3(
                 const childSessionId = `${input.sessionId}:sub-${childGuid.slice(0, 8)}`;
                 const childOrchId = `session-${childSessionId}`;
 
-                ctx.traceInfo(`[orch] spawning sub-agent: id=${childOrchId} task="${result.task.slice(0, 80)}"`);
+                ctx.traceInfo(`[orch] spawning sub-agent via SDK: task="${result.task.slice(0, 80)}"`);
 
                 // Build child config — inherit parent's config with optional overrides
                 const childConfig: SerializableSessionConfig = {
@@ -661,34 +660,18 @@ export function* durableSessionOrchestration_1_0_3(
                     ...(result.toolNames ? { toolNames: result.toolNames } : {}),
                 };
 
-                // Build child orchestration input
-                const childInput: OrchestrationInput = {
-                    sessionId: childSessionId,
-                    config: childConfig,
-                    blobEnabled,
-                    dehydrateThreshold,
-                    idleTimeout: -1, // sub-agents don't idle-dehydrate — they just run
-                    inputGracePeriod: -1,
-                    checkpointInterval,
-                    rehydrationMessage,
-                    parentOrchId: `session-${input.sessionId}`,
-                    prompt: result.task,
-                };
-
-                // Register child in CMS (same path as client.createSession)
+                // Use the DurableCopilotClient SDK to create and start the child session.
+                // This handles: CMS registration (with parentSessionId), orchestration startup,
+                // and initial task prompt — all through the standard SDK path.
                 try {
-                    yield manager.registerChildSession(childSessionId, input.sessionId, config.model);
+                    yield manager.spawnChildSession(childSessionId, input.sessionId, childConfig, result.task);
                 } catch (err: any) {
-                    ctx.traceInfo(`[orch] registerChildSession failed: ${err.message} (non-fatal)`);
+                    ctx.traceInfo(`[orch] spawnChildSession failed: ${err.message}`);
+                    yield ctx.continueAsNew(continueInput({
+                        prompt: `[SYSTEM: spawn_agent failed: ${err.message}]`,
+                    }));
+                    return "";
                 }
-
-                // Fire-and-forget: start the child orchestration
-                yield ctx.startOrchestrationVersioned(
-                    "durable-session-v2",
-                    "1.0.3",
-                    childOrchId,
-                    childInput,
-                );
 
                 // Track the sub-agent
                 subAgents.push({
@@ -722,10 +705,10 @@ export function* durableSessionOrchestration_1_0_3(
                     return "";
                 }
 
-                ctx.traceInfo(`[orch] message_agent: ${targetOrchId} msg="${result.message.slice(0, 60)}"`);
+                ctx.traceInfo(`[orch] message_agent via SDK: ${agentEntry.sessionId} msg="${result.message.slice(0, 60)}"`);
 
                 try {
-                    yield manager.messageChild(targetOrchId, result.message);
+                    yield manager.sendToSession(agentEntry.sessionId, result.message);
                 } catch (err: any) {
                     ctx.traceInfo(`[orch] message_agent failed: ${err.message}`);
                     yield ctx.continueAsNew(continueInput({
@@ -750,32 +733,25 @@ export function* durableSessionOrchestration_1_0_3(
                     return "";
                 }
 
-                // Poll fresh status for each agent
+                // Get fresh status for each agent via the SDK
                 const statusLines: string[] = [];
                 for (const agent of subAgents) {
                     try {
-                        const rawStatus: string = yield manager.getChildStatus(agent.orchId);
+                        const rawStatus: string = yield manager.getSessionStatus(agent.sessionId);
                         const parsed = JSON.parse(rawStatus);
-                        const childCustom = parsed.customStatus;
-                        const runtimeStatus = parsed.runtimeStatus ?? "unknown";
 
                         // Update local tracking
-                        if (runtimeStatus === "Completed" || runtimeStatus === "Failed" || runtimeStatus === "Terminated") {
-                            agent.status = runtimeStatus === "Completed" ? "completed" : "failed";
-                            if (childCustom?.turnResult?.content) {
-                                agent.result = childCustom.turnResult.content.slice(0, 1000);
-                            }
+                        if (parsed.status === "completed" || parsed.status === "failed") {
+                            agent.status = parsed.status;
+                            if (parsed.result) agent.result = parsed.result.slice(0, 1000);
                         }
 
-                        const statusStr = childCustom?.status ?? runtimeStatus;
-                        const content = childCustom?.turnResult?.content
-                            ?? childCustom?.intermediateContent
-                            ?? "(no output yet)";
                         statusLines.push(
                             `  - Agent ${agent.orchId}\n` +
                             `    Task: "${agent.task.slice(0, 120)}"\n` +
-                            `    Status: ${statusStr} (runtime: ${runtimeStatus})\n` +
-                            `    Output: ${String(content).slice(0, 500)}`
+                            `    Status: ${parsed.status}\n` +
+                            `    Iterations: ${parsed.iterations ?? 0}\n` +
+                            `    Output: ${parsed.result ?? "(no output yet)"}`
                         );
                     } catch (err: any) {
                         statusLines.push(
@@ -861,21 +837,17 @@ export function* durableSessionOrchestration_1_0_3(
                             return "";
                         }
                     } else {
-                        // Timeout — do a fallback status check via activities
+                        // Timeout — do a fallback status check via SDK
                         ctx.traceInfo(`[orch] wait_for_agents: timeout poll, checking ${stillRunning.length} agents`);
                         for (const targetId of stillRunning) {
                             const agent = subAgents.find(a => a.orchId === targetId);
                             if (!agent || agent.status !== "running") continue;
                             try {
-                                const rawStatus: string = yield manager.getChildStatus(targetId);
+                                const rawStatus: string = yield manager.getSessionStatus(agent.sessionId);
                                 const parsed = JSON.parse(rawStatus);
-                                const runtimeStatus = parsed.runtimeStatus ?? "unknown";
-                                const childCustom = parsed.customStatus;
-                                if (runtimeStatus === "Completed" || runtimeStatus === "Failed" || runtimeStatus === "Terminated") {
-                                    agent.status = runtimeStatus === "Completed" ? "completed" : "failed";
-                                    if (childCustom?.turnResult?.content) {
-                                        agent.result = childCustom.turnResult.content.slice(0, 2000);
-                                    }
+                                if (parsed.status === "completed" || parsed.status === "failed") {
+                                    agent.status = parsed.status;
+                                    if (parsed.result) agent.result = parsed.result.slice(0, 2000);
                                 }
                             } catch {}
                         }
