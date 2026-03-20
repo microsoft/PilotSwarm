@@ -21,6 +21,7 @@ import type {
     SessionStatusSignal,
 } from "./types.js";
 import { createSessionProxy, createSessionManagerProxy } from "./session-proxy.js";
+import { planWaitHandling } from "./wait-affinity.js";
 
 /**
  * Set custom status as a JSON blob of session state.
@@ -48,7 +49,7 @@ function setStatus(ctx: any, status: PilotSwarmSessionStatus, extra?: Record<str
  *
  * @internal
  */
-export const CURRENT_ORCHESTRATION_VERSION = "1.0.21";
+export const CURRENT_ORCHESTRATION_VERSION = "1.0.23";
 
 /**
  * Long-lived durable session orchestration.
@@ -66,13 +67,13 @@ export const CURRENT_ORCHESTRATION_VERSION = "1.0.21";
  *
  * @internal
  */
-export function* durableSessionOrchestration_1_0_21(
+export function* durableSessionOrchestration_1_0_23(
     ctx: any,
     input: OrchestrationInput,
 ): Generator<any, string, any> {
     const rawTraceInfo = typeof ctx.traceInfo === "function" ? ctx.traceInfo.bind(ctx) : null;
     if (rawTraceInfo) {
-        ctx.traceInfo = (message: string) => rawTraceInfo(`[v1.0.21] ${message}`);
+        ctx.traceInfo = (message: string) => rawTraceInfo(`[v1.0.23] ${message}`);
     }
     const dehydrateThreshold = input.dehydrateThreshold ?? 30;
     const idleTimeout = input.idleTimeout ?? 30;
@@ -82,6 +83,7 @@ export function* durableSessionOrchestration_1_0_21(
     const blobEnabled = input.blobEnabled ?? false;
     let needsHydration = input.needsHydration ?? false;
     let affinityKey = input.affinityKey ?? input.sessionId;
+    let preserveAffinityOnHydrate = input.preserveAffinityOnHydrate ?? false;
     let iteration = input.iteration ?? 0;
     let config = { ...input.config };
     let retryCount = input.retryCount ?? 0;
@@ -212,6 +214,7 @@ export function* durableSessionOrchestration_1_0_21(
             config,
             iteration,
             affinityKey,
+            preserveAffinityOnHydrate,
             needsHydration,
             blobEnabled,
             dehydrateThreshold,
@@ -292,13 +295,16 @@ export function* durableSessionOrchestration_1_0_21(
         } catch {}
     }
 
-    // ─── Helper: dehydrate + reset affinity ──────────────────
-    function* dehydrateAndReset(reason: string): Generator<any, void, any> {
-        ctx.traceInfo(`[orch] dehydrating session (reason=${reason})`);
+    // ─── Helper: dehydrate and optionally release affinity ───
+    function* dehydrateForNextTurn(reason: string, resetAffinity = true): Generator<any, void, any> {
+        ctx.traceInfo(`[orch] dehydrating session (reason=${reason}, resetAffinity=${resetAffinity})`);
         yield session.dehydrate(reason);
         needsHydration = true;
-        affinityKey = yield ctx.newGuid();
-        session = createSessionProxy(ctx, input.sessionId, affinityKey, config);
+        preserveAffinityOnHydrate = !resetAffinity;
+        if (resetAffinity) {
+            affinityKey = yield ctx.newGuid();
+            session = createSessionProxy(ctx, input.sessionId, affinityKey, config);
+        }
     }
 
     // ─── Helper: checkpoint without releasing pin ────────────
@@ -371,12 +377,16 @@ export function* durableSessionOrchestration_1_0_21(
     // the agent's tools/systemMessage from .agent.md need to be injected
     // into the session config. Sub-agents get this via spawn_agent resolution,
     // but top-level sessions need it here.
-    if (iteration === 0 && !parentSessionId && input.agentId && !config.toolNames) {
+    if (iteration === 0 && !parentSessionId && input.agentId) {
         const agentDef: any = yield manager.resolveAgentConfig(input.agentId);
         if (agentDef) {
-            if (agentDef.tools?.length) {
-                config.toolNames = agentDef.tools;
-                ctx.traceInfo(`[orch] injected agent tools for top-level ${input.agentId}: ${agentDef.tools.join(", ")}`);
+            const mergedToolNames = Array.from(new Set([
+                ...(agentDef.tools ?? []),
+                ...(config.toolNames ?? []),
+            ]));
+            if (mergedToolNames.length > 0) {
+                config.toolNames = mergedToolNames;
+                ctx.traceInfo(`[orch] merged top-level agent tools for ${input.agentId}: ${mergedToolNames.join(", ")}`);
             }
             // Rebuild session proxy with updated config (tools now included)
             session = createSessionProxy(ctx, input.sessionId, affinityKey, config);
@@ -472,6 +482,7 @@ export function* durableSessionOrchestration_1_0_21(
                                         iteration,
                                         sessionId: input.sessionId,
                                         affinityKey: affinityKey?.slice(0, 8),
+                                        preserveAffinityOnHydrate,
                                         needsHydration,
                                         blobEnabled,
                                     },
@@ -580,10 +591,13 @@ export function* durableSessionOrchestration_1_0_21(
                 let hydrateAttempts = 0;
                 while (true) {
                     try {
-                        affinityKey = yield ctx.newGuid();
+                        if (!preserveAffinityOnHydrate) {
+                            affinityKey = yield ctx.newGuid();
+                        }
                         session = createSessionProxy(ctx, input.sessionId, affinityKey, config);
                         yield session.hydrate();
                         needsHydration = false;
+                        preserveAffinityOnHydrate = false;
                         break;
                     } catch (hydrateErr: any) {
                         const hMsg = hydrateErr.message || String(hydrateErr);
@@ -592,6 +606,7 @@ export function* durableSessionOrchestration_1_0_21(
                         if (hMsg.includes("blob does not exist") || hMsg.includes("BlobNotFound") || hMsg.includes("404")) {
                             ctx.traceInfo(`[orch] hydrate skipped — blob not found, starting fresh session`);
                             needsHydration = false;
+                            preserveAffinityOnHydrate = false;
                             break;
                         }
 
@@ -656,7 +671,7 @@ export function* durableSessionOrchestration_1_0_21(
                 ctx.traceInfo(`[orch] retrying in ${retryDelay}s`);
 
                 if (blobEnabled) {
-                    yield* dehydrateAndReset("error");
+                    yield* dehydrateForNextTurn("error");
                 }
 
                 yield ctx.scheduleTimer(retryDelay * 1000);
@@ -770,7 +785,7 @@ export function* durableSessionOrchestration_1_0_21(
 
                     // Idle timeout → dehydrate. Next message will need resume context.
                     ctx.traceInfo("[session] idle timeout, dehydrating");
-                    yield* dehydrateAndReset("idle");
+                    yield* dehydrateForNextTurn("idle");
                     // Don't continueAsNew with a prompt — wait for the next user message,
                     // which will be wrapped with resume context because needsHydration=true.
                     yield versionedContinueAsNew(continueInput());
@@ -808,9 +823,14 @@ export function* durableSessionOrchestration_1_0_21(
                 ctx.traceInfo(`[orch] durable timer: ${result.seconds}s (${result.reason})`);
 
                 {
-                    const shouldDehydrate = blobEnabled && result.seconds > dehydrateThreshold;
-                    if (shouldDehydrate) {
-                        yield* dehydrateAndReset("timer");
+                    const waitPlan = planWaitHandling({
+                        blobEnabled,
+                        seconds: result.seconds,
+                        dehydrateThreshold,
+                        preserveWorkerAffinity: result.preserveWorkerAffinity,
+                    });
+                    if (waitPlan.shouldDehydrate) {
+                        yield* dehydrateForNextTurn("timer", waitPlan.resetAffinityOnDehydrate);
                     }
 
                     const waitStartedAt: number = yield ctx.utcNow();
@@ -831,10 +851,11 @@ export function* durableSessionOrchestration_1_0_21(
                         waitSeconds: result.seconds,
                         waitReason: result.reason,
                         waitStartedAt,
+                        preserveWorkerAffinity: waitPlan.preserveAffinityOnHydrate,
                     });
 
                     // Checkpoint before the blocking wait
-                    if (!shouldDehydrate) yield* maybeCheckpoint();
+                    if (!waitPlan.shouldDehydrate) yield* maybeCheckpoint();
 
                     const timerTask = ctx.scheduleTimer(result.seconds * 1000);
                     const interruptMsg = ctx.dequeueEvent("messages");
@@ -853,12 +874,12 @@ export function* durableSessionOrchestration_1_0_21(
                                 const timerPrompt = `The ${result.seconds} second wait is now complete. Continue with your task.`;
                                 yield versionedContinueAsNew(continueInputWithPrompt(
                                     timerPrompt,
-                                    { needsHydration: shouldDehydrate ? true : needsHydration },
+                                    { needsHydration: waitPlan.shouldDehydrate ? true : needsHydration },
                                 ));
                             } else {
                                 yield versionedContinueAsNew(continueInputWithPrompt(
                                     `The wait was partially completed (${elapsedSec}s elapsed, ${remainingSec}s remain). Resume the wait for the remaining ${remainingSec} seconds.`,
-                                    { needsHydration: shouldDehydrate ? true : needsHydration },
+                                    { needsHydration: waitPlan.shouldDehydrate ? true : needsHydration },
                                 ));
                             }
                             return "";
@@ -872,7 +893,7 @@ export function* durableSessionOrchestration_1_0_21(
                         const userPrompt = interruptData.prompt || "";
 
                         let finalPrompt: string;
-                        if (shouldDehydrate && userPrompt) {
+                        if (waitPlan.shouldDehydrate && userPrompt) {
                             finalPrompt = wrapWithResumeContext(
                                 userPrompt,
                                 `Your timer was interrupted by a USER MESSAGE. You MUST respond to the user's message below before doing anything else. ` +
@@ -892,7 +913,7 @@ export function* durableSessionOrchestration_1_0_21(
 
                         yield versionedContinueAsNew(continueInputWithPrompt(
                             finalPrompt,
-                            { needsHydration: shouldDehydrate ? true : needsHydration },
+                            { needsHydration: waitPlan.shouldDehydrate ? true : needsHydration },
                         ));
                         return "";
                     }
@@ -900,7 +921,7 @@ export function* durableSessionOrchestration_1_0_21(
                     const timerPrompt = `The ${result.seconds} second wait is now complete. Continue with your task.`;
                     yield versionedContinueAsNew(continueInputWithPrompt(
                         timerPrompt,
-                        { needsHydration: shouldDehydrate ? true : needsHydration },
+                        { needsHydration: waitPlan.shouldDehydrate ? true : needsHydration },
                     ));
                     return "";
                 }
@@ -931,7 +952,7 @@ export function* durableSessionOrchestration_1_0_21(
 
                 if (inputGracePeriod === 0) {
                     publishStatus("input_required");
-                    yield* dehydrateAndReset("input_required");
+                    yield* dehydrateForNextTurn("input_required");
                     const answerMsg: any = yield ctx.dequeueEvent("messages");
                     const answerData = typeof answerMsg === "string"
                         ? JSON.parse(answerMsg) : answerMsg;
@@ -958,7 +979,7 @@ export function* durableSessionOrchestration_1_0_21(
                         return "";
                     }
 
-                    yield* dehydrateAndReset("input_required");
+                    yield* dehydrateForNextTurn("input_required");
                     const answerMsg: any = yield ctx.dequeueEvent("messages");
                     const answerData = typeof answerMsg === "string"
                         ? JSON.parse(answerMsg) : answerMsg;
@@ -1539,7 +1560,7 @@ export function* durableSessionOrchestration_1_0_21(
                 ctx.traceInfo(`[orch] retrying in ${errorRetryDelay}s after turn error`);
 
                 if (blobEnabled) {
-                    yield* dehydrateAndReset("error");
+                    yield* dehydrateForNextTurn("error");
                 }
 
                 yield ctx.scheduleTimer(errorRetryDelay * 1000);
