@@ -114,6 +114,8 @@ function* resolveTopLevelAgentConfig(runtime: DurableSessionRuntime): Generator<
             state.config.toolNames = mergedToolNames;
             runtime.ctx.traceInfo(`[orch] merged top-level agent tools for ${input.agentId}: ${mergedToolNames.join(", ")}`);
         }
+        if (agentDef.crawler === true) state.config.isCrawler = true;
+        if (agentDef.harvester === true) state.config.isHarvester = true;
         runtime.session = createSessionProxy(runtime.ctx, input.sessionId, state.affinityKey, state.config);
     }
 }
