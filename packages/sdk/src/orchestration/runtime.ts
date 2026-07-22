@@ -1,5 +1,5 @@
 import type { OrchestrationInput } from "../types.js";
-import { COMMAND_VERSION_KEY, RESPONSE_VERSION_KEY } from "../types.js";
+import { COMMAND_VERSION_KEY, RESPONSE_VERSION_KEY, sanitizePromptAttachmentRefs } from "../types.js";
 import { createSessionManagerProxy, createSessionProxy } from "../session-proxy.js";
 import { DURABLE_SESSION_LATEST_VERSION } from "../orchestration-version.js";
 import {
@@ -58,6 +58,7 @@ function applyLegacyPendingMessage(runtime: DurableSessionRuntime): void {
         runtime.state.pendingPrompt = legacyMsg.prompt;
         runtime.state.bootstrapPrompt = Boolean(legacyMsg.bootstrap);
         runtime.state.pendingRequiredTool = legacyMsg.requiredTool;
+        runtime.state.pendingAttachments = sanitizePromptAttachmentRefs(legacyMsg.attachments);
     } else {
         runtime.state.legacyPendingMessage = legacyMsg;
     }
