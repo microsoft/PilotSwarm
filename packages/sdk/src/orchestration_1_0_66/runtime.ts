@@ -1,7 +1,6 @@
 import type { OrchestrationInput } from "../types.js";
 import { COMMAND_VERSION_KEY, RESPONSE_VERSION_KEY, sanitizePromptAttachmentRefs } from "../types.js";
 import { createSessionManagerProxy, createSessionProxy } from "../session-proxy.js";
-import { DURABLE_SESSION_LATEST_VERSION } from "../orchestration-version.js";
 import {
     continueInput,
     publishStatus,
@@ -18,7 +17,10 @@ import {
     type DurableSessionRuntime,
 } from "./state.js";
 
-export const CURRENT_ORCHESTRATION_VERSION = DURABLE_SESSION_LATEST_VERSION;
+// FROZEN 1.0.66: self-identify with the frozen version, never the moving
+// latest (the 49751fb lesson — this file shipped aliased to latest and thus
+// mislabeled itself as 1.0.67 in traces once 1.0.67 opened).
+export const CURRENT_ORCHESTRATION_VERSION = "1.0.66";
 
 /** Wraps `ctx.traceInfo` so every line is tagged with the running orchestration version. */
 function installVersionedTracing(ctx: any, sourceVersion: string): void {
