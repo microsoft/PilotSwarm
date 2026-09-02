@@ -91,7 +91,7 @@ function* enforceCreationPolicy(runtime: DurableSessionRuntime): Generator<any, 
 }
 
 /** For top-level named-agent sessions, merge the agent definition's tools into the session config. */
-function* resolveTopLevelAgentConfig(runtime: DurableSessionRuntime): Generator<any, void, any> {
+export function* resolveTopLevelAgentConfig(runtime: DurableSessionRuntime): Generator<any, void, any> {
     const { state, options, input } = runtime;
     if (state.iteration !== 0 || options.parentSessionId || !input.agentId || options.isSystem) return;
 
@@ -114,6 +114,9 @@ function* resolveTopLevelAgentConfig(runtime: DurableSessionRuntime): Generator<
         if (mergedToolNames.length > 0) {
             state.config.toolNames = mergedToolNames;
             runtime.ctx.traceInfo(`[orch] merged top-level agent tools for ${input.agentId}: ${mergedToolNames.join(", ")}`);
+        }
+        if (agentDef.initialRequiredTool) {
+            state.config.initialRequiredTool = agentDef.initialRequiredTool;
         }
         if (agentDef.crawler === true) state.config.isCrawler = true;
         if (agentDef.harvester === true) state.config.isHarvester = true;
