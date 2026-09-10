@@ -95,7 +95,7 @@ export function* resolveTopLevelAgentConfig(runtime: DurableSessionRuntime): Gen
     const { state, options, input } = runtime;
     if (state.iteration !== 0 || options.parentSessionId || !input.agentId || options.isSystem) return;
 
-    const agentDef: any = yield runtime.manager.resolveAgentConfig(input.agentId);
+    const agentDef: any = yield runtime.manager.resolveAgentConfig(input.agentId, input.sessionId);
     if (agentDef?.system && agentDef?.creatable === false) {
         const message =
             `Agent "${input.agentId}" is a worker-managed system agent and cannot be started manually. ` +
@@ -107,6 +107,8 @@ export function* resolveTopLevelAgentConfig(runtime: DurableSessionRuntime): Gen
         return;
     }
     if (agentDef) {
+        state.config.boundAgentName = agentDef.name;
+        state.config.boundAgentPackageId = agentDef.packageId;
         const mergedToolNames = Array.from(new Set([
             ...(agentDef.tools ?? []),
             ...(state.config.toolNames ?? []),
