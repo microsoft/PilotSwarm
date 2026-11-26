@@ -1030,6 +1030,35 @@ WHERE rerun_of_run_id IS NOT NULL AND status IN ('admitted', 'running', 'paused'
 (Prefix the table with the deployment's Workflow schema.) Then stop every
 worker, deploy the older release, and start them. The `0104` columns stay.
 
+### Enabling compute targets (stop, deploy, start)
+
+The release that first lets workers enable a compute target must not roll the
+workers. Why: during a rolling update a worker of an earlier release, which has
+no compute-target support, can pick up a turn of a session placed on a compute
+target and run it locally, on its own runtime. Nothing routes the turn away
+from it: the orchestration version does not change, and a capability tag would
+be chosen inside the orchestration, which that worker runs too.
+
+1. Stop every worker and wait until none runs (the commands in "Upgrading to
+   orchestration 1.0.83" above).
+2. Deploy the new release.
+3. Start the workers.
+4. Enable compute targets only after every worker runs the new release.
+
+Rollback: a worker of a release without compute-target support would run a
+target session's turns locally. Before you deploy such a release, end or delete
+every session placed on a compute target. This query lists the sessions whose
+stored config names one:
+
+```sql
+SELECT session_id FROM sessions
+WHERE deleted_at IS NULL AND creation_config->'computeTarget' IS NOT NULL
+  AND creation_config->'computeTarget' <> 'null'::jsonb;
+```
+
+(Prefix the table with the deployment's CMS schema.) Then stop every worker,
+deploy the older release, and start them.
+
 ### Rolling Update
 
 Use a rolling update only for a release that keeps the default session
@@ -1037,7 +1066,8 @@ orchestration version and whose release notes do not ask for stop, deploy,
 start. A release that changes it, such as the one that makes 1.0.83 the
 default, is deployed by stop, deploy, start (above): during a rolling update an
 old worker can take a session of the new version and fail it. The release with
-whole child Workflow results is also stop, deploy, start (above).
+whole child Workflow results is also stop, deploy, start (above), and so is the
+release that first lets workers enable compute targets (above).
 
 ```bash
 # Rebuild and push
