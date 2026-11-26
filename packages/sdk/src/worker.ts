@@ -14,6 +14,8 @@ import { loadAdminScope, ADMIN_SCOPE_POLICY_VERSION } from "../api/src/admin-sco
 import { SessionBlobStore, createSessionBlobStore } from "./blob-store.js";
 import { FilesystemArtifactStore, FilesystemSessionStore, type ArtifactStore, type SessionStateStore } from "./session-store.js";
 import { ComputeRegistry, ComputeTargetError, type ComputeProvider, type ResolvedComputeTarget } from "./compute-target.js";
+import { supportsOpaqueArchives } from "./snapshot-protocol.js";
+import { parseStoreOwnedTarget } from "./remote-store-owned.js";
 import { registerActivities, releaseComputeSessionIfDeleted } from "./session-proxy.js";
 import {
     DURABLE_SESSION_ORCHESTRATION_NAME,
@@ -72,11 +74,22 @@ const DEFAULT_WORKER_CONCURRENCY = 2;
 const DEFAULT_DUROXIDE_PG_POOL_MAX = 10;
 
 /**
- * The start check of each enabled compute target's state policy. This worker implements no state policy, so it refuses every enabled target: none
- * starts with its policy settings unchecked.
+ * The start check of each enabled compute target's state policy. This worker implements "store-owned" (remote-store-owned.ts): such a target starts
+ * only with valid storeOwned settings, a provider that implements openStoreOwned and a session store that keeps opaque archives. A target of any
+ * other policy is refused: none starts with its policy settings unchecked.
  */
-function refuseUnimplementedStatePolicy({ target }: ResolvedComputeTarget): void {
-    throw new ComputeTargetError(`compute target ${target.id} uses statePolicy ${target.statePolicy}, which this worker does not implement`);
+function verifyComputeTargetPolicy(sessionStore: SessionStateStore | null, { target, provider }: ResolvedComputeTarget): void {
+    if (target.statePolicy !== "store-owned") {
+        throw new ComputeTargetError(`compute target ${target.id} uses statePolicy ${target.statePolicy}, which this worker does not implement`);
+    }
+    // The target's storeOwned settings: a bad bound stops the start, never a turn.
+    parseStoreOwnedTarget(target);
+    if (typeof provider.openStoreOwned !== "function") {
+        throw new ComputeTargetError(`compute provider ${provider.kind} declares statePolicy store-owned but does not implement openStoreOwned(request)`);
+    }
+    if (!supportsOpaqueArchives(sessionStore)) {
+        throw new ComputeTargetError(`compute target ${target.id} uses statePolicy store-owned, which needs a session store that keeps opaque archives (the blob and filesystem stores do)`);
+    }
 }
 
 function normalizeAgentIdentity(value: unknown): string {
@@ -853,8 +866,8 @@ export class PilotSwarmWorker {
         }
         this._stopRequested = false;
         // Remote compute: fail closed synchronously, at the call and before starting duroxide, if any enabled target lacks a compatible provider
-        // or uses a state policy this worker does not implement.
-        this._computeRegistry?.validateForStart(refuseUnimplementedStatePolicy);
+        // or fails its state policy's start check (verifyComputeTargetPolicy).
+        this._computeRegistry?.validateForStart((resolved) => verifyComputeTargetPolicy(this.sessionStore, resolved));
         this._computeRegistry?.seal();
         // Workflow tools are available again after a stop of this worker (E1-R4).
         this.sessionManager.startWorkflowTools();

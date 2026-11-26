@@ -76,10 +76,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { ComputeTargetError, inheritedPlacementOptions, parseSessionComputeTargetRef } from "./compute-target.js";
-import { RemoteRuntimeError, isRemoteRuntimeError } from "./remote-runtime.js";
+import { RemoteRuntimeError, isRemoteRuntimeError, type RemoteRuntimeBindingToken } from "./remote-runtime.js";
 import { REMOTE_CAPTURE_REFUSAL, REMOTE_NAMED_AGENT_REFUSAL, REMOTE_WORKFLOW_REFUSAL } from "./remote-tool-policy.js";
-import { attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
-import { readTurnCommitFile, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
+import { StoreOwnedError, beginStoreOwnedTurn, classifyStoreOwnedSessionFailure, isStoreOwnedError, checkStoreOwnedTurn, parseStoreOwnedTarget, requireStoreOwnedSessionId, type StoreOwnedTurnPolicy } from "./remote-store-owned.js";
+import { REMOTE_NO_STORE, attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
+import { isOpaqueArchiveError, readTurnCommitFile, supportsOpaqueArchives, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
 import { LiveTurnControl } from "./turn-control.js";
 import { workflowVisitOfStopRequestId, type WorkflowAgentMemoryLossReason, type WorkflowLineage, type WorkflowStore, type WorkflowTurnVisit } from "./workflow/store.js";
 import { CapabilityGrantError } from "./tool-grant.js";
@@ -2520,19 +2521,59 @@ export function registerActivities(
 
         try {
             finalTurnResult = await sessionManager.withRunTurnLock(input.sessionId, "runTurn", async () => {
+        // Store-owned remote state (remote-store-owned.ts, opt-in). The turn's policy is begun after the gates below; whatever ends the turn, it is settled in the finally.
+        let storeOwnedPolicy = null as StoreOwnedTurnPolicy | null;
+        let storeOwnedBindingToken: RemoteRuntimeBindingToken | undefined;
+        let storeOwnedBodyError: unknown;
+        // The turn's binding is released with the token its bind returned; before a bind there is nothing to release.
+        const releaseStoreOwnedRuntime = async (): Promise<void> => {
+            if (storeOwnedBindingToken) await sessionManager.releaseRemoteRuntime(input.sessionId, storeOwnedBindingToken);
+        };
+        try {
+            return await (async () => {
         // A session on a compute target runs only on a remote runtime bound for this turn. A worker that cannot run it refuses here, before the
         // lifecycle preamble can hydrate or discard anything in its own session directory: for good when the target is not one of its enabled ones.
+        // An enabled store-owned target (only enabled targets resolve) passes here: its turn binds its runtime itself (beginStoreOwnedTurn, below), before the
+        // native session is opened. Every other target, an unknown or disabled one included, takes requireRemoteRuntime.
         const computeTargetRef = parseSessionComputeTargetRef(input.config?.computeTarget);
-        if (computeTargetRef) sessionManager.requireRemoteRuntime(input.sessionId, computeTargetRef);
+        const resolvedCompute = computeTargetRef ? sessionManager.getComputeRegistry()?.resolveTarget(computeTargetRef.targetId) : undefined;
+        // The worker validated this target's settings at start; this resolves its bounds for the turn.
+        const storeOwnedTarget = resolvedCompute?.target.statePolicy === "store-owned" ? parseStoreOwnedTarget(resolvedCompute.target) : undefined;
+        const storeOwnedProvider = storeOwnedTarget ? resolvedCompute?.provider : undefined;
+        if (computeTargetRef && !storeOwnedTarget) sessionManager.requireRemoteRuntime(input.sessionId, computeTargetRef);
         // On a compute target: bound for this turn or naming a target. Its conversation is the remote runtime's, so none of this worker's local
         // state (the snapshot lifecycle, folders, the lossy replay and reset below) is ever used for it.
         const onComputeTarget = Boolean(computeTargetRef) || sessionManager.hasRemoteRuntime?.(input.sessionId) === true;
+        if (storeOwnedTarget) {
+            // The store names a store-owned session's state by its id: an id it cannot carry is refused for good, before anything is read, opened or written.
+            requireStoreOwnedSessionId(input.sessionId);
+            if (!input.snapshot) throw new StoreOwnedError("STORE_OWNED_PROTOCOL_REQUIRED", "a store-owned session needs the session lifecycle protocol (orchestration 1.0.57 or later)");
+            if (typeof storeOwnedProvider?.openStoreOwned !== "function") {
+                throw new StoreOwnedError("STORE_OWNED_EXECUTOR_UNAVAILABLE", "this worker has no compute provider implementing openStoreOwned for this target; the turn is held and nothing runs locally", { terminal: false });
+            }
+            if (!sessionStore || !supportsOpaqueArchives(sessionStore)) throw new StoreOwnedError("STORE_OWNED_STORE_UNSUPPORTED", "this worker's session store cannot keep opaque archives");
+            if (runConfig.workspace) throw new StoreOwnedError("STORE_OWNED_UNSUPPORTED", "session workspaces are not served on a store-owned remote sandbox");
+        }
         // ── Session lifecycle protocol preamble (proposal §3.3) ─────────
         // Only active when the orchestration (1.0.57+) supplied snapshot
         // coordinates AND the store implements the versioned CAS contract.
-        // Remote runtimes never enter the worker-local snapshot lifecycle.
-        const lifecycle: TurnLifecycleContext | null =
-            !onComputeTarget && input.snapshot && sessionStore && supportsVersionedSnapshots(sessionStore)
+        // Remote runtimes never enter the worker-local snapshot lifecycle; store-owned targets use REMOTE_NO_STORE.
+        const lifecycle: TurnLifecycleContext | null = storeOwnedTarget
+            ? {
+                store: REMOTE_NO_STORE,
+                sessionStateDir: sessionManager.getSessionStateDir(),
+                sessionId: input.sessionId,
+                expectedVersion: input.snapshot!.expectedVersion ?? 0,
+                turnKey: input.snapshot!.turnKey,
+                transcriptEpoch: input.transcriptEpoch ?? 0,
+                dropWarmSession: () => sessionManager.dropWarmSession(input.sessionId),
+                trace,
+                storeOwned: {
+                    check: () => checkStoreOwnedTurn({ store: sessionStore, sessionId: input.sessionId, epoch: input.transcriptEpoch ?? 0, turnKey: input.snapshot!.turnKey }),
+                    policy: null,
+                },
+            }
+            : !onComputeTarget && input.snapshot && sessionStore && supportsVersionedSnapshots(sessionStore)
                 ? {
                     store: sessionStore,
                     sessionStateDir: sessionManager.getSessionStateDir(),
@@ -2593,7 +2634,7 @@ export function registerActivities(
                     `[runTurn] session=${input.sessionId} already-committed recovery at v${pre.version}; ` +
                     `returning stored result without re-running the turn`,
                 );
-                await recordLifecycleHydration(pre.version);
+                if (!lifecycle.storeOwned) await recordLifecycleHydration(pre.version);
                 // Session workspaces: a committed turn got past the
                 // workspace check (a refusal returns before the commit).
                 const stored: TurnResult = {
@@ -3141,6 +3182,34 @@ export function registerActivities(
                 () => workflowFenceStore.readNodeStateAfterWriters(visit, WORKFLOW_VISIT_READ_LOCK_MS), (msg) => activityCtx.traceInfo(msg));
             return state !== null && state !== "pending";
         };
+        // Store-owned remote state: the turn begins here, after the deleted-session, budget and workspace gates (a turn they end opens no sandbox) and before the native
+        // session is created or resumed. The lease's client is bound for getOrCreate; the sandbox holds exactly the stored head, or nothing when the store has none.
+        if (storeOwnedTarget && storeOwnedProvider && lifecycle?.storeOwned) {
+            // A binding this turn did not make is never taken over, and none is current while this turn's handler is made and its lease opened (each
+            // turn releases its own before the run-turn lock is let go): refused for a retry before any sandbox is contacted.
+            if (sessionManager.hasRemoteRuntime(input.sessionId)) {
+                throw new RemoteRuntimeError("REMOTE_RUNTIME_BOUND", "a remote runtime is already bound for this session", { terminal: false });
+            }
+            const begun = await beginStoreOwnedTurn({
+                sessionId: input.sessionId,
+                transcriptEpoch: input.transcriptEpoch ?? 0,
+                turnKey: input.snapshot!.turnKey,
+                target: storeOwnedTarget,
+                provider: storeOwnedProvider,
+                store: sessionStore,
+                // This turn's own handler. It serves the binding whose grant it first uses; the session has no binding, so no grant, until this turn binds,
+                // and getOrCreate makes the grant on this turn's binding: the handler serves this turn only, and a client of another turn never uses its grant.
+                requestHandler: sessionManager.createRemoteModelRequestHandler(input.sessionId),
+                requireHead: (input.turnIndex ?? 0) > 0 && input.epochStart !== true,
+                // Bound for the session's store-owned target (options.targetId), so getOrCreate runs the native session there only (RemoteRuntimeHost.requireBinding).
+                bindRuntime: (binding, options) => { storeOwnedBindingToken = sessionManager.bindRemoteRuntime(input.sessionId, binding, options); },
+                releaseRuntime: releaseStoreOwnedRuntime,
+                trace,
+            });
+            storeOwnedPolicy = begun;
+            lifecycle.storeOwned.policy = begun;
+            lifecycleBaseVersion = begun.baseVersion;
+        }
         // Conditional epoch init (runTurn2): create a brand-new SDK session
         // ONLY when the epoch's chain is empty (preamble "fresh"). A committed
         // grounding turn recovers via already-committed above; a non-empty
@@ -3157,7 +3226,9 @@ export function registerActivities(
         if (emptyByDesign) {
             trace(`session=${input.sessionId} turn ${input.turnIndex}: the discarded conversation never saved a turn; starting a fresh conversation`);
         }
-        const epochCreate = (input.epochStart === true && (!lifecycle || lifecyclePreambleFresh)) || emptyByDesign;
+        // A store-owned epoch start whose new epoch has no stored head creates the conversation on a fresh sandbox (its binding says resume: false); one with
+        // a head resumes it, as a non-empty chain does.
+        const epochCreate = (input.epochStart === true && (!lifecycle || lifecyclePreambleFresh || storeOwnedPolicy?.resume === false)) || emptyByDesign;
         try {
             session = await sessionManager.getOrCreate(input.sessionId, runConfig, {
                 turnIndex: input.turnIndex,
@@ -3168,6 +3239,13 @@ export function registerActivities(
                 ...(workflowAgentTools ? { workflowAgentTools } : {}),
             });
         } catch (err: any) {
+            // A native session that cannot be created or resumed on the remote sandbox is never repaired by store recovery, a reset or a lossy replay: the sandbox is a cache,
+            // so the turn fails (retryable unless the configuration is what is wrong), the finally drops the sandbox cache, and the next attempt starts from the stored head.
+            if (lifecycle?.storeOwned) {
+                const failure = classifyStoreOwnedSessionFailure(err);
+                traceWarn(`[runTurn] session=${input.sessionId} store-owned native session create/resume failed: ${String((failure as Error)?.message ?? failure).slice(0, 200)}`);
+                throw failure;
+            }
             const message = err?.message || String(err);
             // A session on a compute target is never replayed into a fresh local conversation or failed for missing local state.
             if (onComputeTarget && (isMissingSessionStateErrorMessage(message) || isLiveSessionLostErrorMessage(message))) {
@@ -3274,7 +3352,8 @@ export function registerActivities(
         // ── Lifecycle p3: sentinel marks the dir as mid-mutation from here
         // until the post-turn commit clears it. Written after getOrCreate so
         // the turn-0 reset path cannot wipe it, before any body mutation.
-        if (lifecycle) {
+        // A store-owned turn has no local session directory: nothing is written.
+        if (lifecycle && !lifecycle.storeOwned) {
             writeTurnSentinel(
                 path.join(sessionManager.getSessionStateDir(), input.sessionId),
                 input.snapshot!.turnKey,
@@ -5771,6 +5850,14 @@ export function registerActivities(
 
             if (tc) await faultPointAsync("turn.control.before-send", { sessionId: input.sessionId });
             let result = await runTurnWithPrompt(session, effectivePrompt);
+            // Store-owned: a refusal the worker's model broker made, or tool declarations the runtime refused as duplicates, is permanent (the
+            // configuration is what is wrong). A lost conversation or a broken transcript fails the turn for a retry (below); the finally drops the
+            // sandbox cache, so the retry starts from the stored head. A cancelled attempt (#382) settles nothing for good: its tail returns cancelled
+            // and its commit stores nothing.
+            if (lifecycle?.storeOwned && !lockCut() && result.type === "error") {
+                const refusal = classifyStoreOwnedSessionFailure(undefined, (result as any).message);
+                if (isStoreOwnedError(refusal) && refusal.terminal) throw refusal;
+            }
             // A session on a compute target takes none of the recoveries below (a resume or fresh replay here, a reset of local state, the
             // connection-closed retry of a lost transport): its conversation is on the remote runtime. The turn fails for a retry, which binds a
             // runtime again from the state its target holds. A result in the connection-closed words without the transport-loss flag (the
@@ -6232,7 +6319,7 @@ export function registerActivities(
             : null;
         // Turn control: the cursor the conversation provably holds.
         const liveCursor = tc ? Math.max(tc.startCursor, tc.live?.cursor ?? 0) : 0;
-        if (lifecycle && lifecycleSessionDir && fs.existsSync(path.join(lifecycleSessionDir, "workspace.yaml"))) {
+        if (lifecycle && (lifecycle.storeOwned || (lifecycleSessionDir && fs.existsSync(path.join(lifecycleSessionDir, "workspace.yaml"))))) {
             // T7: the save carries the cursor only when it is not 0.
             let toSave: TurnResult = tc && liveCursor > 0 && bodyResult.type !== "stopped"
                 ? { ...bodyResult, controlCursor: { turn: tc.turn, cursor: liveCursor } } as TurnResult
@@ -6362,6 +6449,21 @@ export function registerActivities(
                 { noCarriedCredit: committed.unpublishedReason === "foreign_cancelled_winner" }) : saved;
         }
         return tc ? await finishTurnControl(bodyResult, liveCursor) : bodyResult;
+            })();
+        } catch (error) {
+            storeOwnedBodyError = error;
+            throw error;
+        } finally {
+            // A store-owned turn that did not reach its commit drops its sandbox cache and closes its lease, and its binding is released. This never replaces the error that
+            // ended the turn (a body failure, a refusal, or the cut a worker drain makes).
+            if (storeOwnedPolicy || storeOwnedBindingToken) {
+                if (storeOwnedBodyError !== undefined) traceWarn(`[runTurn] session=${input.sessionId} store-owned turn ended before its commit: ${String((storeOwnedBodyError as Error)?.name ?? "Error")}`);
+                // The native session is disconnected before the lease (its connection) is closed.
+                await releaseStoreOwnedRuntime()
+                    .catch((error: unknown) => traceWarn(`[runTurn] session=${input.sessionId} remote runtime release did not complete: ${error instanceof Error ? error.name : "error"}`));
+                await storeOwnedPolicy?.abort(storeOwnedBodyError).catch(() => undefined);
+            }
+        }
             }, { trace });
             if (!finalTurnResult) {
                 throw new Error("runTurn completed without a turn result");
@@ -6407,9 +6509,9 @@ export function registerActivities(
                 finalTurnResult = withIntakeWitness({ type: "error", message } as TurnResult);
                 return finalTurnResult;
             }
-            // Remote-runtime and compute-target refusals that repeating cannot fix settle non-retryable; retryable ones rethrow.
-            if (isRemoteRuntimeError(err) || err instanceof ComputeTargetError) {
-                const terminal = err instanceof ComputeTargetError ? true : err.terminal;
+            // Remote-runtime, compute-target and store-owned refusals that repeating cannot fix settle non-retryable; retryable ones rethrow.
+            if (isStoreOwnedError(err) || isRemoteRuntimeError(err) || isOpaqueArchiveError(err) || err instanceof ComputeTargetError) {
+                const terminal = (isOpaqueArchiveError(err) || err instanceof ComputeTargetError) ? true : err.terminal;
                 activityCtx.traceInfo(`[runTurn] remote runtime ${terminal ? "refusal" : "retryable failure"}: ${err.message}`);
                 if (terminal) {
                     finalTurnResult = withIntakeWitness({ type: "error", message: err.message, retryable: false } as TurnResult);
