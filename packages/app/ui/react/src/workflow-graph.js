@@ -65,7 +65,7 @@ export function WorkflowStepCard({ node, selected = false, onSelect, litCount = 
         card?.row2 ? h("span", { className: "ps-workflow-node-meta is-state", "data-state-mark": card.mark?.word ?? "none" },
             card.mark ? h("span", { className: "ps-workflow-node-mark", "aria-hidden": "true" }, card.mark.glyph) : null,
             card.fact ? h("span", { className: "ps-workflow-node-fact" }, card.fact) : null) : null);
-    return h("div", {
+    const step = h("div", {
         className: `ps-workflow-node is-${node.state}${selected ? " is-selected" : ""}${terminal ? " is-terminal" : ""} is-kind-${kind}`
             + `${reached ? " is-reached" : ""}${notReached ? " is-not-reached" : ""}${node.initial ? " is-initial" : ""}${label ? " has-label" : ""}`,
         "data-state": node.state, "data-phase": node.phase, "data-kind": kind, ...(terminal ? { "data-outcome": node.outcome ?? "" } : {}), "data-node-id": node.id,
@@ -80,9 +80,11 @@ export function WorkflowStepCard({ node, selected = false, onSelect, litCount = 
             if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onSelect(node.id); }
         },
     },
-    node.initial ? h("span", { className: "ps-workflow-node-start", "aria-hidden": "true" }, h("span", null, "Start")) : null,
     terminal ? h("span", { className: "ps-workflow-node-ring", "aria-hidden": "true" }) : Glyph ? h("span", { className: "ps-workflow-node-icon" }, h(Glyph)) : null,
     text);
+    // The start marker is outside the card, visually and in the DOM.
+    return node.initial ? h(React.Fragment, null,
+        h("span", { className: "ps-workflow-node-start", "aria-hidden": "true" }, h("span", null, "Start")), step) : step;
 }
 
 /** A lit part's attributes (owner 2026-11-09): data-lit "1" (taken once among the last four) or "2", and its age (0 the newest). */

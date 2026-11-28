@@ -1267,7 +1267,7 @@ const viewerContrast = (page) => page.evaluate(() => {
         measure("edge line", path, parse(getComputedStyle(path).stroke), behind(path.closest("svg").parentElement), 3);
     }
     for (const start of tab.querySelectorAll(".ps-workflow-node-start")) {
-        measure("Start marker", start, parse(getComputedStyle(start).borderTopColor), behind(start.closest(".ps-workflow-node").parentElement), 3);
+        measure("Start marker", start, parse(getComputedStyle(start).borderTopColor), behind(start.parentElement), 3);
     }
     for (const ring of tab.querySelectorAll(".ps-workflow-node-ring")) {
         measure("end ring", ring, parse(getComputedStyle(ring).borderTopColor), behind(ring.closest(".ps-workflow-node").parentElement), 3);
