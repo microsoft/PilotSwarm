@@ -14640,6 +14640,7 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
    pane moves the controls below it, and only the re-run origin gives way. */
 .ps-wf-bar-status { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; flex: 0 1 auto; }
 .ps-wf-bar-status > .ps-wf-bar-meta { flex: 0 1 auto; overflow-wrap: normal; }
+.ps-wf-bar-status > .ps-wf-bar-sep { flex: none; color: var(--ps-muted); }
 /* The meta's long parts (the re-run origin, "Re-run as #3") give way first, each with its own ellipsis, so the link stays
    in view and clickable however narrow the pane; the short words (rev, time, clock) keep their width. */
 :is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-bar-meta.ps-wf-bar-text { display: flex; align-items: baseline; white-space: pre; }

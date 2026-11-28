@@ -6,7 +6,7 @@
  * said twice. Pure: `now` only decides whether a time shows its date.
  */
 import { shortSessionId } from "./formatting.js";
-import { compareWorkflowVisitRank, formatSeconds, workflowReplayFrames, workflowVisitScope, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind, workflowSenderText } from "./workflow-view.js";
+import { compareWorkflowVisitRank, formatSeconds, workflowVisitScope, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind, workflowSenderText } from "./workflow-view.js";
 import { workflowErrorLeavesOut, workflowServerErrorWords } from "./workflow-error-words.js";
 import { workflowDecisionSummary } from "./workflow-decision.js";
 import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowUtcClock, workflowUtcTitle } from "./workflow-words.js";
@@ -222,7 +222,7 @@ export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer =
         if (execution.outcome === "cancelled" || execution.outcome === "stopped") return line("Canceled", ended);
         // The shortest reason; with no error words, what happened to its action.
         const reason = workflowFailureDetail(execution.outcome);
-        const action = !execution.outcome && !workflowServerErrorWords(execution) && execution.effectStatus ? `action ${execution.effectStatus}` : null;
+        const action = !execution.outcome && !workflowServerErrorWords(execution, "errorPreview", node.type) && execution.effectStatus ? `action ${execution.effectStatus}` : null;
         return line("Failed", action ?? reason, ended);
     }
     return line("Done", execution.outcome ? workflowOutcomeWord(execution.outcome) : null, ended);
@@ -260,7 +260,7 @@ export function workflowNodeResult(node, execution, { ended: itemEnded = undefin
         // In plain words (workflowErrorWords), the same sentence as the banner and the lists; the error's code is in the whole
         // error, read on request (review of 3b8103ae3, ruling 11). Review UI-D7: words that leave out recorded detail are a
         // summary, and the whole error stays readable (`truncated`, `summary`).
-        const words = workflowServerErrorWords(ended);
+        const words = workflowServerErrorWords(ended, "errorPreview", node?.type ?? null);
         const leavesOut = words ? workflowErrorLeavesOut(ended.errorPreview, words) : false;
         const value = words ? { text: words, truncated: leavesOut,
             ...(leavesOut ? { summary: true } : {}) }
@@ -313,16 +313,18 @@ export function workflowNodeNext(node, taken = null) {
 }
 
 /**
- * Review 2026-11-28 (R2; round 2 R1): the route `visit` took, from evidence only, or null. The evidence is a recorded
- * successor in the same run and scope: the visit that names it as its predecessor, else the next visit entered in that
- * scope (one that names no other predecessor and was not a catch-all's or a branch's entry). The route is the one the
- * successor records it arrived by (`arrivalRoute`), else the visit's outcome when it is among the routes to that step,
- * else the only route to it. The run's terminal step (`terminalState`, the ended run's, as the moment shown has it) is
- * evidence only for the root's last visit, and only when it names another step with no visit of its own: an unrouted
- * failure ends the run naming the failed step itself, which is no route. A visit still running took none. `visits`: the
- * run's loaded visits; `atMs`: the moment the timeline shows, when a later visit had not been entered yet. Pure.
+ * Review 2026-11-28 (R2; fix rounds 2 and 3, ruling 1): the route `visit` took, from recorded evidence only, or null.
+ * - The successor that names it as its predecessor (`predecessorId`, stored for every visit) in the same run and scope,
+ *   unless that successor was a catch-all's or a branch's entry, which no route leads to.
+ * - Else the run's own entry of its terminal step: only an ended run that a terminal state decided (`terminalOutcome`, the
+ *   run's outcome, which the engine records only when it finished at that terminal), whose terminal has no loaded visit
+ *   of its own, for the root's latest visit. A failed run's terminal step alone is no evidence: an unrouted failure names
+ *   the failed step, and the execution limit names the next step, which it never admitted.
+ * The route is the one the successor records it arrived by (`arrivalRoute`); a recorded route that no label to that step
+ * names is no route. Without one, the visit's outcome when it is among the routes to that step, else the only route to
+ * it. A visit still running took none. `visits`: the run's loaded visits; `atMs`: the moment the timeline shows. Pure.
  */
-export function workflowRouteTaken(node, visit, visits, { atMs = null, terminalState = null } = {}) {
+export function workflowRouteTaken(node, visit, visits, { atMs = null, terminalState = null, terminalOutcome = null } = {}) {
     if (!isRecord(node) || !isRecord(node.next) || !isRecord(visit) || typeof visit.id !== "string") return null;
     if (visit.status === "pending" || visit.status === "running") return null;
     const by = Number.isFinite(atMs) ? atMs : Infinity;
@@ -331,23 +333,18 @@ export function workflowRouteTaken(node, visit, visits, { atMs = null, terminalS
     const all = (Array.isArray(visits) ? visits : []).filter(item => isRecord(item) && typeof item.id === "string"
         && item.id !== visit.id && typeof item.stateId === "string" && sameRun(item) && !(timeOf(item.enteredAt) > by));
     const others = all.filter(item => workflowVisitScope(item) === scope);
-    const entry = item => item.catchAll !== true && item.arrivalRoute !== WORKFLOW_CATCH_ALL_ROUTE && item.arrivalRoute !== WORKFLOW_BRANCH_ROUTE;
-    let next = others.find(item => item.predecessorId === visit.id && entry(item)) ?? null;
-    if (!next) {
-        const frames = workflowReplayFrames([visit, ...others]);
-        const at = frames.findIndex(frame => frame.nodeExecutionId === visit.id);
-        const byId = new Map(others.map(item => [item.id, item]));
-        const later = at < 0 ? undefined : frames.slice(at + 1).map(frame => byId.get(frame.nodeExecutionId)).find(Boolean);
-        next = later && entry(later) && (typeof later.predecessorId !== "string" || later.predecessorId === visit.id) ? later : null;
-        // A visit with no recorded times has no frame: it is the root's last only when it is the root's only visit.
-        const last = at >= 0 ? !later : others.length === 0;
-        // An unrouted failure ends the run naming the failed step itself (controller finishRun): no route out of it.
-        if (last && scope === "root" && typeof terminalState === "string" && terminalState
-            && terminalState !== visit.stateId && !all.some(item => item.stateId === terminalState)) next = { stateId: terminalState };
+    const named = others.find(item => item.predecessorId === visit.id) ?? null;
+    let next = named && named.catchAll !== true && named.arrivalRoute !== WORKFLOW_CATCH_ALL_ROUTE && named.arrivalRoute !== WORKFLOW_BRANCH_ROUTE
+        ? named : null;
+    if (!named && scope === "root" && typeof terminalState === "string" && terminalState && typeof terminalOutcome === "string" && terminalOutcome
+        && !all.some(item => item.stateId === terminalState)) {
+        const entered = timeOf(visit.enteredAt);
+        const latest = Number.isFinite(entered) ? others.every(item => timeOf(item.enteredAt) < entered) : others.length === 0;
+        if (latest) next = { stateId: terminalState };
     }
     if (!next) return null;
     const labels = Object.entries(node.next).filter(([, target]) => target === next.stateId).map(([label]) => label);
-    if (typeof next.arrivalRoute === "string" && labels.includes(next.arrivalRoute)) return next.arrivalRoute;
+    if (typeof next.arrivalRoute === "string") return labels.includes(next.arrivalRoute) ? next.arrivalRoute : null;
     if (typeof visit.outcome === "string" && labels.includes(visit.outcome)) return visit.outcome;
     return labels.length === 1 ? labels[0] : null;
 }

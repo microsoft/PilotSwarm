@@ -106,7 +106,7 @@ function planFor(query, decision = false) {
  * `rerunDone`: #3 is there from the start. `holdStart`: a promise each Start's answer waits for. `planFault`: a function of a
  * plan read's query giving what its answer waits for (`wait`, a promise) and whether it then fails with 502 (`fail`).
  */
-async function routeRerun(page, { rerunDone = false, decision = false } = {}) {
+async function routeRerun(page, { rerunDone = false, decision = false, rerunOrigin = null } = {}) {
     const revision = (number, actor) => ({ definitionId: "def-pc", revision: number, valid: true, semver: `1.${number - 1}.0`, yamlSha256: `y${number}`,
         irSha256: `ir${number}`, basedOn: number > 1 ? number - 1 : null, actor, imported: false, createdAt: iso(-800_000 + number * 60_000), errorCount: 0 });
     const state = {
@@ -170,7 +170,8 @@ async function routeRerun(page, { rerunDone = false, decision = false } = {}) {
             return { ...base(W3), runs: [{ runId: `run-${W3}`, mode: "live", status: "completed", revision: 3, outcome: "succeeded" }],
                 run: { runId: `run-${W3}`, mode: "live", status: "completed", outcome: "succeeded", terminalState: "done", output: null, error: null,
                     kvRevision: 1, kv: "{}", inputs: { server: "pg1" },
-                    rerunOf: { workflowId: W2, runId: `run-${W2}`, executionId: "nx-provision-1", mode: "supply", stateId: "provision", visit: 1, revision: 3 },
+                    rerunOf: { workflowId: W2, runId: `run-${W2}`, executionId: "nx-provision-1", mode: "supply", stateId: "provision", visit: 1, revision: 3,
+                        ...rerunOrigin },
                     nodeExecutions: [
                         row("validate", 1, { enteredAt: at(1, t2), endedAt: at(2, t2), outputPreview: '{"ok":true}',
                             reused: { workflowId: W2, runId: `run-${W2}`, executionId: "nx-validate-1", reusedAt: at(0, t3) } }),
@@ -750,8 +751,8 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
     const STARTED = "2026-11-29T02:30:05.000Z";
     const ENDED = "2026-11-29T04:30:40.000Z";
     const FULL = "started 2026-11-29 02:30:05 UTC";
-    const midnight = async (page) => {
-        await routeRerun(page, { rerunDone: true });
+    const midnight = async (page, options = {}) => {
+        await routeRerun(page, { rerunDone: true, ...options });
         await page.route(`**/api/v1/**/sessions/${W3}/events**`, (route) => route.fulfill({ json: { ok: true, result: [
             { sessionId: W3, seq: 1, eventType: "workflow.started", createdAt: STARTED, data: { runId: `run-${W3}`, mode: "live", revision: 3,
                 definitionHash: `h-${W3}`, irSha256: "ir", name: "provision-cluster", version: "1.2.0", initial: "validate", states: STATES } },
@@ -799,6 +800,54 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
             expect(errors).toEqual([]);
         });
     }
+
+    // Fix 3 (ruling 5): " · " between the state and its meta; in a narrow desktop pane a long ordinary re-run origin gives
+    // way with an ellipsis while the start and the elapsed time stay whole, on one line.
+    test("narrow desktop at 720 px: a long re-run origin ends in an ellipsis; the start and elapsed time stay in view", async ({ page }) => {
+        await page.setViewportSize({ width: 720, height: 800 });
+        const errors = watchErrors(page);
+        const origin = "reconcile_the_provisioned_cluster_inventory_with_the_capacity_plan_and_notify_every_owner_of_the_change";
+        await midnight(page, { rerunOrigin: { mode: "run_again", stateId: origin } });
+        const main = await openWorkflow(page, 3);
+        const status = main.locator('.ps-wf-bar.is-run [data-wf-chrome="status"]');
+        const meta = status.locator('[data-wf-chrome="meta"]');
+        await expect(meta).toHaveText(`rev 3 · re-run from ${origin} · 02:30 UTC · 2:00:35`);
+        await expect(status.locator(".ps-wf-bar-sep")).toHaveText("·");
+        const geometry = await status.evaluate((group) => {
+            const box = (element) => element.getBoundingClientRect();
+            const chip = box(group.querySelector(".ps-wf-state"));
+            const sep = group.querySelector(".ps-wf-bar-sep");
+            const metaEl = group.querySelector('[data-wf-chrome="meta"]');
+            const link = metaEl.querySelector('[data-field="rerun-of"]');
+            const text = (pattern) => {
+                const node = [...metaEl.childNodes].find(item => item.nodeType === Node.TEXT_NODE && pattern.test(item.textContent));
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                const rect = range.getBoundingClientRect();
+                return { left: rect.left, right: rect.right, width: rect.width, mid: rect.top + rect.height / 2 };
+            };
+            const line = parseFloat(getComputedStyle(metaEl).lineHeight) || parseFloat(getComputedStyle(metaEl).fontSize) * 1.4;
+            return {
+                chipRight: chip.right, sepLeft: sep ? box(sep).left : null, sepRight: sep ? box(sep).right : null, metaLeft: box(metaEl).left,
+                metaRight: box(metaEl).right, metaHeight: box(metaEl).height, line,
+                ellipsis: getComputedStyle(link).textOverflow, cut: link.scrollWidth > link.clientWidth + 1,
+                start: text(/02:30 UTC/), took: text(/2:00:35/), linkMid: box(link).top + box(link).height / 2,
+            };
+        });
+        expect(geometry.sepLeft, "a separator between the state and its meta").not.toBeNull();
+        expect(geometry.sepLeft).toBeGreaterThanOrEqual(geometry.chipRight);
+        expect(geometry.sepRight).toBeLessThanOrEqual(geometry.metaLeft);
+        expect(geometry.ellipsis).toBe("ellipsis");
+        expect(geometry.cut, "the origin gives way").toBe(true);
+        for (const part of [geometry.start, geometry.took]) {
+            expect(part.width, JSON.stringify(geometry)).toBeGreaterThan(0);
+            expect(part.right, JSON.stringify(geometry)).toBeLessThanOrEqual(geometry.metaRight + 0.5);
+            expect(Math.abs(part.mid - geometry.linkMid), "one line").toBeLessThan(4);
+        }
+        expect(geometry.metaHeight, JSON.stringify(geometry)).toBeLessThan(geometry.line * 1.6);
+        await shot(page, "fix3-r5-header-720-long-origin");
+        expect(errors).toEqual([]);
+    });
 
     test.describe("a phone (390 x 844, touch)", () => {
         test.use({ hasTouch: true, isMobile: true });

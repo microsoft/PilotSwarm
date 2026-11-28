@@ -14,6 +14,7 @@ import { WORKFLOW_CONTROLLER_NAME, workflowEffectInstanceId } from "../../src/wo
 import { runScriptNode } from "../../src/workflow/runner.ts";
 import { schemaSetFor } from "../../src/workflow/schema.ts";
 import { WORKFLOW_REVISION_LIMITS } from "../../src/workflow/store.ts";
+import { readWorkflowModel } from "../../src/workflow/tools.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const ACTOR = { kind: "system", name: "workflow-core-test" };
@@ -503,6 +504,11 @@ describe("workflow store and controller on PostgreSQL", () => {
             ]);
             expect(nodes[1].predecessorId).toBe(nodes[0].nodeExecutionId);
             expect(nodes[1].input).toEqual({ text: inputs.text, n: 1 });
+            // UX A fix 3 (ruling 1): the read gives a top-level visit's stored predecessor and arrival route, as a branch's.
+            const view = await readWorkflowModel(h, id, { runId }, "api");
+            expect(view.run.nodeExecutions.map(row => [row.stateId, row.predecessorId ?? null, row.arrivalRoute ?? null])).toEqual([
+                ["first", null, null], ["second", nodes[0].nodeExecutionId, "ok"], ["done", nodes[1].nodeExecutionId, "ok"],
+            ]);
 
             const replay = await createWorkflow(h, { workflowSessionId: id, parentSessionId: null, yaml: PIPELINE, actor: ACTOR,
                 operationId: "create-start", start: { inputs } });

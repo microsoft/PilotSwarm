@@ -1802,6 +1802,9 @@ function nodeExecutionViewOf(node: WorkflowNodeExecutionRow, agents: ReadonlyMap
         // A parallel branch's state: its branch's parallel state execution and index, and the state before
         // it in its branch (its last state is the one no other names; owner decision join-k-of-n, review J1-R1).
         ...(node.scopeId !== ROOT_SCOPE ? { scopeId: node.scopeId, ...branchViewOf(node.scopeId), predecessorId: node.predecessorId } : {}),
+        // A top-level visit's stored predecessor too (UX A fix 3, ruling 1): a reader marks the route a visit took only from
+        // the successor that names it, never by guessing from times or order.
+        ...(node.scopeId === ROOT_SCOPE && node.predecessorId !== null ? { predecessorId: node.predecessorId } : {}),
         // The route the engine entered this visit by (its predecessor's outcome label, or @branch / @catchAll), so a reader
         // marks the route a visit took from the record, not by guessing among labels that name the same step (review R1).
         ...(node.arrivalRoute !== null ? { arrivalRoute: node.arrivalRoute } : {}),
