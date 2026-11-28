@@ -49,6 +49,26 @@ test("a Workflow's start and elapsed time come from its live run's own events; a
     assert.equal(workflowElapsedText(null), null);
 });
 
+test("review UX-A 4: an ended run's clock stops at its end, and the list and header read the same run times", () => {
+    const at = seconds => new Date(Date.UTC(2026, 10, 28, 19, 20, 0) + seconds * 1000).toISOString();
+    const events = [{ eventType: "workflow.started", createdAt: at(0), data: { runId: "run-1" } },
+        { eventType: "workflow.node.completed", createdAt: at(400), data: { runId: "run-1" } }];
+    const later = Date.parse(at(533));
+    // The live completion arrived in the read model before its end event: the clock froze at the run's end (7:22), not now (8:53).
+    const run = { runId: "run-1", mode: "live", status: "completed", createdAt: at(0), finishedAt: at(442) };
+    assert.equal(workflowElapsedText(workflowRunTimes(events, "run-1", later, run).took), "7:22");
+    // Ended with no end time known yet: the clock stops at its last event, never at now.
+    assert.equal(workflowElapsedText(workflowRunTimes(events, "run-1", later, { ...run, finishedAt: null }).took), "6:40");
+    // A running run still counts up to now; another run's times are never borrowed.
+    assert.equal(workflowElapsedText(workflowRunTimes(events, "run-1", later, { ...run, status: "running", finishedAt: null }).took), "8:53");
+    assert.equal(workflowElapsedText(workflowRunTimes(events, "run-1", later, { ...run, runId: "run-2" }).took), "8:53");
+    // The list (no events loaded) and the header (events loaded) say the same time: the run's own.
+    const failed = { runId: "run-1", mode: "live", status: "failed", createdAt: at(0), finishedAt: at(9) };
+    assert.equal(workflowElapsedText(workflowRunTimes(undefined, "run-1", later, failed).took), "0:09");
+    assert.equal(workflowElapsedText(workflowRunTimes([...events, { eventType: "workflow.failed", createdAt: at(0), data: { runId: "run-1" } }],
+        "run-1", later, failed).took), "0:09");
+});
+
 test("each icon button of the Workflow tab has its explanation, for a tooltip that reads 'name — explanation'", () => {
     assert.equal(workflowTabButtonTip("pause"), "no new node starts; started nodes finish");
     assert.equal(workflowTabButtonTip("start", { number: 8 }), "start Workflow #8 from this definition");

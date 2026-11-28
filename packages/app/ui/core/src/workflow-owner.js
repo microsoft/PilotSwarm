@@ -1056,14 +1056,18 @@ export function workflowAttentionChildIds(byId, ownerId, views = {}, limit = 10)
 }
 
 const WORKFLOW_END_EVENTS = new Set(["workflow.completed", "workflow.failed", "workflow.cancelled", "workflow.stopped"]);
+const WORKFLOW_ENDED_STATUSES = new Set(["completed", "succeeded", "failed", "cancelled", "stopped"]);
 
 /**
- * When a Workflow started and how long it took (W1), from its own events: its live run's start and end (a test run's
- * are left out). { started, took } in ms; `took` runs to `now` while the run has not ended; null when not known.
+ * When a Workflow started and how long it took (W1), the one duration every screen shows (review UX-A 7): the run's own
+ * times from its read model (`run`: createdAt, finishedAt) when it has them, else its events (a test run's are left out).
+ * { started, took } in ms; `took` runs to `now` only while the run has not ended: an ended run's clock stops at its end
+ * (review UX-A 4: a live completion kept counting), and at its last event when its end time is not known yet.
  */
-export function workflowRunTimes(events, runId = null, now = Date.now()) {
+export function workflowRunTimes(events, runId = null, now = Date.now(), run = null) {
     let started = null;
     let ended = null;
+    let last = null;
     for (const event of Array.isArray(events) ? events : []) {
         const data = isRecord(event?.data) ? event.data : {};
         if (data.mode === "test" || (runId && data.runId && data.runId !== runId)) continue;
@@ -1071,8 +1075,15 @@ export function workflowRunTimes(events, runId = null, now = Date.now()) {
         if (!Number.isFinite(at)) continue;
         if (event.eventType === "workflow.started" && started === null) started = at;
         if (WORKFLOW_END_EVENTS.has(event.eventType)) ended = at;
+        if (started !== null) last = Math.max(last ?? at, at);
     }
-    return { started, took: started === null ? null : (ended ?? now) - started };
+    const own = isRecord(run) && run.mode !== "test" && (!runId || !run.runId || run.runId === runId) ? run : null;
+    const runStart = Date.parse(own?.createdAt ?? "");
+    const runEnd = Date.parse(own?.finishedAt ?? "");
+    if (Number.isFinite(runStart)) started = runStart;
+    if (Number.isFinite(runEnd)) ended = runEnd;
+    if (ended === null && own && WORKFLOW_ENDED_STATUSES.has(own.status)) ended = last ?? started;
+    return { started, took: started === null ? null : Math.max(0, (ended ?? now) - started) };
 }
 
 /**
