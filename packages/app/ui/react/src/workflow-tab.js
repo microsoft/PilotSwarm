@@ -1583,7 +1583,7 @@ export function WorkflowApprovalDetails({ controller, sessionId, approval }) {
                 approval.question),
             due && !sent ? h("p", { className: "ps-wf-muted", "data-field": "approval-due", title: workflowUtcTitle(approval.deadlineAt) ?? undefined }, due) : null,
             canAnswer ? h("label", { className: "ps-wf-approval-reason" }, h("span", null, "Reason (optional)"),
-                h("input", { ref: reasonRef, type: "text", value: reason, maxLength: 2_000, placeholder: "Required to reject", "data-field": "approval-reason",
+                h("input", { ref: reasonRef, className: "ps-workflow-input", type: "text", value: reason, maxLength: 2_000, placeholder: "Required to reject", "data-field": "approval-reason",
                     "aria-invalid": needReason || undefined, "aria-describedby": needReason ? `ps-wf-approval-need-${approval.approvalId}` : undefined,
                     style: { fontSize: "16px", minHeight: 44 }, onChange: event => { setReason(event.target.value); if (event.target.value.trim()) setNeedReason(false); } })) : null,
             needReason && canAnswer ? h("p", { id: `ps-wf-approval-need-${approval.approvalId}`, className: "ps-wf-why", role: "alert" }, "A reject needs a reason.") : null,

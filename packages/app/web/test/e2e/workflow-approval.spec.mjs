@@ -154,6 +154,29 @@ for (const phone of [false, true]) {
     });
 }
 
+test("the pending approval Reason uses the Workflow input colors in dark mode", async ({ page }) => {
+    await page.route("**/api/v1/me/profile", route => answer(route, { profileSettings: { themeId: "github-dark" } }));
+    const { details } = await openApproval(page, model(), { phone: page.viewportSize().width <= 600 });
+    await expect(page.locator("html")).toHaveAttribute("data-ps-theme", "github-dark");
+    const reason = details.getByRole("textbox", { name: "Reason (optional)" });
+    await expect(reason).not.toHaveCSS("background-color", "rgb(255, 255, 255)");
+    const colors = await reason.evaluate(input => {
+        const probe = document.createElement("span");
+        probe.style.backgroundColor = "var(--ps-background)";
+        probe.style.color = "var(--ps-foreground)";
+        input.after(probe);
+        const expected = getComputedStyle(probe);
+        const actual = getComputedStyle(input);
+        const result = {
+            expected: [expected.backgroundColor, expected.color],
+            actual: [actual.backgroundColor, actual.color],
+        };
+        probe.remove();
+        return result;
+    });
+    expect(colors.actual).toEqual(colors.expected);
+});
+
 test("a viewer who cannot answer sees no answer controls and a neutral due line", async ({ page }) => {
     const { details } = await openApproval(page, model({ mayAnswer: false }));
     await expect(details.locator("[data-field=approval-due]")).toHaveText("Waiting for an answer · due 05:37 UTC");
