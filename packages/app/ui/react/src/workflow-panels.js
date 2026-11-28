@@ -662,7 +662,7 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
         !result && !io && summary.noResult ? h("p", { className: "ps-wf-muted", "data-fact": "no-result" }, summary.noResult) : null,
         summary.agent ? h("div", { className: "ps-wf-agent" },
             summary.agent.told ? h("details", { className: "ps-wf-told" },
-                h("summary", { "aria-label": `Prompt, ${workflowCharsWords(summary.agent.told.length)}` }, "Prompt ",
+                h("summary", { "aria-label": `Prompt, ${workflowCharsWords(summary.agent.told.length)}` }, h("span", null, "Prompt"), " ",
                     h("span", { className: "ps-wf-muted" }, workflowCharsWords(summary.agent.told.length))),
                 h("pre", null, summary.agent.told))
                 : summary.agent.toldWords ? h("p", { className: "ps-wf-muted" }, summary.agent.toldWords) : null,

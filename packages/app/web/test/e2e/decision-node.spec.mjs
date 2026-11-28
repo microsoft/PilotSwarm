@@ -603,14 +603,13 @@ test("a Decision visit's Input and Output: its semantic result live, and at its 
     await expect(bar).toHaveAttribute("data-mode", "live");
     await expect(head).toHaveText(/^Visit 1 of 1 · entered .+ · ended .+$/);
     await expect(input).toHaveText('{ "ticket": "Checkout returns 500" }');
-    await expect(output.locator("h3")).toHaveText("Decision result");
-    await expect(output.locator("pre")).toHaveText(words);
-    await expect(output).toHaveAttribute("data-fact", "result");
+    // Review 2026-11-28 (R6): the verdict line says the result once; the visit's Output does not repeat it.
+    await expect(output).toHaveCount(0);
     await expect(after).toHaveCount(0);
     await expect(details.locator('[data-fact="decision-verdict"]')).toHaveText(words);
     await expect(details.locator('[data-field="decision-warning"]')).toContainText("A second provider call was used.");
     for (const hidden of ["questionType", "policy", "attempt-secret", "request-secret", "provider-secret"]) {
-        await expect(output, hidden).not.toContainText(hidden);
+        await expect(details, hidden).not.toContainText(hidden);
     }
 
     // Step back to the Decision's own moment: it was running, so no outcome, confidence or warning is shown as then.
@@ -623,7 +622,8 @@ test("a Decision visit's Input and Output: its semantic result live, and at its 
     await expect(details.locator('[data-field="decision-warning"]')).toHaveCount(0);
     // Its input, and the output it recorded when it ended, labelled with when.
     await expect(input).toHaveText('{ "ticket": "Checkout returns 500" }');
-    await expect(output.locator("pre")).toHaveText(words);
+    // At its own moment the route was not yet taken, so the recorded result has no "took".
+    await expect(output.locator("pre")).toHaveText("Uncertain (engineering 75%, needs 80%) · billing 12.5% · support 12.5%");
     await expect(after).toHaveText(/^Recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\b.*, after this point$/);
 
     // The terminal at the same moment was not reached: selecting it shows no visit.

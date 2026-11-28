@@ -336,7 +336,9 @@ export function workflowRouteTaken(node, visit, visits, { atMs = null, terminalS
         const later = at < 0 ? undefined : frames.slice(at + 1).map(frame => byId.get(frame.nodeExecutionId))
             .find(item => item && workflowVisitScope(item) === scope);
         next = later && later.catchAll !== true && (typeof later.predecessorId !== "string" || later.predecessorId === visit.id) ? later : null;
-        if (!later && at >= 0 && scope === "root" && typeof terminalState === "string" && terminalState) next = { stateId: terminalState };
+        // A visit with no recorded times has no frame: it is the root's last only when it is the root's only visit.
+        const last = at >= 0 ? !later : others.every(item => workflowVisitScope(item) !== scope);
+        if (last && scope === "root" && typeof terminalState === "string" && terminalState) next = { stateId: terminalState };
     }
     if (!next) return null;
     const labels = Object.entries(node.next).filter(([, target]) => target === next.stateId).map(([label]) => label);

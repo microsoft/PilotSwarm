@@ -14636,6 +14636,10 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
    with an ellipsis (its tooltip has it all); the controls, if the pane is narrow, move below it. */
 .ps-wf-bar-meta { display: inline-block; min-width: 0; color: var(--ps-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ps-wf-bar.is-run > .ps-wf-bar-meta { flex: 1 1 8em; overflow-wrap: normal; }
+/* The meta's long parts (the re-run origin, "Re-run as #3") give way first, each with its own ellipsis, so the link stays
+   in view and clickable however narrow the pane; the short words (rev, time, clock) keep their width. */
+.ps-wf-bar.is-run > .ps-wf-bar-meta.ps-wf-bar-text { display: flex; align-items: baseline; white-space: pre; }
+.ps-wf-bar.is-run > .ps-wf-bar-meta.ps-wf-bar-text > * { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ps-wf-bar.is-run > .ps-wf-state { white-space: nowrap; flex: none; }
 .ps-wf-bar-meta .ps-link-button { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
 .ps-wf-bar-meta .ps-wf-rerun-of.is-supplied { color: var(--ps-wf-supplied, #ffa657); }

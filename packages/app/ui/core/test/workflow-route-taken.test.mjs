@@ -43,6 +43,10 @@ test("R2: a completed run that did not advance shows no ▶ and no took", () => 
     const end = workflowRouteTaken(DECISION, ended, [ended], { terminalState: "human" });
     assert.equal(end, "uncertain");
     assert.match(workflowDecisionSummary(DECISION, ended, { taken: end }).text, /^Uncertain · took human \(engineering 67%, needs 80%\)/);
+    // A visit read without times is still the root's last when it is its only visit; not when another root visit exists.
+    const untimed = { id: "d1", stateId: "route", status: "completed", outcome: "uncertain" };
+    assert.equal(workflowRouteTaken(DECISION, untimed, [untimed], { terminalState: "human" }), "uncertain");
+    assert.equal(workflowRouteTaken(DECISION, untimed, [untimed, { id: "x", stateId: "fix", status: "completed" }], { terminalState: "human" }), null);
     // A visit still running took none.
     assert.equal(workflowRouteTaken(DECISION, { ...ended, status: "pending" }, [ended, visit("n1", "human", 2)]), null);
 });
