@@ -97,16 +97,23 @@ export function workflowFitViewport(bounds, area, anchor, initial, controls) {
     const box = anchor ?? initial ?? bounds;
     const width = box.width * zoom;
     const height = box.height * zoom;
-    let left = 0, topRoom = area.height;
-    if (controls && (controls.left < width + ANCHOR_INSET || (anchor && controls.right > (area.width - width) / 2))) {
-        // The phone dock is already outside the measured area. For desktop's overlay, prefer the space above it.
-        if (controls.top >= height + ANCHOR_INSET) topRoom = controls.top;
-        else if (area.width - controls.right >= width + ANCHOR_INSET) left = controls.right + ANCHOR_INSET;
-    }
-    const align = (room, size, inset = ANCHOR_INSET) => anchor && room >= size ? (room - size) / 2 : Math.max(0, Math.min(inset, room - size));
-    const x = left + align(area.width - left, width, left ? 0 : ANCHOR_INSET);
+    // Keep as much of the centered fit as possible. A step at the end should not push its neighbors offscreen.
+    const clamp = (desired, low, high) => Math.max(low, Math.min(high, desired));
+    const inset = (room, size, wanted) => Math.max(0, Math.min(wanted, (room - size) / 2));
+    const ix = inset(area.width, width, ANCHOR_INSET);
+    const iy = inset(area.height, height, ANCHOR_INSET);
+    let x = anchor ? clamp(fit.x + box.x * zoom, ix, area.width - width - ix) : ix;
     // Leave room for the separate Start marker when falling back to the initial step at top left.
-    const y = align(topRoom, height, initial && !anchor ? 36 * zoom + ANCHOR_INSET : ANCHOR_INSET);
+    let y = anchor ? clamp(fit.y + box.y * zoom, iy, area.height - height - iy)
+        : clamp(initial ? 36 * zoom + ANCHOR_INSET : ANCHOR_INSET, 0, area.height - height);
+    // The phone dock is outside this area. For the desktop overlay, use the smaller shift that clears it.
+    if (controls && x < controls.right + ANCHOR_INSET && x + width > controls.left - ANCHOR_INSET
+        && y + height > controls.top - ANCHOR_INSET) {
+        const above = controls.top - ANCHOR_INSET - height;
+        const right = controls.right + ANCHOR_INSET;
+        if (above >= 0 && (right + width > area.width || y - above <= right - x)) y = above;
+        else if (right + width <= area.width) x = right;
+    }
     return { x: x - box.x * zoom, y: y - box.y * zoom, zoom };
 }
 
