@@ -498,6 +498,11 @@ export class PilotSwarmClient {
         return new PilotSwarmSession(sessionId, this, config.onUserInputRequest);
     }
 
+    /** Subscribe to durable events without resuming a conversation. Works for Workflow sessions too. */
+    subscribeSessionEvents(sessionId: string, handler: SessionEventHandler): () => void {
+        return new PilotSwarmSession(sessionId, this).on(handler);
+    }
+
     async resumeSession(sessionId: string, config?: ManagedSessionConfig & {
         onUserInputRequest?: UserInputHandler;
     }): Promise<PilotSwarmSession> {

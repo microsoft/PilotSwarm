@@ -2666,19 +2666,7 @@ export class NodeSdkTransport {
     }
 
     subscribeSession(sessionId, handler) {
-        let unsubscribe = () => {};
-        let active = true;
-        this.getSessionHandle(sessionId)
-            .then((session) => {
-                if (!active) return;
-                unsubscribe = session.on((event) => handler(event));
-            })
-            .catch(() => {});
-
-        return () => {
-            active = false;
-            unsubscribe();
-        };
+        return this.client.subscribeSessionEvents(sessionId, handler);
     }
 
     async getSessionHandle(sessionId) {
