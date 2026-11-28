@@ -14498,7 +14498,6 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 }
 
 .ps-workflow-graph-viewport { position: relative; width: 100%; height: 100%; min-height: 0; }
-.ps-workflow-graph-viewport.is-covered { visibility: hidden; }
 .ps-workflow-graph :is(.ps-workflow-node-name, .ps-workflow-node-id, .ps-workflow-node-notes, .ps-workflow-node-meta,
   .ps-workflow-node-visits, .ps-workflow-node-start > span, .ps-workflow-group-label, .ps-workflow-group-counts,
   .ps-workflow-join, .ps-workflow-edge-label text) { font-size: var(--ps-wf-graph-text); }

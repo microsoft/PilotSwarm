@@ -290,8 +290,7 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
     }, [Flow]);
     return h("div", { className: `ps-workflow-graph${phone ? " is-phone" : ""}`, role: "group", "aria-label": "Workflow graph",
         "data-renderer": Flow ? "flow" : "static" },
-        h("div", { className: `ps-workflow-graph-viewport${showOutline ? " is-covered" : ""}`,
-            inert: showOutline ? true : undefined, "aria-hidden": showOutline || undefined },
+        h("div", { className: "ps-workflow-graph-viewport", hidden: showOutline },
         definition.notes ? h("details", { className: "ps-workflow-definition-notes" },
             h("summary", null, "Definition notes"), h("div", { className: "ps-workflow-notes" }, definition.notes)) : null,
         Flow ? h(Flow, { key: `${scope ?? ""}\u0000${key}`, layout, nodes, selected, select, viewport: remembered, onViewport: report, places, onPlaces, mode, lit,

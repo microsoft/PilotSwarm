@@ -98,6 +98,37 @@ function planFor(query, decision = false) {
     };
 }
 
+test.describe("phone decision graph", () => {
+    test.use({ viewport: PHONE, hasTouch: true, isMobile: true });
+
+    test("the Nodes list replaces the graph and every row can be tapped", async ({ page }) => {
+        await routeRerun(page, { decision: true });
+        const main = await openWorkflow(page, 2);
+        const graph = main.getByRole("group", { name: "Workflow graph" });
+        const nodes = graph.locator(".react-flow__node");
+        await expect(nodes).toHaveCount(STATES.length);
+        const decision = graph.locator('.ps-workflow-node[data-node-id="provision"]');
+        await expect(decision).toBeVisible();
+
+        await graph.getByRole("button", { name: "Nodes list" }).tap();
+        const list = graph.getByRole("list", { name: "Workflow nodes" });
+        const rows = list.getByRole("button");
+        await expect(rows).toHaveCount(STATES.length);
+        await expect(decision, "the graph must not paint behind the Nodes list").toBeHidden();
+        for (const row of await rows.all()) {
+            await row.scrollIntoViewIfNeeded();
+            expect(await row.evaluate(el => {
+                const { x, y, width, height } = el.getBoundingClientRect();
+                return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+            }), await row.getAttribute("aria-label")).toBe(true);
+        }
+
+        await graph.getByRole("button", { name: "Graph view" }).tap();
+        await expect(list).toBeHidden();
+        await expect(decision).toBeVisible();
+    });
+});
+
 /**
  * The session, its definition provision-cluster (revision 3 by the session, 4 by Affan Dar; #1 completed and #2 failed with
  * provision timed out, both on revision 3) and the routes, each recorded: plan reads (`plans`: their raw URLs and queries) and
