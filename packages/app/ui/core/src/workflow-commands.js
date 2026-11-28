@@ -1005,12 +1005,13 @@ export function workflowRunCommandConfirm(operation, runId, args = null) {
 /**
  * The status line for an accepted control. An accepted stop or cancel is a
  * request the run's controller applies; the run's own status says when it
- * has ended.
+ * has ended. Null when the view itself says it (an approval's answered line).
  */
 export function workflowRunCommandAccepted(operation, runId, receipt, args = null) {
     const again = isRecord(receipt) && receipt.replayed === true ? " It had already been accepted." : "";
     const status = isRecord(receipt) ? text(receipt.status) : null;
-    if (operation === "approval_respond") return `Approval answer accepted: ${receipt?.decision === "rejected" ? "rejected" : "approved"}.${again}`;
+    // The approval's own answered line says it (who and when); a second status line would say it twice.
+    if (operation === "approval_respond") return null;
     if (operation === "replace_definition") {
         const saved = isRecord(receipt) && Number.isSafeInteger(receipt.revision) ? `revision ${receipt.revision}` : "a new revision";
         const errors = isRecord(receipt) && Array.isArray(receipt.diagnostics)

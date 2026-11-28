@@ -1542,14 +1542,15 @@ export function WorkflowApprovalDetails({ controller, sessionId, approval }) {
         const result = await controller.sendWorkflowRunCommand(sessionId, { operation: "approval_respond", runId: approval.runId,
             approvalId: approval.approvalId, contextSha256: approval.contextSha256, decision, reason: reason || null });
         setBusy(false);
-        // Review R5: an accepted answer is the answered line, not a second "Answer accepted".
-        if (result?.ok) { setSent(decision); setMessage(null); return; }
+        // Review R5: an accepted answer is the answered line, not a second "Answer accepted". Until the read catches up, the
+        // line is the masked receipt's (who and when), worded as the read will word it.
+        if (result?.ok) { setSent({ decision, receipt: result.receipt ?? null }); setMessage(null); return; }
         setMessage(result?.reason === "unconfirmed" ? "Answer not confirmed. Retry the same answer to recover its receipt."
             : result?.error?.message ?? "No answer was accepted.");
     };
     // Review R1, R5: pending, it reads the question, one due line, a labelled optional Reason, then Approve and Reject, which
     // stay in view while the Node panel scrolls; the context once, closed. Answered, it is one line.
-    const answered = workflowApprovalAnswered(sent && pending ? { status: sent, decision: null } : approval);
+    const answered = workflowApprovalAnswered(sent && pending ? { status: sent.decision, decision: sent.receipt } : approval);
     const context = JSON.stringify(approval.context ?? null, null, 2);
     const digest = workflowApprovalDigest(approval.context);
     const due = pending && approval.deadlineAt ? workflowApprovalWaiting(approval.deadlineAt, { mayAnswer: canAnswer }) : null;
@@ -1557,7 +1558,7 @@ export function WorkflowApprovalDetails({ controller, sessionId, approval }) {
         h("section", { className: "ps-wf-approval", "aria-label": "Owner approval", "data-status": approval.status },
             answered ? h("p", { className: "ps-wf-approval-answered", "data-field": "approval-answered", title: answered.title ?? undefined },
                 h("strong", null, answered.verdict),
-                answered.rest ? ` ${answered.rest}` : sent ? " by you" : null,
+                answered.rest ? ` ${answered.rest}` : null,
                 answered.reason ? h("span", { className: "ps-wf-muted" }, ` · ${answered.reason}`) : null) : null,
             h("p", { className: "ps-wf-approval-question", "data-field": "approval-question", style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } },
                 approval.question),

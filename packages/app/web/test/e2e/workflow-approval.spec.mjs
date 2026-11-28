@@ -63,8 +63,14 @@ async function openApproval(page, readModel, { phone = false } = {}) {
         if (pathname.endsWith("/management/sessions")) return answer(route, { sessions, hasMore: false, nextCursor: null });
         if (pathname.endsWith("/sessions") && req.method() === "GET") return answer(route, { sessions, hasMore: false });
         if (pathname.endsWith(`/sessions/${WORKFLOW_ID}/workflow/commands`) && req.method() === "POST") {
-            commands.push(req.postDataJSON());
-            return answer(route, { accepted: true });
+            const body = req.postDataJSON();
+            commands.push(body);
+            // The SDK's approval receipt (approval.ts), with its masked actor; the read is not refreshed yet.
+            const command = body.command ?? {};
+            return answer(route, { workflowSessionId: WORKFLOW_ID, runId: command.run_id, approvalId: command.approval_id,
+                operation: "approval_respond", decision: command.decision, reason: command.reason ?? null,
+                decidedAt: "2026-11-28T19:33:23.000Z", decidedBy: { by: "a person", name: "Viewer" },
+                contextSha256: command.context_sha256 ?? null, viaSessionId: null, replayed: false });
         }
         if (pathname.endsWith(`/sessions/${WORKFLOW_ID}/workflow`) && req.method() === "GET") return answer(route, readModel);
         if (pathname.endsWith("/events")) return answer(route, []);
@@ -137,9 +143,14 @@ for (const phone of [false, true]) {
         await reject.click();
         await expect.poll(() => commands.length).toBe(1);
         expect(commands[0].command).toMatchObject({ operation: "approval_respond", approval_id: "nx-consent-1", decision: "rejected", reason: "Region 7 is not ready" });
-        await expect(details.locator("[data-field=approval-answered]")).toHaveText("Rejected by you");
+        // Review R4 (fix 2): until the read catches up, the canonical answered line from the receipt, said once in the view.
+        const answeredLine = details.locator("[data-field=approval-answered]");
+        await expect(answeredLine).toHaveText("Rejected by a person · Viewer · 19:33 UTC · Region 7 is not ready");
+        await expect(answeredLine).toHaveAttribute("title", "2026-11-28 19:33:23 UTC");
         await expect(bar).toHaveCount(0);
-        await expect(details.getByText("Answer accepted")).toHaveCount(0);
+        await expect(page.getByText(/answer accepted/i)).toHaveCount(0);
+        await expect(page.locator("[role=status]").filter({ hasText: /Rejected|accepted/i })).toHaveCount(0);
+        await expect(page.locator("[data-field=approval-answered]").filter({ visible: true })).toHaveCount(1);
     });
 }
 
