@@ -123,8 +123,9 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   with the graph, which keeps at least 360 px. Its left edge resizes it (drag,
   arrow keys, double-click for the default 400 px; at least 280 px); the width
   is kept in the profile (`workflowPanelWidths`). Closed, it is a slim strip of
-  its tabs at the right edge. Normal mode and a phone (its maximize too) keep
-  the bottom panel; the terminal has no zen or full screen.
+  its tabs at the right edge. Desktop normal mode keeps the bottom panel.
+  On a phone, Node opens as a full-height sheet; Log and Variables keep their
+  bottom sheets. The terminal has no zen or full screen.
 - **Start another… (Run again).** A definition that has started offers
   **Start another…** in its Definition view and its Workflows list. Its form
   is filled with the inputs of the Workflow it repeats (the definition's
@@ -371,11 +372,12 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   one line over the graph, the Workflow state, the Log) or went away. The
   older workflow screen (`workflow-workspace.js`) is no longer shown anywhere
   but still holds them in its code until stage 2 removes it.
-- **Phone (390 px):** the Workflow tab opens as a sheet over the session; in a
-  panel, **← Graph** returns to the graph. A run's state keeps its words and
-  its time ("Running · 2:45"): the Workflow picker shortens first, and when
-  the row still cannot hold them, the run's buttons move to a line of their
-  own. Fitting the graph keeps it clear of its zoom controls at the bottom.
+- **Phone (390 px):** the Definition and Workflow pickers share a row. The
+  zoom controls dock below the graph; **Nodes** switches to a scrollable
+  outline using the same node states, including during replay. Tap an outline
+  row to inspect the node in a full-height sheet. **← Graph** returns to the
+  previous graph or outline view. On all devices, Fit stops shrinking at
+  readable text; pan to see the rest of a larger graph.
 - **Terminal UI:** the same model. `w` opens the Workflow pane for the session
   (its selected Workflow, an agent session's own Workflow at that node, else
   its newest Workflow); Esc goes back to the session. In the session list, `c`,

@@ -3,6 +3,7 @@ import { PHONE_MEDIA_QUERY, useMediaQuery } from "./use-media-query.js";
 import { layoutWorkflowGraphTB, workflowGraphEdgeKey, workflowGraphNodeHeight, WORKFLOW_GRAPH_LABEL_HEIGHT } from "../../core/src/workflow-graph-layout.js";
 
 const h = React.createElement;
+const stepDescription = node => typeof node.about?.description === "string" ? node.about.description.trim() : "";
 
 /**
  * The workflow graph (owner batch 5, g-02): laid out top to bottom (layoutWorkflowGraphTB) and drawn by React Flow, with
@@ -50,7 +51,7 @@ export function WorkflowStepCard({ node, selected = false, onSelect, litCount = 
     const reached = terminal && (node.state === "done" || node.state === "failed" || node.state === "cancelled");
     const notReached = node.hasRun && node.phase === "not-reached";
     const card = node.card ?? null;
-    const label = typeof node.about?.description === "string" ? node.about.description.trim() : "";
+    const label = stepDescription(node);
     const notes = typeof node.about?.notes === "string" ? node.about.notes : null;
     const badges = [
         notes ? h("span", { key: "notes", className: "ps-workflow-node-notes", title: notes, "aria-label": "Notes; open Node to read" }, "Notes") : null,
@@ -67,7 +68,7 @@ export function WorkflowStepCard({ node, selected = false, onSelect, litCount = 
     return h("div", {
         className: `ps-workflow-node is-${node.state}${selected ? " is-selected" : ""}${terminal ? " is-terminal" : ""} is-kind-${kind}`
             + `${reached ? " is-reached" : ""}${notReached ? " is-not-reached" : ""}${node.initial ? " is-initial" : ""}${label ? " has-label" : ""}`,
-        "data-phase": node.phase, "data-kind": kind, ...(terminal ? { "data-outcome": node.outcome ?? "" } : {}), "data-node-id": node.id,
+        "data-state": node.state, "data-phase": node.phase, "data-kind": kind, ...(terminal ? { "data-outcome": node.outcome ?? "" } : {}), "data-node-id": node.id,
         ...litAttributes(litCount, litAge), ...(current ? { "data-current": "true" } : {}),
         // Phase 3 I7: a re-run's reused or supplied step (its card's words say which; never as a step that ran).
         ...(card?.provenance === "reused" || card?.provenance === "supplied" ? { [`data-${card.provenance}`]: "true" } : {}),
@@ -251,16 +252,43 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
     const remembered = viewport && viewport.key === key ? viewport : null;
     const report = React.useCallback(next => { onViewport?.({ key, ...next }); }, [key, onViewport]);
     const [Flow, setFlow] = React.useState(() => flowModule?.WorkflowFlow ?? null);
+    const [outline, setOutline] = React.useState(false);
+    const [dock, setDock] = React.useState(null);
+    const showOutline = phone && outline;
     React.useEffect(() => {
         if (Flow) return undefined;
         let live = true;
         loadFlow().then(module => { if (live) setFlow(() => module.WorkflowFlow); }, () => {});
         return () => { live = false; };
     }, [Flow]);
-    return h("div", { className: "ps-workflow-graph", role: "group", "aria-label": "Workflow graph", "data-renderer": Flow ? "flow" : "static" },
+    return h("div", { className: `ps-workflow-graph${phone ? " is-phone" : ""}`, role: "group", "aria-label": "Workflow graph",
+        "data-renderer": Flow ? "flow" : "static" },
+        h("div", { className: `ps-workflow-graph-viewport${showOutline ? " is-covered" : ""}`,
+            inert: showOutline ? true : undefined, "aria-hidden": showOutline || undefined },
         definition.notes ? h("details", { className: "ps-workflow-definition-notes" },
             h("summary", null, "Definition notes"), h("div", { className: "ps-workflow-notes" }, definition.notes)) : null,
         Flow ? h(Flow, { key: `${scope ?? ""}\u0000${key}`, layout, nodes, selected, select, viewport: remembered, onViewport: report, places, onPlaces, mode, lit,
-            phone })
-            : h(WorkflowGraphStatic, { layout, nodes, selected, select, lit }));
+            dock: phone ? dock : null })
+            : h(WorkflowGraphStatic, { layout, nodes, selected, select, lit })),
+        showOutline ? h("ul", { className: "ps-workflow-outline", "aria-label": "Workflow nodes" }, nodes.map(node => {
+            const label = stepDescription(node);
+            const state = node.stateLabel || node.state;
+            return h("li", { key: node.id }, h("button", { type: "button", className: "ps-workflow-outline-row",
+                "data-node-id": node.id, "data-state": node.state, "aria-pressed": selected?.id === node.id,
+                "aria-label": [`Inspect ${node.id}${label ? `: ${label}` : ""}`, state].filter(Boolean).join(" · "), onClick: event => {
+                    // Mobile browsers need not focus buttons on a tap; make this the sheet's return target.
+                    event.currentTarget.focus({ preventScroll: true });
+                    select(node.id, { open: true });
+                } },
+            h("span", { className: "ps-workflow-outline-name" }, label || node.id,
+                label ? h("small", null, node.id) : null),
+            h("span", { className: "ps-workflow-outline-state", "data-mark": node.card?.mark?.word },
+                node.card?.mark ? h("span", { "aria-hidden": "true" }, `${node.card.mark.glyph} `) : null,
+                node.card?.fact || node.stateLabel)));
+        })) : null,
+        phone ? h("div", { className: "ps-workflow-graph-dock" },
+            h("div", { ref: setDock, hidden: showOutline || undefined }),
+            h("button", { type: "button", className: "ps-mini-button ps-workflow-outline-toggle",
+                "aria-label": showOutline ? "Show graph" : "Node list", onClick: () => setOutline(value => !value) },
+                showOutline ? "Graph" : "Nodes")) : null);
 }

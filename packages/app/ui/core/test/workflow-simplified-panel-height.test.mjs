@@ -52,5 +52,5 @@ test("the portal saves and reads the heights with the profile settings", () => {
     assert.match(webApp, /state\.workflowLayouts, state\.workflowPanelHeights[,\]]/);
     const tab = fs.readFileSync(new URL("../../react/src/workflow-tab.js", import.meta.url), "utf8");
     assert.match(tab, /role: "separator", tabIndex: 0, "aria-orientation": "horizontal",\s*"aria-label": "Resize the bottom panel"/);
-    assert.match(tab, /style: \{ height: `\$\{height\}px` \}/);
+    assert.match(tab, /style: fullSheet \? undefined : \{ height: `\$\{height\}px` \}/);
 });
