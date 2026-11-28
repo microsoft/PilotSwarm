@@ -900,7 +900,7 @@ export function workflowExecutionOfRow(row) {
         attempts: Number.isSafeInteger(row.attempts) ? row.attempts : undefined,
         kvRevision: row.kvRevision ?? undefined, deadline: text(row.deadline), completedAt: text(row.completedAt),
         enteredAt: text(row.enteredAt), endedAt: text(row.endedAt),
-        predecessorId: text(row.predecessorId),
+        predecessorId: text(row.predecessorId), ...(text(row.arrivalRoute) ? { arrivalRoute: text(row.arrivalRoute) } : {}),
         receive: isRecord(row.receive) ? row.receive : undefined,
         approval: isRecord(row.approval) ? row.approval : undefined,
         agent: isRecord(row.agent) && typeof row.agent.childSessionId === "string" ? row.agent : undefined,

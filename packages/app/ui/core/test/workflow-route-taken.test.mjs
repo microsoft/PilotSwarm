@@ -7,6 +7,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { workflowNodeNext, workflowRouteTaken } from "../src/workflow-node-summary.js";
 import { workflowDecisionSummary } from "../src/workflow-decision.js";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { projectWorkflow, workflowReplayFrames } from "../src/workflow-view.js";
+import { WorkflowNodeSummary } from "../../react/src/workflow-panels.js";
+import { readModel, done } from "./workflow-fixtures.mjs";
 
 const at = minute => `2026-11-28T19:${String(minute).padStart(2, "0")}:00.000Z`;
 const visit = (id, stateId, minute, extra = {}) => ({ id, stateId, status: "completed", enteredAt: at(minute), completedAt: at(minute), ...extra });
@@ -64,4 +69,81 @@ test("R2: in a multi-visit replay, each visit's route is its own, as the moment 
     // A visit in another scope (a branch) is not the root visit's successor.
     const branchVisit = visit("b1", "refund", 2, { branch: { parallelNodeExecutionId: "p1", index: 0 } });
     assert.equal(workflowRouteTaken(DECISION, first, [first, branchVisit]), null);
+});
+
+// Round 2 (R1): only a recorded successor in the same run and scope, or a real move to a terminal step, marks ▶.
+const PARALLEL = { id: "fan", type: "parallel", next: { joined: "review", blocked: "fix" } };
+
+test("R1: a parallel visit's branch entries never shadow its root successor after the join", () => {
+    const fan = visit("p1", "fan", 1, { outcome: "joined", completedAt: at(5) });
+    // The engine makes each branch's entry name the enclosing parallel visit as its predecessor, and enter by @branch.
+    const branch = visit("b1", "review", 2, { scopeId: "p1#0", branch: { parallelNodeExecutionId: "p1", index: 0 }, predecessorId: "p1", arrivalRoute: "@branch" });
+    const after = visit("r1", "review", 6, { predecessorId: "p1", arrivalRoute: "joined" });
+    assert.equal(workflowRouteTaken(PARALLEL, fan, [fan, branch, after]), "joined");
+    assert.equal(workflowRouteTaken(PARALLEL, fan, [branch, fan, after]), "joined", "whatever the order the read lists them in");
+    // With only the branch entry loaded there is no evidence yet.
+    assert.equal(workflowRouteTaken(PARALLEL, fan, [fan, branch]), null);
+    // A visit of another run is never a successor.
+    assert.equal(workflowRouteTaken(PARALLEL, { ...fan, runId: "run-1" }, [{ ...after, runId: "run-2" }]), null);
+});
+
+test("R1: an unrouted failure of a looping step takes no route, even though the run names it as its terminal step", () => {
+    const LOOP = { id: "poll", type: "script", next: { again: "poll", done: "end" } };
+    const first = visit("l1", "poll", 1, { outcome: "again", resultKind: "business" });
+    const second = visit("l2", "poll", 2, { predecessorId: "l1", arrivalRoute: "again", resultKind: "runtime_error", outcome: "execution_failed" });
+    // The engine ends an unrouted failure naming the failed step itself (finishRun's failure.nodeId).
+    assert.equal(workflowRouteTaken(LOOP, second, [first, second], { terminalState: "poll" }), null);
+    assert.equal(workflowRouteTaken(LOOP, first, [first, second], { terminalState: "poll" }), "again", "its successor is the evidence");
+    // A lone visit of a self-loop whose run failed there shows nothing either.
+    assert.equal(workflowRouteTaken(LOOP, first, [first], { terminalState: "poll" }), null);
+    assert.equal(workflowNodeNext(LOOP, null).lines.some(line => line.text.startsWith("▶")), false);
+});
+
+test("R1: when several routes lead to the same step, the successor's recorded arrival route decides, else none", () => {
+    const SAME = { id: "gate", type: "decision", next: { approve: "ship", auto: "ship", reject: "fix" } };
+    const gate = visit("g1", "gate", 1, { outcome: null });
+    assert.equal(workflowRouteTaken(SAME, gate, [gate, visit("s1", "ship", 2, { predecessorId: "g1", arrivalRoute: "auto" })]), "auto");
+    assert.equal(workflowRouteTaken(SAME, gate, [gate, visit("s1", "ship", 2, { predecessorId: "g1" })]), null, "no guess between approve and auto");
+    // The recorded route wins over the outcome's name.
+    assert.equal(workflowRouteTaken(SAME, { ...gate, outcome: "approve" }, [gate, visit("s1", "ship", 2, { predecessorId: "g1", arrivalRoute: "auto" })]), "auto");
+});
+
+test("R1: mounted replay of a looping Decision marks each visit's own route in Next, from the read's arrival routes", () => {
+    const states = [
+        { id: "route", type: "decision", question: { type: "choice", instructions: "Where?", criteria: { a: "A", b: "B" } },
+            next: { a: "work", b: "work", uncertain: "done" } },
+        { id: "work", type: "script", runtime: "node", outcomes: ["ok"], next: { ok: "route" } },
+        { id: "done", type: "terminal", outcome: "succeeded" },
+    ];
+    const t = minute => `2026-11-28T19:${String(minute).padStart(2, "0")}:00.000Z`;
+    const visitRow = (stateId, ordinal, outcome, minute, extra = {}) => done(stateId, ordinal, outcome,
+        { enteredAt: t(minute), endedAt: t(minute), ...extra });
+    const rows = [
+        visitRow("route", 1, "a", 1), visitRow("work", 2, "ok", 2, { predecessorId: "nx-route-1", arrivalRoute: "a" }),
+        visitRow("route", 3, "b", 3, { predecessorId: "nx-work-2", arrivalRoute: "ok" }),
+        visitRow("work", 4, "ok", 4, { predecessorId: "nx-route-3", arrivalRoute: "b" }),
+        visitRow("route", 5, "uncertain", 5, { predecessorId: "nx-work-4", arrivalRoute: "ok" }),
+    ];
+    const read = readModel({ graph: { revision: 1, initial: "route", states }, nodeExecutions: rows,
+        run: { status: "completed", terminalState: "done", completedAt: t(6) } });
+    const projection = projectWorkflow({ readModel: read });
+    const visits = projection.allExecutions;
+    const frames = workflowReplayFrames(visits);
+    // As the Portal mounts a moment: the projection as of that visit, every recorded visit, and the run's end then.
+    const marked = id => {
+        const frame = frames.find(item => item.nodeExecutionId === id);
+        assert.ok(frame, id);
+        const replayed = projectWorkflow({ readModel: read, asOf: frame.atMs });
+        const node = replayed.nodes.find(item => item.id === "route");
+        const html = renderToStaticMarkup(React.createElement(WorkflowNodeSummary, { selected: node, nodes: replayed.nodes, select() {},
+            runId: projection.runId, visits, terminalState: replayed.status?.terminalState ?? null, replay: { frame } }));
+        return [...html.matchAll(/▶ ([^<→]+) →/gu)].map(match => match[1].trim());
+    };
+    // At the moment a Decision visit begins it has taken no route yet; at its successor's moment the Decision node shows
+    // that visit (its latest by then) with the route the successor recorded.
+    assert.deepEqual(marked("nx-route-1"), []);
+    assert.deepEqual(marked("nx-work-2"), ["a"]);
+    assert.deepEqual(marked("nx-route-3"), []);
+    assert.deepEqual(marked("nx-work-4"), ["b"], "the second visit's own route, though a and b both lead to work");
+    assert.deepEqual(marked("nx-route-5"), ["uncertain"], "the last moment shows the run's end: it moved to its terminal step");
 });
