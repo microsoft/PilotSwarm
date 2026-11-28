@@ -181,7 +181,7 @@ run; to change or start a definition, use `workflow_definition`.
 | `pause`, `resume`, `cancel` | `reason?`, `run_id?` | Run control. |
 | `stop` | `reason?`, `grace_seconds?` (0 to 3,600, default 60), `run_id?` | Admits nothing new; admitted work settles; ends `stopped`. |
 | `recover` | `run_id?` | Ends or starts a run that `read_workflow` shows as `needsRecovery`. |
-| `approval_respond` | `run_id`, `approval_id`, `context_sha256`, `decision` (`approved`/`rejected`), `reason?` (to reject) | Answers as the owner; first answer wins. |
+| `approval_respond` | `run_id`, `approval_id`, `context_sha256`, `decision` (`approved`/`rejected`), `reason?` (to reject) | As the owner; first answer wins. |
 
 - `set_vars`: `set` (`{ key: JSON value }`) and `delete` (keys) make one
   atomic change (`null` is a value). A later step reads them as
@@ -200,8 +200,8 @@ run; to change or start a definition, use `workflow_definition`.
 
 `workflow_id`, `run_id?` (default live), `include_yaml?`, `limit?`, `cursor?`,
 `execution_id?`. Shows `number` (Portal #), graph, runs (`createdAt`,
-`finishedAt`), steps (`agent.childSessionId`, `agentModel` used per visit),
-KV, stop, branches and `approvals`. It is how you follow a run (`workflow-authoring`,
+`finishedAt`), steps (`agent.childSessionId`, `agentModel` per visit),
+KV, stop, branches and approvals (`mayAnswer`). It is how you follow a run (`workflow-authoring`,
 Follow a run): use it, not `list_sessions`, for a workflow's status.
 
 Each section of a run (step executions, inbox, outbox) holds its newest

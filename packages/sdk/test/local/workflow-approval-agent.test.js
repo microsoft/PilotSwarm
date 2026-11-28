@@ -41,6 +41,36 @@ states:
   hold: { type: terminal, outcome: failed }
 `;
 
+// An approval in a branch whose sibling enters a newer row, so a page of older rows holds the approval.
+const BRANCHED = `
+apiVersion: pilotswarm.dev/v1
+kind: Workflow
+metadata: { name: agent-branched-consent, version: "1.0.0" }
+initial: fan
+states:
+  fan:
+    type: parallel
+    concurrency: 2
+    branches:
+      b_consent:
+        initial: consent
+        states:
+          consent:
+            type: approval
+            question: Release this exact build?
+            timeoutSeconds: 172800
+            transition: { next: { approved: c_done, rejected: c_done, timed_out: c_done, failure: c_done } }
+          c_done: { type: terminal, outcome: succeeded }
+      b_tick:
+        initial: tick
+        states:
+          tick: { type: wait, seconds: 1, transition: { next: { elapsed: hold } } }
+          hold: { type: wait, seconds: 600, transition: { next: { elapsed: t_done } } }
+          t_done: { type: terminal, outcome: succeeded }
+    transition: { next: { joined: done, blocked: done, failure: done } }
+  done: { type: terminal, outcome: succeeded }
+`;
+
 // A second approval whose context is the first's output (its decision and who decided).
 const TWO_GATES = `
 apiVersion: pilotswarm.dev/v1
@@ -140,6 +170,13 @@ const row = (view, s) => view.run.nodeExecutions.find(execution => execution.app
 const answer = (s, decision, operationId, reason) => ({ operation: "approval_respond", operation_id: operationId, run_id: s.runId,
     approval_id: s.approvalId, context_sha256: s.contextSha256, decision, ...(reason ? { reason } : {}) });
 
+/** The controlling session approves one open approval row. */
+async function s_answer(h, context, workflowId, runId, approval) {
+    const receipt = JSON.parse(await updateWorkflowFromTool({ workflow_id: workflowId, operation: "approval_respond", operation_id: "branch-approve",
+        run_id: runId, approval_id: approval.approvalId, context_sha256: approval.contextSha256, decision: "approved" }, context));
+    expect(receipt).toMatchObject({ ok: true, decision: "approved" });
+}
+
 describe("workflow approval answered by the controlling session", () => {
     it("is noticed to the session, answered approved for its owner, replayed by operation_id, and routes approved", { timeout: TIMEOUT }, async () => {
         const h = await harness(getEnv());
@@ -157,7 +194,7 @@ describe("workflow approval answered by the controlling session", () => {
             expect(notice.text).not.toContain(OWNER.subject);
 
             const before = await s.read();
-            expect(before.approvals).toEqual([{ approvalId: s.approvalId, runId: s.runId, mayAnswer: true, reason: null }]);
+            expect(before.approvals).toBeUndefined();
             expect(row(before, s).approval).toMatchObject({ mayAnswer: true, answerReason: null });
             expect(JSON.stringify(before)).not.toContain(OWNER.subject);
 
@@ -173,8 +210,7 @@ describe("workflow approval answered by the controlling session", () => {
             const run = await finished(h, s.runId);
             expect(run).toMatchObject({ status: "completed", terminalNodeId: "release", terminalOutcome: "succeeded" });
             const after = await s.read();
-            expect(after.approvals).toEqual([{ approvalId: s.approvalId, runId: s.runId, mayAnswer: false,
-                reason: "This approval no longer accepts a new answer." }]);
+            expect(after.approvals).toBeUndefined();
             expect(row(after, s).approval).toMatchObject({ mayAnswer: false, answerReason: "This approval no longer accepts a new answer." });
         } finally {
             await h.stop();
@@ -254,13 +290,13 @@ describe("workflow approval answered by the controlling session", () => {
         await mgmt.start();
         try {
             const s = await openApproval(h);
-            // One read field on every surface: the approval row's mayAnswer, mirrored in personCommands.approvals.
+            // One read field on every surface: the approval row's mayAnswer.
             const view = await mgmt.readWorkflow(s.workflowId, {}, { principal: OWNER, originatingSessionId: s.parentId });
-            expect(view.personCommands.approvals).toEqual([{ approvalId: s.approvalId, runId: s.runId, mayAnswer: true, reason: null }]);
+            expect(view.personCommands.approvals).toBeUndefined();
             expect(row(view, s).approval).toMatchObject({ mayAnswer: true, answerReason: null });
             const notOwner = "Only the pinned owner, while still the Workflow's owner, can answer.";
             const other = await mgmt.readWorkflow(s.workflowId, {}, { principal: { provider: "test", subject: "someone-else" } });
-            expect(other.personCommands.approvals).toEqual([{ approvalId: s.approvalId, runId: s.runId, mayAnswer: false, reason: notOwner }]);
+            expect(other.personCommands.approvals).toBeUndefined();
             expect(row(other, s).approval).toMatchObject({ mayAnswer: false, answerReason: notOwner });
             await expect(mgmt.updateWorkflow(s.workflowId, answer(s, "approved", "other-approve"), { principal: { provider: "test", subject: "someone-else" } }))
                 .rejects.toMatchObject({ code: "FORBIDDEN" });
@@ -274,6 +310,55 @@ describe("workflow approval answered by the controlling session", () => {
             expect(late).toMatchObject({ ok: false, error: { code: "APPROVAL_CLOSED" } });
             const run = await finished(h, s.runId);
             expect(run).toMatchObject({ terminalNodeId: "release", terminalOutcome: "succeeded" });
+        } finally {
+            await mgmt.stop();
+            await h.stop();
+        }
+    });
+
+    it("a page of older rows and one execution carry the approval row's answer, as the overview does", { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        const h = await harness(env);
+        const mgmt = new PilotSwarmManagementClient({ store: env.store, duroxideSchema: env.duroxideSchema, cmsSchema: env.cmsSchema,
+            factsSchema: env.factsSchema, workflowCommands: {} });
+        await mgmt.start();
+        try {
+            const parentId = randomUUID();
+            await h.host.catalog.createSession(parentId, { owner: OWNER });
+            const context = { callerSessionId: parentId, host: h.host };
+            const workflowId = randomUUID();
+            await createWorkflow(h.host, { workflowSessionId: workflowId, parentSessionId: parentId, yaml: BRANCHED,
+                actor: ACTOR, operationId: "start", start: { inputs: {} } });
+            const read = async args => JSON.parse(await readWorkflowFromTool({ workflow_id: workflowId, ...args }, context));
+            const overview = await until(async () => {
+                const view = await read({ limit: 1 });
+                return view.run?.nodeExecutions?.[0]?.stateId === "hold" ? view : null;
+            }, "the sibling branch to enter a newer row");
+            const open = overview.run.openExecutions.find(execution => execution.approval);
+            expect(open.approval).toMatchObject({ status: "pending", mayAnswer: true, answerReason: null });
+            const approvalId = open.approval.approvalId;
+            const cursor = overview.run.pages.executions.nextCursor;
+            const notOwner = "Only the pinned owner, while still the Workflow's owner, can answer.";
+
+            const page = await read({ cursor, limit: 50 });
+            expect(page.approvals).toBeUndefined();
+            expect(page.items.find(item => item.approval?.approvalId === approvalId).approval)
+                .toMatchObject({ mayAnswer: true, answerReason: null });
+            const single = await read({ execution_id: approvalId });
+            expect(single.execution.approval).toMatchObject({ approvalId, mayAnswer: true, answerReason: null });
+
+            for (const [principal, mayAnswer] of [[OWNER, true], [{ provider: "test", subject: "someone-else" }, false]]) {
+                const one = await mgmt.readWorkflow(workflowId, { executionId: approvalId }, { principal });
+                expect(one.execution.approval).toMatchObject({ mayAnswer, answerReason: mayAnswer ? null : notOwner });
+                const older = await mgmt.readWorkflow(workflowId, { cursor, limit: 50 }, { principal });
+                expect(older.items.find(item => item.approval?.approvalId === approvalId).approval)
+                    .toMatchObject({ mayAnswer, answerReason: mayAnswer ? null : notOwner });
+            }
+
+            await s_answer(h, context, workflowId, overview.run.runId, open.approval);
+            const closed = await read({ execution_id: approvalId });
+            expect(closed.execution.approval).toMatchObject({ status: "approved", mayAnswer: false,
+                answerReason: "This approval no longer accepts a new answer." });
         } finally {
             await mgmt.stop();
             await h.stop();

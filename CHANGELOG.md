@@ -62,8 +62,9 @@ Every surface sends the same `approval_respond` (`run_id`, `approval_id`,
 `context_sha256`, `decision`, `reason`, `operation_id`) to the same check: the
 portal node (unchanged), the Web API and SDK `updateWorkflow`, MCP
 `update_workflow` (no longer refused; `reason` may be `null`) and the agent
-tool. Each approval row's `mayAnswer` says whether the reader can answer it
-now; `personCommands.approvals` and the agent's `approvals` mirror it. The
+tool. Each approval row's `mayAnswer` (with `answerReason` when false) says
+whether the reader can answer it now; it is the one field on every surface,
+on overview, page and single-execution reads. The
 owner checks, the first-answer-wins rule and the errors
 (`APPROVAL_CONTEXT_CHANGED`, `APPROVAL_CLOSED`, `APPROVAL_EXPIRED`,
 `APPROVAL_NOT_FOUND`, `OPERATION_CONFLICT`, `FORBIDDEN`,
@@ -71,6 +72,10 @@ owner checks, the first-answer-wins rule and the errors
 `update_workflow` records `viaSessionId` in the receipt, which every surface
 shows with `decidedBy` as "a person" and a name, as for pause and resume. No migration and no controller version
 change; turns frozen at 1.0.82 keep their old `update_workflow` declaration.
+The notice is best effort: only the immediate parent is eligible; a worker
+lost between the admission commit and the enqueue sends none; a parent not
+started yet gets no deferred notice. The approval stays readable and
+answerable without it.
 
 ### Workflows: re-run from a step
 

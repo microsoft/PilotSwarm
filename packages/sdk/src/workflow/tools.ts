@@ -164,7 +164,7 @@ export const UPDATE_WORKFLOW_MILESTONE_NO_TEST_TOOL_SPEC = {
             ...UPDATE_WORKFLOW_TOOL_SPEC.parameters.properties,
             operation: { type: "string", enum: [...UPDATE_WORKFLOW_DECLARED_OPERATIONS, "stop", ...UPDATE_WORKFLOW_OPERATIONS.approval] },
             grace_seconds: { type: "integer" },
-            // approval_respond: read_workflow's approvals (the workflow-tools skill).
+            // approval_respond: each read_workflow approval row's mayAnswer (the workflow-tools skill).
             approval_id: { type: "string" },
             context_sha256: { type: "string" },
             decision: { type: "string", enum: ["approved", "rejected"] },
@@ -2096,45 +2096,82 @@ export function runControlView(control: WorkflowRunControl, callerSessionId: str
     return { operation: control.operation, ...by, at: control.at.toISOString(), ...(control.reason ? { reason: control.reason } : {}) };
 }
 
+/** What workflowApprovalAnswers checks besides the read itself: the run, and each listed approval's branch parent. */
+export interface WorkflowApprovalState {
+    run?: { runId: string; mode: string; status: string; stop: boolean } | null;
+    parents?: Record<string, { state: string; deadline: string | null }>;
+}
+
+/** The approval rows a read shows: an overview's executions, a page's items, or one execution. */
+function approvalExecutionsOf(view: Record<string, unknown>): JsonObject[] {
+    const run = isJsonObject(view.run) ? view.run : null;
+    const list = (value: unknown): JsonValue[] => (Array.isArray(value) ? value as JsonValue[] : []);
+    const all = run ? [...list(run.nodeExecutions), ...list(run.openExecutions)] : [...list(view.items), view.execution as JsonValue];
+    return all.filter((item): item is JsonObject => isJsonObject(item) && isJsonObject(item.approval) && typeof item.approval.approvalId === "string");
+}
+
+const branchParentOf = (execution: JsonObject): string | null =>
+    isJsonObject(execution.branch) && typeof execution.branch.parallelNodeExecutionId === "string" ? execution.branch.parallelNodeExecutionId : null;
+
+/** The run and branch parents behind a read's approval rows, for workflowApprovalAnswers; null when it shows none. */
+export async function workflowApprovalState(store: WorkflowStore, view: Record<string, unknown>): Promise<WorkflowApprovalState | null> {
+    const executions = approvalExecutionsOf(view);
+    const runId = isJsonObject(view.run) && typeof view.run.runId === "string" ? view.run.runId : typeof view.runId === "string" ? view.runId : null;
+    if (executions.length === 0 || runId === null) return null;
+    const run = await store.readRun(runId);
+    const parents: Record<string, { state: string; deadline: string | null }> = {};
+    for (const id of new Set(executions.map(branchParentOf).filter((id): id is string => id !== null))) {
+        const node = await store.readNodeExecution(id);
+        if (node) parents[id] = { state: node.state, deadline: node.deadlineAt?.toISOString() ?? null };
+    }
+    return { run: run ? { runId: run.runId, mode: run.mode, status: run.status, stop: run.stop !== null } : null, parents };
+}
+
 /**
- * The approvals a read shows and whether each takes an answer now from the caller (approval_respond), by the rules
+ * Whether each approval a read shows takes an answer now from the caller (approval_respond), by the rules
  * approvals.respond() applies: the Workflow takes the answer (`acceptsAnswer`); the caller is the Workflow's current owner
  * (`callerIsOwner`; for a session, its owner), may control it (`mayControl`) and is the approval's pinned owner (the row's
- * `viewerIsPinnedOwner`); the live run and the approval's branch are open; and the deadline has not passed. Every surface
- * reads it the same way: each approval row's `mayAnswer` and `answerReason`, which this sets, and the mirror it returns (the
- * agent's read_workflow `approvals`; a person's `personCommands.approvals`).
+ * `viewerIsPinnedOwner`); the live run and the approval's branch are open; and the deadline has not passed. It sets each
+ * row's `mayAnswer` and, when false, `answerReason`: the one field every surface reads. It only lowers: a row already false
+ * stays so, and a row already true read without run state (`state`, or an overview's run) keeps its run and branch answer.
  */
 export function workflowApprovalAnswers(view: Record<string, unknown>, options: {
-    callerIsOwner: boolean; mayControl?: boolean; acceptsAnswer?: boolean; now?: number }): JsonValue[] {
-    const run = isJsonObject(view.run) ? view.run : null;
-    if (run === null || typeof run.runId !== "string") return [];
+    callerIsOwner: boolean; mayControl?: boolean; acceptsAnswer?: boolean; now?: number; state?: WorkflowApprovalState | null }): void {
+    const overview = isJsonObject(view.run) ? view.run : null;
     const now = options.now ?? Date.now();
-    const list = (key: string): JsonValue[] => (Array.isArray(run[key]) ? run[key] as JsonValue[] : []);
-    const executions = [...list("nodeExecutions"), ...list("openExecutions")];
+    const listed = overview ? [overview.nodeExecutions, overview.openExecutions].flatMap(list => (Array.isArray(list) ? list : [])) : [];
+    const run = options.state?.run !== undefined ? options.state.run
+        : overview && typeof overview.runId === "string"
+            ? { runId: overview.runId, mode: String(overview.mode), status: String(overview.status), stop: !!overview.stop } : null;
     const past = (at: unknown) => typeof at === "string" && Number.isFinite(Date.parse(at)) && Date.parse(at) <= now;
     const branchOpen = (execution: JsonObject): boolean => {
-        const id = isJsonObject(execution.branch) ? execution.branch.parallelNodeExecutionId : null;
-        const parent = executions.find(item => isJsonObject(item) && item.nodeExecutionId === id);
+        const id = branchParentOf(execution);
+        if (id === null) return true;
+        const parent = options.state?.parents?.[id] ?? listed.find(item => isJsonObject(item) && item.nodeExecutionId === id);
         return !isJsonObject(parent) || (parent.state === "pending" && !past(parent.deadline));
     };
-    const answers = new Map<string, JsonValue>();
     const annotate = (execution: JsonValue): JsonValue => {
         if (!isJsonObject(execution) || !isJsonObject(execution.approval) || typeof execution.approval.approvalId !== "string") return execution;
         const approval = execution.approval;
+        if (approval.mayAnswer === false) return execution;
         let reason: string | null = null;
         if (options.acceptsAnswer === false) reason = "This Workflow does not accept a person's approval answer.";
         else if (!options.callerIsOwner || options.mayControl === false || approval.viewerIsPinnedOwner !== true) reason = "Only the pinned owner, while still the Workflow's owner, can answer.";
-        else if (run.mode !== "live" || run.stop || !["admitted", "running", "paused"].includes(String(run.status))
-            || approval.status !== "pending" || !branchOpen(execution)) reason = "This approval no longer accepts a new answer.";
-        else if (typeof approval.deadlineAt !== "string" || !Number.isFinite(Date.parse(approval.deadlineAt)) || past(approval.deadlineAt)) {
+        else if (approval.status !== "pending" || (run === null ? approval.mayAnswer !== true
+            : run.mode !== "live" || run.stop || !["admitted", "running", "paused"].includes(run.status) || !branchOpen(execution))) {
+            reason = "This approval no longer accepts a new answer.";
+        } else if (typeof approval.deadlineAt !== "string" || !Number.isFinite(Date.parse(approval.deadlineAt)) || past(approval.deadlineAt)) {
             reason = "The approval deadline has passed.";
         }
-        answers.set(approval.approvalId as string, { approvalId: approval.approvalId, runId: run.runId, mayAnswer: reason === null, reason });
         return { ...execution, approval: { ...approval, mayAnswer: reason === null, answerReason: reason } };
     };
-    view.run = { ...run, ...(Array.isArray(run.nodeExecutions) ? { nodeExecutions: run.nodeExecutions.map(annotate) } : {}),
-        ...(Array.isArray(run.openExecutions) ? { openExecutions: run.openExecutions.map(annotate) } : {}) };
-    return [...answers.values()];
+    if (overview) {
+        view.run = { ...overview, ...(Array.isArray(overview.nodeExecutions) ? { nodeExecutions: overview.nodeExecutions.map(annotate) } : {}),
+            ...(Array.isArray(overview.openExecutions) ? { openExecutions: overview.openExecutions.map(annotate) } : {}) };
+        return;
+    }
+    if (Array.isArray(view.items)) view.items = view.items.map(item => annotate(item as JsonValue));
+    if (isJsonObject(view.execution)) view.execution = annotate(view.execution);
 }
 
 export async function readWorkflowFromTool(args: Record<string, unknown>, context: { callerSessionId: string; host: WorkflowToolHost }): Promise<string> {
@@ -2168,15 +2205,17 @@ export async function readWorkflowFromTool(args: Record<string, unknown>, contex
             const controller = await inspectWorkflowController(context.host, shown);
             view.run = { ...view.run, controller: { status: controller.status, error: controller.error, needsRecovery: controller.needsRecovery } };
         }
-        let approvals: JsonValue[] = [];
-        if (shown) {
+        // Each approval row's mayAnswer, on an overview, a page and one execution alike.
+        const state = await workflowApprovalState(context.host.store, view);
+        if (state) {
             const workflowOwner = (await context.host.catalog.getSession(workflowSessionId))?.owner;
-            const mayControl = await authorizeRunControl(context.host, workflowSessionId, context.callerSessionId, shown.runId)
+            const runId = state.run?.runId ?? (isJsonObject(view.run) ? view.run.runId : view.runId) as string;
+            const mayControl = await authorizeRunControl(context.host, workflowSessionId, context.callerSessionId, runId)
                 .then(() => true, () => false);
-            approvals = workflowApprovalAnswers(view, { mayControl, callerIsOwner: !!approvalViewer && !!workflowOwner
+            workflowApprovalAnswers(view, { mayControl, state, callerIsOwner: !!approvalViewer && !!workflowOwner
                 && workflowOwner.provider === approvalViewer.provider && workflowOwner.subject === approvalViewer.subject });
         }
-        return payload({ ok: true, ...view, ...(approvals.length > 0 ? { approvals } : {}) });
+        return payload({ ok: true, ...view });
     } catch (error) {
         return errorPayload(error);
     }
