@@ -180,7 +180,7 @@ import { createFactTools } from "./facts-tools.js";
 import { workflowAgentToolOffer } from "./workflow/agent-tools.js";
 import { COPILOT_NATIVE_TOOL_NAMES } from "./reserved-tool-names.js";
 import { NATIVE_EXCLUDED_TOOLS } from "./native-subagents.js";
-import { readWorkflowModel, retainedWorkflowReadModel, workflowApprovalAnswers, workflowExclusiveRead } from "./workflow/tools.js";
+import { readWorkflowModel, retainedWorkflowReadModel, workflowApprovalAnswers, workflowApprovalState, workflowExclusiveRead } from "./workflow/tools.js";
 import { WORKFLOW_RERUN_READ_STATUS, workflowReadStatus } from "./workflow/read-pages.js";
 import { PilotSwarmClient, type PilotSwarmSession } from "./client.js";
 import { loadSkillsSync } from "./skills.js";
@@ -2241,11 +2241,23 @@ export class PilotSwarmManagementClient {
         // catalog), the view is exactly the tool's. A page, an execution's value or a read of its own is not the view: it has
         // no commands.
         const given = (value: unknown) => value !== undefined && value !== null;
+        // Each approval row's mayAnswer (workflowApprovalAnswers), on a page and one execution as on the view.
+        const reader = workflowReaderOf(context).actor;
+        const callerIsOwner = reader.kind === "user" && session.owner?.provider === reader.provider && session.owner?.subject === reader.subject;
+        const state = await workflowApprovalState(store, view);
+        const testMode = resolveWorkflowTestMode(enabled?.testMode);
         if (workflowExclusiveRead(request) !== null || given(request.cursor) || given(request.executionId)
-            || given(request.kvRevision) || given(request.kvKey)) return view;
+            || given(request.kvRevision) || given(request.kvKey)) {
+            if (state) {
+                const operations = enabled ? (await workflowCommandsForPerson(store, sessionId,
+                    { runId: typeof view.runId === "string" ? view.runId : null, testMode })).operations as string[] : [];
+                workflowApprovalAnswers(view, { state, callerIsOwner, acceptsAnswer: operations.includes("approval_respond") });
+            }
+            return view;
+        }
         // A deployment that takes no person's command takes no person's approval answer either.
         if (!enabled) {
-            workflowApprovalAnswers(view, { acceptsAnswer: false, callerIsOwner: false });
+            workflowApprovalAnswers(view, { acceptsAnswer: false, callerIsOwner: false, state });
             return view;
         }
         const run = view.run as { runId?: unknown } | null | undefined;
@@ -2254,13 +2266,10 @@ export class PilotSwarmManagementClient {
         const definition = view.definition as { state?: unknown; currentRevision?: unknown } | null | undefined;
         const draftRevision = definition?.state === "draft" && typeof definition.currentRevision === "number" ? definition.currentRevision : null;
         const personCommands = await workflowCommandsForPerson(store, sessionId,
-            { runId: shown, draftRevision, published: definition?.state === "published",
-                testMode: resolveWorkflowTestMode(enabled.testMode) });
-        const reader = workflowReaderOf(context).actor;
-        const approvals = workflowApprovalAnswers(view, {
-            acceptsAnswer: (personCommands.operations as string[]).includes("approval_respond"),
-            callerIsOwner: reader.kind === "user" && session.owner?.provider === reader.provider && session.owner?.subject === reader.subject });
-        return { ...view, personCommands: { ...personCommands, ...(approvals.length > 0 ? { approvals } : {}) } };
+            { runId: shown, draftRevision, published: definition?.state === "published", testMode });
+        workflowApprovalAnswers(view, { state, callerIsOwner,
+            acceptsAnswer: (personCommands.operations as string[]).includes("approval_respond") });
+        return { ...view, personCommands };
     }
 
     /**

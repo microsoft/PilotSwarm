@@ -86,7 +86,7 @@ test("the Portal still offers and sends an owner answer after approval owner mas
     const mgmt = { readWorkflow: async (_id, _options, context) => ({
         run: { runId: "run", mode: "live", status: "running",
             nodeExecutions: [{ approval: { ...approval, viewerIsPinnedOwner: context?.principal?.subject === "alice" } }] },
-        personCommands: { operations: ["approval_respond"], approvals: [{ approvalId: "visit", runId: "run", mayAnswer: false }] },
+        personCommands: { operations: ["approval_respond"] },
     }) };
     runtime.transport.readWorkflow = NodeSdkTransport.prototype.readWorkflow.bind({ mgmt });
     const view = await runtime.call("readWorkflow", { sessionId: "shared" }, as("alice"));
@@ -107,9 +107,12 @@ test("approval reads distinguish owner consent from admin management and shared 
     const run = { runId: "run", mode: "live", status: "running" };
     runtime.transport.readWorkflow = async (_id, _options, context) => ({ run: { ...run, nodeExecutions: [{ approval: {
         ...approval, viewerIsPinnedOwner: context?.principal?.subject === pinnedSubject,
-    } }] }, personCommands: { operations: ["approval_respond"], restriction: null,
-        approvals: [{ approvalId: "visit", runId: "run", mayAnswer: false, reason: "No caller supplied." }] } });
-    const read = async (subject, role = "user") => (await runtime.call("readWorkflow", { sessionId: "shared" }, as(subject, role))).personCommands.approvals[0];
+    } }] }, personCommands: { operations: ["approval_respond"], restriction: null } });
+    const read = async (subject, role = "user") => {
+        const view = await runtime.call("readWorkflow", { sessionId: "shared" }, as(subject, role));
+        assert.equal(view.personCommands.approvals, undefined);
+        return view.run.nodeExecutions[0].approval;
+    };
     assert.equal((await read("alice")).mayAnswer, true);
     assert.equal((await read("ada", "admin")).mayAnswer, false);
     assert.equal((await read("bob")).mayAnswer, false);
