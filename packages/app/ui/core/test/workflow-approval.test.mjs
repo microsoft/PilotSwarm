@@ -4,7 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { workflowApprovalView, workflowRunCommandArgs, workflowRunCommandWire } from "../src/workflow-commands.js";
 import { projectWorkflow, workflowExecutionOfRow } from "../src/workflow-view.js";
-import { workflowNodeSummary } from "../src/workflow-node-summary.js";
+import { workflowApprovalAnswered, workflowNodeSummary } from "../src/workflow-node-summary.js";
 import { WorkflowApprovalDetails } from "../../react/src/workflow-tab.js";
 import { readModel } from "./workflow-fixtures.mjs";
 
@@ -26,7 +26,9 @@ test("the shared command pins the exact visit and digest and never carries an ac
 });
 test("command access alone never infers consent authority and another visit cannot borrow it", () => {
     assert.equal(workflowApprovalView(model, answerable).mayAnswer, true);
-    assert.equal(workflowApprovalView({ ...model, personCommands: { viewer: { allowed: true } } }, answerable).mayAnswer, false);
+    // Review UX-A fixes, finding 1: the row's mayAnswer is the server's answer for this caller; a slice read without
+    // personCommands still answers, and command access alone (no row answer) never does.
+    assert.equal(workflowApprovalView({ ...model, personCommands: null }, answerable).mayAnswer, true);
     assert.equal(workflowApprovalView({ ...model, personCommands: { operations: ["approval_respond"], viewer: { allowed: true } } }, execution).mayAnswer, false);
     assert.equal(workflowApprovalView(model, { approval: { ...approval, approvalId: "visit-b" } }).mayAnswer, false);
     assert.equal(workflowExecutionOfRow(execution).approval, approval);
@@ -35,32 +37,56 @@ for (const mobile of [false, true]) {
     test(`${mobile ? "phone" : "desktop"} approval details put the answer first and the context once, closed`, () => {
         const html = renderToStaticMarkup(React.createElement("main", { className: mobile ? "is-mobile" : "is-desktop" },
             React.createElement(WorkflowApprovalDetails, { sessionId: "wf", controller: {}, approval: workflowApprovalView(model, answerable) })));
-        // Review 2026-11-28 (UX-A1): the sticky bar, then the question, the due line, the Reason, and the context.
-        const order = ["data-field=\"approval-bar\"", ">Approve<", ">Reject<", "data-field=\"approval-question\"", "data-field=\"approval-due\"",
-            "data-field=\"approval-reason\"", "data-field=\"approval-context\""].map(mark => html.indexOf(mark));
+        // Review R1: the question, the due line, the labelled optional Reason, the sticky Approve and Reject, then the context.
+        const order = ["data-field=\"approval-question\"", "data-field=\"approval-due\"", "Reason (optional)", "data-field=\"approval-reason\"",
+            "data-field=\"approval-bar\"", ">Approve<", ">Reject<", "data-field=\"approval-context\""].map(mark => html.indexOf(mark));
         assert.ok(order.every((at, index) => at >= 0 && (index === 0 || at > order[index - 1])), `order ${order}`);
         assert.ok(html.includes("Waiting for you · due 00:00 UTC · You or the session can answer"));
         assert.ok(!html.includes("<details class=\"ps-wf-approval-context\" data-field=\"approval-context\" open"));
+        assert.match(html, /<summary><span>Context ▸<\/span>/, "a visible disclosure");
+        assert.ok(!html.includes("Answer accepted"));
         assert.equal(html.split("Read this full context").length - 1, 2, "the digest and the closed context; no second copy");
         assert.ok(!html.includes("Proposal context") && !html.includes("Owner: Alice") && !html.includes("Answer before:"));
         assert.match(html, /title="This answer applies only to this proposal[^"]*"[^>]*>Approve</);
         assert.ok(html.includes("&lt;script&gt;") && !html.includes("<script>"));
         assert.ok(html.includes("font-size:16px") && html.includes("min-height:44px") && html.includes("maxLength=\"2000\""));
         const readOnly = renderToStaticMarkup(React.createElement(WorkflowApprovalDetails, { sessionId: "wf", controller: {},
-            approval: workflowApprovalView({ ...model, personCommands: null }, answerable) }));
+            approval: workflowApprovalView({ ...model, personCommands: null }, execution) }));
         assert.ok(!readOnly.includes(">Approve<") && !readOnly.includes(">Reject<") && !readOnly.includes("approval-bar"));
+        assert.ok(!readOnly.includes("approval-reason"), "no Reason for a viewer who cannot answer");
         assert.ok(readOnly.includes("directly or through a session that may control the Workflow"));
+        // Review R5: "You or the session can answer" only for a viewer who can.
+        assert.ok(readOnly.includes("Waiting for an answer · due 00:00 UTC") && !readOnly.includes("You or the session can answer"));
     });
 }
 test("an answered approval is one line: the verdict, who, and when in UTC", () => {
     const answered = { ...approval, status: "approved", decision: { decision: "approved", decidedBy: { name: "Ada" }, decidedAt: "2026-11-28T19:33:23Z" } };
     const html = renderToStaticMarkup(React.createElement(WorkflowApprovalDetails, { sessionId: "wf", controller: {},
         approval: workflowApprovalView(model, { ...execution, approval: answered }) }));
-    assert.match(html, /<p class="ps-wf-approval-answered"[^>]*><strong>Approved<\/strong> by Ada · 2026-11-28 19:33:23 UTC<\/p>/);
-    assert.ok(!html.includes("approval-bar") && !html.includes("approval-due"));
+    // Review R5: "Approved by a person · Ada · HH:MM UTC", the full UTC in its tooltip.
+    assert.match(html, /<p class="ps-wf-approval-answered"[^>]*title="2026-11-28 19:33:23 UTC"[^>]*><strong>Approved<\/strong> by a person · Ada · 19:33 UTC<\/p>/);
+    assert.ok(!html.includes("approval-bar") && !html.includes("approval-due") && !html.includes("approval-reason"));
+});
+test("review R5: the answered line names the masked actor kind and the node's status line says it once", () => {
+    const at = "2026-11-28T19:33:23Z";
+    assert.equal(workflowApprovalAnswered({ status: "rejected", decision: { decidedBy: { by: "this session" }, decidedAt: at, reason: "Not yet" } }).rest,
+        "by this session · 19:33 UTC");
+    assert.equal(workflowApprovalAnswered({ status: "approved", decision: { decidedBy: { by: "another session", sessionId: "s" }, decidedAt: at } }).rest,
+        "by another session · 19:33 UTC");
+    assert.equal(workflowApprovalAnswered({ status: "approved", decision: { decidedBy: { by: "a person", name: "Ada" }, decidedAt: at } }).rest,
+        "by a person · Ada · 19:33 UTC");
+    assert.equal(workflowApprovalAnswered({ status: "pending" }), null);
+    const graph = { initial: "consent", states: [{ id: "consent", type: "approval", question: approval.question, timeoutSeconds: 172800,
+        outcomes: ["approved", "rejected"], next: { approved: "done", rejected: "done", timed_out: "done" } }, { id: "done", type: "terminal", outcome: "succeeded" }] };
+    const answered = { ...approval, status: "approved", decision: { decision: "approved", decidedBy: { by: "a person", name: "Ada" }, decidedAt: at } };
+    const projection = projectWorkflow({ readModel: readModel({ graph: { ...graph, revision: 1 },
+        nodeExecutions: [{ ...execution, state: "completed", outcome: "approved", resultKind: "business", approval: answered }] }) });
+    const now = workflowNodeSummary(projection.nodes.find(item => item.id === "consent")).now;
+    assert.equal(now, "Approved · by a person · Ada · 19:33 UTC");
+    assert.ok(!/Done · approved/.test(now));
 });
 // Build 4 merge (UX A's sticky bar on the approvals follow-up): the bar reads the row's own mayAnswer, never a mirror.
-test("the sticky answer bar follows the approval row's mayAnswer and the person's approval_respond command", () => {
+test("the sticky answer bar follows the approval row's mayAnswer only: eligible, refused, mirror-only, answered", () => {
     const render = (m, exec) => renderToStaticMarkup(React.createElement(WorkflowApprovalDetails, { sessionId: "wf", controller: {},
         approval: workflowApprovalView(m, exec) }));
     const bar = "data-field=\"approval-bar\"";
@@ -69,7 +95,10 @@ test("the sticky answer bar follows the approval row's mayAnswer and the person'
     assert.ok(!refused.includes(bar) && !refused.includes("data-field=\"approval-reason\"") && refused.includes("Only Alice can answer this."));
     const mirrorOnly = { ...model, personCommands: { ...model.personCommands, approvals: [{ approvalId: "visit-a", runId: "run", mayAnswer: true, reason: null }] } };
     assert.ok(!render(mirrorOnly, execution).includes(bar));
-    assert.ok(!render({ ...model, personCommands: { operations: [] } }, answerable).includes(bar));
+    assert.ok(render({ ...model, personCommands: { operations: [] } }, answerable).includes(bar), "a slice read keeps the row's answer");
+    const answered = { ...execution, approval: { ...approval, mayAnswer: true, status: "approved",
+        decision: { decision: "approved", decidedBy: { by: "a person", name: "Ada" }, decidedAt: "2026-11-28T19:33:23Z" } } };
+    assert.ok(!render(model, answered).includes(bar));
 });
 test("approval graphs project as approval nodes and the status line says who can answer and when", () => {
     const graph = { initial: "consent", states: [{ id: "consent", type: "approval", question: approval.question, timeoutSeconds: 172800,
@@ -78,7 +107,9 @@ test("approval graphs project as approval nodes and the status line says who can
     const node = projection.nodes.find(item => item.id === "consent");
     assert.equal(node.kind, "approval");
     assert.equal(node.current.approval, approval);
-    assert.equal(workflowNodeSummary(node).now, "Waiting for you · due 00:00 UTC · You or the session can answer");
-    assert.equal(workflowNodeSummary({ ...node, current: { ...node.current, deadline: "2026-11-29T05:37:25Z" } }).now,
+    assert.equal(workflowNodeSummary(node, { mayAnswer: true }).now, "Waiting for you · due 00:00 UTC · You or the session can answer");
+    assert.equal(workflowNodeSummary({ ...node, current: { ...node.current, deadline: "2026-11-29T05:37:25Z" } }, { mayAnswer: true }).now,
         "Waiting for you · due 05:37 UTC · You or the session can answer");
+    // Review R5: a viewer who cannot answer reads a neutral line.
+    assert.equal(workflowNodeSummary(node).now, "Waiting for an answer · due 00:00 UTC");
 });

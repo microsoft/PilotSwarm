@@ -570,7 +570,7 @@ export function workflowNodeDetailsVisit(node, { runId, selection, branch, repla
  * Workflows a reused or supplied visit came from.
  */
 export function WorkflowNodeSummary({ selected, nodes, select, openSession = null, runId = null, executionValues = null, onReadWholeValue = null,
-    branchIndex = null, onBranch = null, onLog = null, sections = null, replay = null, visits = null, selection = null, sessionName = null, rerun = null, hideNow = false,
+    branchIndex = null, onBranch = null, onLog = null, sections = null, replay = null, visits = null, selection = null, sessionName = null, rerun = null, hideNow = false, mayAnswer = false,
     terminalState = null }) {
     const branch = workflowBranchChoice(selected.branches, branchIndex);
     const current = branch ? branch.execution : selected.current ?? null;
@@ -579,7 +579,7 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
     const taken = visit ? workflowRouteTaken(selected, visit, visits ?? selected.executions,
         { atMs: replay?.frame?.atMs ?? null, terminalState }) : null;
     // Review UI-3: a chosen item shows its own result (its latest ended visit in that item), never another item's.
-    const summary = workflowNodeSummary(selected, { execution: current, taken, ...(branch ? { ended: branch.ended ?? null } : {}) });
+    const summary = workflowNodeSummary(selected, { execution: current, taken, mayAnswer, ...(branch ? { ended: branch.ended ?? null } : {}) });
     const fact = (label, value, extra = {}) => value ? h("div", { className: "ps-wf-fact", key: label, ...extra, title: extra.title ?? undefined },
         h("span", null, label), h("strong", null, value)) : null;
     const visitReceive = selected.kind === "receive"

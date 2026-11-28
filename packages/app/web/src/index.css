@@ -14622,7 +14622,8 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-io[open] > summary .ps-wf-io-digest { display: none; }
 .ps-workflow-transition.is-taken { font-weight: 600; }
 .ps-wf-approval { display: grid; gap: 8px; min-width: 0; }
-.ps-wf-approval-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 0;
+/* Review R1: the bar is a child of the Node section, so it stays in view (top or bottom) while the Node panel or sheet scrolls. */
+.ps-wf-approval-bar { position: sticky; top: 0; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 0;
   background: var(--ps-wf-ground, var(--ps-surface, var(--ps-background))); }
 .ps-wf-approval-answer { min-height: var(--ps-wf-target); min-width: 96px; padding: 0 16px; font-weight: 600; }
 .ps-wf-approval-question { margin: 0; font-weight: 600; overflow-wrap: anywhere; }

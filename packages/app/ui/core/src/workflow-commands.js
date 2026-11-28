@@ -1063,9 +1063,9 @@ export function workflowRunCommandAccepted(operation, runId, receipt, args = nul
 export function workflowApprovalView(model, execution) {
     const approval = isRecord(execution?.approval) ? execution.approval : null;
     if (!approval) return null;
-    // The row's own answer (mayAnswer, answerReason), the one field every surface reads.
-    const mayAnswer = approval.mayAnswer === true
-        && model?.personCommands?.operations?.includes("approval_respond") === true && approval.status === "pending";
+    // The row's own answer (mayAnswer, answerReason), the one field every surface reads. The server already folds the
+    // person's approval_respond command into it; a slice read (one visit, a cursor) carries no personCommands to re-check.
+    const mayAnswer = approval.mayAnswer === true && approval.status === "pending";
     return { ...approval, runId: model?.run?.runId ?? null, mayAnswer,
         answerReason: mayAnswer ? null : text(approval.answerReason)
             ?? "Only the Workflow owner can answer this approval, directly or through a session that may control the Workflow.",

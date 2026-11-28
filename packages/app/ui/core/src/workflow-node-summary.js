@@ -9,7 +9,7 @@ import { shortSessionId } from "./formatting.js";
 import { compareWorkflowVisitRank, formatSeconds, workflowReplayFrames, workflowVisitScope, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind, workflowSenderText } from "./workflow-view.js";
 import { workflowErrorParts, workflowErrorLeavesOut, workflowServerErrorWords } from "./workflow-error-words.js";
 import { workflowDecisionSummary } from "./workflow-decision.js";
-import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowUtcClock } from "./workflow-words.js";
+import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowUtcClock, workflowUtcTitle } from "./workflow-words.js";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = value => (typeof value === "string" && value.trim() ? value.trim() : null);
@@ -19,6 +19,40 @@ const timeOf = value => (typeof value === "number" ? value : typeof value === "s
 export function workflowNodeClock(value, now = Date.now()) {
     const ms = timeOf(value);
     return Number.isFinite(ms) ? workflowUtcClock(ms) : null;
+}
+
+/**
+ * Review R5: an approval still waiting, in one line. "You or the session can answer" only for a viewer who can answer it;
+ * anyone else (or a replay) reads a neutral line.
+ */
+export function workflowApprovalWaiting(deadline, { mayAnswer = false } = {}) {
+    const due = deadline ? workflowUtcClock(deadline) : null;
+    return mayAnswer ? line("Waiting for you", due ? `due ${due}` : null, "You or the session can answer")
+        : line("Waiting for an answer", due ? `due ${due}` : null);
+}
+
+/** Review R5: who answered, from the masked actor: "by a person · Ada", "by this session", "by another session". */
+export function workflowApprovalBy(actor) {
+    if (!isRecord(actor)) return null;
+    if (actor.by === "this session") return "by this session";
+    if (actor.by === "another session") return "by another session";
+    if (actor.by === "system") return text(actor.name) ? `by the system · ${text(actor.name)}` : "by the system";
+    const name = text(actor.name) ?? text(actor.displayName) ?? text(actor.display);
+    return name ? `by a person · ${name}` : "by a person";
+}
+
+/**
+ * Review R5: an ended approval, in one line: { verdict: "Approved", rest: "by a person · Ada · 19:33 UTC", title, reason }.
+ * Null while it waits. Its time's full UTC is the title.
+ */
+export function workflowApprovalAnswered(approval) {
+    if (!isRecord(approval) || !text(approval.status) || approval.status === "pending") return null;
+    const verdict = { approved: "Approved", rejected: "Rejected", timed_out: "Timed out", cancelled: "Canceled" }[approval.status]
+        ?? approval.status.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+    const decision = isRecord(approval.decision) ? approval.decision : null;
+    const at = decision?.decidedAt ?? null;
+    return { verdict, rest: line(workflowApprovalBy(decision?.decidedBy), at ? workflowUtcClock(at) : null),
+        title: at ? workflowUtcTitle(at) : null, reason: text(decision?.reason) };
 }
 
 /** A duration (workflowDuration): "820 ms", "4 s", "2 min 5 s", "1 h 3 min". */
@@ -136,7 +170,7 @@ const line = (...parts) => parts.filter(Boolean).join(" · ");
  * since 17:40 UTC · due 17:41 UTC", "Done · produced · 17:40:04", "Failed · time limit · 17:40:04". A failure's words are
  * the result's (workflowNodeResult), never said twice.
  */
-export function workflowNodeNow(node, execution, now = Date.now()) {
+export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer = false } = {}) {
     if (node?.notReached) return "Not reached";
     if (!execution) return node?.runs ? null : "Not reached";
     const at = value => workflowNodeClock(value, now);
@@ -144,11 +178,8 @@ export function workflowNodeNow(node, execution, now = Date.now()) {
     const limit = execution.deadline ? `due ${at(execution.deadline)}` : null;
     if (execution.status === "pending") {
         switch (node.kind) {
-            // Review 2026-11-28 (UX-A1): the owner, or the session that controls the Workflow, answers.
-            case "approval": {
-                const due = execution.deadline ?? execution.approval?.deadlineAt ?? null;
-                return line("Waiting for you", due ? `due ${at(due)}` : null, "You or the session can answer");
-            }
+            // Review R5: "You or the session can answer" only for a viewer who can answer.
+            case "approval": return workflowApprovalWaiting(execution.deadline ?? execution.approval?.deadlineAt ?? null, { mayAnswer });
             case "wait": return execution.deadline ? line("Waiting", `until ${at(execution.deadline)}`) : line("Waiting", since);
             // Review 2026-11-28 (UX-A9): what it waits for and who may send it.
             case "receive": {
@@ -166,6 +197,10 @@ export function workflowNodeNow(node, execution, now = Date.now()) {
     }
     const ended = execution.endedAt ? at(execution.endedAt) : null;
     if (node.type === "terminal") return line("Reached", ended);
+    // Review R5: an answered approval says its verdict, who and when, never "Done · approved".
+    const answered = node.kind === "approval" && execution.resultKind !== "runtime_error"
+        ? workflowApprovalAnswered(execution.approval ?? (text(execution.outcome) ? { status: execution.outcome, decision: null } : null)) : null;
+    if (answered) return line(answered.verdict, answered.rest || ended);
     if (node.kind === "request" && workflowAskAnswerWords(execution.outcome)) return line(workflowAskAnswerWords(execution.outcome), ended);
     if (execution.resultKind === "runtime_error") {
         if (execution.outcome === "cancelled" || execution.outcome === "stopped") return line("Canceled", ended);
@@ -298,7 +333,8 @@ export function workflowRouteTaken(node, visit, visits, { atMs = null, terminalS
  * The whole summary of a node for the Node panel: { what, now, runs, result, agent, next }. `execution` is the visit
  * shown (a branch step's chosen branch, else the node's current visit); `taken`, the route it took (workflowRouteTaken), or null.
  */
-export function workflowNodeSummary(node, { execution = node?.current ?? null, ended = undefined, now = Date.now(), sessionName = null, taken = null } = {}) {
+export function workflowNodeSummary(node, { execution = node?.current ?? null, ended = undefined, now = Date.now(), sessionName = null, taken = null,
+    mayAnswer = false } = {}) {
     if (!node) return null;
     const agent = node.kind === "agent" ? {
         sessionMode: workflowAgentSessionMode(node),
@@ -312,7 +348,7 @@ export function workflowNodeSummary(node, { execution = node?.current ?? null, e
         model: node.model?.value ?? null,
     } : null;
     return {
-        what: workflowNodeWhat(node), now: workflowNodeNow(node, execution, now), runs: workflowNodeRuns(node, execution, now),
+        what: workflowNodeWhat(node), now: workflowNodeNow(node, execution, now, { mayAnswer }), runs: workflowNodeRuns(node, execution, now),
         ...(typeof node.about?.notes === "string" ? { notes: node.about.notes } : {}),
         ...(node.kind === "decision" || node.type === "decision" ? { decision: workflowDecisionSummary(node, execution, { taken }) } : {}),
         ...(node.kind === "spawn" || node.type === "spawn" ? {

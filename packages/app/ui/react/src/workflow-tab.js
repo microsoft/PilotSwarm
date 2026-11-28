@@ -20,7 +20,7 @@ import {
     workflowDecisionOverrideMap, workflowDecisionUnavailableText, workflowStartDecisionModels,
 } from "../../core/src/workflow-decision.js";
 import { AUTO_HISTORY_EVENT_SOFT_CAP, SESSION_NAV_SETTLE_MS } from "../../core/src/controller.js";
-import { workflowNodeSummary } from "../../core/src/workflow-node-summary.js";
+import { workflowApprovalAnswered, workflowApprovalWaiting, workflowNodeSummary } from "../../core/src/workflow-node-summary.js";
 import { WORKFLOW_LIT_TRANSITIONS, workflowLitTransitions, workflowTransitions } from "../../core/src/workflow-transitions.js";
 import {
     WORKFLOW_AGENT_LOG_VISITS, workflowAgentLogSessions, workflowAgentNodeLog, workflowBaseInstructionsMatch, workflowBaseInstructionsReadable,
@@ -1485,8 +1485,9 @@ export function RunNodePanel({ controller, child, selected, onLog = null, replay
         approval ? h(WorkflowApprovalDetails, { key: selected.current?.id ?? selected.id, controller, sessionId, approval }) : null,
         h(WorkflowNodeSummary, {
             selected, nodes: child.nodes, runId, sessionName,
-            // The approval says its own status and due time (UX-A1), once.
-            hideNow: approval?.status === "pending",
+            // The approval says its own status, due time or answer (UX-A1, review R5), once.
+            hideNow: Boolean(approval),
+            mayAnswer: approval?.mayAnswer === true,
             // An agent node's visits, with its session, are in its Log (finding 8).
             onLog: selected.kind === "agent" ? onLog : null,
             sections: h(NodeCodeSections, { node: selected, yaml: code.yaml, pending: code.pending, hidden: code.hidden }),
@@ -1515,27 +1516,51 @@ export function WorkflowApprovalDetails({ controller, sessionId, approval }) {
     const [reason, setReason] = React.useState("");
     const [busy, setBusy] = React.useState(false);
     const [message, setMessage] = React.useState(null);
-    React.useEffect(() => { setReason(""); setMessage(null); }, [approval?.approvalId, approval?.contextSha256]);
+    const [needReason, setNeedReason] = React.useState(false);
+    const [sent, setSent] = React.useState(null);
+    const [contextOpen, setContextOpen] = React.useState(false);
+    const reasonRef = React.useRef(null);
+    React.useEffect(() => { setReason(""); setMessage(null); setNeedReason(false); setSent(null); }, [approval?.approvalId, approval?.contextSha256]);
     if (!approval) return null;
+    const pending = approval.status === "pending";
+    const canAnswer = pending && approval.mayAnswer === true && !sent;
     const answer = async decision => {
-        if (busy || !approval.mayAnswer) return;
-        if (decision === "rejected" && !reason.trim()) { setMessage("Enter a reason before rejecting."); return; }
+        if (busy || !canAnswer) return;
+        // Review R1: a reject without its reason moves focus to the reason.
+        if (decision === "rejected" && !reason.trim()) { setNeedReason(true); reasonRef.current?.focus(); return; }
+        setNeedReason(false);
         setBusy(true);
         const result = await controller.sendWorkflowRunCommand(sessionId, { operation: "approval_respond", runId: approval.runId,
             approvalId: approval.approvalId, contextSha256: approval.contextSha256, decision, reason: reason || null });
         setBusy(false);
-        setMessage(result?.ok ? `Answer accepted: ${decision}.` : result?.reason === "unconfirmed"
-            ? "Answer not confirmed. Retry the same answer to recover its receipt." : result?.error?.message ?? "No answer was accepted.");
+        // Review R5: an accepted answer is the answered line, not a second "Answer accepted".
+        if (result?.ok) { setSent(decision); setMessage(null); return; }
+        setMessage(result?.reason === "unconfirmed" ? "Answer not confirmed. Retry the same answer to recover its receipt."
+            : result?.error?.message ?? "No answer was accepted.");
     };
-    // Review 2026-11-28 (UX-A1): the answer first. A sticky bar with Approve and Reject, then the question, one due line,
-    // a one-line Reason, and the proposal's context once, closed, with a one-line digest. Answered, it is one line.
-    const decidedBy = approval.decision?.decidedBy?.name ?? approval.decision?.decidedBy?.displayName ?? approval.ownerLabel ?? "Workflow owner";
-    const verdict = approval.status === "approved" ? "Approved" : approval.status === "rejected" ? "Rejected"
-        : approval.status === "pending" ? null : approval.status.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+    // Review R1, R5: pending, it reads the question, one due line, a labelled optional Reason, then Approve and Reject, which
+    // stay in view while the Node panel scrolls; the context once, closed. Answered, it is one line.
+    const answered = workflowApprovalAnswered(sent && pending ? { status: sent, decision: null } : approval);
     const context = JSON.stringify(approval.context ?? null, null, 2);
     const digest = workflowApprovalDigest(approval.context);
-    return h("section", { className: "ps-wf-approval", "aria-label": "Owner approval", "data-status": approval.status },
-        approval.mayAnswer ? h("div", { className: "ps-wf-approval-bar", "data-field": "approval-bar", role: "group", "aria-label": "Answer" },
+    const due = pending && approval.deadlineAt ? workflowApprovalWaiting(approval.deadlineAt, { mayAnswer: canAnswer }) : null;
+    return h(React.Fragment, null,
+        h("section", { className: "ps-wf-approval", "aria-label": "Owner approval", "data-status": approval.status },
+            answered ? h("p", { className: "ps-wf-approval-answered", "data-field": "approval-answered", title: answered.title ?? undefined },
+                h("strong", null, answered.verdict),
+                answered.rest ? ` ${answered.rest}` : sent ? " by you" : null,
+                answered.reason ? h("span", { className: "ps-wf-muted" }, ` · ${answered.reason}`) : null) : null,
+            h("p", { className: "ps-wf-approval-question", "data-field": "approval-question", style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } },
+                approval.question),
+            due && !sent ? h("p", { className: "ps-wf-muted", "data-field": "approval-due", title: workflowUtcTitle(approval.deadlineAt) ?? undefined }, due) : null,
+            canAnswer ? h("label", { className: "ps-wf-approval-reason" }, h("span", null, "Reason (optional)"),
+                h("input", { ref: reasonRef, type: "text", value: reason, maxLength: 2_000, placeholder: "Required to reject", "data-field": "approval-reason",
+                    "aria-invalid": needReason || undefined, "aria-describedby": needReason ? `ps-wf-approval-need-${approval.approvalId}` : undefined,
+                    style: { fontSize: "16px", minHeight: 44 }, onChange: event => { setReason(event.target.value); if (event.target.value.trim()) setNeedReason(false); } })) : null,
+            needReason && canAnswer ? h("p", { id: `ps-wf-approval-need-${approval.approvalId}`, className: "ps-wf-why", role: "alert" }, "A reject needs a reason.") : null,
+            !approval.mayAnswer && pending ? h("p", { className: "ps-wf-muted" }, approval.answerReason) : null),
+        // A direct child of the Node panel's section, so it sticks for the whole panel, not just for this block.
+        canAnswer ? h("div", { className: "ps-wf-approval-bar", "data-field": "approval-bar", role: "group", "aria-label": "Answer" },
             ["approved", "rejected"].map(decision => h("button", {
                 key: decision, type: "button", className: `ps-mini-button ps-wf-approval-answer is-${decision}`, "data-action": `approval-${decision}`,
                 style: { minHeight: 44 },
@@ -1543,22 +1568,10 @@ export function WorkflowApprovalDetails({ controller, sessionId, approval }) {
                     : "Enter a reason to reject.",
                 "aria-disabled": busy || undefined, onClick: () => answer(decision),
             }, decision === "approved" ? "Approve" : "Reject"))) : null,
-        verdict ? h("p", { className: "ps-wf-approval-answered", "data-field": "approval-answered" },
-            h("strong", null, verdict),
-            approval.decision ? ` by ${decidedBy} · ${workflowUtcTitle(approval.decision.decidedAt) ?? ""}` : null,
-            approval.decision?.reason ? h("span", { className: "ps-wf-muted" }, ` · ${approval.decision.reason}`) : null) : null,
-        h("p", { className: "ps-wf-approval-question", "data-field": "approval-question", style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } },
-            approval.question),
-        approval.status === "pending" && approval.deadlineAt ? h("p", { className: "ps-wf-muted", "data-field": "approval-due",
-            title: workflowUtcTitle(approval.deadlineAt) ?? undefined }, `Waiting for you · due ${workflowUtcClock(approval.deadlineAt)} · You or the session can answer`) : null,
-        approval.mayAnswer ? h("label", { className: "ps-wf-approval-reason" }, h("span", null, "Reason"),
-            h("input", { type: "text", value: reason, maxLength: 2_000, placeholder: "Optional; required to reject", "data-field": "approval-reason",
-                style: { fontSize: "16px", minHeight: 44 }, onChange: event => setReason(event.target.value) })) : null,
-        h("details", { className: "ps-wf-approval-context", "data-field": "approval-context" },
-            h("summary", null, h("span", null, "Context"), digest ? h("span", { className: "ps-wf-io-digest" }, digest) : null),
+        h("details", { className: "ps-wf-approval-context", "data-field": "approval-context", onToggle: event => setContextOpen(event.currentTarget.open) },
+            h("summary", null, h("span", null, `Context ${contextOpen ? "▾" : "▸"}`), digest ? h("span", { className: "ps-wf-io-digest" }, digest) : null),
             h("pre", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, context)),
-        !approval.mayAnswer && approval.status === "pending" ? h("p", { className: "ps-wf-muted" }, approval.answerReason) : null,
-        message ? h("p", { role: "status" }, message) : null);
+        message ? h("p", { role: "status", className: "ps-wf-why" }, message) : null);
 }
 
 /** A proposal's context in one line: its first keys and short values ("change: Read this full context · secretless: …"). */
