@@ -627,7 +627,7 @@ function SessionWorkflowList({ controller, definition, byId, views, onOpen, onSt
                 rows.map(row => {
                     const session = byId?.[row.sessionId] ?? null;
                     const view = views?.[row.sessionId] ?? null;
-                    const state = session ? workflowStateOf(session, view) : listedState(row.runStatus);
+                    const state = session ? workflowStateOf(session, view, histories?.get?.(row.sessionId)?.events) : listedState(row.runStatus);
                     const model = workflowChildModel(view);
                     const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
                     const times = workflowSessionClock(session, view, histories?.get?.(row.sessionId)?.events);

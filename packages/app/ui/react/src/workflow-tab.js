@@ -882,7 +882,7 @@ function WorkflowList({ controller, definition, byId, views, onOpen, onStart, on
                 rows.map(row => {
                     const session = byId?.[row.sessionId] ?? null;
                     const view = views?.[row.sessionId] ?? null;
-                    const state = workflowStateOf(session, view);
+                    const state = workflowStateOf(session, view, histories?.get?.(row.sessionId)?.events);
                     const model = workflowChildModel(view);
                     const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
                     const times = workflowSessionClock(session, view, histories?.get?.(row.sessionId)?.events);
@@ -1073,7 +1073,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const chosen = nodeStateId && view.selectedNodeId == null ? nodeStateId : view.selectedNodeId;
     const selected = nodes.find(node => node.id === chosen) || (projection ? nodes.find(node => node.pending) : null)
         || nodes.find(node => node.id === graph?.initial) || nodes[0] || null;
-    const state = workflowStateOf(session, view);
+    const state = workflowStateOf(session, view, events);
     const runCommand = view.runCommand ?? null;
     const runControls = React.useMemo(() => workflowRunControls(readModel, runCommand), [readModel, runCommand]);
     const variables = React.useMemo(() => workflowRunVariables(readModel, runCommand), [readModel, runCommand]);
@@ -1406,7 +1406,7 @@ export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, p
         const savedRevision = workflowSavedDefinitionRevision(model)
             ?? (definition.definitionId && Number.isSafeInteger(row.revision) ? row.revision : null);
         const words = workflowPickerOptionLabel({ number: row.number, version: workflowChildDefinitionFacts(view).version,
-            state: workflowStateOf(byId?.[row.sessionId], view)?.label ?? null,
+            state: workflowStateOf(byId?.[row.sessionId], view, histories?.get?.(row.sessionId)?.events)?.label ?? null,
             started: times.started !== null ? runClock(times.started) : null,
             revision: phone && savedRevision === null ? live?.revision ?? null : null });
         return phone && savedRevision !== null ? `${words} · rev ${savedRevision}` : words;
