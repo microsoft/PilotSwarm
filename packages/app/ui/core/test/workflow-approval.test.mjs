@@ -45,6 +45,18 @@ for (const mobile of [false, true]) {
         assert.ok(readOnly.includes("directly or through a session that may control the Workflow"));
     });
 }
+// Build 4 guard: a row the server stamps false (no approval_respond) shows no bar on an overview read or a slice read.
+test("a row stamped mayAnswer false for a Workflow without approval_respond shows no bar on an overview or a slice", () => {
+    const stamped = { ...execution, approval: { ...approval, mayAnswer: false, answerReason: "This Workflow does not accept a person's approval answer." } };
+    const reads = [{ ...model, personCommands: { operations: ["pause", "stop", "cancel"] } }, { ...model, personCommands: null }];
+    for (const read of reads) {
+        assert.equal(workflowApprovalView(read, stamped).mayAnswer, false);
+        const html = renderToStaticMarkup(React.createElement(WorkflowApprovalDetails, { sessionId: "wf", controller: {},
+            approval: workflowApprovalView(read, stamped) }));
+        assert.ok(!html.includes("data-field=\"approval-bar\"") && !html.includes(">Approve<") && !html.includes("data-field=\"approval-reason\""));
+        assert.ok(html.includes("This Workflow does not accept a person"));
+    }
+});
 test("approval graphs project as approval nodes and TUI words direct the person to the portal", () => {
     const graph = { initial: "consent", states: [{ id: "consent", type: "approval", question: approval.question, timeoutSeconds: 172800,
         outcomes: ["approved", "rejected"], next: { approved: "done", rejected: "done", timed_out: "done" } }, { id: "done", type: "terminal", outcome: "succeeded" }] };

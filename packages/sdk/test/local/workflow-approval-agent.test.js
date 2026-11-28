@@ -367,6 +367,47 @@ describe("workflow approval answered by the controlling session", () => {
         }
     });
 
+    // Build 4 guard: with no approval_respond, the server stamps the row false on the overview and on a slice alike.
+    it("with no approval_respond the row says mayAnswer false on the overview, a page and one execution", { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        const h = await harness(env);
+        const options = { store: env.store, duroxideSchema: env.duroxideSchema, cmsSchema: env.cmsSchema, factsSchema: env.factsSchema };
+        const on = new PilotSwarmManagementClient({ ...options, workflowCommands: {} });
+        const off = new PilotSwarmManagementClient({ ...options, workflowCommands: null });
+        await on.start();
+        await off.start();
+        try {
+            const parentId = randomUUID();
+            await h.host.catalog.createSession(parentId, { owner: OWNER });
+            const context = { callerSessionId: parentId, host: h.host };
+            const workflowId = randomUUID();
+            await createWorkflow(h.host, { workflowSessionId: workflowId, parentSessionId: parentId, yaml: BRANCHED,
+                actor: ACTOR, operationId: "start", start: { inputs: {} } });
+            const overview = await until(async () => {
+                const view = JSON.parse(await readWorkflowFromTool({ workflow_id: workflowId, limit: 1 }, context));
+                return view.run?.nodeExecutions?.[0]?.stateId === "hold" ? view : null;
+            }, "the sibling branch to enter a newer row");
+            const approvalId = overview.run.openExecutions.find(execution => execution.approval).approval.approvalId;
+            const cursor = overview.run.pages.executions.nextCursor;
+            const rows = view => [...(view.run?.nodeExecutions ?? []), ...(view.run?.openExecutions ?? []), ...(view.items ?? []),
+                ...(view.execution ? [view.execution] : [])].filter(row => row.approval?.approvalId === approvalId).map(row => row.approval);
+            const refused = { mayAnswer: false, answerReason: "This Workflow does not accept a person's approval answer." };
+            for (const [client, expected] of [[on, { mayAnswer: true, answerReason: null }], [off, refused]]) {
+                const top = await client.readWorkflow(workflowId, { limit: 1 }, { principal: OWNER });
+                expect((top.personCommands?.operations ?? []).includes("approval_respond")).toBe(expected.mayAnswer);
+                for (const read of [top, await client.readWorkflow(workflowId, { cursor, limit: 50 }, { principal: OWNER }),
+                    await client.readWorkflow(workflowId, { executionId: approvalId }, { principal: OWNER })]) {
+                    expect(rows(read).length).toBeGreaterThan(0);
+                    for (const approval of rows(read)) expect(approval).toMatchObject({ status: "pending", ...expected });
+                }
+            }
+        } finally {
+            await off.stop();
+            await on.stop();
+            await h.stop();
+        }
+    });
+
     it("one operation_id retried through another surface replays the first receipt; a changed answer conflicts", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const h = await harness(env);
