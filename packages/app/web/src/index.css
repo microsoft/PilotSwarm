@@ -13309,7 +13309,7 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-state.is-canceled { --ps-wf-tone: var(--ps-muted); }
 .ps-wf-state.is-failed { --ps-wf-tone: var(--ps-wf-danger-text, var(--ps-danger)); }
 .ps-wf-state.is-completed { --ps-wf-tone: var(--ps-success); }
-.ps-session-row-workflow-state { margin-left: auto; flex: none; font-size: 0.85em; }
+.ps-session-row-workflow-state { margin-left: auto; flex: none; font-size: max(11px, 0.85em); }
 /* UX2D-F11: in a narrow session column (1024 px with the Workflow tab open) a Workflow row read "… Completed [+1]": its
    state chip and the [+N] badge took the title's width. On the desktop nothing gives way now (Plan 4, F1): the chip
    follows the full name and number, in its full word, and the list pans sideways when the row is wider than the column. */
@@ -14554,8 +14554,8 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   cursor: pointer;
 }
 .ps-workflow-outline-row[aria-pressed="true"] { background: color-mix(in srgb, var(--ps-accent) 15%, var(--ps-surface)); }
-.ps-workflow-outline-row[data-lit] { box-shadow: inset 2px 0 var(--ps-wf-mark-done, var(--ps-success)); }
-.ps-workflow-outline-row[data-current="true"] { box-shadow: inset 3px 0 var(--ps-wf-mark-running, var(--ps-accent)); }
+.ps-workflow-outline-row[data-lit]:not([aria-pressed="true"]) { background: color-mix(in srgb, var(--ps-wf-lit, var(--ps-warning)) 8%, transparent); }
+.ps-workflow-outline-row[data-current="true"] { background: color-mix(in srgb, var(--ps-accent) 20%, var(--ps-surface)); }
 .ps-workflow-outline-name { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
 .ps-workflow-outline-name small { display: block; color: var(--ps-muted); font-size: var(--ps-wf-text-xs); font-weight: 400; }
 .ps-workflow-outline-state { flex: 0 0 auto; max-width: 44%; overflow-wrap: anywhere; color: var(--ps-wf-meta, var(--ps-foreground)); }
