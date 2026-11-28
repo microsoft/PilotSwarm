@@ -398,7 +398,7 @@ test("choice, noul and score outputs reduce to semantic-only summaries", () => {
     });
     assert.match(workflowDecisionSummary({ type: "decision", question: { type: "choice" }, confidence: { minimumProbability: 0.8 } },
         { status: "completed", resultKind: "business", outputPreview: JSON.stringify(CHOICE_OUTPUT) }).text,
-    /^Uncertain \(engineering 75%, needs 80%\) · billing 13% · support 13%$/); // UX-A3: one verdict line
+    /^Uncertain \(engineering 75%, needs 80%\) · billing 12\.5% · support 12\.5%$/); // UX-A3: one verdict line
     assert.equal(workflowDecisionOutputSummary({ ...CHOICE_OUTPUT, policy: undefined }), null,
         "choice still requires policy validation");
 

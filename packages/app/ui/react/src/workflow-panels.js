@@ -594,7 +594,8 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
     // actions, Next, then the facts and the visit's Input ▸ and Output ▸, closed. A sentence that only repeats the head
     // ("Waits 20 s.", "Ends the Workflow: failed.") is left out, as are "Type Decision" and the message type the head names.
     const kind = selected.kind ?? selected.type;
-    const what = summary.what && (selected.about?.description || !["wait", "terminal"].includes(kind)) ? summary.what : null;
+    const stub = kind === "wait" || (kind === "terminal" && /^Ends the Workflow: /.test(summary.what || ""));
+    const what = summary.what && (selected.about?.description || !stub) ? summary.what : null;
     const decision = summary.decision ?? null;
     const actions = [
         rerunState ? h("button", { key: "rerun", type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-node",

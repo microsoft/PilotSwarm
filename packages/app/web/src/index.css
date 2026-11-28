@@ -14507,6 +14507,7 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-approval-context[open] > summary .ps-wf-io-digest { display: none; }
 .ps-wf-bar-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 4px; min-width: 0; color: var(--ps-muted); }
 .ps-wf-bar-meta .ps-link-button { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
+.ps-wf-bar-meta .ps-wf-rerun-of.is-supplied { color: var(--ps-wf-supplied, #ffa657); }
 .ps-wf-bar.is-run .ps-mini-button.ps-workflow-tool-button { min-width: 44px; min-height: 44px; }
 .ps-mini-button.ps-workflow-tool-button:has(.ps-workflow-tool-text) { width: auto; gap: 6px; padding: 0 10px; }
 .ps-workflow-tool-text { white-space: nowrap; }

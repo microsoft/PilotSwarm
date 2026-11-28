@@ -923,11 +923,12 @@ for (const themeId of ["workspace-dark", "github-light"]) {
         const measured = await contrasts(page, [
             '.ps-workflow-node[data-reused="true"] .ps-workflow-node-meta.is-state',
             '.ps-workflow-node[data-supplied="true"] .ps-workflow-node-meta.is-state',
-            ".ps-wf-rerun-chip.is-supplied",
+            // Review 2026-11-28 (UX-A6): the re-run origin is a link in the meta line, not a chip.
+            ".ps-wf-rerun-of.is-supplied",
             ".ps-wf-provenance.is-supplied .ps-wf-provenance-head",
             '[data-field="supplied-reason"]',
         ]);
-        for (const selector of ['[data-reused="true"]', '[data-supplied="true"]', ".ps-wf-rerun-chip", ".ps-wf-provenance-head", "supplied-reason"]) {
+        for (const selector of ['[data-reused="true"]', '[data-supplied="true"]', ".ps-wf-rerun-of", ".ps-wf-provenance-head", "supplied-reason"]) {
             expect(measured.some((item) => item.selector.includes(selector)), `${themeId}: measured ${selector}`).toBe(true);
         }
         expect(measured.filter((item) => item.ratio < 4.5), `${themeId}: under 4.5:1`).toEqual([]);

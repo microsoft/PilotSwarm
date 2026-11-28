@@ -151,7 +151,7 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
     return h("section", { className: `ps-wf-tab${mobile ? " is-mobile" : ""}${phone ? " is-phone" : ""}`, "aria-label": "Workflow", "data-view": view,
         "data-definition": definition.name, "data-definition-id": definition.definitionId, "data-revision": revision ?? undefined,
         "data-session-definitions": "true" },
-        h("header", { className: `ps-wf-tab-head is-pickers${wraps ? " is-two-lines" : ""}` },
+        h("header", { className: `ps-wf-tab-head is-pickers${wraps ? " is-two-lines" : ""}`, "data-wf-chrome": "definition-row" },
             h(SessionDefinitionPicker, { definitions, chosen: definition, onChoose: chooseDefinition }),
             wraps ? modes : null,
             rest,

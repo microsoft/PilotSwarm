@@ -264,7 +264,7 @@ function tab(workflowId, model, { ownerStatus = "idle", view = {}, withoutRerun 
 
 test("the header names a re-run's source and a source's re-run; the failure banner offers Re-run from here…", () => {
     const three = tab("wf-3", rerunModel());
-    assert.match(three, /<button type="button" class="ps-link-button" data-field="rerun-of"[^>]*>re-run of #2 · supplied provision</);
+    assert.match(three, /<button type="button" class="ps-link-button ps-wf-rerun-of is-supplied" data-field="rerun-of"[^>]*>re-run of #2 · supplied provision</);
     const failed = readModel({ graph: { revision: 3, initial: "validate", states: STATES },
         run: { runId: "run-2", status: "failed", outcome: null, error: { code: "timed_out", message: "provision timed out after 300 s." } },
         runs: [{ runId: "run-2", mode: "live", status: "failed", revision: 3, outcome: null }],

@@ -331,10 +331,10 @@ export function workflowDecisionSummary(node, execution = node?.current ?? null)
     const levelText = output?.levels?.length
         ? output.levels.map(item => `${item.label} ${workflowDecisionPercentage(item.probability)}`).join(" · ") : null;
     // Review 2026-11-28 (UX-A3): one verdict line, the same words in the Portal and the TUI. "took" names the node the
-    // taken route leads to, when the node's routes are known; percentages are whole numbers.
+    // taken route leads to, when the node's routes are known; percentages keep at most one decimal place.
     const route = output && isRecord(node?.next) ? nonBlank(node.next[output.outcome]) : null;
     const took = route ? ` · took ${route}` : "";
-    const whole = value => (finiteProbability(value) ? `${Math.round(value * 100)}%` : null);
+    const whole = value => (finiteProbability(value) ? `${Number((value * 100).toFixed(1))}%` : null);
     let text;
     if (output?.supplied) {
         text = output.text;

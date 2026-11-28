@@ -1086,8 +1086,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const rerunChip = workflowRerunChip(rerunOf, { numberOf, phone });
     const rerunsChip = workflowRerunReruns(readModel?.reruns, { numberOf });
     const rerunOpenable = rerunOf && rerunOf.originGone !== true && Boolean(numberOf?.(rerunOf.workflowId));
+    const rerunClass = `ps-wf-rerun-of${rerunOf?.mode === "supply" ? " is-supplied" : ""}`;
     const rerunLink = rerunChip ? h(rerunOpenable ? "button" : "span", { key: "rerun-of",
-        ...(rerunOpenable ? { type: "button", className: "ps-link-button", onClick: () => onOpen(rerunOf.workflowId) } : {}),
+        ...(rerunOpenable ? { type: "button", className: `ps-link-button ${rerunClass}`, onClick: () => onOpen(rerunOf.workflowId) } : { className: rerunClass }),
         "data-field": "rerun-of", "data-session": rerunOf.workflowId, "data-mode": rerunOf.mode ?? undefined,
         title: workflowRerunChipTitle(rerunOf, { numberOf }) }, rerunChip) : null;
     const frameVisit = frame ? visits.find(item => item?.id === frame.nodeExecutionId) ?? null : null;
@@ -1127,7 +1128,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const headerTitle = [revisionWords, times.started !== null ? `started ${shownTimeTitle(times.started)}` : null,
         took ? `ran ${took}` : null].filter(Boolean).join(" · ");
     return h("div", { className: "ps-wf-body", "data-session-id": sessionId },
-        h("div", { className: "ps-wf-bar is-run" },
+        h("div", { className: "ps-wf-bar is-run", "data-wf-chrome": "run-row" },
             back,
             h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
             // A phone's second header row: the time taken joins the state ("Running · 2:45"); its start and revision move to
@@ -1138,8 +1139,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 : h(StateChip, { state }),
             // Review 2026-11-28 (UX-A6): one plain meta line: "rev 2 · re-run of #1 from review_routing · 17:37 UTC · 2:00:35". The
             // re-run origin is a link (not a disabled button used as a label); what re-ran it ("Re-run as #3") follows.
-            phone ? (rerunLink ? h("span", { className: "ps-wf-bar-meta" }, rerunLink) : null)
-                : h("span", { className: "ps-wf-bar-text ps-wf-bar-meta", title: headerTitle || undefined },
+            phone ? (rerunLink ? h("span", { className: "ps-wf-bar-meta", "data-wf-chrome": "meta" }, rerunLink) : null)
+                : h("span", { className: "ps-wf-bar-text ps-wf-bar-meta", "data-wf-chrome": "meta", title: headerTitle || undefined },
                     ...joinMeta([revisionWords, rerunLink, rerunsChip ? h("span", { key: "reruns", "data-field": "reruns" }, rerunsChip) : null, started, took])),
             phone && rerunsChip ? h("span", { className: "ps-wf-bar-meta", "data-field": "reruns" }, rerunsChip) : null,
             child?.spawnedBy ? h("button", { type: "button", className: "ps-mini-button", "data-field": "spawned-by",
@@ -1147,7 +1148,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 onClick: () => controller.loadSession(child.spawnedBy.workflowId).catch(() => {}) },
                 `Spawned by ${child.spawnedBy.stateId} #${child.spawnedBy.visit}`) : null,
             // Owner, 2026-11-06T13:43Z (F1): icons; a refused or waiting control explains why in its tooltip.
-            h("span", { className: "ps-wf-bar-actions" },
+            h("span", { className: "ps-wf-bar-actions", "data-wf-chrome": "controls" },
                 pause ? h(WorkflowToolButton, { label: pause.label, glyph: "pause", "data-operation": "pause", disabled: !pause.enabled,
                     title: pause.enabled ? workflowTabButtonTip("pause") : pause.title,
                     onClick: () => controller.sendWorkflowRunCommand(sessionId, { operation: "pause", runId: runControls.runId }) }) : null,
@@ -1379,7 +1380,7 @@ function WorkflowNumberPicker({ controller, definition, chosen, onOpen, phone = 
         return phone && savedRevision !== null ? `${words} · rev ${savedRevision}` : words;
     };
     // OF-S2-8 (owner, 2026-11-07T23:19Z): the picker says what it picks, "Workflow", in words beside it.
-    return h(FacedPicker, { id, label: "Workflow", kind: "is-number", face: shown ? workflowPickerFace(shown.number, count) : "—", value: chosen,
+    return h(FacedPicker, { id, label: "Workflow", kind: "is-number", chrome: "run-picker", face: shown ? workflowPickerFace(shown.number, count) : "—", value: chosen,
         onChange: event => onOpen(event.target.value === "__all__" ? null : event.target.value) },
         h("optgroup", { label: workflowPickerGroupLabel(count) },
             rows.map(row => h("option", { key: row.sessionId, value: row.sessionId }, label(row)))),
@@ -1393,8 +1394,8 @@ function WorkflowNumberPicker({ controller, definition, chosen, onOpen, phone = 
  * `ariaLabel`: a fuller name when the words shown are short ("Rev": "Revision"); `faceTitle`: the face's tooltip.
  */
 export function FacedPicker({ id, label, labelTitle = null, ariaLabel = null, kind = "", face, faceTitle = null, field = null, value, onChange, group = "",
-    children }) {
-    return h("span", { className: `ps-wf-picker-group${group ? ` ${group}` : ""}` },
+    chrome = null, children }) {
+    return h("span", { className: `ps-wf-picker-group${group ? ` ${group}` : ""}`, "data-wf-chrome": chrome ?? undefined },
         h("label", { htmlFor: id, className: "ps-wf-picker-label", title: labelTitle ?? undefined }, label),
         h("span", { className: `ps-wf-picker is-faced${kind ? ` ${kind}` : ""}` },
             h("span", { className: "ps-workflow-input ps-wf-picker-face", "aria-hidden": "true" }, h("span", { className: "ps-wf-picker-face-text" }, face)),

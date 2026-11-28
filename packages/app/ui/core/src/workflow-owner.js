@@ -1112,10 +1112,10 @@ export function workflowPickerGroupLabel(count) {
 /**
  * One option of the Workflow picker: `#number · version · state · started` (each as a person reads it, or null; owner,
  * 2026-11-07T00:03Z: "#1 · 1.0.0 · Canceled · 15:40"). Review UI2-F5: on a phone, where no meta line shows it, its run's
- * revision follows (`· revision 2`) when known.
+ * revision follows (`· rev 2`, the header meta's word) when known.
  */
 export function workflowPickerOptionLabel({ number, version = null, state = null, started = null, revision = null }) {
-    return [`#${number}`, text(version), text(state), text(started), Number.isSafeInteger(revision) ? `revision ${revision}` : null]
+    return [`#${number}`, text(version), text(state), text(started), Number.isSafeInteger(revision) ? `rev ${revision}` : null]
         .filter(Boolean).join(" · ");
 }
 

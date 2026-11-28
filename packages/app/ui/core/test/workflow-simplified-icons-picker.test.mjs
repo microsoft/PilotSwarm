@@ -21,7 +21,7 @@ test("the Workflow picker's group says the count, each option its number, state 
     assert.equal(workflowPickerOptionLabel({ number: 3, state: "Completed" }), "#3 · Completed");
     assert.equal(workflowPickerOptionLabel({ number: 2, state: null, started: "" }), "#2");
     // Review UI2-F5: on a phone the run's revision follows, when known.
-    assert.equal(workflowPickerOptionLabel({ number: 7, state: "Running", started: "05:38:01", revision: 2 }), "#7 · Running · 05:38:01 · revision 2");
+    assert.equal(workflowPickerOptionLabel({ number: 7, state: "Running", started: "05:38:01", revision: 2 }), "#7 · Running · 05:38:01 · rev 2"); // UX-A6: the header meta's "rev N"
     assert.equal(workflowPickerOptionLabel({ number: 7, state: "Running", revision: null }), "#7 · Running");
     // Owner, 2026-11-07T00:03Z: "#1 · 1.0.0 · Canceled · 15:40".
     assert.equal(workflowPickerOptionLabel({ number: 1, version: "1.0.0", state: "Canceled", started: "15:40" }), "#1 · 1.0.0 · Canceled · 15:40");

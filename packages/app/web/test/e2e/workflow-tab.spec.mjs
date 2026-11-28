@@ -4771,10 +4771,11 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
             expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(150 + 48);
             await expect(bar.locator(".ps-wf-bar-text")).toHaveCount(0);
             await expect(bar.locator(".ps-wf-state")).toHaveText(/^Running · \d+:\d{2}(:\d{2})?$/);
-            await expect(bar.locator(".ps-wf-state")).toHaveAttribute("title", /^Started \d.* · revision 1$/);
+            await expect(bar.locator(".ps-wf-state")).toHaveAttribute("title", /^Started \d.* · rev 1$/);
             // Review UI2-F5: a phone's Workflow picker options also say each run's revision (the title is not touch-readable).
+            // Review 2026-11-28 (UX-A6): in the short form "rev N".
             await expect.poll(() => shown.locator("optgroup option").allTextContents())
-                .toEqual([expect.stringMatching(/ · revision \d+$/), expect.stringMatching(/ · revision \d+$/)]);
+                .toEqual([expect.stringMatching(/ · rev \d+$/), expect.stringMatching(/ · rev \d+$/)]);
             for (const control of [main.getByRole("combobox", { name: "Workflow definition", exact: true }), shown]) {
                 expect(await control.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(16);
             }
@@ -5878,17 +5879,19 @@ test("agent node: the Node panel says what it does and the Log shows its session
     // Owner 2026-11-20: the visit at work with its input, and no result yet; the result above is visit 1's, said so.
     await expect(details.locator('[data-field="visit-head"]')).toHaveText(/^Visit 2 of 2\+? · entered .+ · running$/);
     await expect(details.locator('[data-field="visit-input"] pre')).toHaveText('{\n  "cycle": 2\n}');
-    await expect(details.locator('[data-field="visit-output"]')).toContainText("No result yet: this visit is still running.");
+    await expect(details.locator('[data-field="visit-output"]')).toHaveText(/^Output\s*—$/);
     await expect(details.locator('[data-fact="result"] h3')).toHaveText("Result · visit 1");
     await expect(details.getByText("Prompt", { exact: true })).toBeVisible();
     await expect(details.getByRole("button", { name: "Open agent session", exact: true })).toBeVisible();
     await expect(details.locator('[data-route="produced"]')).toHaveText("produced → pause");
     await expect(details.locator('[data-route="timed_out"]')).toHaveText("✕ limit → pause");
     await expect(details).not.toContainText("runtime error route");
-    // OF-S2-2 part 2: states in one word, counts as numbers, no sentence where a value goes, no zone on a time.
+    // OF-S2-2 part 2: states in one word, counts as numbers, no sentence where a value goes. Review 2026-11-28 (UX-A7):
+    // one time format, HH:MM UTC (the full date in a tooltip), so the zone is now said.
     await expect(details.locator('[data-fact="runs"]')).toHaveText(/^Visits\s*2\+?$/);
+    await expect(details.locator('[data-fact="now"]')).toContainText(/since \d{2}:\d{2} UTC/);
     for (const gone of ["Agent working", "Ran 2 times", "loaded history", "If its time limit", "If it fails", "What the agent is told",
-        "Last result", "Continues the same session", " UTC", "See all"]) {
+        "Last result", "Continues the same session", "See all"]) {
         await expect(details, gone).not.toContainText(gone);
     }
     await expect(main.getByRole("tablist", { name: "Node detail views" })).toHaveCount(0);

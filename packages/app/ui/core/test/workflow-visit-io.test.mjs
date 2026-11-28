@@ -223,7 +223,7 @@ test("a Decision summary normalized from its read row reads whole again: choice 
     const node = projectWorkflow({ readModel: readModel({ graph: { revision: 1, initial: "route_ticket", states: [CHOICE, DONE] },
         nodeExecutions: [done("route_ticket", 1, "uncertain", { decisionSummary: server })] }) }).nodes.find(item => item.id === "route_ticket");
     const words = workflowDecisionSummary(node, execution);
-    assert.equal(words.text, "Uncertain · took done (engineering 75%, needs 80%) · billing 13% · support 13%");
+    assert.equal(words.text, "Uncertain · took done (engineering 75%, needs 80%) · billing 12.5% · support 12.5%");
     assert.equal(words.needsWholeValue, false);
     const noul = { ...server, questionType: "noul", outcome: "yes", selection: "yes", confidence: 0.9,
         probabilities: [{ label: "yes", probability: 0.9 }, { label: "no", probability: 0.1 }], policy: { minimumProbability: null, uncertain: false } };
