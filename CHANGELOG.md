@@ -55,7 +55,7 @@ limits as it arrived.
 
 An approval step can now be answered for its owner by any session that may
 control the Workflow, with `update_workflow` `approval_respond`. The immediate
-parent gets a `[WORKFLOW_UPDATE … type=approval]` notice when the step opens
+parent may get a `[WORKFLOW_UPDATE … type=approval]` notice when the step opens
 (question, a context preview of at most 1,500 characters, deadline, run id,
 approval id and the exact call).
 Every surface sends the same `approval_respond` (`run_id`, `approval_id`,
@@ -72,9 +72,10 @@ owner checks, the first-answer-wins rule and the errors
 `update_workflow` records `viaSessionId` in the receipt, which every surface
 shows with `decidedBy` as "a person" and a name, as for pause and resume. No migration and no controller version
 change; turns frozen at 1.0.82 keep their old `update_workflow` declaration.
-The notice is best effort: only the immediate parent is eligible; a worker
-lost between the admission commit and the enqueue sends none; a parent not
-started yet gets no deferred notice. The approval stays readable and
+The notice is best effort. It may reach the immediate parent session when
+that parent is live, is not a Workflow, and has the same effective owner; an
+ended parent is skipped. A worker lost between the admission commit and the
+enqueue sends none; a parent not started yet gets no deferred notice. The approval stays readable and
 answerable without it.
 
 ### Workflows: re-run from a step

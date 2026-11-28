@@ -1118,7 +1118,7 @@ requires a reason. The same details and controls are available on a phone.
 The TUI directs you to the portal to answer.
 
 Who gets the notice and who may answer are separate. The Workflow's
-immediate parent session gets an `approval` notice when the step opens. You
+immediate parent session may get an `approval` notice when the step opens. You
 may answer directly, and so may any session that may control the Workflow
 (its parent, or an ancestor allowed to control it), for you, with
 `update_workflow` `approval_respond`. Every way to answer sends the same
@@ -1132,9 +1132,9 @@ when the deadline passed before the timeout was recorded, and
 run or branch no longer takes answers. Only a session's own
 `update_workflow` records that session as `viaSessionId` in the receipt.
 
-The notice is best effort. Only the immediate parent can get it, and none is
-sent when there is no parent, the parent is a Workflow, or the parent may not
-be notified. A worker lost just after the step opens, before the notice is
+The notice is best effort. It may reach the immediate parent session when
+that parent is live, is not a Workflow, and has the same effective owner. An
+ended parent is skipped, and none is sent when there is no parent. A worker lost just after the step opens, before the notice is
 queued, sends none. A parent session that has not started yet does not get it
 later. The approval does not depend on the notice: it stays in
 `read_workflow`, the portal and every other surface, and it can be answered

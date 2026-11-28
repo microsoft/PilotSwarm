@@ -2096,10 +2096,15 @@ export function runControlView(control: WorkflowRunControl, callerSessionId: str
     return { operation: control.operation, ...by, at: control.at.toISOString(), ...(control.reason ? { reason: control.reason } : {}) };
 }
 
-/** What workflowApprovalAnswers checks besides the read itself: the run, and each listed approval's branch parent. */
+/**
+ * What workflowApprovalAnswers checks besides the read itself, judged by PostgreSQL's clock as approvals.respond() judges it:
+ * the run, whether each listed approval's deadline has passed (`due`), and whether each branch parent is open (`parents`;
+ * a missing parent is closed).
+ */
 export interface WorkflowApprovalState {
     run?: { runId: string; mode: string; status: string; stop: boolean } | null;
-    parents?: Record<string, { state: string; deadline: string | null }>;
+    due?: Record<string, boolean>;
+    parents?: Record<string, boolean>;
 }
 
 /** The approval rows a read shows: an overview's executions, a page's items, or one execution. */
@@ -2119,36 +2124,34 @@ export async function workflowApprovalState(store: WorkflowStore, view: Record<s
     const runId = isJsonObject(view.run) && typeof view.run.runId === "string" ? view.run.runId : typeof view.runId === "string" ? view.runId : null;
     if (executions.length === 0 || runId === null) return null;
     const run = await store.readRun(runId);
-    const parents: Record<string, { state: string; deadline: string | null }> = {};
-    for (const id of new Set(executions.map(branchParentOf).filter((id): id is string => id !== null))) {
-        const node = await store.readNodeExecution(id);
-        if (node) parents[id] = { state: node.state, deadline: node.deadlineAt?.toISOString() ?? null };
-    }
-    return { run: run ? { runId: run.runId, mode: run.mode, status: run.status, stop: run.stop !== null } : null, parents };
+    const approvalIds = executions.map(execution => (execution.approval as JsonObject).approvalId as string);
+    const parentIds = executions.map(branchParentOf).filter((id): id is string => id !== null);
+    const nodes = await store.readNodeDeadlines([...new Set([...approvalIds, ...parentIds])]);
+    const due: Record<string, boolean> = {};
+    for (const id of approvalIds) due[id] = nodes.get(id)?.due !== false;
+    const parents: Record<string, boolean> = {};
+    for (const id of parentIds) parents[id] = nodes.get(id)?.state === "pending" && nodes.get(id)?.due !== true;
+    return { run: run ? { runId: run.runId, mode: run.mode, status: run.status, stop: run.stop !== null } : null, due, parents };
 }
 
 /**
  * Whether each approval a read shows takes an answer now from the caller (approval_respond), by the rules
  * approvals.respond() applies: the Workflow takes the answer (`acceptsAnswer`); the caller is the Workflow's current owner
  * (`callerIsOwner`; for a session, its owner), may control it (`mayControl`) and is the approval's pinned owner (the row's
- * `viewerIsPinnedOwner`); the live run and the approval's branch are open; and the deadline has not passed. It sets each
- * row's `mayAnswer` and, when false, `answerReason`: the one field every surface reads. It only lowers: a row already false
- * stays so, and a row already true read without run state (`state`, or an overview's run) keeps its run and branch answer.
+ * `viewerIsPinnedOwner`); the live run and the approval's branch are open; and the deadline has not passed. The run, branch
+ * and deadline come from `state` (workflowApprovalState: PostgreSQL's clock, never this host's). It sets each row's `mayAnswer`
+ * and, when false, `answerReason`: the one field every surface reads. It only lowers: a row already false stays so, and
+ * without `state` (a surface over a read already answered, such as the Portal) a row keeps its own run, branch and deadline answer.
  */
 export function workflowApprovalAnswers(view: Record<string, unknown>, options: {
-    callerIsOwner: boolean; mayControl?: boolean; acceptsAnswer?: boolean; now?: number; state?: WorkflowApprovalState | null }): void {
+    callerIsOwner: boolean; mayControl?: boolean; acceptsAnswer?: boolean; state?: WorkflowApprovalState | null }): void {
     const overview = isJsonObject(view.run) ? view.run : null;
-    const now = options.now ?? Date.now();
-    const listed = overview ? [overview.nodeExecutions, overview.openExecutions].flatMap(list => (Array.isArray(list) ? list : [])) : [];
-    const run = options.state?.run !== undefined ? options.state.run
-        : overview && typeof overview.runId === "string"
-            ? { runId: overview.runId, mode: String(overview.mode), status: String(overview.status), stop: !!overview.stop } : null;
-    const past = (at: unknown) => typeof at === "string" && Number.isFinite(Date.parse(at)) && Date.parse(at) <= now;
-    const branchOpen = (execution: JsonObject): boolean => {
-        const id = branchParentOf(execution);
-        if (id === null) return true;
-        const parent = options.state?.parents?.[id] ?? listed.find(item => isJsonObject(item) && item.nodeExecutionId === id);
-        return !isJsonObject(parent) || (parent.state === "pending" && !past(parent.deadline));
+    const state = options.state ?? null;
+    const closed = (execution: JsonObject): boolean => {
+        const run = state?.run ?? null;
+        const branch = branchParentOf(execution);
+        return !run || run.mode !== "live" || run.stop || !["admitted", "running", "paused"].includes(run.status)
+            || (branch !== null && state?.parents?.[branch] !== true);
     };
     const annotate = (execution: JsonValue): JsonValue => {
         if (!isJsonObject(execution) || !isJsonObject(execution.approval) || typeof execution.approval.approvalId !== "string") return execution;
@@ -2157,10 +2160,9 @@ export function workflowApprovalAnswers(view: Record<string, unknown>, options: 
         let reason: string | null = null;
         if (options.acceptsAnswer === false) reason = "This Workflow does not accept a person's approval answer.";
         else if (!options.callerIsOwner || options.mayControl === false || approval.viewerIsPinnedOwner !== true) reason = "Only the pinned owner, while still the Workflow's owner, can answer.";
-        else if (approval.status !== "pending" || (run === null ? approval.mayAnswer !== true
-            : run.mode !== "live" || run.stop || !["admitted", "running", "paused"].includes(run.status) || !branchOpen(execution))) {
+        else if (approval.status !== "pending" || (state === null ? approval.mayAnswer !== true : closed(execution))) {
             reason = "This approval no longer accepts a new answer.";
-        } else if (typeof approval.deadlineAt !== "string" || !Number.isFinite(Date.parse(approval.deadlineAt)) || past(approval.deadlineAt)) {
+        } else if (state !== null && state.due?.[String(approval.approvalId)] !== false) {
             reason = "The approval deadline has passed.";
         }
         return { ...execution, approval: { ...approval, mayAnswer: reason === null, answerReason: reason } };
@@ -2414,6 +2416,8 @@ export async function childWorkflowsFromTool(
             const view = await readWorkflowModel(context.host, workflowSessionId, {}, "tool", {
                 callerSessionId: context.callerWorkflowSessionId,
             });
+            // A Workflow never answers an approval: every approval row it reads says so.
+            workflowApprovalAnswers(view, { callerIsOwner: false, state: null });
             return payload({ ok: true, ...view });
         }
         if (op === "stop" || op === "cancel") {

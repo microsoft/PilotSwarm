@@ -5385,6 +5385,18 @@ export class WorkflowStore {
     }
 
     /**
+     * Node executions' state and whether each deadline has passed (null: none), judged as approvals.respond() judges it: at one
+     * reading of PostgreSQL's clock, or at `at` (a test's frozen instant), with the deadline instant itself passed.
+     */
+    async readNodeDeadlines(ids: readonly string[], at?: string): Promise<Map<string, { state: string; due: boolean | null }>> {
+        if (ids.length === 0) return new Map();
+        const { rows } = await this.pool.query(`WITH c AS (SELECT COALESCE($2::timestamptz, clock_timestamp()) AS at)
+            SELECT node_execution_id, state, deadline_at <= (SELECT at FROM c) AS due FROM ${this.t.nodes} WHERE node_execution_id = ANY($1::text[])`,
+            [[...ids], at ?? null]);
+        return new Map(rows.map(row => [String(row.node_execution_id), { state: String(row.state), due: row.due === null ? null : row.due === true }]));
+    }
+
+    /**
      * Issue I1 (review R3-1): a node execution's state, read under a row lock that conflicts with the lock a decision takes
      * (FOR UPDATE, as completeAgentNode's), so the read is ordered after any decision still in flight: a COMMIT whose
      * answer was lost is waited for, not read around. `lockTimeoutMs` bounds the wait; past it the read fails (SQLSTATE
