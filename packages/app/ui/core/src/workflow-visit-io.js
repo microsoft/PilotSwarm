@@ -23,6 +23,8 @@ export const WORKFLOW_VISIT_WORDS = Object.freeze({
     noOutput: "No output.",
     cut: "Start only.",
     summary: "Summary.",
+    /** A Decision verdict cut short, said once above: its Output offers only its whole value. */
+    cutShort: "Cut short.",
     showAll: "Show all",
     showAllInput: "Show all input",
     /** An output a replay shows that its visit recorded after the moment shown. */

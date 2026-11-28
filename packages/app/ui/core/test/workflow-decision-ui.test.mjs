@@ -902,3 +902,48 @@ test("the Admin controller loads eligible Decision models and writes cluster_dec
         reasoningEffort: null, contextTier: null,
     });
 });
+
+test("fix 2 R5: a Decision says one verdict; clipped, error and supplied; an older clipped result is never shown apart", () => {
+    const count = (html, text) => html.split(text).length - 1;
+    const node = (read, extra = {}) => {
+        const selected = projectWorkflow({ readModel: read }).nodes.find(item => item.id === read.graph.initial);
+        return renderToStaticMarkup(React.createElement(WorkflowNodeSummary, {
+            selected, nodes: [selected], select() {}, runId: read.run.runId, onReadWholeValue() {}, visits: selected.executions, ...extra,
+        }));
+    };
+    // Clipped: the verdict once, then a neutral Output with Show all, its digest not the verdict again.
+    const output = { ...SCORE_OUTPUT, levels: [{ label: `Critical ${"z".repeat(12_000)}`, probability: 1 }] };
+    const outputPreview = `${JSON.stringify(output).slice(0, 500)}…`;
+    const decisionSummary = semanticSummaryFixture(output, true);
+    decisionSummary.levels = [{ label: `${decisionSummary.levels[0].label.slice(0, 160)}…`, probability: 1 }];
+    const clipped = node(decisionRead({ output, states: SCORE_STATES, execution: { outputPreview, decisionSummary } }));
+    assert.equal(count(clipped, "Scored 2.37"), 1, clipped);
+    assert.match(clipped, /data-field="visit-output"[^>]*>.*?<span class="ps-wf-io-digest">Cut short\.<\/span>/s);
+    assert.equal(count(clipped, 'data-action="whole-value"'), 1);
+    assert.doesNotMatch(clipped, /data-fact="now"/);
+
+    // Error: the failure verdict once; no Output block says it again.
+    const failed = node(decisionRead({ output: null }));
+    assert.equal(count(failed, "The Decision provider is unavailable. Try again later."), 1, failed);
+    assert.doesNotMatch(failed, /data-field="visit-output"/);
+
+    // Supplied: the supplied sentence is the verdict, once.
+    const text = "Supplied · engineering · Engineering confirmed.";
+    const supplied = node(decisionRead({ output: { questionType: "choice", outcome: "engineering", selection: "engineering", model: null }, execution: {
+        decisionSummary: { supplied: true, outcome: "engineering", text },
+        supplied: { from: { executionId: "source-visit" }, note: "Engineering confirmed." },
+    } }));
+    assert.equal(count(supplied, text), 1, supplied);
+    assert.doesNotMatch(supplied, /data-field="visit-output"/);
+
+    // A later pending visit: its own Output is "—"; visit 1's clipped result is not shown apart.
+    const read = decisionRead({ output, states: SCORE_STATES, execution: { outputPreview, decisionSummary, enteredAt: "2026-11-28T19:00:00.000Z",
+        endedAt: "2026-11-28T19:00:05.000Z" } });
+    read.run.nodeExecutions.push({ ...read.run.nodeExecutions[0], nodeExecutionId: "nx-score_ticket-2", ordinal: 2, state: "pending", outcome: null,
+        resultKind: null, outputPreview: undefined, decisionSummary: undefined, enteredAt: "2026-11-28T19:01:00.000Z", endedAt: undefined });
+    const pending = node(read);
+    assert.doesNotMatch(pending, /Scored 2\.37/, pending);
+    assert.doesNotMatch(pending, /data-fact="result"[^>]*><h3>/);
+    assert.doesNotMatch(pending, /data-action="whole-value"/);
+    assert.match(pending, /data-output="pending"/);
+});

@@ -592,7 +592,8 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
     const decision = summary.decision ? workflowDecisionSummary(selected, visit ?? current, { taken }) : null;
     // Review 2026-11-28 (R6): a Decision's verdict is said once: no "Done · …" line, no result block or Output digest again.
     const verdict = Boolean(decision && decision.outcome !== "Not run");
-    const apart = summary.result && !(verdict && !summary.result.truncated) && (!io || (!replay && io.output.kind === "pending" && summary.result.executionId !== io.id)) ? summary.result : null;
+    // Fix 2 (R5): a Decision's result is its verdict, the visit shown's only; an older visit's is never shown apart.
+    const apart = summary.result && !summary.decision && (!io || (!replay && io.output.kind === "pending" && summary.result.executionId !== io.id)) ? summary.result : null;
     const apartVisit = apart && io ? (selected.executions ?? []).find(item => item?.id === apart.executionId) : null;
     const result = apart ? { ...apart, label: `${apart.label}${Number.isSafeInteger(apartVisit?.ordinal) ? ` · visit ${apartVisit.ordinal}` : ""}` } : null;
     const whole = result?.executionId && runId && (!result.semantic || result.truncated)
@@ -650,7 +651,7 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
                 { "data-fact": "receive-taken" }) : null,
             decision?.model ? fact("Model", decision.model, { "data-fact": "decision-model" }) : null,
             decision?.latency ? fact("Latency", decision.latency, { "data-fact": "decision-latency" }) : null),
-        io ? h(WorkflowVisitSection, { key: io.id, io, result: !result, said: verdict && io.output.semantic && !io.output.truncated, runId, executionValues, onReadWholeValue, onOpenOrigin: openSession }) : null,
+        io ? h(WorkflowVisitSection, { key: io.id, io, result: !result, said: verdict && io.output.semantic, runId, executionValues, onReadWholeValue, onOpenOrigin: openSession }) : null,
         result ? h("div", { className: `ps-wf-result${result.error ? " is-error" : ""}`, "data-fact": "result" },
             h("h3", null, result.label),
             h(CodeBlock, { text: result.text, language: "auto" }),
