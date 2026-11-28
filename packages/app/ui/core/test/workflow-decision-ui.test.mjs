@@ -669,11 +669,12 @@ test("a completed node with an unsettled claimed call exposes a distinct durable
     assert.match(tui, /Usage settlement is incomplete/);
 });
 
-async function tuiDecisionLines({ output = CHOICE_OUTPUT, states = DECISION_STATES, execution = {} } = {}) {
+async function tuiDecisionLines({ output = CHOICE_OUTPUT, states = DECISION_STATES, execution = {}, more = [] } = {}) {
     const shown = decisionRead({ output, states, execution: {
         inference: { operationId: "operation-secret", attempt: 2, tokensTotal: null, settledAt: "2026-11-19T00:00:00Z" },
         ...execution,
     } });
+    shown.run.nodeExecutions.push(...more);
     const transport = { getSessionEventsBefore: async () => [], readWorkflow: async () => shown };
     const store = createStore(appReducer, createInitialState({ mode: "local" }));
     const controller = new PilotSwarmUiController({ store, transport });
@@ -946,4 +947,16 @@ test("fix 2 R5: a Decision says one verdict; clipped, error and supplied; an old
     assert.doesNotMatch(pending, /data-fact="result"[^>]*><h3>/);
     assert.doesNotMatch(pending, /data-action="whole-value"/);
     assert.match(pending, /data-output="pending"/);
+});
+
+test("fix 2 R6: the mounted TUI says a Decision's verdict once, with no generic Outcome row, its latency and the route it took", async () => {
+    const text = await tuiDecisionLines({
+        execution: { inference: { operationId: "operation-secret", attempt: 1, latencyMs: 379, settledAt: "2026-11-19T00:00:00Z" } },
+        more: [done("done", 2, "succeeded", { predecessorId: "nx-route_ticket-1", arrivalRoute: "uncertain" })],
+    });
+    assert.doesNotMatch(text, /^Outcome:/m, text);
+    assert.equal(text.split("Decision: Uncertain").length - 1, 1, text);
+    assert.match(text, /^Latency: 379 ms$/m);
+    assert.match(text, /▶ uncertain → done/);
+    assert.doesNotMatch(text, /▶ (engineering|billing|support|failure)/);
 });

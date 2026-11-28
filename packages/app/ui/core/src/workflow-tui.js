@@ -1807,16 +1807,19 @@ function detailLines(selection, width, decisionCapability = null) {
     add(`Status: ${selected.stateLabel}`);
     // Review 19:27Z (rows 6, 7): "Visits: 3+" (older visits not loaded); "Outcome: ✕ limit", in the Workflow's words.
     add(`Visits: ${workflowRunsText(selected.runs, selected.partial)}`);
-    add(`Outcome: ${node.outcome ? node.resultKind === "runtime_error" ? visitResultWords(node, node.kind) : workflowOutcomeWord(node.outcome) : "not recorded"}`);
-    // Why the visit the details show ended (owner decision q14; mock M14 "Inspect cancellation").
-    const ending = workflowVisitEnding(workflowShownExecution(node, projection.flow?.runId ?? null, projection.selectedExecution).execution);
-    if (ending) for (const text of wrapped(`Why it ended: ${ending.text}`, Math.max(20, width))) add(text);
     const shownDecisionVisit = workflowShownExecution(node, projection.flow?.runId ?? null, projection.selectedExecution).execution;
     // Review R2: the route the visit shown took, from evidence only (workflowRouteTaken, as the Portal): ▶ in Next, "took".
     const taken = shownDecisionVisit ? workflowRouteTaken(node, shownDecisionVisit, projection.flow?.allExecutions ?? node.executions,
         { terminalState: projection.flow?.status?.terminalState ?? null }) : null;
-    if (node.kind === "decision") {
-        const decision = workflowDecisionSummary(node, shownDecisionVisit, { taken });
+    // Fix 2 (R6): a Decision's verdict for the chosen visit is its outcome; no generic Outcome row says it again.
+    const decision = node.kind === "decision" ? workflowDecisionSummary(node, shownDecisionVisit, { taken }) : null;
+    if (!decision || decision.outcome === "Not run") {
+        add(`Outcome: ${node.outcome ? node.resultKind === "runtime_error" ? visitResultWords(node, node.kind) : workflowOutcomeWord(node.outcome) : "not recorded"}`);
+    }
+    // Why the visit the details show ended (owner decision q14; mock M14 "Inspect cancellation").
+    const ending = workflowVisitEnding(shownDecisionVisit);
+    if (ending) for (const text of wrapped(`Why it ended: ${ending.text}`, Math.max(20, width))) add(text);
+    if (decision) {
         // Review UX-A3, R6: the Portal's one verdict line, once, in the same words (workflowDecisionSummary), the model's
         // short name and the call's latency.
         for (const text of wrapped(`Decision: ${decision.text}`, Math.max(20, width))) add(text, "cyan");
