@@ -5,7 +5,7 @@
  * operation_id returns the same receipt, and the receipt names the session (viaSessionId). A person's answer through
  * the management client (with or without an originating session) is the same respond(): the first answer wins.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import pg from "pg";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
@@ -13,7 +13,9 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { PilotSwarmManagementClient } from "../helpers/local-workers.js";
 import { PgSessionCatalog } from "../../src/cms.ts";
 import { createWorkflow } from "../../src/workflow/service.ts";
-import { readWorkflowFromTool, updateWorkflowFromTool } from "../../src/workflow/tools.ts";
+import { WorkflowStore } from "../../src/workflow/store.ts";
+import { WorkflowApprovalStore } from "../../src/workflow/approval.ts";
+import { childWorkflowsFromTool, readWorkflowFromTool, updateWorkflowFromTool, workflowApprovalAnswers, workflowApprovalState } from "../../src/workflow/tools.ts";
 import { registerWorkflow } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store-primitives.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
@@ -397,5 +399,112 @@ describe("workflow approval answered by the controlling session", () => {
             await mgmt.stop();
             await h.stop();
         }
+    });
+
+    it("every read judges the deadline and the branch by PostgreSQL's clock, as the answer does; a Workflow's read says it cannot answer", { timeout: TIMEOUT }, async () => {
+        const env = getEnv();
+        const h = await harness(env);
+        const mgmt = new PilotSwarmManagementClient({ store: env.store, duroxideSchema: env.duroxideSchema, cmsSchema: env.cmsSchema,
+            factsSchema: env.factsSchema, workflowCommands: {} });
+        await mgmt.start();
+        const sql = new pg.Pool({ connectionString: env.store, max: 1 });
+        const schema = `"${env.cmsSchema.replace(/"/g, '""')}"`;
+        const readDeadlines = WorkflowStore.prototype.readNodeDeadlines;
+        try {
+            const parentId = randomUUID();
+            await h.host.catalog.createSession(parentId, { owner: OWNER });
+            const context = { callerSessionId: parentId, host: h.host };
+            const workflowId = randomUUID();
+            await createWorkflow(h.host, { workflowSessionId: workflowId, parentSessionId: parentId, yaml: BRANCHED,
+                actor: ACTOR, operationId: "start", start: { inputs: {} } });
+            const read = async args => JSON.parse(await readWorkflowFromTool({ workflow_id: workflowId, ...args }, context));
+            const overview = await until(async () => {
+                const view = await read({ limit: 1 });
+                return view.run?.nodeExecutions?.[0]?.stateId === "hold" ? view : null;
+            }, "the sibling branch to enter a newer row");
+            const open = overview.run.openExecutions.find(execution => execution.approval);
+            const { approvalId, contextSha256 } = open.approval;
+            const parallelId = open.branch?.parallelNodeExecutionId;
+            expect(typeof parallelId).toBe("string");
+            const cursor = overview.run.pages.executions.nextCursor;
+            const at = expr => `to_char((${expr}) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+            const { rows: [deadline] } = await sql.query(`SELECT ${at("deadline_at")} AS d, ${at("deadline_at - interval '1 microsecond'")} AS before
+                FROM ${schema}.workflow_node_executions WHERE node_execution_id=$1`, [approvalId]);
+
+            // A Workflow (the child_workflows tool) reads the approval row as one it cannot answer.
+            const child = JSON.parse(await childWorkflowsFromTool({ operation: "read", workflow_id: workflowId },
+                { callerWorkflowSessionId: parentId, host: h.host }));
+            expect(child.run.openExecutions.find(execution => execution.approval?.approvalId === approvalId).approval)
+                .toMatchObject({ mayAnswer: false, answerReason: "Only the pinned owner, while still the Workflow's owner, can answer." });
+
+            const approvalsIn = view => (view.run ? [...view.run.nodeExecutions, ...view.run.openExecutions] : [...(view.items ?? []), view.execution])
+                .filter(execution => execution?.approval?.approvalId === approvalId).map(execution => execution.approval);
+            // The approval as the six reads show it (the session's and the owner's overview, page and execution), with PostgreSQL's
+            // clock frozen at `instant` and this host's clock reading `hostNow`, which no read may use.
+            const shown = async (instant, hostNow) => {
+                const judged = vi.spyOn(WorkflowStore.prototype, "readNodeDeadlines")
+                    .mockImplementation(function (ids) { return readDeadlines.call(this, ids, instant); });
+                vi.spyOn(Date, "now").mockReturnValue(hostNow);
+                try {
+                    const views = [await read({ limit: 1 }), await read({ cursor, limit: 50 }), await read({ execution_id: approvalId }),
+                        await mgmt.readWorkflow(workflowId, {}, { principal: OWNER }),
+                        await mgmt.readWorkflow(workflowId, { cursor, limit: 50 }, { principal: OWNER }),
+                        await mgmt.readWorkflow(workflowId, { executionId: approvalId }, { principal: OWNER })];
+                    expect(judged.mock.calls.length).toBe(6);
+                    return views.map(view => {
+                        const rows = approvalsIn(view);
+                        expect(rows.length).toBeGreaterThan(0);
+                        return rows;
+                    }).flat();
+                } finally {
+                    vi.restoreAllMocks();
+                }
+            };
+            const hour = 3_600_000;
+            const dMs = Date.parse(deadline.d);
+            // One microsecond before the deadline every read takes an answer, though this host's clock is an hour past it.
+            for (const approval of await shown(deadline.before, dMs + hour)) expect(approval).toMatchObject({ mayAnswer: true, answerReason: null });
+            // At the deadline instant every read refuses, as respond() does (deadline_at <= now), though this host's clock is an hour before it.
+            for (const approval of await shown(deadline.d, dMs - hour)) {
+                expect(approval).toMatchObject({ mayAnswer: false, answerReason: "The approval deadline has passed." });
+            }
+
+            const answerAt = async (instant, operationId) => {
+                vi.spyOn(WorkflowApprovalStore.prototype, "clock").mockResolvedValue(instant);
+                try {
+                    return JSON.parse(await updateWorkflowFromTool({ workflow_id: workflowId, operation: "approval_respond", operation_id: operationId,
+                        run_id: overview.run.runId, approval_id: approvalId, context_sha256: contextSha256, decision: "approved" }, context));
+                } finally {
+                    vi.restoreAllMocks();
+                }
+            };
+            // The branch's parallel row past its own deadline (still days away, so the run never acts on it): the branch is closed.
+            const { rows: [parallel] } = await sql.query(`SELECT deadline_at::text AS d FROM ${schema}.workflow_node_executions WHERE node_execution_id=$1`, [parallelId]);
+            await sql.query(`UPDATE ${schema}.workflow_node_executions SET deadline_at=$2::timestamptz - interval '1 second' WHERE node_execution_id=$1`,
+                [parallelId, deadline.d]);
+            for (const approval of await shown(deadline.before, dMs - hour)) {
+                expect(approval).toMatchObject({ mayAnswer: false, answerReason: "This approval no longer accepts a new answer." });
+            }
+            expect(await answerAt(deadline.before, "branch-closed")).toMatchObject({ ok: false, error: { code: "APPROVAL_CLOSED" } });
+            await sql.query(`UPDATE ${schema}.workflow_node_executions SET deadline_at=$2::timestamptz WHERE node_execution_id=$1`, [parallelId, parallel.d]);
+
+            expect(await answerAt(deadline.d, "at-deadline")).toMatchObject({ ok: false, error: { code: "APPROVAL_EXPIRED" } });
+        } finally {
+            vi.restoreAllMocks();
+            await sql.end();
+            await mgmt.stop();
+            await h.stop();
+        }
+    });
+
+    it("an approval whose branch parent row is missing is closed", async () => {
+        const view = { run: { runId: "r1", nodeExecutions: [{ nodeExecutionId: "a1", branch: { parallelNodeExecutionId: "p1" },
+            approval: { approvalId: "a1", status: "pending", viewerIsPinnedOwner: true } }], openExecutions: [] } };
+        const store = { readRun: async () => ({ runId: "r1", mode: "live", status: "running", stop: null }),
+            readNodeDeadlines: async () => new Map([["a1", { state: "pending", due: false }]]) };
+        const state = await workflowApprovalState(store, view);
+        expect(state).toMatchObject({ due: { a1: false }, parents: { p1: false } });
+        workflowApprovalAnswers(view, { callerIsOwner: true, state });
+        expect(view.run.nodeExecutions[0].approval).toMatchObject({ mayAnswer: false, answerReason: "This approval no longer accepts a new answer." });
     });
 });
