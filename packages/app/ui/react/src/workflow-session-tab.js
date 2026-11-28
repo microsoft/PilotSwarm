@@ -631,7 +631,7 @@ function SessionWorkflowList({ controller, definition, byId, views, onOpen, onSt
                     const model = workflowChildModel(view);
                     const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
                     const times = workflowSessionClock(session, view, histories?.get?.(row.sessionId)?.events);
-                    const reason = state?.key === "failed" && model?.run && model.run.mode !== "test" ? workflowFailure(model.run)?.headline ?? null : null;
+                    const reason = state?.key === "failed" && model?.run && model.run.mode !== "test" ? workflowFailure(model.run, { events: histories?.get?.(row.sessionId)?.events })?.headline ?? null : null;
                     const startedAt = times.started !== null ? times.started : row.createdAt ?? null;
                     const started = startedAt !== null ? runClock(startedAt) : null;
                     return h("div", { key: row.sessionId, role: "row", className: "ps-wf-list-row is-action", "data-session-id": row.sessionId,

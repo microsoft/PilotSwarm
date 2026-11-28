@@ -1784,7 +1784,7 @@ function detailLines(selection, width, decisionCapability = null) {
     if (status?.detail && !projection.flow?.ending && status.phase !== "unverified") add(`! ${status.detail}`, "yellow");
     // Review UI-D10: a failed Workflow's failure first, in the portal's plain words (workflowFailure), wrapped.
     const shownRun = projection.runReadModel?.run ?? null;
-    const failure = shownRun && shownRun.mode !== "test" ? workflowFailure(shownRun) : null;
+    const failure = shownRun && shownRun.mode !== "test" ? workflowFailure(shownRun, { events: projection.events }) : null;
     if (failure) for (const text of wrapped(failure.headline, Math.max(20, width))) add(text, "red");
     // Why the shown run ended (owner decision q14), wrapped: it is read whole.
     if (projection.flow?.ending) for (const text of wrapped(projection.flow.ending.text, Math.max(20, width))) add(text, "yellow");

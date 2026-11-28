@@ -80,7 +80,7 @@ test("Now, Runs and the last result say where the node is, how often it ran and 
         "Failed · action unknown · 17:44 UTC");
     const failedNode = { ...node, executions: [{ ...failed, id: "nx-9", ordinal: 9 }] };
     assert.deepEqual(workflowNodeSummary(failedNode, { execution: failedNode.executions[0], now: NOW }).result,
-        { label: "Error", text: "The API refused the call. Try later. · execution_failed", truncated: false, executionId: "nx-9", error: true });
+        { label: "Error", text: "The API refused the call. Try later.", truncated: false, executionId: "nx-9", error: true });
     assert.equal(workflowNodeNow({ kind: "script", type: "script", runs: 0 }, null, NOW), "Not reached");
     assert.equal(workflowNodeDuration(125_000), "2 min 5 s");
     assert.equal(workflowNodeDuration(3_780_000), "1 h 3 min");

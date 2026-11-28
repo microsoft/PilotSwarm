@@ -7,7 +7,7 @@
  */
 import { shortSessionId } from "./formatting.js";
 import { compareWorkflowVisitRank, formatSeconds, workflowReplayFrames, workflowVisitScope, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind, workflowSenderText } from "./workflow-view.js";
-import { workflowErrorParts, workflowErrorLeavesOut, workflowServerErrorWords } from "./workflow-error-words.js";
+import { workflowErrorLeavesOut, workflowServerErrorWords } from "./workflow-error-words.js";
 import { workflowDecisionSummary } from "./workflow-decision.js";
 import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowUtcClock, workflowUtcTitle } from "./workflow-words.js";
 
@@ -256,12 +256,12 @@ export function workflowNodeResult(node, execution, { ended: itemEnded = undefin
         };
     }
     if (ended.resultKind === "runtime_error") {
-        // In plain words (workflowErrorWords), with the error's code; the whole error is read on request. Review UI-D7:
-        // words that leave out recorded detail are a summary, and the whole error stays readable (`truncated`, `summary`).
-        const parts = workflowErrorParts(ended.errorPreview);
+        // In plain words (workflowErrorWords), the same sentence as the banner and the lists; the error's code is in the whole
+        // error, read on request (review of 3b8103ae3, ruling 11). Review UI-D7: words that leave out recorded detail are a
+        // summary, and the whole error stays readable (`truncated`, `summary`).
         const words = workflowServerErrorWords(ended);
         const leavesOut = words ? workflowErrorLeavesOut(ended.errorPreview, words) : false;
-        const value = words ? { text: `${words}${parts?.code && parts.code !== words ? ` · ${parts.code}` : ""}`, truncated: leavesOut,
+        const value = words ? { text: words, truncated: leavesOut,
             ...(leavesOut ? { summary: true } : {}) }
             : workflowReadableValue(ended.errorPreview);
         return value ? { label: ended.outcome === "cancelled" ? "Why canceled" : "Error", ...value, executionId: ended.id ?? null, error: true } : null;

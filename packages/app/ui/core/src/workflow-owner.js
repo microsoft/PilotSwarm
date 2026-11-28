@@ -314,10 +314,12 @@ export function workflowStateOf(session, view = null) {
  * each item (its branch, `itemOf` or the item's number) says where. Coordinator 2026-11-06: the words, never the raw error
  * JSON (workflowErrorWords: "Unknown model …"); the error as it arrived is `details`, for
  * a folded block. `headline` reads "poll failed: …" ("check failed on item 3: …"); `reason`, beside a Failed chip, reads
- * "at poll: …". Null when nothing says.
+ * "at poll: …". Null when nothing says. Review of 3b8103ae3 (ruling 11): every screen passes the run's events, so a
+ * terminal-only failure reads the same sentence (its end event's summary) in the banner, both lists and the TUI.
  */
-export function workflowFailure(run, { itemOf = null, summary = null } = {}) {
+export function workflowFailure(run, { itemOf = null, summary = null, events = null } = {}) {
     if (!isRecord(run) || run.status !== "failed") return null;
+    if (summary === null && events) summary = workflowFailedSummary(events, text(run.runId));
     const envelope = jsonRecord(run.error);
     const causeId = text(envelope?.details?.nodeExecutionId);
     const rows = [...(Array.isArray(run.nodeExecutions) ? run.nodeExecutions : []), ...(Array.isArray(run.openExecutions) ? run.openExecutions : [])];
@@ -350,6 +352,16 @@ export function workflowFailure(run, { itemOf = null, summary = null } = {}) {
         headline: `${stateId ? `${stateId} failed` : "Failed"}${item ? ` · item ${item}` : ""}${words ? `: ${words}` : ""}`,
         reason: `${where ? `at ${where}` : ""}${where && words ? ": " : ""}${words ?? ""}`,
     };
+}
+
+/** F6: a failed run's terminal summary, from its last `workflow.failed` event (of `runId` when given); else null. Pure. */
+export function workflowFailedSummary(events, runId = null) {
+    const list = Array.isArray(events) ? events : [];
+    for (let at = list.length - 1; at >= 0; at -= 1) {
+        const event = list[at];
+        if (event?.eventType === "workflow.failed" && (!runId || event.data?.runId === runId)) return text(event.data?.summary);
+    }
+    return null;
 }
 
 /**

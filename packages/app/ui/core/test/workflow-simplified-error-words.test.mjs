@@ -69,7 +69,7 @@ test("the failed Workflow's headline, reason and details, and the Node panel, us
     assert.equal(failure.details, CUT);
     const node = { id: "poll", type: "script", runs: 7 };
     const execution = { id: "nx-poll-7", status: "completed", resultKind: "runtime_error", outcome: "execution_failed", errorPreview: CUT };
-    assert.equal(workflowNodeResult(node, execution)?.text, `${WORDS} · execution_failed`);
+    assert.equal(workflowNodeResult(node, execution)?.text, WORDS);
     assert.doesNotMatch(workflowNodeNow(node, execution) ?? "", /exitCode|stderr/);
 });
 

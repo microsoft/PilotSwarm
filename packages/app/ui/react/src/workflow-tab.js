@@ -26,7 +26,7 @@ import {
     WORKFLOW_AGENT_LOG_VISITS, workflowAgentLogSessions, workflowAgentNodeLog, workflowBaseInstructionsMatch, workflowBaseInstructionsReadable,
 } from "../../core/src/workflow-agent-log.js";
 import {
-    selectWorkflowTabContext, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowElapsedText, workflowFailure,
+    selectWorkflowTabContext, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowElapsedText, workflowFailedSummary, workflowFailure,
     workflowPanelHeight, workflowPanelIsSide, workflowPanelWidth, workflowPickerFace, workflowPickerGroupLabel, workflowPickerOptionLabel, workflowSessionClock, workflowStarted,
     workflowStateOf, workflowChildDefinitionFacts, workflowDefinitionHeaderText, workflowDefinitionOptionLabel, workflowListVersionText,
     workflowUnstartedChildren, workflowUnstartedLine, workflowChosenVersion, workflowDefinitionVersions, workflowVersionFromOptionValue,
@@ -886,7 +886,7 @@ function WorkflowList({ controller, definition, byId, views, onOpen, onStart, on
                     const model = workflowChildModel(view);
                     const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
                     const times = workflowSessionClock(session, view, histories?.get?.(row.sessionId)?.events);
-                    const reason = state?.key === "failed" && model?.run && model.run.mode !== "test" ? workflowFailure(model.run)?.headline ?? null : null;
+                    const reason = state?.key === "failed" && model?.run && model.run.mode !== "test" ? workflowFailure(model.run, { events: histories?.get?.(row.sessionId)?.events })?.headline ?? null : null;
                     // Review UI-16: a real row with cells; its action is a named button in its first cell (a click anywhere on
                     // the row does the same).
                     return h("div", { key: row.sessionId, role: "row", className: "ps-wf-list-row is-action", "data-session-id": row.sessionId,
@@ -1090,13 +1090,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         ?? (Number.isSafeInteger(projection?.readModel?.runRevision) ? projection.readModel.runRevision : null);
     const revisionWords = savedRevision !== null ? `rev ${savedRevision}` : revision !== null ? `rev ${revision}` : null;
     // F6: a failed terminal's summary, from the run's end event, for a run whose failure route ended it with no error of its own.
-    const endSummary = React.useMemo(() => {
-        for (let at = events.length - 1; at >= 0; at -= 1) {
-            const event = events[at];
-            if (event?.eventType === "workflow.failed" && (!runId || event.data?.runId === runId)) return typeof event.data?.summary === "string" ? event.data.summary : null;
-        }
-        return null;
-    }, [events, runId]);
+    const endSummary = React.useMemo(() => workflowFailedSummary(events, runId), [events, runId]);
     const failure = state?.key === "failed" && readModel?.run && readModel.run.mode !== "test" ? workflowFailure(readModel.run, { summary: endSummary }) : null;
     const [stopping, setStopping] = React.useState(false);
     // r3 (390 px): a phone shows the failure on one line beside Details; a tap on it shows all of it.

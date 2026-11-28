@@ -25,7 +25,7 @@ test("the server's words first; the preview's only without them", () => {
     assert.equal(workflowServerErrorWords({ errorWords: WORDS, errorPreview: CUT }), SAID);
     assert.notEqual(workflowErrorWords(CUT), WORDS, "the cut preview alone cannot say the line");
     assert.equal(workflowServerErrorWords({ errorPreview: "\"{\\\"code\\\":\\\"timed_out\\\",\\\"message\\\":\\\"Too slow.\\\"}\"" }), "Too slow.");
-    assert.equal(workflowServerErrorWords({ errorWords: WORDS, error: "x" }, "error"), SAID);
+    assert.equal(workflowServerErrorWords({ errorWords: WORDS, error: JSON.stringify({ code: "execution_failed", message: "x" }) }, "error"), SAID);
     assert.equal(workflowServerErrorWords({ error: "the feed did not answer" }, "error"), "the feed did not answer");
     assert.equal(workflowServerErrorWords(null), null);
 });
@@ -68,4 +68,34 @@ test("a step's failure event carries its words to the graph before its read", ()
     const node = projection.nodes.find(item => item.id === "poll");
     const execution = node.current ?? node.executions?.at(-1);
     assert.equal(execution?.errorWords, WORDS);
+});
+
+// Review of 3b8103ae3 (ruling 11): one authoritative sentence. The legacy script lead is dropped only from a proven script
+// error; the error's code is never in the main text (it stays in the whole error); a terminal-only failure says its end
+// event's summary wherever its events are passed (banner, both lists, TUI).
+test("ruling 11: the legacy lead goes only from a proven script error, and the code stays out of the main text", () => {
+    const lead = "the script stopped with an error: not a script";
+    assert.equal(workflowServerErrorWords({ errorWords: lead, errorPreview: JSON.stringify({ code: "tool_failed", message: "m" }) }), lead,
+        "a non-script error keeps its own words");
+    assert.equal(workflowServerErrorWords({ errorWords: lead, errorPreview: JSON.stringify({ code: "execution_failed", message: "m" }) }), "not a script");
+    const node = { id: "notify", type: "send", runs: 1 };
+    const visit = { id: "nx-1", status: "completed", resultKind: "runtime_error", outcome: "send_failed",
+        errorPreview: JSON.stringify({ code: "send_failed", message: "The parent session is gone." }) };
+    const result = workflowNodeResult(node, visit);
+    assert.equal(result.text, "The parent session is gone.");
+    assert.ok(!result.text.includes("send_failed"), "no code in the sentence");
+});
+
+test("ruling 11: a terminal-only failure reads its end event's summary with events, the same for every screen", async () => {
+    const { workflowFailedSummary } = await import("../src/workflow-owner.js");
+    const run = { runId: "run-9", status: "failed", terminalState: "gave_up", outcome: "failed", nodeExecutions: [] };
+    const events = [
+        { eventType: "workflow.failed", data: { runId: "run-8", summary: "older run" } },
+        { eventType: "workflow.failed", data: { runId: "run-9", summary: "check failed: The input asked for a failure." } },
+    ];
+    assert.equal(workflowFailedSummary(events, "run-9"), "check failed: The input asked for a failure.");
+    const banner = workflowFailure(run, { summary: workflowFailedSummary(events, "run-9") }).headline;
+    assert.equal(workflowFailure(run, { events }).headline, banner);
+    assert.equal(banner, "check failed: The input asked for a failure.");
+    assert.equal(workflowFailure(run).headline, "Ended at gave_up · failed", "without events it says what is known");
 });
