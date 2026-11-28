@@ -264,7 +264,8 @@ function tab(workflowId, model, { ownerStatus = "idle", view = {}, withoutRerun 
 
 test("the header names a re-run's source and a source's re-run; the failure banner offers Re-run from here…", () => {
     const three = tab("wf-3", rerunModel());
-    assert.match(three, /<button type="button" class="ps-link-button ps-wf-rerun-of is-supplied" data-field="rerun-of"[^>]*>re-run of #2 · supplied provision</);
+    // Ruling 9: the face says where it started; ruling 12: the origin Workflow and its visit stay pinned, in the tooltip.
+    assert.match(three, /<button type="button" class="ps-link-button ps-wf-rerun-of is-supplied" data-field="rerun-of"[^>]*title="Re-run of #2 · supplied provision · visit 1\. Open it\."[^>]*>re-run · supplied provision</);
     const failed = readModel({ graph: { revision: 3, initial: "validate", states: STATES },
         run: { runId: "run-2", status: "failed", outcome: null, error: { code: "timed_out", message: "provision timed out after 300 s." } },
         runs: [{ runId: "run-2", mode: "live", status: "failed", revision: 3, outcome: null }],

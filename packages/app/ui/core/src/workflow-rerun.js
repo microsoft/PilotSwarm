@@ -422,9 +422,10 @@ export function workflowRerunSheet(plan, { draft = null, name = null, sourceNumb
  */
 export function workflowRerunChip(rerunOf, { numberOf = null, phone = false } = {}) {
     if (!isRecord(rerunOf) || !text(rerunOf.workflowId)) return null;
-    const of = `re-run of ${numbered(numberOf, rerunOf.workflowId) ?? "an earlier Workflow"}`;
-    if (phone || !text(rerunOf.stateId)) return of;
-    return rerunOf.mode === "supply" ? `${of} · supplied ${rerunOf.stateId}` : `${of} from ${rerunOf.stateId}`;
+    // Review fixes, ruling 9: the header's meta says where it started ("re-run from review_routing"); which Workflow it
+    // re-ran, with the visit, is the tooltip (workflowRerunChipTitle), and a click opens it.
+    if (phone || !text(rerunOf.stateId)) return "re-run";
+    return rerunOf.mode === "supply" ? `re-run · supplied ${rerunOf.stateId}` : `re-run from ${rerunOf.stateId}`;
 }
 
 /** The re-run words' tooltip: where it started, with its visit ("Re-run of #2 from finish · visit 1"), and what a click does. Pure. */

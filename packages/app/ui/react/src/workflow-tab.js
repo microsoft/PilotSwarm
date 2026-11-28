@@ -17,7 +17,7 @@ import { workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, wor
 } from "../../core/src/workflow-words.js";
 import {
     normalizeWorkflowDecisionCapability, reconcileWorkflowDecisionOverrideSelection,
-    workflowDecisionOverrideMap, workflowDecisionUnavailableText, workflowStartDecisionModels,
+    workflowDecisionModelName, workflowDecisionOverrideMap, workflowDecisionUnavailableText, workflowStartDecisionModels,
 } from "../../core/src/workflow-decision.js";
 import { AUTO_HISTORY_EVENT_SOFT_CAP, SESSION_NAV_SETTLE_MS } from "../../core/src/controller.js";
 import { workflowApprovalAnswered, workflowApprovalWaiting, workflowNodeSummary } from "../../core/src/workflow-node-summary.js";
@@ -1173,8 +1173,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 ? h(StateChip, { state, time: took,
                     title: [state.title, started ? `Started ${started}` : null, revisionWords].filter(Boolean).join(" · ") })
                 : h(StateChip, { state }),
-            // Review 2026-11-28 (UX-A6): one plain meta line: "rev 2 · re-run of #1 from review_routing · 17:37 UTC · 2:00:35". The
-            // re-run origin is a link (not a disabled button used as a label); what re-ran it ("Re-run as #3") follows.
+            // Review 2026-11-28 (UX-A6), ruling 9: one plain meta line that never wraps: "rev 2 · re-run from review_routing ·
+            // 17:37 UTC · 2:00:35". The re-run origin is a link (its tooltip names the Workflow and visit); "Re-run as #3" follows.
             phone ? (rerunLink ? h("span", { className: "ps-wf-bar-meta", "data-wf-chrome": "meta" }, rerunLink) : null)
                 : h("span", { className: "ps-wf-bar-text ps-wf-bar-meta", "data-wf-chrome": "meta", title: headerTitle || undefined },
                     ...joinMeta([revisionWords, rerunLink, rerunsChip ? h("span", { key: "reruns", "data-field": "reruns" }, rerunsChip) : null, started, took])),
@@ -1418,7 +1418,7 @@ export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, p
         return phone && savedRevision !== null ? `${words} · rev ${savedRevision}` : words;
     };
     // OF-S2-8 (owner, 2026-11-07T23:19Z): the picker says what it picks, "Workflow", in words beside it.
-    return h(FacedPicker, { id, label: "Workflow", kind: "is-number", chrome: "run-picker", face: shown ? workflowPickerFace(shown.number, count) : "—", value: chosen,
+    return h(FacedPicker, { id, label: "Workflow", kind: "is-number", chrome: "run-picker", face: shown ? workflowPickerFace(shown.number) : "—", value: chosen,
         onChange: event => onOpen(event.target.value === "__all__" ? null : event.target.value) },
         h("optgroup", { label: workflowPickerGroupLabel(count) },
             rows.map(row => h("option", { key: row.sessionId, value: row.sessionId }, label(row)))),
@@ -1578,7 +1578,6 @@ export function WorkflowApprovalDetails({ controller, sessionId, approval }) {
         canAnswer ? h("div", { className: "ps-wf-approval-bar", "data-field": "approval-bar", role: "group", "aria-label": "Answer" },
             ["approved", "rejected"].map(decision => h("button", {
                 key: decision, type: "button", className: `ps-mini-button ps-wf-approval-answer is-${decision}`, "data-action": `approval-${decision}`,
-                style: { minHeight: 44 },
                 title: decision === "approved" ? "This answer applies only to this proposal. It grants no permission for later Azure, Git or Azure DevOps actions."
                     : "Enter a reason to reject.",
                 "aria-disabled": busy || undefined, onClick: () => answer(decision),
@@ -1816,7 +1815,7 @@ function StopDialog({ controller, sessionId, runId, title, stop, cancel, onClose
             h("button", { key: "keep", type: "button", className: "ps-mini-button", onClick: onClose }, "Keep running"),
             h("button", { key: "stop", type: "button", className: "ps-mini-button is-danger", "data-operation": choice, disabled: !runId,
                 // UX2D-F2: busy is aria-disabled, not disabled, so the focused button keeps focus while the request runs.
-                "aria-disabled": busy || undefined, onClick: send }, busy ? "Stopping…" : choice === "cancel" ? "Cancel now" : "Stop after current nodes"),
+                "aria-disabled": busy || undefined, onClick: send }, busy ? (choice === "cancel" ? "Cancelling…" : "Stopping…") : choice === "cancel" ? "Cancel now" : "Stop after current nodes"),
         ] },
         h("div", { className: "ps-wf-choices", role: "radiogroup", "aria-label": "How to stop" },
             option("stop", "Let started nodes finish, then cancel", "No new node starts; started nodes get up to 60 s.", stop),
@@ -2253,8 +2252,11 @@ export function StartDialog({ controller, sessionId, publication, control = null
                             ? h("select", { className: "ps-workflow-input", value: decisionOverrides[entry.id] ?? "",
                                 "aria-label": `Decision model for ${entry.id}`,
                                 onChange: event => chooseDecisionOverride(entry.id, event.target.value) },
-                            h("option", { value: "" }, `Use Cluster Decision Default (${entry.defaultModel ?? entry.model})`),
-                            entry.choices.map(model => h("option", { key: model, value: model }, model)))
+                            // Ruling 10: the options read like the row ("ps-decision-1-1 · pinned"); their values stay qualified.
+                            h("option", { value: "", title: entry.defaultModel ?? entry.model ?? undefined },
+                                `${workflowDecisionModelName(entry.defaultModel ?? entry.model) ?? "—"} · default`),
+                            entry.choices.map(model => h("option", { key: model, value: model, title: model },
+                                `${workflowDecisionModelName(model)} · pinned`)))
                             : entry.text))
                     : h("li", { key: entry.id }, entry.text)))) : null,
         h("div", { className: "ps-wf-field" },

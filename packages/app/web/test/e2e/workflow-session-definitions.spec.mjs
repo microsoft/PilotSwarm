@@ -290,7 +290,7 @@ test("session definitions: one option per definition; each revision says who sav
     // The new Workflow is shown once its row is read: #3, running revision 2.
     await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
     await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible({ timeout: 15_000 });
-    await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#3 of 3");
+    await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#3");
     await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^rev 2/);
     expect(errors).toEqual([]);
 });
@@ -995,7 +995,7 @@ test("OF-S2-8: at 1440 px Definition, Rev, the view icons, YAML, Compare and Sta
     const workflowLabel = main.locator(".ps-wf-bar.is-run label", { hasText: /^Workflow$/ });
     await expect(workflowLabel).toBeVisible();
     await expect(main.getByRole("combobox", { name: "Workflow", exact: true })).toBeVisible();
-    await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#2 of 2");
+    await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#2");
     await shot(page, "of-s2-8-workflow-label-1440");
     expect(errors).toEqual([]);
 });

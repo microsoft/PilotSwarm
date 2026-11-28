@@ -3162,6 +3162,25 @@ test("M-17 (UI-7): the Stop… dialog keeps Tab inside, skips disabled, hidden, 
     expect(errors).toEqual([]);
 });
 
+// Review of 3b8103ae3, ruling 10: on a phone every choice in the Stop… dialog is a 44 px target, and Stop names the choice.
+test("ruling 10: the phone Stop… dialog's choices are 44 px targets and Stop names the chosen action", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeWorkflow(page, { onCommand: (route, command) => accept(route, command, { status: "stopping" }) });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    await workflowTab(page).locator(".ps-wf-bar").first().getByRole("button", { name: "Stop…", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Stop watch-flow #1", exact: true });
+    await expect(dialog).toBeVisible();
+    const heights = await dialog.locator(".ps-wf-choice").evaluateAll(items => items.map(item => item.getBoundingClientRect().height));
+    expect(heights).toHaveLength(2);
+    for (const height of heights) expect(height).toBeGreaterThanOrEqual(44);
+    await expect(dialog.locator('button[data-operation]')).toHaveText("Stop after current nodes");
+    await dialog.locator(".ps-wf-choice").filter({ hasText: "Cancel now" }).click();
+    await expect(dialog.locator('button[data-operation]')).toHaveText("Cancel now");
+    expect(errors).toEqual([]);
+});
+
 // ------------------------------------------------------------------------------------------------------------
 // Owed M-18 (verification of UI-8), on the Workflow tab (W10 "Log: this Workflow only"; 16, 20: test runs are kept, not
 // shown): a Workflow child with a live run and a test run. The Log shows the live run's entries and the Workflow's own
@@ -4699,7 +4718,7 @@ test("layout: Workflow rows read 'name #n' with a state, an unstarted child has 
     await expect(shownPicker.locator("optgroup")).toHaveAttribute("label", "2 Workflows");
     await expect.poll(() => shownPicker.locator("optgroup option").allTextContents())
         .toEqual([expect.stringMatching(/^#2 · 1\.0\.0 · Failed( · .+)?$/), expect.stringMatching(/^#1 · 1\.0\.0 · Running( · .+)?$/)]);
-    await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#2 of 2");
+    await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#2");
     await expect(page.locator(".ps-prompt-input").filter({ visible: true })).toBeVisible();
     // The Workflow panel is shown: no dot.
     await expect(page.getByRole("button", { name: "Hide the Workflow tab", exact: true })).toBeVisible();
@@ -4963,7 +4982,7 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
         await expect(shown.locator("optgroup")).toHaveAttribute("label", "2 Workflows");
         await expect.poll(() => shown.locator("optgroup option").allTextContents())
             .toEqual([expect.stringMatching(/^#2 · 1\.0\.0 · Failed · \d/), expect.stringMatching(/^#1 · 1\.0\.0 · Running · \d/)]);
-        await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#1 of 2");
+        await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#1");
 
         if (phone) {
             // Coordinator 14:30Z: the right-most icon, Stop…, long-pressed: one tooltip, inside the viewport, not narrowed;

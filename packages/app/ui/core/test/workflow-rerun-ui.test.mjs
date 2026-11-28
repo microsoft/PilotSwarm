@@ -470,9 +470,9 @@ test("the graph and the Node panel tell a reused visit from a supplied one, neve
 test("the header says what a Workflow re-ran and what re-ran it", () => {
     const run = rerunModel().run;
     // Review 2026-11-28 (UX-A6): plain meta words; the visit is in the tooltip.
-    assert.equal(workflowRerunChip(run.rerunOf, { numberOf }), "re-run of #2 · supplied provision");
-    assert.equal(workflowRerunChip({ ...run.rerunOf, mode: "run_again", stateId: "finish", supplied: undefined }, { numberOf }), "re-run of #2 from finish");
-    assert.equal(workflowRerunChip(run.rerunOf, { numberOf, phone: true }), "re-run of #2");
+    assert.equal(workflowRerunChip(run.rerunOf, { numberOf }), "re-run · supplied provision");
+    assert.equal(workflowRerunChip({ ...run.rerunOf, mode: "run_again", stateId: "finish", supplied: undefined }, { numberOf }), "re-run from finish");
+    assert.equal(workflowRerunChip(run.rerunOf, { numberOf, phone: true }), "re-run");
     assert.equal(workflowRerunChipTitle(run.rerunOf, { numberOf }), "Re-run of #2 · supplied provision · visit 1. Open it.");
     assert.equal(workflowRerunChip(null), null);
     assert.equal(workflowRerunReruns([{ workflowId: "wf-3", mode: "supply" }, { workflowId: "wf-9" }], { numberOf }), "Re-run as #3");

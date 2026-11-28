@@ -1148,9 +1148,9 @@ export function workflowPickerOptionLabel({ number, version = null, state = null
         .filter(Boolean).join(" · ");
 }
 
-/** The closed Workflow picker: `#7 of 7`. */
-export function workflowPickerFace(number, count) {
-    return Number.isSafeInteger(count) && count > 0 ? `#${number} of ${count}` : `#${number}`;
+/** The closed Workflow picker: `#7` (review fixes, ruling 9: the count is in the open list, not the face). */
+export function workflowPickerFace(number) {
+    return `#${number}`;
 }
 
 /**

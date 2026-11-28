@@ -2,7 +2,7 @@
  * Workflow Simplified, owner feedback 2026-11-06T13:43Z: the Workflow tab's header and toolbar buttons are icons whose
  * tooltip reads "name — explanation" (F1), and the count of a definition's Workflows is in the Workflow picker, not
  * beside the definition (F2): one group labelled with the count, newest first, each option "#7 · Running · 05:38:01",
- * and the closed picker "#7 of 7".
+ * and the closed picker "#7" (ruling 9: was "#7 of 7").
  *
  * Run: node --test ui/core/test/workflow-simplified-icons-picker.test.mjs
  */
@@ -25,8 +25,8 @@ test("the Workflow picker's group says the count, each option its number, state 
     assert.equal(workflowPickerOptionLabel({ number: 7, state: "Running", revision: null }), "#7 · Running");
     // Owner, 2026-11-07T00:03Z: "#1 · 1.0.0 · Canceled · 15:40".
     assert.equal(workflowPickerOptionLabel({ number: 1, version: "1.0.0", state: "Canceled", started: "15:40" }), "#1 · 1.0.0 · Canceled · 15:40");
-    assert.equal(workflowPickerFace(7, 7), "#7 of 7");
-    assert.equal(workflowPickerFace(2, 7), "#2 of 7");
+    assert.equal(workflowPickerFace(7), "#7");
+    assert.equal(workflowPickerFace(2), "#2");
     assert.equal(workflowPickerFace(1, 0), "#1");
 });
 
@@ -171,7 +171,7 @@ test("the Workflow tab's header and toolbar buttons are named icons with tooltip
     // The definition picker: the definition and its version (owner, 2026-11-07T00:03Z: each version its own option), no count.
     assert.match(html, /<option value="watch-flow" selected="">watch-flow · 1\.0\.0<\/option>/);
     // The Workflow picker: one group that says how many, newest first; closed, "#1 of 2". OF-S2-8: "Workflow" in words beside it.
-    assert.match(html, /<label for="(wf-number-[^"]+)" class="ps-wf-picker-label">Workflow<\/label><span class="ps-wf-picker is-faced is-number"><span class="ps-workflow-input ps-wf-picker-face" aria-hidden="true"><span class="ps-wf-picker-face-text">#1 of 2<\/span><\/span><select id="\1"/);
+    assert.match(html, /<label for="(wf-number-[^"]+)" class="ps-wf-picker-label">Workflow<\/label><span class="ps-wf-picker is-faced is-number"><span class="ps-workflow-input ps-wf-picker-face" aria-hidden="true"><span class="ps-wf-picker-face-text">#1<\/span><\/span><select id="\1"/);
     // Owner, 2026-11-07T00:03Z: each Workflow's version follows its number.
     assert.match(html, /<optgroup label="2 Workflows"><option value="wf-2">#2 · 1\.0\.0 · Failed<\/option><option value="wf-1"[^>]*>#1 · 1\.0\.0 · Running<\/option><\/optgroup><option value="__all__">All Workflows<\/option>/);
     // Desktop keeps its meta line.

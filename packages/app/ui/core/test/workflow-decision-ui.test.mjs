@@ -9,6 +9,7 @@ import {
     normalizeWorkflowDecisionCapability,
     workflowDecisionLatencyText,
     workflowDecisionModel,
+    workflowDecisionModelName,
     workflowDecisionOutputSummary,
     workflowDecisionOverrideMap,
     reconcileWorkflowDecisionOverrideSelection,
@@ -218,7 +219,7 @@ test("a stale saved Decision model is shown and recoverable through the current 
     assert.match(html, /data-field="decision-stale-model"/);
     assert.match(html, new RegExp(staleModel));
     assert.match(html, /aria-label="Decision model for route_ticket"/);
-    assert.ok(html.includes(`Use Cluster Decision Default (${CAPABILITY.defaultModel})`));
+    assert.ok(html.includes(`>${workflowDecisionModelName(CAPABILITY.defaultModel)} · default</option>`), html);
     assert.doesNotMatch(html, /data-action="start-revision"[^>]*disabled=""/);
 });
 

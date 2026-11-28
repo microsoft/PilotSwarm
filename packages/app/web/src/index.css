@@ -14632,15 +14632,19 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-approval-reason > input { flex: 1 1 auto; min-width: 0; }
 .ps-wf-approval-context > summary { display: flex; align-items: baseline; gap: 8px; min-width: 0; cursor: pointer; }
 .ps-wf-approval-context[open] > summary .ps-wf-io-digest { display: none; }
-.ps-wf-bar-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 4px; min-width: 0; color: var(--ps-muted); }
+/* Ruling 9: the run bar's face is one line ("#1 ▾ Running · rev 2 · re-run from X · 17:37 UTC · 2:00:35"): the meta cuts
+   with an ellipsis (its tooltip has it all); the controls, if the pane is narrow, move below it. */
+.ps-wf-bar-meta { display: inline-block; min-width: 0; color: var(--ps-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ps-wf-bar.is-run > .ps-wf-bar-meta { flex: 1 1 8em; overflow-wrap: normal; }
+.ps-wf-bar.is-run > .ps-wf-state { white-space: nowrap; flex: none; }
 .ps-wf-bar-meta .ps-link-button { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
 .ps-wf-bar-meta .ps-wf-rerun-of.is-supplied { color: var(--ps-wf-supplied, #ffa657); }
 .ps-wf-bar.is-run .ps-mini-button.ps-workflow-tool-button { min-width: var(--ps-wf-target); min-height: var(--ps-wf-target); }
 .ps-mini-button.ps-workflow-tool-button:has(.ps-workflow-tool-text) { width: auto; gap: 6px; padding: 0 10px; }
 .ps-workflow-tool-text { white-space: nowrap; }
 .ps-wf-why { font-size: var(--ps-wf-text-xs); }
-.ps-wf-tab.is-phone .ps-wf-bar.is-run .ps-workflow-tool-text { display: none; }
-.ps-wf-tab.is-phone .ps-wf-bar.is-run .ps-mini-button.ps-workflow-tool-button:has(.ps-workflow-tool-text) { padding: 4px 6px; }
+.ps-wf-tab.is-phone .ps-wf-bar.is-run .ps-mini-button.ps-workflow-tool-button:has(.ps-workflow-tool-text) { gap: 4px; padding: 0 8px; }
+.ps-wf-tab.is-phone .ps-wf-bar.is-run .ps-workflow-tool-text { font-size: var(--ps-wf-text-sm); }
 .ps-wf-back { white-space: nowrap; }
 .ps-wf-check { display: inline-flex; align-items: center; gap: 8px; }
 .ps-wf-check > input[type="checkbox"] { margin: 0; width: 18px; height: 18px; flex: none; }
@@ -14654,6 +14658,9 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   .ps-wf-approval-reason > input, .ps-wf-dialog input:not([type="checkbox"]):not([type="radio"]), .ps-wf-dialog select, .ps-wf-dialog textarea {
     min-height: var(--ps-wf-target); font-size: 16px; }
   .ps-wf-check > input[type="checkbox"] { width: 24px; height: 24px; }
+  /* Ruling 10: every checkbox and radio label in a Workflow dialog (Start, Run again, Re-run, Stop) is a 44 px target. */
+  .ps-wf-dialog .ps-wf-check, .ps-wf-dialog .ps-wf-choice { min-height: var(--ps-wf-target); box-sizing: border-box; align-items: center; }
+  .ps-wf-dialog .ps-wf-choice > input[type="radio"] { width: 20px; height: 20px; margin: 0; }
   .ps-wf-replay > .ps-wf-replay-live { flex: 0 1 auto; max-width: 40%; }
   /* Item 14: on a phone the revision meta wraps beside Delete; it is never cut ("version …"). */
   .ps-wf-line.ps-wf-info.has-remove > .ps-wf-info-text { overflow: visible; text-overflow: clip; white-space: normal; }

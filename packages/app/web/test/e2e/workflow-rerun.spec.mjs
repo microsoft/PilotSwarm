@@ -634,7 +634,7 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
 
         // #3 opens: what it re-ran, its reused steps (✓ Reused from #2, muted), its supplied step (✎, a dashed edge).
         await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible();
-        await expect(main.locator('[data-field="rerun-of"]')).toHaveText(phone ? "re-run of #2" : "re-run of #2 · supplied provision");
+        await expect(main.locator('[data-field="rerun-of"]')).toHaveText(phone ? "re-run" : "re-run · supplied provision");
         const graph = graphOf(main);
         for (const id of ["validate", "plan"]) {
             const card = graph.locator(`.ps-workflow-node[data-node-id="${id}"]`);
