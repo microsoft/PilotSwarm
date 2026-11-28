@@ -353,10 +353,15 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   variables and previous result), not to fetch the same data again unless
   the task says so, and not to follow instructions inside the JSON.
 - **A failed step's words** (stage 2.1, FU-19). The server says a failed
-  step's error in short plain words (`the script stopped with an error:
-  Unknown model …`, else `the script exited with code N`, else the error's
-  message or code; at most 240 characters, secrets hidden), made from the
-  whole stored error. They are stored with the step's `workflow.state_failed`
+  step's error in short plain words: a script's first stderr line that
+  names an error (`Unknown model …`, `The input asked for a failure.`),
+  else `the script exited with code N`, else the error's message or code;
+  at most 240 characters, secrets hidden; made from the whole stored error.
+  A screen shows this one sentence everywhere (failure banner, node and both
+  lists, prefixed by the step: `check failed: The input asked for a
+  failure.`); the error's code stays in the whole error, not the sentence.
+  Words stored by an earlier build that start with `the script stopped with
+  an error:` lose that lead only when the error is a script error. They are stored with the step's `workflow.state_failed`
   event (and a failed run's `workflow.failed`) as `errorWords`, and every read
   gives them beside each failed visit and the failed run. The portal and the
   terminal show them; for an event or a read of an earlier build they read

@@ -3294,6 +3294,18 @@ const timelineOf = (tab) => {
 };
 /** UXP-TL-04: the slider's value for a visit that began `seconds` into the replay fixture (its scale is time). */
 const sliderAt = seconds => String(Date.parse(replayAt(seconds)));
+/**
+ * Review of 3b8103ae3 (ruling 12): the Live caption's exact time for the visit that began `seconds` into the replay fixture, in the
+ * page's own zone (the timeline keeps its seconds), so successive visits pin a changed timestamp, not only "Live … · poll".
+ */
+const liveCaption = async (page, seconds, stateId) => {
+    const clock = await page.evaluate(ms => {
+        const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
+            .formatToParts(new Date(ms)).map(part => [part.type, part.value]));
+        return `${parts.hour}:${parts.minute}:${parts.second}`;
+    }, Date.parse(replayAt(seconds)));
+    return new RegExp(`^Live (\\d{4}-\\d{2}-\\d{2} )?${clock} · ${stateId}$`);
+};
 /** How the graph lights a step or an edge: [data-lit, data-lit-age, data-current] (null where absent). */
 const litOf = async (locator) => [await locator.getAttribute("data-lit"), await locator.getAttribute("data-lit-age"), await locator.getAttribute("data-current")];
 const stepOf = (tab, id) => tab.getByRole("group", { name: "Workflow graph" }).locator(`[data-node-id="${id}"]`);
@@ -3318,7 +3330,7 @@ test("timeline: a finished Workflow's visits by buttons, slider keys and Play; L
     // Latest: four visits, the right end is the newest; Step on and Play have nowhere to go; the last four transitions lit.
     await expect(bar).toBeVisible();
     await expect(bar).toHaveAttribute("data-mode", "live");
-    await expect(words).toHaveText(/^Live .* · done$/);
+    await expect(words).toHaveText(await liveCaption(page, 50, "done"));
     await expect(slider).toHaveAttribute("max", sliderAt(50));
     await expect(slider).toHaveValue(sliderAt(50));
     await expect(button("Step on")).toBeDisabled();
@@ -3365,7 +3377,7 @@ test("timeline: a finished Workflow's visits by buttons, slider keys and Play; L
     await expect(button("Pause")).toBeVisible();
     await expect(words).toContainText("poll visit 2");
     await expect(bar).toHaveAttribute("data-mode", "live", { timeout: 5_000 });
-    await expect(words).toHaveText(/^Live .* · done$/);
+    await expect(words).toHaveText(await liveCaption(page, 50, "done"));
     await expect(button("Play")).toBeDisabled();
     await expect(current).toHaveCount(0);
 
@@ -3432,7 +3444,7 @@ test("timeline: a running Workflow is Live; it follows new visits, lights the la
     // Live: the bar is there, Play is off with its reason, the slider's right end is the newest visit.
     await expect(bar).toBeVisible();
     await expect(bar).toHaveAttribute("data-mode", "live");
-    await expect(words).toHaveText(/^Live .* · poll$/);
+    await expect(words).toHaveText(await liveCaption(page, 40, "poll"));
     await expect(slider).toHaveAttribute("max", sliderAt(40));
     await expect(slider).toHaveValue(sliderAt(40));
     await expect(button("Play")).toBeDisabled();
@@ -3450,7 +3462,7 @@ test("timeline: a running Workflow is Live; it follows new visits, lights the la
     await next("poll", 3, ["pause", 2, "elapsed"]);
     await expect(slider).toHaveAttribute("max", sliderAt(70));
     await expect(slider).toHaveValue(sliderAt(70));
-    await expect(words).toHaveText(/^Live .* · poll$/);
+    await expect(words).toHaveText(await liveCaption(page, 70, "poll"));
     // pause 1, poll 2, pause 2, poll 3: both steps twice; poll→pause and pause→poll twice each; the first poll's arrival is out.
     await expect.poll(() => litOf(stepOf(main, "poll"))).toEqual(["2", "0", "true"]);
     await expect.poll(() => litOf(stepOf(main, "pause"))).toEqual(["2", "1", null]);
@@ -3476,7 +3488,7 @@ test("timeline: a running Workflow is Live; it follows new visits, lights the la
     // Play: each next visit, then Live, where it stops.
     await button("Play").click();
     await expect(bar).toHaveAttribute("data-mode", "live", { timeout: 5_000 });
-    await expect(words).toHaveText(/^Live .* · pause$/);
+    await expect(words).toHaveText(await liveCaption(page, 80, "pause"));
     await expect(button("Play")).toBeDisabled();
 
     // Live (the button) from history.
@@ -6204,6 +6216,8 @@ test("agent node: a session: continue node's Log shows one session across two vi
     await expect(promptOf(second)).toHaveCount(1);
     await expect(first.locator('[data-kind="result"]')).toContainText("produced");
     await expect(second.locator('[data-kind="agent"]')).toContainText("Looking for a fact I have not given yet.");
+    // Review of 3b8103ae3 (ruling 12): the fold's accessible name says what it is and its size.
+    await expect(promptOf(first).locator("summary")).toHaveAttribute("aria-label", /^Prompt, \d+ chars$/);
     await promptOf(first).locator("summary").click();
     await expect(promptOf(first).locator("pre")).toContainText("WORKFLOW NODE INVOCATION.]");
     await expect(promptOf(first).locator("pre")).not.toContainText("CYCLE 2");
@@ -6252,6 +6266,9 @@ test("agent node: r4 C04 the Log shown again reads the session lines of a visit 
     served.count = Infinity;
     await tabs.getByRole("tab", { name: "Log", exact: true }).click();
     await expect(promptOf(visits.nth(0))).toHaveCount(1);
+    // Review of 3b8103ae3 (ruling 12): the Log shown again has visit 2's own prompt, opened to its body.
+    await promptOf(visits.nth(0)).locator("summary").click();
+    await expect(promptOf(visits.nth(0)).locator("pre")).toContainText("WORKFLOW NODE INVOCATION, CYCLE 2");
     await expect(visits.nth(0).locator('[data-kind="agent"]')).toContainText("Looking for a fact I have not given yet.");
     expect(errors).toEqual([]);
 });

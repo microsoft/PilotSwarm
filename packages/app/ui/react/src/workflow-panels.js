@@ -10,7 +10,7 @@ import { workflowRunPickerModel } from "../../core/src/workflow-run-picker.js";
 import { workflowNodeSummary, workflowRouteTaken } from "../../core/src/workflow-node-summary.js";
 import { workflowDecisionSummary } from "../../core/src/workflow-decision.js";
 import { workflowOutcomeWord, workflowShortTime, workflowTimeTitle } from "../../core/src/workflow-words.js";
-import { WORKFLOW_BASE_INSTRUCTIONS_CHANGED, WORKFLOW_BASE_INSTRUCTIONS_OWNER_ONLY } from "../../core/src/workflow-agent-log.js";
+import { WORKFLOW_BASE_INSTRUCTIONS_CHANGED, WORKFLOW_BASE_INSTRUCTIONS_OWNER_ONLY, workflowCharsWords } from "../../core/src/workflow-agent-log.js";
 import { workflowTabButtonTip, workflowVersionCompareSides } from "../../core/src/workflow-owner.js";
 import { WorkflowToolButton } from "./workflow-tool-button.js";
 import { CodeBlock, CodeText, codeChildren, useCodeRuns } from "./workflow-code.js";
@@ -465,10 +465,10 @@ function BaseInstructions({ row, readInstructions, onInstructions, openBodies = 
 }
 
 /** A disclosure whose body is mounted only while it is open (review UI-11: a long Log keeps closed bodies out of the page). */
-function LazyDetails({ summary, body, className = undefined, openBodies = false }) {
+function LazyDetails({ summary, body, className = undefined, openBodies = false, label = undefined }) {
     const [open, setOpen] = React.useState(openBodies);
     return h("details", { className, ...(openBodies ? { open: true } : {}), onToggle: event => setOpen(event.currentTarget.open) },
-        h("summary", null, summary), open ? body() : null);
+        h("summary", label ? { "aria-label": label } : null, summary), open ? body() : null);
 }
 
 /** A row's text with its session's words as a link that opens that session (r4 C04: the Workflow's line about the agent session). */
@@ -486,7 +486,8 @@ function AgentLogRow({ row, readInstructions = null, onInstructions = null, open
         ? h("p", { className: "ps-wf-muted", "data-carried-from": row.carriedFrom ?? "" }, row.text)
         : row.label === "Base instructions" ? h(BaseInstructions, { row, readInstructions, onInstructions, openBodies })
         : row.detail !== undefined
-        ? h(LazyDetails, { summary: row.text, body: () => h("pre", null, row.detail), openBodies })
+        // Review of 3b8103ae3 (ruling 12): the fold's accessible name says what it is and its size ("Prompt, 65k chars").
+        ? h(LazyDetails, { summary: row.text, label: row.kind === "prompt" ? `${row.label}, ${row.text}` : undefined, body: () => h("pre", null, row.detail), openBodies })
         : h("div", { className: "ps-wf-alog-text" },
             h("p", null, open && row.more ? row.more : withSessionLink(row.text, row.agentSession, onOpenSession)),
             row.more ? h("button", { type: "button", className: "ps-mini-button", "data-action": "fold", onClick: () => setOpen(!open) },
@@ -660,7 +661,10 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
             whole ? h(WholeValue, { whole }) : null) : null,
         !result && !io && summary.noResult ? h("p", { className: "ps-wf-muted", "data-fact": "no-result" }, summary.noResult) : null,
         summary.agent ? h("div", { className: "ps-wf-agent" },
-            summary.agent.told ? h("details", { className: "ps-wf-told" }, h("summary", null, "Prompt"), h("pre", null, summary.agent.told))
+            summary.agent.told ? h("details", { className: "ps-wf-told" },
+                h("summary", { "aria-label": `Prompt, ${workflowCharsWords(summary.agent.told.length)}` }, "Prompt ",
+                    h("span", { className: "ps-wf-muted" }, workflowCharsWords(summary.agent.told.length))),
+                h("pre", null, summary.agent.told))
                 : summary.agent.toldWords ? h("p", { className: "ps-wf-muted" }, summary.agent.toldWords) : null,
             ...workflowAgentBindingRows(selected.binding).map(([label, value, title]) => fact(label, value, title ? { title } : {}))) : null,
         selected.kind === "parallel" ? h(ParallelSections, { selected, current, nodes, select, openSession }) : null,

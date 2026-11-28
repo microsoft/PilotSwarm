@@ -130,7 +130,8 @@ test("the portal's Node panel: one view, in words, with the agent's prompt folde
         "What the agent is told", "Agent working", "Last result", "If it fails"]) {
         assert.ok(!html.includes(gone), `no "${gone}"`);
     }
-    assert.match(html, /<details class="ps-wf-told"><summary>Prompt<\/summary><pre>Tell one new fact/);
+    // Review of 3b8103ae3 (ruling 12): the Prompt fold shows and names its size.
+    assert.match(html, /<details class="ps-wf-told"><summary aria-label="Prompt, \d+ chars">Prompt <span class="ps-wf-muted">\d+ chars<\/span><\/summary><pre>Tell one new fact/);
     // A script node with no run yet: what it does and where it goes; nothing about visits or results.
     const fresh = projectWorkflow({ readModel: readModel({ graph: { revision: 1, initial: "poll", states: POLL_STATES } }) });
     const poll = renderToStaticMarkup(React.createElement(WorkflowNodeSummary, { selected: fresh.nodes.find(node => node.id === "poll"),
