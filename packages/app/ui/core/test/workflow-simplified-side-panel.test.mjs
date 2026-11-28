@@ -98,9 +98,12 @@ test("beside the graph: the panel follows it in a split; closed, a strip of stac
     assert.ok(!normal.includes("ps-wf-split"));
     assert.match(normal, /aria-orientation="horizontal"[^>]*aria-label="Resize the bottom panel"/);
     // A phone asked for the side opens Node as a full-height sheet without the resize handle.
-    const phone = render(React.createElement(BottomPanel, { controller, panels, panel: "node", onPanel() {}, mobile: true, side: true }, "SHEET"));
-    assert.match(phone, /^<div class="ps-wf-panel is-sheet is-node-sheet" data-panel="node">/);
+    const phone = render(React.createElement(BottomPanel, { controller, panels, panel: "node", onPanel() {}, mobile: true, phone: true, side: true }, "SHEET"));
+    assert.match(phone, /^<div class="ps-wf-panel is-sheet is-node-sheet" data-panel="node" role="dialog" aria-modal="true" aria-label="Node">/);
     assert.doesNotMatch(phone, /role="separator"/);
+    const tablet = render(React.createElement(BottomPanel, { controller, panels, panel: "node", onPanel() {}, mobile: true, side: true }, "TABLET"));
+    assert.doesNotMatch(tablet, /is-node-sheet|aria-modal/);
+    assert.match(tablet, /role="separator"/);
 });
 
 test("the graph fits again when the side panel opens or closes, through its display mode (F8); normal mode keeps its mode", () => {

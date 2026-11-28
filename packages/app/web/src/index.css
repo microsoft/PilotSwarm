@@ -13651,19 +13651,8 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
    scroll container (clip), so nothing can scroll its start out of sight; the label takes the room left and reads left to
    right to its ellipsis. */
 .ps-wf-tab.is-phone .ps-wf-bar .ps-wf-state.has-time { display: inline-flex; justify-content: flex-start; overflow: hidden; overflow: clip; }
-/* UXP-GEM-03 (WebKit at 390 px, measured): the Workflow picker's group shrank below its words and its picker (flex: none)
-   painted over the start of the state chip beside it. In the run bar the group keeps its width; the chip gives way. */
-.ps-wf-tab.is-phone .ps-wf-bar.is-run > .ps-wf-picker-group { flex: none; }
-/* UXP-TL-01 (owner, TEST at 390 px, a running Workflow): beside Pause, Stop… and Run again… the chip gave way to nothing
-   ("·"). Now the chip keeps its words and its time; the Workflow picker gives way first (its face ends in an ellipsis,
-   down to a few characters), and when the row still cannot hold them the buttons go to a line of their own, at its end.
-   The picker's group lays its label and picker out in the row itself, so the row breaks on the picker's narrowest width
-   and the picker then takes back the room left, up to its whole face. */
+/* UXP-TL-01: the state chip keeps its words and time. The actions wrap below it if needed. */
 .ps-wf-tab.is-phone .ps-wf-body > .ps-wf-bar.is-run { flex-wrap: wrap; row-gap: 4px; }
-.ps-wf-tab.is-phone .ps-wf-bar.is-run > .ps-wf-picker-group { display: contents; }
-.ps-wf-tab.is-phone .ps-wf-bar.is-run > .ps-wf-picker-group > .ps-wf-picker-label { flex: none; }
-.ps-wf-tab.is-phone .ps-wf-bar.is-run > .ps-wf-picker-group > .ps-wf-picker.is-faced { flex: 1 1 4.5rem; min-width: 4.5rem; max-width: max-content; }
-.ps-wf-tab.is-phone .ps-wf-bar.is-run > .ps-wf-picker-group > .ps-wf-picker.is-faced > .ps-wf-picker-face { flex: 1 1 auto; width: 100%; }
 .ps-wf-tab.is-phone .ps-wf-bar.is-run > .ps-wf-state { flex: none; max-width: 100%; }
 .ps-wf-state.has-time > .ps-wf-state-label {
   flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; direction: ltr;
@@ -13700,6 +13689,7 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-wf-dialog .ps-link-button { display: inline-flex; align-items: center; justify-content: center; }
   .ps-wf-dialog .ps-modal-close { width: 44px; height: 44px; }
   .ps-wf-dialog select.ps-workflow-input { min-height: 44px; }
+  .ps-wf-dialog :is(input, select, textarea) { font-size: 16px; }
 }
 
 /* Dialogs: Start (11) and Stop (W9). */
@@ -13790,7 +13780,6 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-workflow-node.is-not-reached { border-style: dashed; }
 .ps-workflow-node.is-not-reached .ps-workflow-node-name { color: var(--ps-wf-dim-text, var(--ps-muted)); }
 .ps-workflow-node.is-not-reached .ps-workflow-node-icon { color: var(--ps-wf-dim-icon, var(--ps-muted)); }
-.ps-workflow-node.is-initial { overflow: visible; }
 .ps-workflow-node-start {
   position: absolute;
   left: 50%;
@@ -14483,29 +14472,27 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   .ps-wf-replay > .ps-wf-replay-track { flex: 1 1 60px; min-width: 60px; }
 }
 
-/* ux-b */
-:root {
+/* Workflow type scale and phone graph controls. */
+.ps-wf-tab, .ps-wf-dialog, .ps-workflow-graph {
   --ps-wf-text-xs: 11px;
   --ps-wf-text-sm: 12px;
+  --ps-wf-text-heading: 15px;
+  --ps-wf-text-subheading: 13px;
   --ps-wf-target: 44px;
   --ps-wf-graph-text: 14px; /* 11.2 screen px at the graph's 0.8 minimum zoom. */
 }
-.ps-wf-tab, .ps-wf-dialog { font-size: max(var(--ps-wf-text-sm), var(--ps-font-size-dense, 13px)); line-height: 1.4; }
-.ps-wf-tab .ps-wf-state, .ps-wf-state.ps-session-row-workflow-state,
-.ps-wf-list-row.is-head, .ps-wf-alog-head, .ps-wf-label,
-.ps-wf-tab .ps-mini-button, .ps-wf-dialog .ps-mini-button,
-.ps-wf-tab .ps-workflow-input, .ps-wf-dialog .ps-workflow-input,
-.portal-header-email, .portal-header-version, .portal-header-status { font-size: var(--ps-wf-text-xs); }
+.ps-wf-tab { font-size: max(var(--ps-wf-text-sm), var(--ps-font-size-dense, 13px)); }
+.ps-wf-tab :is(.ps-wf-state, .ps-wf-list-row.is-head, .ps-wf-alog-head, .ps-wf-label),
+.ps-wf-dialog .ps-wf-label { font-size: max(var(--ps-wf-text-xs), 0.92em); }
 .ps-wf-tab .ps-wf-list-reason, .ps-wf-tab .ps-wf-what,
-.ps-wf-tab .ps-wf-fact, .ps-wf-dialog .ps-wf-decision-model { font-size: var(--ps-wf-text-sm); line-height: 1.4; }
+.ps-wf-tab .ps-wf-fact { font-size: var(--ps-wf-text-sm); }
 .ps-wf-tab :is(.ps-wf-summary, .ps-wf-def-node, .ps-wf-alog-visit, .ps-wf-result, .ps-wf-next) h3,
-.ps-wf-tab .ps-wf-decision-heading { font-size: 15px; line-height: 1.4; color: var(--ps-foreground); }
-.ps-wf-tab :is(.ps-wf-summary, .ps-wf-def-node, .ps-wf-node) h4 { font-size: 13px; line-height: 1.4; }
-.ps-wf-tab :is(.ps-wf-node, .ps-wf-approval, .ps-wf-def-node, .ps-wf-log) { line-height: 1.4; }
+.ps-wf-tab .ps-wf-decision-heading { font-size: var(--ps-wf-text-heading); }
+.ps-wf-tab :is(.ps-wf-summary, .ps-wf-def-node, .ps-wf-node) h4 { font-size: var(--ps-wf-text-subheading); }
 .ps-session-row-line.has-workflow-state .ps-session-row-title__rest {
   color: color-mix(in srgb, var(--ps-muted) 80%, var(--ps-foreground));
 }
-.ps-prompt-input::placeholder, .ps-wf-dialog :is(input, textarea)::placeholder {
+.ps-prompt-input::placeholder {
   color: color-mix(in srgb, var(--ps-muted) 85%, var(--ps-foreground));
   opacity: 1;
 }
@@ -14567,6 +14554,8 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   cursor: pointer;
 }
 .ps-workflow-outline-row[aria-pressed="true"] { background: color-mix(in srgb, var(--ps-accent) 15%, var(--ps-surface)); }
+.ps-workflow-outline-row[data-lit] { box-shadow: inset 2px 0 var(--ps-wf-mark-done, var(--ps-success)); }
+.ps-workflow-outline-row[data-current="true"] { box-shadow: inset 3px 0 var(--ps-wf-mark-running, var(--ps-accent)); }
 .ps-workflow-outline-name { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
 .ps-workflow-outline-name small { display: block; color: var(--ps-muted); font-size: var(--ps-wf-text-xs); font-weight: 400; }
 .ps-workflow-outline-state { flex: 0 0 auto; max-width: 44%; overflow-wrap: anywhere; color: var(--ps-wf-meta, var(--ps-foreground)); }
@@ -14588,7 +14577,7 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-workflow-graph-dock .ps-workflow-tool-button { background: transparent; border-color: transparent; }
 .ps-workflow-graph-dock .ps-workflow-outline-toggle { margin-inline-start: auto; }
 
-.ps-wf-tab.is-mobile .ps-wf-panel.is-node-sheet {
+.ps-wf-tab.is-phone .ps-wf-panel.is-node-sheet {
   position: fixed;
   inset: 0;
   height: 100dvh;
@@ -14599,8 +14588,8 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   background: var(--ps-background);
   box-shadow: none;
 }
-.ps-wf-tab.is-mobile:has(.is-node-sheet) > :not(.ps-wf-body),
-.ps-wf-tab.is-mobile:has(.is-node-sheet) > .ps-wf-body > :not(.is-node-sheet) { visibility: hidden; }
+.ps-wf-tab.is-phone:has(.is-node-sheet) > :not(.ps-wf-body),
+.ps-wf-tab.is-phone:has(.is-node-sheet) > .ps-wf-body > :not(.is-node-sheet) { visibility: hidden; }
 .ps-wf-tab.is-phone[data-view="definition"] > .ps-wf-body > .ps-wf-main { order: 1; }
 
 /* The labels still name their native selects; only their redundant visual text is hidden in this compact row. */
@@ -14620,11 +14609,3 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   min-height: var(--ps-wf-target);
 }
 .ps-wf-tab.is-phone :is(.ps-wf-picker-select, .ps-wf-picker-face, .ps-wf-picker-native, input:not([type="range"]), textarea, select) { font-size: 16px; }
-@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
-  .ps-wf-dialog :is(button, select, input:not([type="checkbox"], [type="radio"]), textarea, .ps-wf-choice) { min-height: var(--ps-wf-target); }
-  .ps-wf-dialog button { min-width: var(--ps-wf-target); }
-  .ps-wf-dialog :is(input, select, textarea) { font-size: 16px; }
-  .ps-wf-dialog label:has(> input:is([type="radio"], [type="checkbox"])) {
-    display: flex; align-items: center; gap: 8px; min-height: var(--ps-wf-target);
-  }
-}

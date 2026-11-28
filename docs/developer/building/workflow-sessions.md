@@ -733,15 +733,17 @@ workflow, a link) instead of its cron.
   sibling branches sit side by side, and the edge that closes a loop curves
   back up beside the loop's steps. Edges are curves that never pass through
   an unrelated step. The graph is fitted to its area once, the first time it
-  is shown. After that, when the area changes size (a pane opens, closes or is
-  resized), the zoom stays and the graph's top-left stays in place; only **Fit
-  to screen** fits it again. Its zoom and position are kept for this workflow,
+  is shown. If it cannot fit at a readable scale, Fit shows the current or
+  running step, the selected step, or the start at top left, in that order.
+  Resizing a pane keeps the zoom and position; rotating the screen refits
+  if you have not moved the view. Its zoom and position are kept for this workflow,
   so switching tabs, panels or sessions and back shows it exactly as you left
   it. Use **Zoom in**, **Zoom out** and **Fit to screen** at its bottom left. With **Move the
   graph** (the hand, on by default) drag the background to move the graph,
   and pinch or scroll to zoom. Turn the hand off to keep the graph still while
   you scroll the page. A run's progress never moves the view; a new definition
   or revision is fitted once.
+  The graph uses React Flow under its MIT license with the on-canvas attribution hidden.
 - Drag a step's box to move it, with the hand on or off; a click still
   selects the step, and a drag does not. The edges that touch a moved box
   follow it as smooth curves. Where you put the boxes is kept for you, per

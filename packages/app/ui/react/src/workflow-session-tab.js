@@ -312,7 +312,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
             h("button", { type: "button", className: "ps-mini-button", onClick: retry }, "Retry")) : null,
         line ? h("p", { className: `ps-wf-line ${line.calm ? "is-quiet" : "is-error"}`, role: "status", "data-drafting": line.calm ? "true" : undefined }, line.text) : null,
         h(DecisionAvailabilityNotice, { states: model?.graph?.states, decision }),
-        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, side, onPanel: id => setTab({ definitionPanel: id }) },
+        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, phone, side, onPanel: id => setTab({ definitionPanel: id }) },
             // OF-S2-8: the node's script and samples come from the revision's YAML, for those who may read it.
             panel === "node" ? h(NodeFacts, { node: selected, yaml: read?.phase === "ready" ? access.yaml : null, pending: read?.phase !== "ready" && read?.phase !== "failed",
                 hidden: read?.phase === "failed" ? `The script could not be read: ${read.error ?? "no reason given"}`
@@ -321,7 +321,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
                 : null) },
         h("div", { className: "ps-wf-main", hidden: mode !== "graph" || undefined },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: placesKey, viewport: graphView, onViewport: setGraphView,
-                places, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
+                places, onPlaces, phone, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
                 : projection && line ? h("div", { className: "ps-wf-errors" }, h(WorkflowDiagnostics, { diagnostics: projection.diagnostics }))
                 : projection ? h(WorkflowNoGraph, { projection })
                 : h("p", { className: "ps-wf-muted" }, Number.isSafeInteger(revision) ? `Reading revision ${revision}…` : "No revisions yet.")),

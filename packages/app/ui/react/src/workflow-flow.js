@@ -40,7 +40,7 @@ const h = React.createElement;
  * progress never moves the view.
  *
  * Owner, 2026-11-06T19:40Z (F8): a change of display mode (normal, zen, full screen: `mode`) fits the view again, while
- * the person has not panned or zoomed it since it was last fitted (by the first fit, Fit to screen or a mode change). The
+ * the person has not panned or zoomed it since it was last fitted. Rotating the screen likewise refits an untouched view. The
  * remembered view says whether it was still the fitted one and in which mode, so a flow mounted in another mode from a
  * fitted view is fitted again too. A view the person moved is kept, as f-06 keeps it.
  *
@@ -59,6 +59,7 @@ const MODE_REFIT_MS = 1000;
 /** The fitted view never enlarges the steps past their own size, and leaves this share of the area around the graph. */
 const FIT_MAX_ZOOM = 1;
 const FIT_PADDING = 0.06;
+const ANCHOR_INSET = 8;
 const FIT_DURATION_MS = 200;
 const ZOOM_DURATION_MS = 150;
 /** A press on a step that moves less than this is a click; a longer one drags the box (f-03). */
@@ -88,11 +89,25 @@ export function workflowGraphBounds(layout, moved = null) {
     return Number.isFinite(left) ? { x: left, y: top, width: right - left, height: bottom - top } : { x: 0, y: 0, width: layout.width, height: layout.height };
 }
 
-/** Fit as much as is readable. Start at the top if the graph needs vertical panning. */
-export function workflowFitViewport(bounds, area) {
+/** Fit the whole graph when readable; otherwise fit the preferred step, not the overflowing bounds. */
+export function workflowFitViewport(bounds, area, anchor, initial, controls) {
     const fit = getViewportForBounds(bounds, area.width, area.height, MIN_ZOOM, FIT_MAX_ZOOM, FIT_PADDING);
-    if (bounds.height * fit.zoom > area.height) fit.y = 8 - bounds.y * fit.zoom;
-    return fit;
+    if (bounds.width * fit.zoom <= area.width && bounds.height * fit.zoom <= area.height) return fit;
+    const zoom = fit.zoom;
+    const box = anchor ?? initial ?? bounds;
+    const width = box.width * zoom;
+    const height = box.height * zoom;
+    let left = 0, topRoom = area.height;
+    if (controls && (controls.left < width + ANCHOR_INSET || (anchor && controls.right > (area.width - width) / 2))) {
+        // The phone dock is already outside the measured area. For desktop's overlay, prefer the space above it.
+        if (controls.top >= height + ANCHOR_INSET) topRoom = controls.top;
+        else if (area.width - controls.right >= width + ANCHOR_INSET) left = controls.right + ANCHOR_INSET;
+    }
+    const align = (room, size, inset = ANCHOR_INSET) => anchor && room >= size ? (room - size) / 2 : Math.max(0, Math.min(inset, room - size));
+    const x = left + align(area.width - left, width, left ? 0 : ANCHOR_INSET);
+    // Leave room for the separate Start marker when falling back to the initial step at top left.
+    const y = align(topRoom, height, initial && !anchor ? 36 * zoom + ANCHOR_INSET : ANCHOR_INSET);
+    return { x: x - box.x * zoom, y: y - box.y * zoom, zoom };
 }
 
 /** A remembered view React Flow can start from: finite x and y, and a zoom it allows. */
@@ -198,26 +213,32 @@ const panZoomReady = state => Boolean(state.panZoom);
 /**
  * The controls, and the automatic fits: `fitted` is true once the view was fitted or started from a remembered one;
  * `touched` is true while the person has panned or zoomed since the last fit; `modeChanged` is when the display mode last
- * changed (F8): until MODE_REFIT_MS after it, the area's new size fits the view again unless it was touched. `phone`
- * Phone controls dock outside the measured graph area.
+ * changed (F8): until MODE_REFIT_MS after it, the area's new size fits the view again unless it was touched.
  */
-function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, onReset, refit = 0, onInteract = null, dock = null }) {
+function GraphView({ bounds, area, anchor, initial, hostRef, fitted, touched, modeChanged, hand, onHand, onReset, refit = 0, onInteract = null, dock = null }) {
     const flow = useReactFlow();
     const ready = useStore(panZoomReady);
+    const controlsRef = React.useRef(null);
     const fit = React.useCallback(options => {
         if (!area) return;
+        const host = hostRef.current?.getBoundingClientRect();
+        const box = dock ? null : controlsRef.current?.getBoundingClientRect();
+        const controls = host && box ? { left: box.left - host.left, right: box.right - host.left, top: box.top - host.top } : null;
         touched.current = false;
-        flow.setViewport(workflowFitViewport(bounds, area), options);
-    }, [flow, bounds, area, touched]);
+        flow.setViewport(workflowFitViewport(bounds, area, anchor, initial, controls), options);
+    }, [flow, bounds, area, anchor, initial, dock, hostRef, touched]);
     React.useEffect(() => {
         if (!ready || !area || fitted.current) return;
         fitted.current = true;
         fit();
     }, [ready, area, fit, fitted]);
-    // F8: the area's size after a change of display mode.
+    // F8 and rotation: ordinary resizes keep the viewport; an orientation change refits only an untouched view.
+    const orientation = React.useRef(area?.portrait);
     React.useEffect(() => {
-        if (!ready || !area || !fitted.current || touched.current) return;
-        if (Date.now() - modeChanged.current < MODE_REFIT_MS) fit();
+        if (!ready || !area || !fitted.current) return;
+        const rotated = orientation.current !== undefined && orientation.current !== area.portrait;
+        orientation.current = area.portrait;
+        if (!touched.current && (rotated || Date.now() - modeChanged.current < MODE_REFIT_MS)) fit();
     }, [ready, area]);
     // UI-6: the one hydration fit, when the person's saved places arrived after the first fit (see WorkflowFlow).
     React.useEffect(() => {
@@ -229,7 +250,7 @@ function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, o
         if (by > 0) flow.zoomIn({ duration: ZOOM_DURATION_MS });
         else flow.zoomOut({ duration: ZOOM_DURATION_MS });
     };
-    const controls = h(dock ? "div" : Panel, { ...(dock ? {} : { position: "bottom-left" }),
+    const controls = h(dock ? "div" : Panel, { ...(dock ? {} : { position: "bottom-left" }), ref: controlsRef,
         className: "ps-workflow-graph-controls", role: "group", "aria-label": "Graph view" },
         h(WorkflowToolButton, { label: "Zoom in", glyph: "zoom-in", onClick: () => zoom(1) }),
         h(WorkflowToolButton, { label: "Zoom out", glyph: "zoom-out", onClick: () => zoom(-1) }),
@@ -249,7 +270,7 @@ function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, o
  * `mode` the display mode ("normal", "zen" or "full"; F8); `dock`, the host for phone controls outside the canvas.
  */
 export function WorkflowFlow({ layout, nodes, selected, select, viewport = null, onViewport = null, places = null, onPlaces = null, mode = "normal",
-    lit = null, dock = null }) {
+    lit = null, dock = null, groups: branchGroups, phone = false }) {
     const [hand, setHand] = React.useState(true);
     const hostRef = React.useRef(null);
     const [start] = React.useState(() => workflowViewportOf(viewport));
@@ -270,15 +291,18 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
     React.useEffect(() => {
         const host = hostRef.current;
         if (!host) return undefined;
+        const orientation = window.matchMedia("(orientation: portrait)");
         const measure = () => {
             const { width, height } = host.getBoundingClientRect();
-            if (width > 0 && height > 0) setArea(previous => previous && previous.width === width && previous.height === height ? previous : { width, height });
+            const portrait = orientation.matches;
+            if (width > 0 && height > 0) setArea(previous => previous?.width === width && previous.height === height && previous.portrait === portrait
+                ? previous : { width, height, portrait });
         };
         measure();
-        if (typeof ResizeObserver === "undefined") return undefined;
-        const observer = new ResizeObserver(measure);
-        observer.observe(host);
-        return () => observer.disconnect();
+        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+        observer?.observe(host);
+        orientation.addEventListener("change", measure);
+        return () => { observer?.disconnect(); orientation.removeEventListener("change", measure); };
     }, []);
     // The boxes' places: the saved ones, then each drag's. Saved places that change from elsewhere (Reset layout, the
     // profile read on another device) are taken as they are.
@@ -343,7 +367,7 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
                 id: node.id, type: "workflowStep", position: { x: place.at.x, y: place.at.y }, width: box.width, height: box.height,
                 ...(place.parent ? { parentId: place.parent } : {}),
                 data: { node, selected: node.id === selectedId, onSelect, litCount: shownLit?.count ?? 0, litAge: shownLit?.age ?? null,
-                    current: lit?.current === node.id },
+                    current: lit?.current === node.id, group: branchGroups.get(node.id), phone },
                 ...fixed, draggable: true,
                 // A press on a step is the step's own (a click selects it, a drag moves it); it never moves the graph.
                 className: "nopan", style: NODE_STYLE,
@@ -362,7 +386,7 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
         });
         made.current = next;
         return [...groups, ...steps, ...joins];
-    }, [layout, nodes, selectedId, onSelect, shown, lit]);
+    }, [layout, nodes, selectedId, onSelect, shown, lit, branchGroups, phone]);
     // An edge keeps its route until a box it joins moves; how each edge is drawn is all that changes it.
     const motions = layout.edges.map(edge => edgeMotion(edge, shown));
     const motionKey = JSON.stringify(motions);
@@ -409,6 +433,10 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
         latest.current.onPlaces?.(null);
     }, []);
     const bounds = React.useMemo(() => workflowGraphBounds(layout, moved), [layout, moved]);
+    const runningId = nodes.find(node => node.state === "running")?.id;
+    const initial = shown.get(nodes.find(node => node.initial)?.id);
+    // Hosts default selection to the initial step. Treat that default as the top-left fallback.
+    const anchor = shown.get(lit?.current) ?? shown.get(runningId) ?? (selected?.initial ? null : shown.get(selectedId));
     return h(ReactFlow, {
         ref: hostRef,
         nodes: flowNodes, edges: flowEdges, nodeTypes: NODE_TYPES, edgeTypes: EDGE_TYPES,
@@ -431,5 +459,5 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
         className: `ps-workflow-flow${hand ? " is-hand" : " is-still"}`,
     },
     h(Background, { variant: BackgroundVariant.Dots, gap: 18, size: 1 }),
-    h(GraphView, { bounds, area, fitted, touched, modeChanged, hand, onHand: setHand, onReset: moved.size ? reset : null, refit, onInteract, dock }));
+    h(GraphView, { bounds, area, anchor, initial, hostRef, fitted, touched, modeChanged, hand, onHand: setHand, onReset: moved.size ? reset : null, refit, onInteract, dock }));
 }
