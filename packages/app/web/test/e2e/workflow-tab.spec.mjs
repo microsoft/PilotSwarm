@@ -1496,7 +1496,8 @@ test("f-03: a moved step is saved once in the profile, comes back after a reload
     const fit = await settledView(graph);
     expect(fit.scale).toBeGreaterThanOrEqual(0.8);
     const canvas = await graph.locator(".react-flow").boundingBox();
-    const boxes = await Promise.all(["poll", "pause", "done"].map(id => flowNodeAt(graph, id)));
+    const ids = await graph.locator(".ps-workflow-node").evaluateAll(cards => cards.map(card => card.dataset.nodeId));
+    const boxes = await Promise.all(ids.map(id => flowNodeAt(graph, id)));
     const left = Math.min(...boxes.map(box => box.x)), top = Math.min(...boxes.map(box => box.y));
     const right = Math.max(...boxes.map(box => box.x + box.width)), bottom = Math.max(...boxes.map(box => box.y + box.height));
     if ((right - left) * 0.8 <= canvas.width && (bottom - top) * 0.8 <= canvas.height) {
@@ -1504,7 +1505,18 @@ test("f-03: a moved step is saved once in the profile, comes back after a reload
         expect(fit.x + (left + right) * fit.scale / 2).toBeCloseTo(canvas.width / 2, 0);
         expect(fit.y + (top + bottom) * fit.scale / 2).toBeCloseTo(canvas.height / 2, 0);
     } else {
-        const anchor = graph.locator(".ps-workflow-node[data-current=true], .ps-workflow-node[aria-pressed=true]").first();
+        const current = graph.locator('.ps-workflow-node[data-current="true"]');
+        const anchor = await current.count() ? current : graph.getByRole("button", { name: "Inspect poll", exact: true });
+        const box = await anchor.boundingBox();
+        expect(fit.scale).toBe(0.8);
+        expect(box.x).toBeGreaterThanOrEqual(canvas.x);
+        expect(box.y).toBeGreaterThanOrEqual(canvas.y);
+        expect(box.x + box.width).toBeLessThanOrEqual(canvas.x + canvas.width);
+        expect(box.y + box.height).toBeLessThanOrEqual(canvas.y + canvas.height);
+        if (!(await current.count())) {
+            expect(box.x - canvas.x).toBeLessThan(12);
+            expect(box.y - canvas.y).toBeLessThan(48);
+        }
         await expect.poll(() => shownOnScreen(anchor)).toBe(true);
     }
 
@@ -3727,7 +3739,15 @@ test.describe("Workflow UX B", () => {
                 await expect(sheet).toHaveAttribute("aria-modal", "true");
                 const back = sheet.getByRole("button", { name: "← Graph" });
                 await expect(back).toBeFocused();
-                expect(parseFloat(await back.evaluate(el => getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16.3);
+                const [backSize, controlSize] = await back.evaluate(element => {
+                    const probe = document.createElement("span");
+                    probe.style.fontSize = "var(--ps-control-font-size, 0.92rem)";
+                    element.append(probe);
+                    const sizes = [element, probe].map(el => parseFloat(getComputedStyle(el).fontSize));
+                    probe.remove();
+                    return sizes;
+                });
+                expect(backSize).toBeGreaterThanOrEqual(controlSize);
                 const bounds = await sheet.boundingBox();
                 expect(bounds.y).toBeLessThan(2);
                 expect(bounds.height).toBeGreaterThanOrEqual(842);

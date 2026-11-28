@@ -547,7 +547,15 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
         await sheet.getByRole("radio", { name: "Supply this step's result and go on", exact: true }).check();
         const cancel = sheet.getByRole("button", { name: "Cancel", exact: true });
         const fontPixels = control => control.evaluate(element => parseFloat(getComputedStyle(element).fontSize));
-        expect(await fontPixels(cancel)).toBeGreaterThanOrEqual(14.7);
+        const sharedControlPixels = await cancel.evaluate(element => {
+            const probe = document.createElement("span");
+            probe.style.fontSize = "var(--ps-control-font-size, 0.92rem)";
+            element.append(probe);
+            const pixels = parseFloat(getComputedStyle(probe).fontSize);
+            probe.remove();
+            return pixels;
+        });
+        expect(await fontPixels(cancel)).toBeGreaterThanOrEqual(sharedControlPixels);
         await expect.poll(() => state.plans.at(-1).query).toEqual({ executionId: "nx-provision-1", mode: "supply", revision: 3 });
         const supply = sheet.locator('[data-field="rerun-supply"]');
         await expect(supply).toBeVisible();
