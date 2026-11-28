@@ -179,6 +179,20 @@ const sessionNamed = (sessionName, id) => {
     return typeof name === "string" && name.trim() ? name.trim() : null;
 };
 
+/**
+ * Who sent a Workflow input, as a person reads it: "a person · Ada" for a person, the session's name for a session.
+ * The sender view (`sender`, from the read model) wins over a session id, so a person is never named by a session.
+ */
+export function workflowSenderText(sender, senderSessionId, sessionName) {
+    if (sender && typeof sender === "object") {
+        if (sender.by === "a person") return typeof sender.name === "string" && sender.name.trim() ? `a person · ${sender.name.trim()}` : "a person";
+        if (sender.by === "system") return typeof sender.name === "string" && sender.name.trim() ? sender.name.trim() : "the system";
+        if (sender.by === "this session") return "this session";
+        if (sender.by === "another session" && typeof sender.sessionId === "string") return sessionNamed(sessionName, sender.sessionId) ?? "another session";
+    }
+    return sessionNamed(sessionName, senderSessionId);
+}
+
 /** An agent state's task as one line: the agent it names, with the package and version it names, or an inline prompt. */
 export function workflowAgentTask(node) {
     return node?.invoke?.source === "agent"
@@ -853,7 +867,8 @@ function executionFromEvent(type, data, at = undefined) {
     // When it ended, for the Node panel (finding 7): the store's completion clock when the event carries it, else the event's.
     const common = { ...base, status: "completed", completedAt: text(data.completedAt), endedAt: text(data.completedAt) ?? text(at),
         outcome: text(data.outcome), messageId: text(data.messageId), contract: text(data.contract),
-        senderSessionId: text(data.senderSessionId), exchangeId: text(data.exchangeId), recipientSessionId: text(data.recipientSessionId),
+        senderSessionId: text(data.senderSessionId), ...(data.sender && typeof data.sender === "object" ? { sender: data.sender } : {}),
+        exchangeId: text(data.exchangeId), recipientSessionId: text(data.recipientSessionId),
         recipientKind: text(data.recipientKind), responderSessionId: text(data.responderSessionId), inputMessageId: text(data.inputMessageId),
         attempts: Number.isSafeInteger(data.attempts) ? data.attempts : undefined };
     if (type === "workflow.state_failed") {
@@ -1065,7 +1080,7 @@ export function describeWorkflowExecution(node, execution, sessionName = null) {
             lines.push("The wait limit passed before a matching message arrived.");
         } else if (execution.outcome === "received" || (execution.outcome && execution.outcome !== "exhausted" && execution.resultKind !== "runtime_error")) {
             const tookContract = execution.contract || execution.inbox?.contract || (execution.outcome !== "received" ? execution.outcome : null) || wantedText;
-            const from = sessionNamed(sessionName, execution.senderSessionId ?? execution.inbox?.senderSessionId);
+            const from = workflowSenderText(execution.sender ?? execution.inbox?.sender, execution.senderSessionId ?? execution.inbox?.senderSessionId, sessionName);
             lines.push(`Received ${tookContract}${from ? ` from ${from}` : ""}.`);
         }
     } else if (kind === "send") {
@@ -2219,7 +2234,7 @@ const WORKFLOW_EVENT_TEXT = {
         short: data => ({ text: `Input${text(data.contract) ? ` ${data.contract}` : ""} accepted` }),
         // Review 19:27Z (row 32): the sender by its name, never its id.
         long: (data, options) => {
-            const name = sessionNamed(options?.sessionName, data.senderSessionId);
+            const name = workflowSenderText(data.sender, data.senderSessionId, options?.sessionName);
             const from = name ? ` from ${span(name, 60)}` : "";
             const contract = filled(data.contract) ? ` ${span(data.contract, 80)}` : "";
             const claimed = filled(data.claimedBy);
@@ -2289,7 +2304,7 @@ const WORKFLOW_EVENT_TEXT = {
             + (data.session === "continue" ? " · no more visits" : "") }),
     },
     "workflow.agent_cycle_ended": {
-        short: data => ({ text: `${nodeOf(data)} · visit ended · agent session kept for the next visit`
+        short: data => ({ text: `${nodeOf(data)} · session kept`
             + (data.turnStopped === true ? " · turn stopped" : "") }),
     },
     "workflow.agent_session_restarted": {

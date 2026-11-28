@@ -189,6 +189,21 @@ export function workflowTimeTitle(value) {
     return Number.isFinite(ms) ? formatLocalTime(ms) : null;
 }
 
+/**
+ * Review 2026-11-28 (UX-A7): the one clock a Workflow's status lines, header and approvals say: "05:37 UTC"
+ * (workflowUtcTitle, its tooltip, has the date and seconds). Null when it cannot be read.
+ */
+export function workflowUtcClock(value) {
+    const ms = msOf(value);
+    return Number.isFinite(ms) ? `${new Date(ms).toISOString().slice(11, 16)} UTC` : null;
+}
+
+/** A UTC clock's tooltip and an answered approval's time: "2026-11-29 05:37:25 UTC". Null when it cannot be read. */
+export function workflowUtcTitle(value) {
+    const ms = msOf(value);
+    return Number.isFinite(ms) ? `${new Date(ms).toISOString().slice(0, 19).replace("T", " ")} UTC` : null;
+}
+
 /** OF-S2-7: a context tier in words. */
 const CONTEXT_TIER_WORDS = Object.freeze({ default: "default context", long_context: "long context" });
 
@@ -221,7 +236,7 @@ export function workflowStartModels(states, { chosen = null, sessionModel = null
     const list = Array.isArray(states) ? states : [];
     const picked = id => (chosen && typeof chosen === "object" && chosen[id] && typeof chosen[id] === "object" ? chosen[id] : null);
     const agents = list.filter(state => state?.type === "agent" && typeof state.id === "string")
-        .map(state => ({ id: state.id, kind: "agent", text: `${state.id}: ${workflowAgentModel(picked(state.id), sessionModel).value}` }));
+        .map(state => ({ id: state.id, kind: "agent", text: `${state.id} · ${workflowAgentModel(picked(state.id), sessionModel).value}` }));
     return [...agents, ...workflowDecisionStartModels(list, { capability: decision, chosen })];
 }
 

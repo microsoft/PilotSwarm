@@ -37,8 +37,8 @@ const run = (extra = {}) => ({ runId: "run-2", mode: "live", status: "failed", o
 
 test("his #2: the headline is the poll script's error, never the terminal's name and outcome", () => {
     const failure = workflowFailure(run());
-    assert.equal(failure.headline, "poll failed: the script stopped with an error: missing ) after argument list");
-    assert.equal(failure.reason, "at poll: the script stopped with an error: missing ) after argument list");
+    assert.equal(failure.headline, "poll failed: missing ) after argument list");
+    assert.equal(failure.reason, "at poll: missing ) after argument list");
     assert.equal(failure.stateId, "poll");
     assert.equal(failure.executionId, "nx-poll-1", "Read the whole error reads the poll's visit");
     assert.doesNotMatch(failure.headline, /failed failed/);
@@ -51,7 +51,7 @@ test("his #2: the headline is the poll script's error, never the terminal's name
         message: "The script exited with code 1." }));
     const boom = run({ nodeExecutions: [visit("boom", 1, 0, 0.8, { outcome: "execution_failed", resultKind: "runtime_error", errorPreview: boomError }),
         visit("failed", 1, 0.9, 0.9, { outcome: "failed", resultKind: "business", outputPreview: "{}" })] });
-    assert.equal(workflowFailureText(boom), "boom failed: the script stopped with an error: ux-boom-4821");
+    assert.equal(workflowFailureText(boom), "boom failed: ux-boom-4821");
     // HN #2 as read live: poll's error preview cut at 500 characters inside that JSON string.
     const longError = JSON.stringify(JSON.stringify({ code: "execution_failed", details: { exitCode: 1, stderr: ["<anonymous_script>:3",
         "<note>Content truncated. Call the fetch tool with a start_index of 4000 to get more content.</note>", "^", "",
@@ -61,7 +61,7 @@ test("his #2: the headline is the poll script's error, never the terminal's name
     const hn2 = run({ nodeExecutions: [visit("poll", 1, 0, 0.455, { outcome: "execution_failed", resultKind: "runtime_error",
         errorPreview: `${longError.slice(0, 500)}…` }), visit("failed", 1, 0.55, 0.573, { outcome: "failed", resultKind: "business", outputPreview: "\"null\"" })] });
     assert.equal(workflowFailureText(hn2),
-        "poll failed: the script stopped with an error: Expected ',' or ']' after array element in JSON at position 4002 (line 3 column 1)");
+        "poll failed: Expected ',' or ']' after array element in JSON at position 4002 (line 3 column 1)");
     // The Workflows list's reason beside the Failed chip says the same.
     const session = { sessionId: "wf-2", sessionKind: "workflow", status: "failed", parentSessionId: "owner" };
     const model = { runs: [{ runId: "run-2", mode: "live", status: "failed", outcome: "failed" }], run: run() };
@@ -84,7 +84,7 @@ test("without such an error: the terminal's summary, else where it ended, with i
 test("a run that failed with an error of its own keeps its headline", () => {
     const own = { status: "failed", terminalState: "poll", error: JSON.stringify({ code: "execution_failed", message: "no route",
         details: { nodeExecutionId: "nx-poll-1" } }), nodeExecutions: [rows[0]] };
-    assert.equal(workflowFailureText(own), "poll failed: the script stopped with an error: missing ) after argument list");
+    assert.equal(workflowFailureText(own), "poll failed: missing ) after argument list");
     assert.equal(workflowFailureText({ status: "failed", terminalState: "poll", error: "plain words" }), "poll failed: plain words");
 });
 
@@ -117,7 +117,7 @@ test("UI2-F3: no cause from another scope, from a tie, without the terminal, or 
     // A branch's own terminal visits (repeated) are not the run's terminal; the top-level one is, and its cause is found.
     const branchEnds = [{ ...terminal(0.5), nodeExecutionId: "nx-failed-b1", scopeId: "scope-par-1", predecessorId: null },
         { ...terminal(0.6), nodeExecutionId: "nx-failed-b2", scopeId: "scope-par-1", predecessorId: null }, ...rows];
-    assert.equal(workflowFailureText(run({ nodeExecutions: branchEnds })), "poll failed: the script stopped with an error: missing ) after argument list");
+    assert.equal(workflowFailureText(run({ nodeExecutions: branchEnds })), "poll failed: missing ) after argument list");
     // The summary, when the terminal has one, is what an unproven cause leaves.
     assert.equal(workflowFailureText(run({ nodeExecutions: mixed }), { summary: "The feed check failed." }), "The feed check failed.");
 });

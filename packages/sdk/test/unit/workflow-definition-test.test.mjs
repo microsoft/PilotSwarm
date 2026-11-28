@@ -119,8 +119,8 @@ test("the report of a failed test names its first error in words, or the call it
         error: { code: "execution_failed", message: "m", details: { exitCode: 1, stderr } } }), visit("failed", 1, { outcome: "failed", resultKind: "business" })];
     const failed = await definitionTestReport({ store: reportStore(failedNodes, []) }, bench, run({ terminalOutcome: "failed", terminalNodeId: "failed" }));
     assert.equal(failed.status, "failed");
-    assert.deepEqual(failed.firstError, { step: "poll", words: "the script stopped with an error: Unknown model: gpt-imaginary" });
-    assert.match(failed.message, /failed: it ended completed \(failed\) after poll failed: the script stopped with an error: Unknown model: gpt-imaginary\.$/);
+    assert.deepEqual(failed.firstError, { step: "poll", words: "Unknown model: gpt-imaginary" });
+    assert.match(failed.message, /failed: it ended completed \(failed\) after poll failed: Unknown model: gpt-imaginary\.$/);
 
     const waitingNodes = [visit("poll", 1, { state: "pending" })];
     const waiting = [{ interceptionId: "i-9", nodeExecutionId: "nx-poll-1", operation: "tool.call", tool: "read_build", arguments: { buildId: 7 },

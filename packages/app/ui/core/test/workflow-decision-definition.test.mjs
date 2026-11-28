@@ -213,9 +213,9 @@ test("a Workflow's Node panel shows the same question, closed, beside its result
     assert.ok(html.includes(`<p class="ps-wf-decision-instructions">${INSTRUCTIONS}</p>`));
     assert.match(html, /<tr data-criterion="billing"><th scope="row">billing<\/th><td>Payments and refunds<\/td><\/tr>/);
     assert.ok(!/<details[^>]* open=""/.test(html), "closed by default");
-    // The result is still said before it, and the routes after it.
-    assert.ok(html.indexOf('data-fact="result"') < html.indexOf('data-section="decision-question"'));
-    assert.ok(html.indexOf('data-section="decision-question"') < html.indexOf('aria-label="Next"'));
+    // Review 2026-11-28 (UX-A2): the verdict and Next come first; the question is detail, after the visit's output.
+    assert.ok(html.indexOf('data-fact="decision-verdict"') < html.indexOf('aria-label="Next"'));
+    assert.ok(html.indexOf('aria-label="Next"') < html.indexOf('data-section="decision-question"'));
     // A section of its own: the same component, from the node or from its definition.
     assert.equal(render(DecisionQuestionSection, { node: selected }), render(DecisionQuestionSection, { definition: workflowDecisionDefinition(selected) }));
     assert.equal(render(DecisionQuestionSection, {}), "");
@@ -277,5 +277,5 @@ test("the TUI says the same question in the same words, as plain lines", async (
     // In a run, the run's own model line (the Decision summary's) is the only one.
     const inRun = await tuiLines([CHOICE, DONE]);
     assert.ok(inRun.includes("Decision question · Choice · 3 options"), inRun.join("\n"));
-    assert.deepEqual(inRun.filter(line => line.startsWith("Model:")), ["Model: shared-decision:review-decision"]);
+    assert.deepEqual(inRun.filter(line => line.startsWith("Model:")), ["Model: review-decision"]); // UX-A3: the model without its provider
 });

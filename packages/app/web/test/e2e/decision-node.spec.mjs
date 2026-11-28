@@ -460,8 +460,8 @@ test("a Workflow's Node panel keeps the Decision question closed beside its resu
     await question.locator(":scope > summary").click();
     for (const sentence of LONG_INSTRUCTIONS) await expect(question.locator(".ps-wf-decision-instructions")).toContainText(sentence);
     await expect(question.locator('tr[data-criterion="billing"] td')).toHaveText("Payments and refunds");
-    // The run's semantic result is unchanged beside it.
-    await expect(details.locator('[data-fact="decision-outcome"] strong')).toHaveText("Uncertain");
+    // The run's semantic result is unchanged beside it (review 2026-11-28 UX-A3: one verdict line).
+    await expect(details.locator('[data-fact="decision-verdict"]')).toHaveText(/^Uncertain · /);
     expect(errors).toEqual([]);
 });
 
@@ -470,15 +470,13 @@ test("a completed uncertain choice renders semantic Decision facts and redacts t
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
     const details = await openNode(page, completedModel(CHOICE_STATES, CHOICE_OUTPUT), "route_ticket");
-    await expect(details.locator('[data-fact="decision-type"] strong')).toHaveText("Decision");
-    await expect(details.locator('[data-fact="decision-model"] strong')).toHaveText(DECISION_DEFAULT);
-    await expect(details.locator('[data-fact="decision-outcome"] strong')).toHaveText("Uncertain");
-    await expect(details.locator('[data-fact="decision-uncertain"] strong')).toHaveText("Yes");
-    await expect(details.locator('[data-fact="decision-confidence"] strong')).toHaveText("75%");
-    await expect(details.locator('[data-fact="decision-threshold"] strong')).toHaveText("80%");
-    await expect(details.locator('[data-fact="decision-probabilities"] strong'))
-        .toHaveText("engineering 75% · billing 12.5% · support 12.5%");
-    await expect(details.locator('[data-fact="result"]')).toContainText("Uncertain · selected engineering · 75% confidence");
+    // Review 2026-11-28 (UX-A3): one verdict line replaces the Type, Outcome, Uncertain, Confidence, Threshold and
+    // Probabilities rows; the model shows without its provider.
+    await expect(details.locator('[data-fact="decision-type"]')).toHaveCount(0);
+    await expect(details.locator('[data-fact="decision-model"] strong')).toHaveText(DECISION_DEFAULT.split(":")[1]);
+    await expect(details.locator('[data-fact="decision-verdict"]')).toHaveText("Uncertain · took done (engineering 75%, needs 80%) · billing 12.5% · support 12.5%");
+    await expect(details.locator('[data-route="uncertain"]')).toHaveAttribute("data-taken", "true");
+    await expect(details.locator('[data-fact="result"]')).toContainText("Uncertain · took done (engineering 75%, needs 80%) · billing 12.5% · support 12.5%");
     const rendered = await details.innerText();
     for (const hidden of [
         "attemptId", "requestId", "providerPayload", "latencyMs", "usage",
@@ -504,12 +502,9 @@ test("a completed score node renders the production shape, provider level order,
         model: { qualified: DECISION_REVIEW },
     });
     const details = await openNode(page, completedModel(SCORE_STATES, { ...SCORE_OUTPUT, ...SCORE_TRANSPORT_FIELDS }), "score_ticket");
-    await expect(details.locator('[data-fact="decision-model"] strong')).toHaveText(DECISION_REVIEW);
-    await expect(details.locator('[data-fact="decision-score"] strong')).toHaveText("2.37");
-    await expect(details.locator('[data-fact="decision-levels"] strong'))
-        .toHaveText("Cosmetic 1% · Minor 7% · Major 42% · Critical 50%");
-    await expect(details.locator('[data-fact="result"]'))
-        .toContainText("Scored · score 2.37 · Cosmetic 1% · Minor 7% · Major 42% · Critical 50%");
+    await expect(details.locator('[data-fact="decision-model"] strong')).toHaveText(DECISION_REVIEW.split(":")[1]);
+    await expect(details.locator('[data-fact="decision-verdict"]')).toHaveText("Scored 2.37 · took done · Cosmetic 1% · Minor 7% · Major 42% · Critical 50%");
+    await expect(details.locator('[data-fact="result"]')).toContainText("Scored 2.37 · took done · Cosmetic 1% · Minor 7% · Major 42% · Critical 50%");
     const rendered = await details.innerText();
     for (const hidden of [
         "questionType", "policy", "attemptId", "requestId", "providerPayload", "latencyMs", "usage",
@@ -528,10 +523,9 @@ test("a completed score over the 500-character preview renders from its semantic
     expect(JSON.stringify(output).length).toBeGreaterThan(500);
     expect(model.run.nodeExecutions[0].outputPreview.endsWith("…")).toBe(true);
     const details = await openNode(page, model, "score_ticket");
-    await expect(details.locator('[data-fact="now"] strong')).toContainText("Done");
-    await expect(details.locator('[data-fact="decision-score"] strong')).toHaveText("2.37");
-    await expect(details.locator('[data-fact="decision-levels"] strong')).toContainText(longLevel);
-    await expect(details.locator('[data-fact="decision-outcome"] strong')).toHaveText("scored");
+    await expect(details.locator('[data-fact="now"]')).toContainText("Done");
+    await expect(details.locator('[data-fact="decision-verdict"]')).toContainText("Scored 2.37 · took done · ");
+    await expect(details.locator('[data-fact="decision-verdict"]')).toContainText(longLevel);
     await expect(details).not.toContainText("Not run");
     await expect(details).not.toContainText("No Decision result yet");
     expect(errors).toEqual([]);
@@ -546,9 +540,11 @@ test("a truncated Decision summary keeps completion and reads the whole semantic
     decisionSummary.levels = [{ label: `${decisionSummary.levels[0].label.slice(0, 160)}…`, probability: 1 }];
     const model = completedModel(SCORE_STATES, output, { decisionSummary });
     const details = await openNode(page, model, "score_ticket");
-    await expect(details.locator('[data-fact="now"] strong')).toContainText("Done");
-    await expect(details.locator('[data-fact="decision-score"] strong')).toHaveText("2.37");
+    await expect(details.locator('[data-fact="now"]')).toContainText("Done");
+    await expect(details.locator('[data-fact="decision-verdict"]')).toContainText("Scored 2.37 · ");
     await expect(details).not.toContainText("Not run");
+    // Review 2026-11-28 (UX-A2): Output ▸ starts closed; Show all is inside it.
+    await details.locator('[data-field="visit-output"] > summary').click();
     const showAll = details.getByRole("button", { name: "Show all", exact: true });
     await expect(showAll).toBeVisible();
     await showAll.click();
@@ -595,7 +591,7 @@ test("a Decision visit's Input and Output: its semantic result live, and at its 
     const input = details.locator('[data-field="visit-input"] pre');
     const output = details.locator('[data-field="visit-output"]');
     const after = details.locator('[data-field="visit-recorded-after"]');
-    const words = "Uncertain · selected engineering · 75% confidence · threshold 80% · engineering 75% · billing 12.5% · support 12.5%";
+    const words = "Uncertain · took done (engineering 75%, needs 80%) · billing 12.5% · support 12.5%";
 
     // Latest: the visit ended; its input as formatted JSON; its output the semantic result in words, the node's result.
     await expect(bar).toHaveAttribute("data-mode", "live");
@@ -605,8 +601,7 @@ test("a Decision visit's Input and Output: its semantic result live, and at its 
     await expect(output.locator("pre")).toHaveText(words);
     await expect(output).toHaveAttribute("data-fact", "result");
     await expect(after).toHaveCount(0);
-    await expect(details.locator('[data-fact="decision-outcome"] strong')).toHaveText("Uncertain");
-    await expect(details.locator('[data-fact="decision-confidence"] strong')).toHaveText("75%");
+    await expect(details.locator('[data-fact="decision-verdict"]')).toHaveText(words);
     await expect(details.locator('[data-field="decision-warning"]')).toContainText("A second provider call was used.");
     for (const hidden of ["questionType", "policy", "attempt-secret", "request-secret", "provider-secret"]) {
         await expect(output, hidden).not.toContainText(hidden);
@@ -617,11 +612,8 @@ test("a Decision visit's Input and Output: its semantic result live, and at its 
     await expect(bar).toHaveAttribute("data-mode", "history");
     await expect(bar.locator(".ps-wf-replay-label")).toContainText("route_ticket visit 1 · 1 newer");
     await expect(head).toHaveText(/^Visit 1 of 1 · entered .+ · running$/);
-    await expect(details.locator('[data-fact="now"] strong')).toContainText("Running");
-    await expect(details.locator('[data-fact="decision-outcome"] strong')).toHaveText("Not run");
-    for (const fact of ["decision-confidence", "decision-probabilities", "decision-uncertain"]) {
-        await expect(details.locator(`[data-fact="${fact}"]`), fact).toHaveCount(0);
-    }
+    await expect(details.locator('[data-fact="now"]')).toContainText("Running");
+    await expect(details.locator('[data-fact="decision-verdict"]')).toHaveText("No Decision result yet.");
     await expect(details.locator('[data-field="decision-warning"]')).toHaveCount(0);
     // Its input, and the output it recorded when it ended, labelled with when.
     await expect(input).toHaveText('{ "ticket": "Checkout returns 500" }');
@@ -637,7 +629,7 @@ test("a Decision visit's Input and Output: its semantic result live, and at its 
     await workflowTab(page).getByRole("button", { name: "Inspect route_ticket", exact: true }).click();
     await expect(head).toHaveText(/^Visit 1 of 1 · entered .+ · ended .+$/);
     await expect(after).toHaveCount(0);
-    await expect(details.locator('[data-fact="decision-outcome"] strong')).toHaveText("Uncertain");
+    await expect(details.locator('[data-fact="decision-verdict"]')).toHaveText(words);
     expect(errors).toEqual([]);
 });
 

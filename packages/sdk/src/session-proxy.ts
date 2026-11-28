@@ -1,7 +1,7 @@
 import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES, routeHandoffActivity, routedActivityName, registerHandoffActivity, registerTurnControlActivity, registerWorkflowIntakeTurnActivity, registerToolCompositionTurnActivity, routeToolCompositionActivity, routeTurnControlActivity, routeWorkflowRequestActivity, routeWorkspaceActivity, type ActivityRoutingContract } from "./activity-routing.js";
 import { agentSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
-import { sessionTitleChangedForRecord } from "./session-title.js";
+import { isMetaSummaryTitle, sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
 import { createCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
 import { isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
 import { assertControlBridgeOpen } from "./control-bridge-fence.js";
@@ -6600,7 +6600,7 @@ export function registerActivities(
                     .replace(/&amp;/g, "&")
                     .trim();
                 const title = cleaned.slice(0, 60).trim();
-                if (!title) return null;
+                if (!title || isMetaSummaryTitle(title)) return null;
                 const finalTitle = agentTitlePrefix ? `${agentTitlePrefix}: ${title}` : title;
                 // The reread avoids unnecessary writes; the CMS predicate closes
                 // the remaining race with a rename, deletion or system conversion.
@@ -6628,16 +6628,7 @@ export function registerActivities(
             };
 
             const transcript = lines.join("\n");
-            const summaryPrompt =
-                "Write a short, specific title (4-8 words) for this session so it is easy to " +
-                "recognize in a long session list. Capture WHAT the session is about — the task, " +
-                "target system, repo, PR, workflow, or goal — never the latest status update, a " +
-                "greeting, or repeated monitoring chatter. For a recurring/supervision loop, name " +
-                "what it monitors or produces, not the current cycle's progress. Prefer concrete " +
-                "nouns and identifiers from the conversation (repo names, PR/work-item numbers, " +
-                "feature names). Ignore filler or nonsense fragments in the transcript. " +
-                "Return ONLY the title: no quotes, no trailing punctuation, no preamble.\n\n" +
-                transcript;
+            const summaryPrompt = sessionSummaryTitlePrompt(transcript);
 
             // Use a one-shot CopilotSession to generate the title.
             // Prefer the default provider from the registry (works without GitHub token).

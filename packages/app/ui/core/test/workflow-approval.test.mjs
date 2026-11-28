@@ -30,25 +30,41 @@ test("command access alone never infers consent authority and another visit cann
     assert.equal(workflowExecutionOfRow(execution).approval, approval);
 });
 for (const mobile of [false, true]) {
-    test(`${mobile ? "phone" : "desktop"} approval details show the frozen proposal before usable controls`, () => {
+    test(`${mobile ? "phone" : "desktop"} approval details put the answer first and the context once, closed`, () => {
         const html = renderToStaticMarkup(React.createElement("main", { className: mobile ? "is-mobile" : "is-desktop" },
             React.createElement(WorkflowApprovalDetails, { sessionId: "wf", controller: {}, approval: workflowApprovalView(model, execution) })));
-        assert.ok(html.indexOf("Proposal context") < html.indexOf(">Approve<"));
-        assert.ok(html.includes("Read this full context") && html.includes("Owner: Alice") && html.includes("Answer before:"));
+        // Review 2026-11-28 (UX-A1): the sticky bar, then the question, the due line, the Reason, and the context.
+        const order = ["data-field=\"approval-bar\"", ">Approve<", ">Reject<", "data-field=\"approval-question\"", "data-field=\"approval-due\"",
+            "data-field=\"approval-reason\"", "data-field=\"approval-context\""].map(mark => html.indexOf(mark));
+        assert.ok(order.every((at, index) => at >= 0 && (index === 0 || at > order[index - 1])), `order ${order}`);
+        assert.ok(html.includes("Waiting for you · due 00:00 UTC · You or the session can answer"));
+        assert.ok(!html.includes("<details class=\"ps-wf-approval-context\" data-field=\"approval-context\" open"));
+        assert.equal(html.split("Read this full context").length - 1, 2, "the digest and the closed context; no second copy");
+        assert.ok(!html.includes("Proposal context") && !html.includes("Owner: Alice") && !html.includes("Answer before:"));
+        assert.match(html, /title="This answer applies only to this proposal[^"]*"[^>]*>Approve</);
         assert.ok(html.includes("&lt;script&gt;") && !html.includes("<script>"));
         assert.ok(html.includes("font-size:16px") && html.includes("min-height:44px") && html.includes("maxLength=\"2000\""));
         const readOnly = renderToStaticMarkup(React.createElement(WorkflowApprovalDetails, { sessionId: "wf", controller: {},
             approval: workflowApprovalView({ ...model, personCommands: null }, execution) }));
-        assert.ok(!readOnly.includes(">Approve<") && !readOnly.includes(">Reject<"));
+        assert.ok(!readOnly.includes(">Approve<") && !readOnly.includes(">Reject<") && !readOnly.includes("approval-bar"));
         assert.ok(readOnly.includes("directly or through a session that may control the Workflow"));
     });
 }
-test("approval graphs project as approval nodes and TUI words direct the person to the portal", () => {
+test("an answered approval is one line: the verdict, who, and when in UTC", () => {
+    const answered = { ...approval, status: "approved", decision: { decision: "approved", decidedBy: { name: "Ada" }, decidedAt: "2026-11-28T19:33:23Z" } };
+    const html = renderToStaticMarkup(React.createElement(WorkflowApprovalDetails, { sessionId: "wf", controller: {},
+        approval: workflowApprovalView(model, { ...execution, approval: answered }) }));
+    assert.match(html, /<p class="ps-wf-approval-answered"[^>]*><strong>Approved<\/strong> by Ada · 2026-11-28 19:33:23 UTC<\/p>/);
+    assert.ok(!html.includes("approval-bar") && !html.includes("approval-due"));
+});
+test("approval graphs project as approval nodes and the status line says who can answer and when", () => {
     const graph = { initial: "consent", states: [{ id: "consent", type: "approval", question: approval.question, timeoutSeconds: 172800,
         outcomes: ["approved", "rejected"], next: { approved: "done", rejected: "done", timed_out: "done" } }, { id: "done", type: "terminal", outcome: "succeeded" }] };
     const projection = projectWorkflow({ readModel: readModel({ graph: { ...graph, revision: 1 }, nodeExecutions: [execution] }) });
     const node = projection.nodes.find(item => item.id === "consent");
     assert.equal(node.kind, "approval");
     assert.equal(node.current.approval, approval);
-    assert.match(workflowNodeSummary(node).now, /answer directly in the portal/i);
+    assert.equal(workflowNodeSummary(node).now, "Waiting for you · due 00:00 UTC · You or the session can answer");
+    assert.equal(workflowNodeSummary({ ...node, current: { ...node.current, deadline: "2026-11-29T05:37:25Z" } }).now,
+        "Waiting for you · due 05:37 UTC · You or the session can answer");
 });

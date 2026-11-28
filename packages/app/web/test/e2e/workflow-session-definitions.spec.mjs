@@ -279,7 +279,7 @@ test("session definitions: one option per definition; each revision says who sav
     await start.click();
     const dialog = page.getByRole("dialog", { name: "Start hn-top-watch", exact: true });
     await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText("Workflow #3 runs revision 2.");
+    await expect(dialog.locator('[data-field="start-meta"]')).toHaveText("Rev 2");
     await dialog.getByLabel(/^topic · text · required/).fill("ai agents");
     await shot(page, "s21b-start-form-1440");
     await dialog.locator('[data-action="start-revision"]').click();
@@ -291,7 +291,7 @@ test("session definitions: one option per definition; each revision says who sav
     await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
     await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible({ timeout: 15_000 });
     await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#3 of 3");
-    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^revision 2/);
+    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^rev 2/);
     expect(errors).toEqual([]);
 });
 
@@ -436,7 +436,7 @@ test("a Workflow says the revision it runs; Run again… starts that revision; D
     await expect(list.locator(`[data-session-id="${W1}"] .ps-wf-list-version`)).toHaveText("revision 1");
     await list.getByRole("button", { name: "Open hn-top-watch #1", exact: true }).click();
     await expect(main.locator(`.ps-wf-body[data-session-id="${W1}"]`)).toBeVisible();
-    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^revision 1/);
+    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^rev 1/);
     // Its read model is in (its graph is drawn), so its inputs are known.
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
     // Run again: the same revision, filled with #1's inputs; the request names #1, not a revision (Q10).
@@ -444,16 +444,16 @@ test("a Workflow says the revision it runs; Run again… starts that revision; D
     await expect(again).toBeEnabled();
     await again.click();
     const dialog = page.getByRole("dialog", { name: "Run hn-top-watch again", exact: true });
-    await expect(dialog).toContainText("Filled with the inputs of #1.");
+    await expect(dialog.locator('[data-field="start-meta"]')).toHaveText("Rev 1 · inputs from #1");
     await expect(dialog.getByLabel(/^topic · text · required/)).toHaveValue("rust");
-    await expect(dialog).toContainText("Workflow #3 runs revision 1.");
+    await expect(dialog).not.toContainText("runs revision");
     await shot(page, "s21b-run-again-1440");
     await dialog.locator('[data-action="run-again"]').click();
     await expect(dialog).toHaveCount(0);
     expect(state.starts).toHaveLength(1);
     expect(state.starts[0]).toMatchObject({ definitionId: "def-hn", runAgainOf: W1, revision: null, inputs: { topic: "rust" } });
     await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible({ timeout: 15_000 });
-    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^revision 1/);
+    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^rev 1/);
 
     // Delete… asks first; Keep it sends nothing.
     await viewSwitch(main, "Definition").click();

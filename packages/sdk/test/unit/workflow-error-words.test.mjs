@@ -15,7 +15,7 @@ const NOISE = Array.from({ length: 40 }, (_, index) => `    at frame${index} (fi
 test("a script that failed: the stderr line that names its error, else its exit code", () => {
     const envelope = { code: "execution_failed", message: "The script exited with code 1 without a result.",
         details: { exitCode: 1, stderr: `${NOISE}\nfile:///work/script.mjs:3\nSyntaxError: Expected ',' or ']' after array element in JSON at position 4002\n${NOISE}` } };
-    const words = "the script stopped with an error: Expected ',' or ']' after array element in JSON at position 4002";
+    const words = "Expected ',' or ']' after array element in JSON at position 4002";
     // The envelope, its JSON text, and that text as a JSON string (how a node's error is stored and previewed) say the same.
     assert.equal(workflowErrorWords(envelope), words);
     assert.equal(workflowErrorWords(JSON.stringify(envelope)), words);
@@ -51,7 +51,7 @@ test("secrets in the error never reach the words", () => {
     const secret = "sk-test-0123456789abcdefghijklmnop";
     const words = workflowErrorWords({ code: "execution_failed", message: "m",
         details: { stderr: `Error: request to https://user:${secret}@example.invalid/v1 failed with token=${secret}` } });
-    assert.ok(words.startsWith("the script stopped with an error: "), words);
+    assert.ok(words.startsWith("request to "), words); // review 2026-11-28 (UX-A7): the bare error line
     assert.ok(!words.includes(secret), words);
     assert.ok(!(workflowErrorWords({ code: "x", message: `Authorization: Bearer ${secret}` }) ?? "").includes(secret));
     assert.ok(!(workflowErrorWords(`password=${secret}`) ?? "").includes(secret));

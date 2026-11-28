@@ -35,7 +35,7 @@ function runFacts(run) {
  */
 function runLabel(run, own = false, savedRevision = null) {
     const facts = runFacts(run);
-    const revision = savedRevision !== null ? ` · Saved definition revision ${savedRevision}`
+    const revision = savedRevision !== null ? ` · rev ${savedRevision}`
         : facts.revision === null ? "" : ` · revision ${facts.revision}`;
     if (own) return `Workflow${revision}`;
     const kind = facts.mode === "live" ? "Workflow" : facts.mode === "test" ? "Test" : "Run · mode not recognized";
@@ -47,8 +47,8 @@ function runLabel(run, own = false, savedRevision = null) {
 function runTitle(run, savedRevision = null) {
     const facts = runFacts(run);
     const parts = [facts.runId, facts.mode === "live" ? "Workflow" : facts.mode === "test" ? "Test" : "mode not recognized", workflowRunStateWord(facts.status) ?? "Not certain"];
-    if (savedRevision !== null) parts.push(`Saved definition revision ${savedRevision}`);
-    if (facts.revision !== null) parts.push(savedRevision !== null ? `Workflow copy revision ${facts.revision}` : `revision ${facts.revision}`);
+    if (savedRevision !== null) parts.push(`saved definition rev ${savedRevision}`);
+    if (facts.revision !== null) parts.push(savedRevision !== null ? `Workflow copy rev ${facts.revision}` : `revision ${facts.revision}`);
     if (facts.outcome) parts.push(`outcome ${bounded(workflowOutcomeWord(facts.outcome), TITLE_OUTCOME_LIMIT)}`);
     return parts.join(" · ");
 }

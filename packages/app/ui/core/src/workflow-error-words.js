@@ -114,8 +114,9 @@ const bounded = (value, max = 240) => {
 };
 
 /**
- * What went wrong, in plain words: a script that failed says "the script stopped with an error: <its error>" (else "the
- * script exited with code N"); any other error says its message, else its code. Null when there is nothing to say.
+ * What went wrong, in plain words: a script that failed says its error line (review 2026-11-28, UX-A7: "The input asked
+ * for a failure.", without "the script stopped with an error:"), else "the script exited with code N"; any other error
+ * says its message, else its code. Null when there is nothing to say.
  */
 export function workflowErrorWords(value) {
     const parts = workflowErrorParts(value);
@@ -124,7 +125,7 @@ export function workflowErrorWords(value) {
         const found = scriptErrorLineOf(parts.stderr);
         // A line the cut ended inside says so (HN #2: a long stderr cut at the preview's 500 characters).
         const line = found && parts.stderrCut && found.last && !found.text.endsWith("…") ? `${found.text}…` : found?.text;
-        if (line) return `the script stopped with an error: ${bounded(line)}`;
+        if (line) return bounded(line);
         if (parts.exitCode !== null) return `the script exited with code ${parts.exitCode}`;
     }
     const said = parts.message ?? parts.code;
@@ -151,6 +152,8 @@ export function workflowErrorLeavesOut(value, words = workflowErrorWords(value))
     return text(parts.raw) !== text(words);
 }
 
+const SCRIPT_ERROR_LEAD = /^the script stopped with an error:\s*/;
+
 /**
  * FU-19: a failed visit's (or run's) words: the server's (`errorWords`, made from the whole stored error), else read from
  * its error preview (workflowErrorWords) for a read or an event of an earlier build. `preview` names the field the
@@ -158,7 +161,8 @@ export function workflowErrorLeavesOut(value, words = workflowErrorWords(value))
  */
 export function workflowServerErrorWords(item, preview = "errorPreview") {
     if (!isRecord(item)) return null;
-    return text(item.errorWords) ?? workflowErrorWords(item[preview]);
+    // An earlier server's words began "the script stopped with an error: "; one error says one string (UX-A7).
+    return text(text(item.errorWords)?.replace(SCRIPT_ERROR_LEAD, "")) ?? workflowErrorWords(item[preview]);
 }
 
 /** The error as it arrived, for a folded Details block: indented JSON when it is whole JSON, else its text. Null for none. */

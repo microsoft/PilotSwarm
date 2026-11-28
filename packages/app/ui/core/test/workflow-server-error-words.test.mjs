@@ -15,15 +15,17 @@ import { readModel } from "./workflow-fixtures.mjs";
 process.env.TZ = "UTC";
 
 const WORDS = "the script stopped with an error: Unknown model: gpt-imaginary";
+// Review 2026-11-28 (UX-A7): an earlier server's words keep their lead; one error says one string, without it.
+const SAID = "Unknown model: gpt-imaginary";
 // A preview cut at 500 characters before the error line (keys in sorted order: details.stderr first, its stack first).
 const CUT = JSON.stringify(JSON.stringify({ code: "execution_failed", details: { exitCode: 1, stderr: `${"    at frame (file:///x.mjs:1:1)\n".repeat(30)}Error: Unknown model: gpt-imaginary` },
     message: "The script exited with code 1." })).slice(0, 499) + "…";
 
 test("the server's words first; the preview's only without them", () => {
-    assert.equal(workflowServerErrorWords({ errorWords: WORDS, errorPreview: CUT }), WORDS);
+    assert.equal(workflowServerErrorWords({ errorWords: WORDS, errorPreview: CUT }), SAID);
     assert.notEqual(workflowErrorWords(CUT), WORDS, "the cut preview alone cannot say the line");
     assert.equal(workflowServerErrorWords({ errorPreview: "\"{\\\"code\\\":\\\"timed_out\\\",\\\"message\\\":\\\"Too slow.\\\"}\"" }), "Too slow.");
-    assert.equal(workflowServerErrorWords({ errorWords: WORDS, error: "x" }, "error"), WORDS);
+    assert.equal(workflowServerErrorWords({ errorWords: WORDS, error: "x" }, "error"), SAID);
     assert.equal(workflowServerErrorWords({ error: "the feed did not answer" }, "error"), "the feed did not answer");
     assert.equal(workflowServerErrorWords(null), null);
 });
@@ -39,14 +41,14 @@ test("a failed run's headline and the Node panel's result say the server's words
         error: JSON.stringify({ code: "execution_failed", message: "State poll failed.", details: { nodeExecutionId: "nx-poll-1" } }),
         errorWords: "State poll failed.", nodeExecutions: [visit], inbox: [], outbox: [] };
     const failure = workflowFailure(run);
-    assert.equal(failure.headline, `poll failed: ${WORDS}`);
+    assert.equal(failure.headline, `poll failed: ${SAID}`);
     assert.equal(failure.executionId, "nx-poll-1");
     const model = readModel({ graph: { revision: 1, initial: "poll", states }, runs: [{ runId: "run-1", mode: "live", status: "failed", revision: 1, outcome: null }], run });
     const node = projectWorkflow({ readModel: model }).nodes.find(item => item.id === "poll");
     assert.equal(node.current?.errorWords ?? node.executions?.at(-1)?.errorWords, WORDS);
     // The words are said once, in the result; Now says the shortest reason and the time.
     assert.match(workflowNodeNow(node, node.current ?? node.executions.at(-1)), /^Failed · execution failed · \S/);
-    assert.match(workflowNodeResult(node, node.current ?? node.executions.at(-1)).text, new RegExp(`^${WORDS.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.match(workflowNodeResult(node, node.current ?? node.executions.at(-1)).text, new RegExp(`^${SAID.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
 });
 
 test("a step's failure event carries its words to the graph before its read", () => {

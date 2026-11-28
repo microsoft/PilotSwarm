@@ -65,9 +65,9 @@ export function workflowDecisionStartModels(states, { capability = null, chosen 
                 selected: saved,
                 text: available
                     ? stale
-                        ? `${state.id}: ${saved} · saved Decision model is no longer eligible; use ${normalized.defaultModel}`
-                        : `${state.id}: ${model} · ${saved ? "pinned effective Decision model" : "Cluster Decision Default"}`
-                    : `${state.id}: unavailable · ${reason}`,
+                        ? `${state.id} · ${workflowDecisionModelName(saved)} · no longer eligible; uses ${workflowDecisionModelName(normalized.defaultModel)}`
+                        : `${state.id} · ${workflowDecisionModelName(model)} · ${saved ? "pinned" : "default"}`
+                    : `${state.id} · unavailable · ${reason}`,
             };
         });
 }
@@ -292,6 +292,14 @@ export function workflowDecisionInferenceWarning(evidence) {
     return parts.length ? parts.join(" ") : null;
 }
 
+/** A Decision model as people read it: its deployment name, without the provider ("ps-decision-1-1"). */
+export function workflowDecisionModelName(qualified) {
+    const value = nonBlank(qualified);
+    if (!value) return null;
+    const at = value.indexOf(":");
+    return at > 0 && at < value.length - 1 ? value.slice(at + 1) : value;
+}
+
 function modelOf(node, output) {
     return output?.model ?? nonBlank(node?.decisionModel?.qualified) ?? nonBlank(node?.model?.qualified)
         ?? nonBlank(node?.model?.words) ?? null;
@@ -315,29 +323,29 @@ export function workflowDecisionSummary(node, execution = node?.current ?? null)
     const outcome = output
         ? output.outcome === "uncertain" ? "Uncertain" : output.outcome
         : failure ? "Failure" : completedBusiness ? "Completed" : "Not run";
-    const model = output?.supplied ? null : modelOf(node, output);
     const inference = output?.supplied ? null : execution?.decisionInference ?? execution?.inference ?? execution ?? null;
     const warning = workflowDecisionInferenceWarning(inference);
     const latency = workflowDecisionLatencyText(workflowDecisionInferenceEvidence(inference)?.latencyMs ?? NaN);
     const confidence = output?.confidence === null || output?.confidence === undefined ? null
         : workflowDecisionPercentage(output.confidence);
-    const probabilityText = output?.probabilities?.length
-        ? output.probabilities.map(item => `${item.label} ${workflowDecisionPercentage(item.probability)}`).join(" · ") : null;
     const levelText = output?.levels?.length
         ? output.levels.map(item => `${item.label} ${workflowDecisionPercentage(item.probability)}`).join(" · ") : null;
+    // Review 2026-11-28 (UX-A3): one verdict line, the same words in the Portal and the TUI. "took" names the node the
+    // taken route leads to, when the node's routes are known; percentages keep at most one decimal place.
+    const route = output && isRecord(node?.next) ? nonBlank(node.next[output.outcome]) : null;
+    const took = route ? ` · took ${route}` : "";
+    const whole = value => (finiteProbability(value) ? `${Number((value * 100).toFixed(1))}%` : null);
     let text;
     if (output?.supplied) {
         text = output.text;
-    } else if (output?.questionType === "choice") {
-        text = `${outcome} · selected ${output.selection} · ${confidence} confidence`
-            + `${threshold === null ? "" : ` · threshold ${workflowDecisionPercentage(threshold)}`}`
-            + (probabilityText ? ` · ${probabilityText}` : "");
-    } else if (output?.questionType === "noul") {
-        text = `${outcome} · selected ${output.selection} · ${confidence} confidence`
-            + `${threshold === null ? "" : ` · threshold ${workflowDecisionPercentage(threshold)}`}`
-            + (probabilityText ? ` · ${probabilityText}` : "");
+    } else if (output?.questionType === "choice" || output?.questionType === "noul") {
+        const head = output.outcome === "uncertain" ? "Uncertain" : output.selection;
+        const named = output.outcome === "uncertain" && route !== output.selection ? `${output.selection} ` : "";
+        const others = output.probabilities.filter(item => item.label !== output.selection)
+            .map(item => ` · ${item.label} ${whole(item.probability)}`).join("");
+        text = `${head}${took} (${named}${whole(output.confidence)}${threshold === null ? "" : `, needs ${whole(threshold)}`})${others}`;
     } else if (output?.questionType === "score") {
-        text = `Scored · score ${output.score}${levelText ? ` · ${levelText}` : ""}`;
+        text = `Scored ${output.score}${took}${levelText ? ` · ${levelText}` : ""}`;
     } else if (failure) {
         text = `Failure · ${failure.code} — ${failure.message}`;
     } else if (completedBusiness) {
@@ -345,8 +353,10 @@ export function workflowDecisionSummary(node, execution = node?.current ?? null)
     } else {
         text = "No Decision result yet.";
     }
+    const model = output?.supplied ? null : workflowDecisionModelName(modelOf(node, output));
     return {
         type: "Decision",
+        route,
         questionType,
         model,
         threshold,

@@ -14,6 +14,11 @@ import { CodeBlock } from "./workflow-code.js";
 
 const h = React.createElement;
 const withThousands = value => Number(value).toLocaleString("en-US");
+/** A value's first line, cut to fit one line of the panel. */
+const digestOf = text => {
+    const line = String(text ?? "").split("\n").map(item => item.trim()).find(Boolean) ?? "";
+    return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+};
 const GRID = { display: "grid", gap: 6, gridTemplateColumns: "minmax(0, 1fr)" };
 
 /** A whole value as it was read: being read, its failure, none, or the value with its size (a stored value too large for a read: its start). */
@@ -60,26 +65,29 @@ export function WorkflowVisitSection({ io, result = true, runId = null, executio
     const read = () => onReadWholeValue(io.id);
     const wholeInput = io.input?.truncated ? workflowWholeInput(entry) : null;
     const wholeOutput = output.truncated ? workflowWholeValue(entry) : null;
-    const button = (label, action) => h("button", { type: "button", className: "ps-mini-button", "data-action": action,
-        "data-execution": io.id, disabled: loading, onClick: read }, label);
+    const button = (label, action, title) => h("button", { type: "button", className: "ps-mini-button", "data-action": action,
+        "data-execution": io.id, disabled: loading, onClick: read, title }, label);
     return h("section", { className: "ps-wf-visit", "aria-label": "Visit", "data-visit": io.id, "data-ordinal": io.ordinal ?? undefined, style: GRID },
         h("p", { className: "ps-wf-visit-head", "data-field": "visit-head", style: { margin: 0, fontWeight: 600, overflowWrap: "anywhere" } }, io.header),
         io.provenance ? h(VisitProvenance, { provenance: io.provenance, onOpen: onOpenOrigin }) : null,
-        h("div", { className: "ps-wf-result", "data-field": "visit-input" },
-            h("h3", null, WORKFLOW_VISIT_WORDS.input),
-            io.input ? h(CodeBlock, { text: io.input.text, language: "auto" })
-                : h("p", { className: "ps-wf-muted", style: { margin: 0 } }, WORKFLOW_VISIT_WORDS.inputNotLoaded),
-            io.input?.truncated ? h("p", { className: "ps-wf-muted", style: { margin: 0 } }, WORKFLOW_VISIT_WORDS.cut) : null,
+        // Review 2026-11-28 (UX-A2): Input ▸ and Output ▸ are closed, each with a one-line digest; an output not there yet is "Output —".
+        h("details", { className: "ps-wf-result ps-wf-io", "data-field": "visit-input" },
+            h("summary", null, h("h3", null, WORKFLOW_VISIT_WORDS.input),
+                h("span", { className: "ps-wf-io-digest" }, io.input ? digestOf(io.input.text) : WORKFLOW_VISIT_WORDS.inputNotLoaded)),
+            io.input ? h(CodeBlock, { text: io.input.text, language: "auto" }) : null,
             io.input?.truncated && canRead ? button(wholeInput && !loading ? `${WORKFLOW_VISIT_WORDS.showAllInput} again` : WORKFLOW_VISIT_WORDS.showAllInput,
-                "whole-input") : null,
+                "whole-input", WORKFLOW_VISIT_WORDS.cut) : null,
             wholeInput ? h(Whole, { whole: wholeInput, label: WORKFLOW_VISIT_WORDS.input, field: "input" }) : null),
-        h("div", { className: `ps-wf-result${output.error ? " is-error" : ""}`, "data-field": "visit-output", "data-output": output.kind,
-            "data-fact": result && output.kind !== "pending" ? "result" : undefined },
-            h("h3", null, output.label),
+        output.kind === "pending" || output.kind === "none" || output.sameAsInput
+            ? h("div", { className: "ps-wf-result ps-wf-io is-empty", "data-field": "visit-output", "data-output": output.kind,
+                "data-same-as-input": output.sameAsInput ? "" : undefined },
+                h("h3", null, output.label), h("span", { className: "ps-wf-io-digest" }, output.sameAsInput ? WORKFLOW_VISIT_WORDS.sameAsInput : output.text))
+            : h("details", { className: `ps-wf-result ps-wf-io${output.error ? " is-error" : ""}`, "data-field": "visit-output", "data-output": output.kind, open: output.error || undefined,
+                "data-fact": result ? "result" : undefined },
+            h("summary", null, h("h3", null, output.label), h("span", { className: "ps-wf-io-digest" }, digestOf(output.text))),
             output.recordedAfter ? h("p", { className: "ps-wf-muted", "data-field": "visit-recorded-after", style: { margin: 0 } }, output.recordedAfter) : null,
-            output.kind === "pending" || output.kind === "none" ? h("p", { className: "ps-wf-muted", style: { margin: 0 } }, output.text)
-                : h(CodeBlock, { text: output.text, language: "auto" }),
-            output.truncated ? h("p", { className: "ps-wf-muted", style: { margin: 0 } }, output.summary ? WORKFLOW_VISIT_WORDS.summary : WORKFLOW_VISIT_WORDS.cut) : null,
-            output.truncated && canRead ? button(wholeOutput && !loading ? `${WORKFLOW_VISIT_WORDS.showAll} again` : WORKFLOW_VISIT_WORDS.showAll, "whole-value") : null,
+            h(CodeBlock, { text: output.text, language: "auto" }),
+            output.truncated && canRead ? button(wholeOutput && !loading ? `${WORKFLOW_VISIT_WORDS.showAll} again` : WORKFLOW_VISIT_WORDS.showAll, "whole-value",
+                output.summary ? WORKFLOW_VISIT_WORDS.summary : WORKFLOW_VISIT_WORDS.cut) : null,
             wholeOutput ? h(Whole, { whole: wholeOutput, label: wholeOutput.label === "Runtime error" ? "Error" : "Output", field: "value" }) : null));
 }

@@ -18,7 +18,8 @@ export const WORKFLOW_VISIT_WORDS = Object.freeze({
     output: "Output",
     /** A visit whose input is not in the read shown (known only from its events so far, or a server that sends none). */
     inputNotLoaded: "Not loaded.",
-    running: "No result yet: this visit is still running.",
+    running: "—",
+    sameAsInput: "Same as input",
     noOutput: "No output.",
     cut: "Start only.",
     summary: "Summary.",
@@ -80,6 +81,22 @@ export function workflowRecordedVisit(visits, visit) {
     return visit;
 }
 
+/** The ids a send's delivery receipt records for the runtime (review 2026-11-28, UX-A5: envelope ids are not shown). */
+const RECEIPT_IDS = ["exchangeId", "workflowSessionId", "runId", "nodeExecutionId", "stateId", "recipientSessionId", "payloadSha256", "clientMessageId"];
+
+/**
+ * A send's delivery receipt (its recorded output: the ids of its envelope, its contract, attempts and time) as a person
+ * reads it: the ids left out. Any other preview, also a receipt cut short, is returned as it is. Pure.
+ */
+export function workflowSendReceiptPreview(preview) {
+    if (typeof preview !== "string" || !preview.startsWith("{")) return preview;
+    let parsed;
+    try { parsed = JSON.parse(preview); } catch { return preview; }
+    if (!isRecord(parsed) || typeof parsed.exchangeId !== "string" || typeof parsed.payloadSha256 !== "string") return preview;
+    const kept = Object.fromEntries(Object.entries(parsed).filter(([key, item]) => !RECEIPT_IDS.includes(key) && item !== null));
+    return JSON.stringify(kept);
+}
+
 /** Its output as recorded (`full`, ended): { kind, label, text, truncated, summary, semantic, error, executionId }. */
 function outputOf(node, full) {
     const plain = node?.notReached ? { ...node, notReached: undefined } : node;
@@ -91,7 +108,7 @@ function outputOf(node, full) {
             summary: Boolean(result.summary), semantic: Boolean(result.semantic), error: Boolean(result.error), executionId: full.id };
         return { kind: "none", label: WORKFLOW_VISIT_WORDS.output, text: WORKFLOW_VISIT_WORDS.noOutput, truncated: false, executionId: full.id };
     }
-    const value = full.outputPreview === "null" ? null : workflowVisitValueText(full.outputPreview);
+    const value = full.outputPreview === "null" ? null : workflowVisitValueText(workflowSendReceiptPreview(full.outputPreview));
     if (value) return { kind: "output", label: WORKFLOW_VISIT_WORDS.output, text: value.text, truncated: value.truncated, summary: false,
         semantic: false, error: false, executionId: full.id };
     // A message sent or taken, when the visit records no output of its own.
@@ -131,10 +148,12 @@ export function workflowVisitIo(node, visit, { recorded = null, atMs = null, now
         ended && !after ? (endedAt ? `ended ${endedAt}` : "ended") : "running"].filter(Boolean).join(" · ");
     const output = ended ? outputOf(node, full)
         : { kind: "pending", label: WORKFLOW_VISIT_WORDS.output, text: WORKFLOW_VISIT_WORDS.running, truncated: false, executionId: full.id };
+    const input = workflowVisitValueText(visit.inputPreview ?? full.inputPreview);
+    // Review 2026-11-28 (UX-A5): an output that is its input again (an End's error) is said once, under Input.
+    const same = Boolean(input) && output.kind !== "pending" && output.kind !== "none" && !output.semantic && output.text === input.text;
     return {
-        id: visit.id, ordinal, header,
-        input: workflowVisitValueText(visit.inputPreview ?? full.inputPreview),
-        output: { ...output, recordedAfter: after ? WORKFLOW_VISIT_WORDS.recordedAfter(workflowTimeTitle(endMs)) : null },
+        id: visit.id, ordinal, header, input,
+        output: { ...output, ...(same ? { sameAsInput: true } : {}), recordedAfter: after ? WORKFLOW_VISIT_WORDS.recordedAfter(workflowTimeTitle(endMs)) : null },
         provenance: workflowVisitProvenance(full, { numberOf, workflowNumber, now }),
     };
 }

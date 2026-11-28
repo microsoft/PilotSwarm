@@ -166,17 +166,17 @@ test("the package picker: Model: your default; its agent nodes use it unless the
 test("the Start dialog shows what each agent node will use: the session's model, or for Run again the choices its Workflow started with", () => {
     const graph = [...states, { id: "summarize", type: "agent", parallel: "fan" }, { id: "fan", type: "parallel" }];
     assert.deepEqual(workflowStartModels(graph, { sessionModel: SESSION_MODEL }).map(entry => entry.text), [
-        "classify: from the session · now azure:chat-model · medium reasoning", "review: from the session · now azure:chat-model · medium reasoning",
-        "summarize: from the session · now azure:chat-model · medium reasoning"]);
+        "classify · from the session · now azure:chat-model · medium reasoning", "review · from the session · now azure:chat-model · medium reasoning",
+        "summarize · from the session · now azure:chat-model · medium reasoning"]);
     assert.deepEqual(workflowStartModels(graph, { chosen: CHOSEN, sessionModel: null }).map(entry => entry.text), [
-        "classify: anthropic:fast · low reasoning · long context · chosen at start", "review: from the session", "summarize: from the session"]);
+        "classify · anthropic:fast · low reasoning · long context · chosen at start", "review · from the session", "summarize · from the session"]);
     assert.deepEqual(workflowStartModels([{ id: "done", type: "terminal" }]), []);
     assert.deepEqual(workflowStartModels(null), []);
     const render = models => renderToStaticMarkup(React.createElement(StartDialog, { controller: {}, sessionId: "def-1", name: "triage", number: 2,
         publication: { inputsSchema: null, revision: 1, publishedRevision: 1, state: "published", valid: true }, control: { operation: "start", enabled: true },
         startWith: async () => ({ ok: true }), onClose: () => {}, onStarted: () => {}, models }));
     const html = render(workflowStartModels(states, { chosen: CHOSEN, sessionModel: SESSION_MODEL }));
-    assert.match(html, /data-field="models"><span class="ps-wf-label">Models<\/span><ul class="ps-wf-models"><li>classify: anthropic:fast · low reasoning · long context · chosen at start<\/li><li>review: from the session · now azure:chat-model · medium reasoning<\/li><\/ul>/);
+    assert.match(html, /data-field="models"><span class="ps-wf-label">Models<\/span><ul class="ps-wf-models"><li>classify · anthropic:fast · low reasoning · long context · chosen at start<\/li><li>review · from the session · now azure:chat-model · medium reasoning<\/li><\/ul>/);
     assert.ok(!render([]).includes('data-field="models"'), "no agent nodes: no Models field");
 });
 

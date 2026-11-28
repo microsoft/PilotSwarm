@@ -163,6 +163,8 @@ test("UXP-GEM-03: a phone's state chip with its time cuts only the end of its la
     assert.deepEqual(pick(label, ["flex", "min-width", "overflow", "text-overflow", "white-space", "text-align", "direction"]),
         { flex: "1 1 auto", "min-width": "0", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap", "text-align": "left", direction: "ltr" });
     assert.equal(declared(".ps-wf-state.has-time > .ps-wf-state-time").flex, "none");
+    // Review 2026-11-28 (UX-A6): Back joins the run bar (two rows of chrome, not four); the picker, when the run bar holds it, follows it.
+    assert.match(source("workflow-tab.js"), /h\("div", \{ className: "ps-wf-bar is-run"(, "data-wf-chrome": "run-row")? \},\n\s*back,\n\s*pickerInHeader \? null : h\(WorkflowNumberPicker,/);
     assert.equal(declared(".ps-wf-picker.is-faced").flex, "none");
     // On a phone the Workflow picker and the chip now occupy separate rows.
     assert.match(source("workflow-tab.js"), /phone && runShown \? h\(WorkflowNumberPicker,/);

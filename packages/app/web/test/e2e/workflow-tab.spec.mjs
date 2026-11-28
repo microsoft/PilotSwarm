@@ -2749,7 +2749,7 @@ test("f-05: Start shows one field per input, filled from the schema, and Edit as
     await expect(form.getByLabel(/^state · one of a list · required$/)).toHaveValue(JSON.stringify("running"));
     // F-6: the button says what happens.
     await expect(form.getByRole("button", { name: "Start #1", exact: true })).toBeVisible();
-    await expect(form).toContainText("Workflow #1 runs revision 1.");
+    await expect(form.locator('[data-field="start-meta"]')).toHaveText("Rev 1");
     // F-5: variables are optional.
     await expect(form).toContainText("None. Add");
     // F-4: Edit as JSON shows the same values.
@@ -3090,7 +3090,7 @@ test("M-17 (UI-7): the Stop… dialog keeps Tab inside, skips disabled, hidden, 
         const text = active?.getAttribute("aria-label") || active?.labels?.[0]?.querySelector("strong")?.textContent || active?.textContent?.trim() || "";
         return { text, inside: Boolean(box && box.contains(active)), dialog: active === box };
     });
-    const CONTROLS = ["Close", "Let started nodes finish, then cancel", "Cancel now", "Keep running", "Stop"];
+    const CONTROLS = ["Close", "Let started nodes finish, then cancel", "Cancel now", "Keep running", "Stop after current nodes"];
 
     await stop.click();
     await expect(dialog).toBeFocused();
@@ -3125,7 +3125,7 @@ test("M-17 (UI-7): the Stop… dialog keeps Tab inside, skips disabled, hidden, 
     }
     // Shift+Tab goes back, around from the first to the last.
     expect(back.every(item => item.inside)).toBe(true);
-    expect(back.map(item => item.text)).toEqual(["Close", "Stop", "Keep running"]);
+    expect(back.map(item => item.text)).toEqual(["Close", "Stop after current nodes", "Keep running"]);
     expect([...forward, ...back].some(item => /extra|parent/.test(item.text))).toBe(false);
 
     // Enter on Keep running closes it: nothing sent, focus back on Stop….
@@ -3299,12 +3299,12 @@ test("timeline: a finished Workflow's visits by buttons, slider keys and Play; L
     // Latest: four visits, the right end is the newest; Step on and Play have nowhere to go; the last four transitions lit.
     await expect(bar).toBeVisible();
     await expect(bar).toHaveAttribute("data-mode", "live");
-    await expect(words).toHaveText(/^Latest · .*done visit 1$/);
+    await expect(words).toHaveText(/^Live .* · done$/);
     await expect(slider).toHaveAttribute("max", sliderAt(50));
     await expect(slider).toHaveValue(sliderAt(50));
     await expect(button("Step on")).toBeDisabled();
     await expect(button("Play")).toBeDisabled();
-    await expect(button("Latest")).toHaveAttribute("aria-pressed", "true");
+    await expect(button("Live")).toHaveAttribute("aria-pressed", "true");
     await expect.poll(phases).toEqual({ poll: "done", pause: "done", done: "done" });
     await expect.poll(() => litOf(stepOf(main, "done"))).toEqual(["1", "0", "true"]);
     await expect.poll(() => litOf(stepOf(main, "poll"))).toEqual(["2", "1", null]);
@@ -3326,7 +3326,7 @@ test("timeline: a finished Workflow's visits by buttons, slider keys and Play; L
     await expect(stepOf(main, "poll")).toHaveAttribute("aria-pressed", "true");
     await expect.poll(() => litOf(stepOf(main, "poll"))).toEqual(["2", "0", "true"]);
     await expect.poll(() => litOf(stepOf(main, "done"))).toEqual([null, null, null]);
-    await expect(button("Latest")).toBeEnabled();
+    await expect(button("Live")).toBeEnabled();
     await expect(main.locator(".ps-workflow-edge-flow")).toHaveCount(0);
 
     // The Log marks that visit's line; a click on pause's line shows it.
@@ -3346,7 +3346,7 @@ test("timeline: a finished Workflow's visits by buttons, slider keys and Play; L
     await expect(button("Pause")).toBeVisible();
     await expect(words).toContainText("poll visit 2");
     await expect(bar).toHaveAttribute("data-mode", "live", { timeout: 5_000 });
-    await expect(words).toHaveText(/^Latest · .*done visit 1$/);
+    await expect(words).toHaveText(/^Live .* · done$/);
     await expect(button("Play")).toBeDisabled();
     await expect(current).toHaveCount(0);
 
@@ -3360,13 +3360,13 @@ test("timeline: a finished Workflow's visits by buttons, slider keys and Play; L
     await expect(words).toContainText("pause visit 1");
     await page.keyboard.press("End");
     await expect(bar).toHaveAttribute("data-mode", "live");
-    await expect(words).toHaveText(/^Latest/);
+    await expect(words).toHaveText(/^Live /);
 
     // Latest (the button) from any visit: the Workflow as it is.
     await button("Step back").click();
     await button("Step back").click();
     await expect(words).toContainText("pause visit 1");
-    await button("Latest").click();
+    await button("Live").click();
     await expect(bar).toHaveAttribute("data-mode", "live");
     await expect.poll(phases).toEqual({ poll: "done", pause: "done", done: "done" });
     expect(errors).toEqual([]);
@@ -3413,7 +3413,7 @@ test("timeline: a running Workflow is Live; it follows new visits, lights the la
     // Live: the bar is there, Play is off with its reason, the slider's right end is the newest visit.
     await expect(bar).toBeVisible();
     await expect(bar).toHaveAttribute("data-mode", "live");
-    await expect(words).toHaveText(/^Live · .*poll visit 2$/);
+    await expect(words).toHaveText(/^Live .* · poll$/);
     await expect(slider).toHaveAttribute("max", sliderAt(40));
     await expect(slider).toHaveValue(sliderAt(40));
     await expect(button("Play")).toBeDisabled();
@@ -3431,7 +3431,7 @@ test("timeline: a running Workflow is Live; it follows new visits, lights the la
     await next("poll", 3, ["pause", 2, "elapsed"]);
     await expect(slider).toHaveAttribute("max", sliderAt(70));
     await expect(slider).toHaveValue(sliderAt(70));
-    await expect(words).toHaveText(/^Live · .*poll visit 3$/);
+    await expect(words).toHaveText(/^Live .* · poll$/);
     // pause 1, poll 2, pause 2, poll 3: both steps twice; poll→pause and pause→poll twice each; the first poll's arrival is out.
     await expect.poll(() => litOf(stepOf(main, "poll"))).toEqual(["2", "0", "true"]);
     await expect.poll(() => litOf(stepOf(main, "pause"))).toEqual(["2", "1", null]);
@@ -3457,7 +3457,7 @@ test("timeline: a running Workflow is Live; it follows new visits, lights the la
     // Play: each next visit, then Live, where it stops.
     await button("Play").click();
     await expect(bar).toHaveAttribute("data-mode", "live", { timeout: 5_000 });
-    await expect(words).toHaveText(/^Live · .*pause visit 3$/);
+    await expect(words).toHaveText(/^Live .* · pause$/);
     await expect(button("Play")).toBeDisabled();
 
     // Live (the button) from history.
@@ -3564,7 +3564,7 @@ for (const [name, size, touch] of [["portrait", { width: 390, height: 844 }, fal
             await expect(bar).toBeVisible();
             await button("Step back").click();
             const rows = new Set();
-            for (const control of [button("Step back"), button("Play"), button("Step on"), button("Latest"), slider]) {
+            for (const control of [button("Step back"), button("Play"), button("Step on"), button("Live"), slider]) {
                 const box = await control.boundingBox();
                 expect(box.height, "44 px tall").toBeGreaterThanOrEqual(44 - 0.01);
                 if (control !== slider) expect(box.width, "44 px wide").toBeGreaterThanOrEqual(44 - 0.01);
@@ -4026,7 +4026,7 @@ test.describe("FUI-F1: a phone held sideways (844 x 390, touch)", () => {
         expect((await replay.getByRole("slider", { name: "Timeline position" }).boundingBox()).height).toBeGreaterThanOrEqual(44 - 0.01);
         for (const name of ["Step back", "Play", "Step on"]) await target(replay.getByRole("button", { name, exact: true }), name);
         await replay.getByRole("button", { name: "Step back", exact: true }).click();
-        await target(replay.getByRole("button", { name: "Latest", exact: true }), "Latest");
+        await target(replay.getByRole("button", { name: "Live", exact: true }), "Live");
         await shot(page, "fui-f1-replay-sideways");
         expect(errors).toEqual([]);
     });
@@ -4215,7 +4215,7 @@ test("visit input and output: the Node panel shows each visit's Input and Output
     await expect(output.locator("pre")).toHaveText('{ "seen": 2 }');
 
     // Latest again: the latest visit, as it is now.
-    await button("Latest").click();
+    await button("Live").click();
     await expect(bar).toHaveAttribute("data-mode", "live");
     await expect(head).toHaveText(/^Visit 2 of 2 · entered .+ · ended .+$/);
     await expect(after).toHaveCount(0);
@@ -4296,8 +4296,8 @@ test("S2UI-F7 replay: an early visit of a long run gets its Log line, read from 
     await expect(current.locator('[data-visit="nx-pause-3"]')).toBeVisible();
     // Latest: the newest lines, nothing marked.
     await replay.getByRole("button", { name: "Step back", exact: true }).click();
-    await replay.getByRole("button", { name: "Latest", exact: true }).click();
-    await expect(words).toHaveText(/^Latest/);
+    await replay.getByRole("button", { name: "Live", exact: true }).click();
+    await expect(words).toHaveText(/^Live /);
     await expect(current).toHaveCount(0);
     await expect(log.locator('[data-log]')).toHaveCount(0);
     expect(errors).toEqual([]);
@@ -4987,10 +4987,11 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
             expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(150 + 48);
             await expect(bar.locator(".ps-wf-bar-text")).toHaveCount(0);
             await expect(bar.locator(".ps-wf-state")).toHaveText(/^Running · \d+:\d{2}(:\d{2})?$/);
-            await expect(bar.locator(".ps-wf-state")).toHaveAttribute("title", /^Started \d.* · revision 1$/);
+            await expect(bar.locator(".ps-wf-state")).toHaveAttribute("title", /^Started \d.* · rev 1$/);
             // Review UI2-F5: a phone's Workflow picker options also say each run's revision (the title is not touch-readable).
+            // Review 2026-11-28 (UX-A6): in the short form "rev N".
             await expect.poll(() => shown.locator("optgroup option").allTextContents())
-                .toEqual([expect.stringMatching(/ · revision \d+$/), expect.stringMatching(/ · revision \d+$/)]);
+                .toEqual([expect.stringMatching(/ · rev \d+$/), expect.stringMatching(/ · rev \d+$/)]);
             for (const control of [main.getByRole("combobox", { name: "Workflow definition", exact: true }), shown]) {
                 expect(await control.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(16);
             }
@@ -5003,7 +5004,7 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
             expect(await middle(bar.locator(".ps-wf-state"))).toBeGreaterThan(await middle(shown) + 35);
             expect(await middle(bar.getByRole("button", { name: "Pause", exact: true }))).toBeGreaterThan(await middle(shown) + 40);
         } else {
-            await expect(bar.locator(".ps-wf-bar-text")).toHaveText(/^revision 1 · \d/);
+            await expect(bar.locator(".ps-wf-bar-text")).toHaveText(/^rev 1 · \d/);
             await expect(bar.locator(".ps-wf-state")).toHaveText("Running");
         }
         await shot(page, `owner-1343-icons-workflow-${viewport.width}`);
@@ -6099,17 +6100,19 @@ test("agent node: the Node panel says what it does and the Log shows its session
     // Owner 2026-11-20: the visit at work with its input, and no result yet; the result above is visit 1's, said so.
     await expect(details.locator('[data-field="visit-head"]')).toHaveText(/^Visit 2 of 2\+? · entered .+ · running$/);
     await expect(details.locator('[data-field="visit-input"] pre')).toHaveText('{\n  "cycle": 2\n}');
-    await expect(details.locator('[data-field="visit-output"]')).toContainText("No result yet: this visit is still running.");
+    await expect(details.locator('[data-field="visit-output"]')).toHaveText(/^Output\s*—$/);
     await expect(details.locator('[data-fact="result"] h3')).toHaveText("Result · visit 1");
     await expect(details.getByText("Prompt", { exact: true })).toBeVisible();
     await expect(details.getByRole("button", { name: "Open agent session", exact: true })).toBeVisible();
     await expect(details.locator('[data-route="produced"]')).toHaveText("produced → pause");
     await expect(details.locator('[data-route="timed_out"]')).toHaveText("✕ limit → pause");
     await expect(details).not.toContainText("runtime error route");
-    // OF-S2-2 part 2: states in one word, counts as numbers, no sentence where a value goes, no zone on a time.
+    // OF-S2-2 part 2: states in one word, counts as numbers, no sentence where a value goes. Review 2026-11-28 (UX-A7):
+    // one time format, HH:MM UTC (the full date in a tooltip), so the zone is now said.
     await expect(details.locator('[data-fact="runs"]')).toHaveText(/^Visits\s*2\+?$/);
+    await expect(details.locator('[data-fact="now"]')).toContainText(/since \d{2}:\d{2} UTC/);
     for (const gone of ["Agent working", "Ran 2 times", "loaded history", "If its time limit", "If it fails", "What the agent is told",
-        "Last result", "Continues the same session", " UTC", "See all"]) {
+        "Last result", "Continues the same session", "See all"]) {
         await expect(details, gone).not.toContainText(gone);
     }
     await expect(main.getByRole("tablist", { name: "Node detail views" })).toHaveCount(0);
@@ -6123,7 +6126,9 @@ test("agent node: the Node panel says what it does and the Log shows its session
     await expect(visits.nth(0).locator("h3")).toContainText(/^Visit 2 · /);
     await expect(visits.nth(1).locator("h3")).toContainText(/^Visit 1 · /);
     const first = visits.nth(1);
-    await expect(first.locator('[data-kind="prompt"]').filter({ hasText: "WORKFLOW NODE INVOCATION" })).toHaveCount(1);
+    // Review 2026-11-28 (UX-A5): the runtime's prompt is folded behind its size; its text is not on the page until opened.
+    await expect(first.locator('[data-kind="prompt"] summary').filter({ hasText: /^\d+ chars$/ })).toHaveCount(1);
+    await expect(first).not.toContainText("[SYSTEM:");
     await expect(first.locator('[data-kind="agent"]').filter({ hasText: "read_facts" })).toHaveCount(1);
     await expect(first.locator('[data-kind="result"]')).toContainText("produced · {\"fact\":\"PostgreSQL keeps old row versions (MVCC).\"}");
     await expect(first.locator('[data-kind="workflow"]').first()).toContainText("● fact started");
@@ -6131,7 +6136,7 @@ test("agent node: the Node panel says what it does and the Log shows its session
     await expect(log.locator(".ps-wf-alog-note")).toHaveText("Prompt: what the agent got · Agent: what it did");
     // The base instructions (finding 8): a folded row before the prompt; opened, it reads the whole text kept on the Workflow.
     const baseRow = first.locator(".ps-wf-alog-base");
-    await expect(baseRow.locator("summary")).toContainText("48,210 characters: You are the GitHub Copilot CLI");
+    await expect(baseRow.locator("summary")).toHaveText("48k chars");
     await baseRow.locator("summary").click();
     await expect(baseRow.locator("pre")).toContainText("The whole composed text of the agent's base instructions.");
     await shot(page, "agent-log-1440");
@@ -6174,16 +6179,20 @@ test("agent node: a session: continue node's Log shows one session across two vi
     // One session, cut at each visit's prompt: each visit has its own prompt and its own agent rows.
     // r4 C04: the prompts are recorded as system.message (live shape); each is its visit's Prompt, nothing is "Earlier".
     await expect(log.locator("[data-earlier]")).toHaveCount(0);
-    await expect(first.locator('[data-kind="prompt"]').filter({ hasText: "WORKFLOW NODE INVOCATION.]" }).locator(".ps-wf-alog-label")).toHaveText("Prompt");
-    await expect(second.locator('[data-kind="prompt"]').filter({ hasText: "WORKFLOW NODE INVOCATION, CYCLE 2" }).locator(".ps-wf-alog-label")).toHaveText("Prompt");
-    await expect(first.locator('[data-kind="prompt"]').filter({ hasText: "WORKFLOW NODE INVOCATION.]" })).toHaveCount(1);
+    // Review 2026-11-28 (UX-A5): each visit's runtime prompt is folded behind its size; opened, it is that visit's own.
+    const promptOf = scope => scope.locator('[data-kind="prompt"]').filter({ has: page.locator(".ps-wf-alog-label", { hasText: /^Prompt$/ }) });
+    await expect(promptOf(first)).toHaveCount(1);
+    await expect(promptOf(second)).toHaveCount(1);
     await expect(first.locator('[data-kind="result"]')).toContainText("produced");
-    await expect(second.locator('[data-kind="prompt"]').filter({ hasText: "WORKFLOW NODE INVOCATION, CYCLE 2" })).toHaveCount(1);
     await expect(second.locator('[data-kind="agent"]')).toContainText("Looking for a fact I have not given yet.");
-    await expect(first.locator('[data-kind="prompt"]').filter({ hasText: "CYCLE 2" })).toHaveCount(0);
+    await promptOf(first).locator("summary").click();
+    await expect(promptOf(first).locator("pre")).toContainText("WORKFLOW NODE INVOCATION.]");
+    await expect(promptOf(first).locator("pre")).not.toContainText("CYCLE 2");
+    await promptOf(second).locator("summary").click();
+    await expect(promptOf(second).locator("pre")).toContainText("WORKFLOW NODE INVOCATION, CYCLE 2");
     // Visit 2 continues visit 1's session: its base instructions are visit 1's, named, not repeated.
     await expect(second.locator('[data-carried-from="1"]')).toHaveText("Same as visit 1 · same agent session");
-    await expect(first.locator(".ps-wf-alog-base summary")).toContainText("48,210 characters");
+    await expect(first.locator(".ps-wf-alog-base summary")).toHaveText("48k chars");
     // The Workflow's own rows say the same session got visit 2, in the Log's words (r4 C04: no node name, no raw id), the session linked.
     await expect(second.locator('[data-kind="workflow"]').filter({ hasText: "Visit 2 · same agent session" })).toHaveCount(1);
     await expect(first.locator('[data-kind="workflow"]').filter({ hasText: "Agent session started" })).toHaveCount(1);
@@ -6215,14 +6224,15 @@ test("agent node: r4 C04 the Log shown again reads the session lines of a visit 
     const visits = log.locator(".ps-wf-alog-visit:not(.is-earlier)");
     await expect(visits).toHaveCount(2);
     await expect(visits.nth(1).locator('[data-kind="agent"]').filter({ hasText: "PostgreSQL keeps old row versions (MVCC)." })).toHaveCount(1);
-    await expect(visits.nth(0).locator('[data-kind="prompt"]').filter({ hasText: "WORKFLOW NODE INVOCATION" })).toHaveCount(0);
+    const promptOf = scope => scope.locator('[data-kind="prompt"]').filter({ has: page.locator(".ps-wf-alog-label", { hasText: /^Prompt$/ }) });
+    await expect(promptOf(visits.nth(0))).toHaveCount(0);
     // Visit 2's lines are stored while the Node tab is shown; the Log, shown again, reads them.
     const tabs = main.getByRole("tablist", { name: "Workflow panel" });
     await tabs.getByRole("tab", { name: "Node", exact: true }).click();
     await expect(log).toHaveCount(0);
     served.count = Infinity;
     await tabs.getByRole("tab", { name: "Log", exact: true }).click();
-    await expect(visits.nth(0).locator('[data-kind="prompt"]').filter({ hasText: "WORKFLOW NODE INVOCATION, CYCLE 2" })).toHaveCount(1);
+    await expect(promptOf(visits.nth(0))).toHaveCount(1);
     await expect(visits.nth(0).locator('[data-kind="agent"]')).toContainText("Looking for a fact I have not given yet.");
     expect(errors).toEqual([]);
 });

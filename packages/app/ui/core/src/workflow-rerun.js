@@ -416,13 +416,24 @@ export function workflowRerunSheet(plan, { draft = null, name = null, sourceNumb
 
 // ─── How a re-run's visits read ─────────────────────────────────────────────────────────────────────────────────────
 
-/** The header chip of a re-run (run.rerunOf): "Re-run of #2 from finish · visit 1", "Re-run of #2 · supplied provision · visit 1"; phone: "Re-run of #2". Pure. */
+/**
+ * The header's re-run words (run.rerunOf), plain meta (review 2026-11-28, UX-A6): "re-run of #2 from finish", "re-run of #2 ·
+ * supplied provision"; phone: "re-run of #2". The visit is in the tooltip (workflowRerunChipTitle). Pure.
+ */
 export function workflowRerunChip(rerunOf, { numberOf = null, phone = false } = {}) {
     if (!isRecord(rerunOf) || !text(rerunOf.workflowId)) return null;
-    const of = `Re-run of ${numbered(numberOf, rerunOf.workflowId) ?? "an earlier Workflow"}`;
+    const of = `re-run of ${numbered(numberOf, rerunOf.workflowId) ?? "an earlier Workflow"}`;
     if (phone || !text(rerunOf.stateId)) return of;
-    const at = `${rerunOf.stateId} · visit ${Number.isSafeInteger(rerunOf.visit) ? rerunOf.visit : "?"}`;
-    return rerunOf.mode === "supply" ? `${of} · supplied ${at}` : `${of} from ${at}`;
+    return rerunOf.mode === "supply" ? `${of} · supplied ${rerunOf.stateId}` : `${of} from ${rerunOf.stateId}`;
+}
+
+/** The re-run words' tooltip: where it started, with its visit ("Re-run of #2 from finish · visit 1"), and what a click does. Pure. */
+export function workflowRerunChipTitle(rerunOf, { numberOf = null } = {}) {
+    if (!isRecord(rerunOf) || !text(rerunOf.workflowId)) return null;
+    const of = `Re-run of ${numbered(numberOf, rerunOf.workflowId) ?? "an earlier Workflow"}`;
+    const at = text(rerunOf.stateId) ? `${rerunOf.stateId} · visit ${Number.isSafeInteger(rerunOf.visit) ? rerunOf.visit : "?"}` : null;
+    const words = at ? (rerunOf.mode === "supply" ? `${of} · supplied ${at}` : `${of} from ${at}`) : of;
+    return `${words}. ${rerunOf.originGone === true ? "That Workflow was cleaned up." : "Open it."}`;
 }
 
 /** The re-runs of a Workflow (view.reruns) by number: "Re-run as #3" ("Re-run as #3, #4"); null when none is numbered. Pure. */

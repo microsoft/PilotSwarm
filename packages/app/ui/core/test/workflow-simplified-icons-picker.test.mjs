@@ -21,7 +21,7 @@ test("the Workflow picker's group says the count, each option its number, state 
     assert.equal(workflowPickerOptionLabel({ number: 3, state: "Completed" }), "#3 · Completed");
     assert.equal(workflowPickerOptionLabel({ number: 2, state: null, started: "" }), "#2");
     // Review UI2-F5: on a phone the run's revision follows, when known.
-    assert.equal(workflowPickerOptionLabel({ number: 7, state: "Running", started: "05:38:01", revision: 2 }), "#7 · Running · 05:38:01 · revision 2");
+    assert.equal(workflowPickerOptionLabel({ number: 7, state: "Running", started: "05:38:01", revision: 2 }), "#7 · Running · 05:38:01 · rev 2"); // UX-A6: the header meta's "rev N"
     assert.equal(workflowPickerOptionLabel({ number: 7, state: "Running", revision: null }), "#7 · Running");
     // Owner, 2026-11-07T00:03Z: "#1 · 1.0.0 · Canceled · 15:40".
     assert.equal(workflowPickerOptionLabel({ number: 1, version: "1.0.0", state: "Canceled", started: "15:40" }), "#1 · 1.0.0 · Canceled · 15:40");
@@ -47,6 +47,26 @@ test("a Workflow's start and elapsed time come from its live run's own events; a
     assert.equal(workflowElapsedText(3_725_000), "1:02:05");
     assert.equal(workflowElapsedText(820), "0:01");
     assert.equal(workflowElapsedText(null), null);
+});
+
+test("review UX-A 4: an ended run's clock stops at its end, and the list and header read the same run times", () => {
+    const at = seconds => new Date(Date.UTC(2026, 10, 28, 19, 20, 0) + seconds * 1000).toISOString();
+    const events = [{ eventType: "workflow.started", createdAt: at(0), data: { runId: "run-1" } },
+        { eventType: "workflow.node.completed", createdAt: at(400), data: { runId: "run-1" } }];
+    const later = Date.parse(at(533));
+    // The live completion arrived in the read model before its end event: the clock froze at the run's end (7:22), not now (8:53).
+    const run = { runId: "run-1", mode: "live", status: "completed", createdAt: at(0), finishedAt: at(442) };
+    assert.equal(workflowElapsedText(workflowRunTimes(events, "run-1", later, run).took), "7:22");
+    // Ended with no end time known yet: the clock stops at its last event, never at now.
+    assert.equal(workflowElapsedText(workflowRunTimes(events, "run-1", later, { ...run, finishedAt: null }).took), "6:40");
+    // A running run still counts up to now; another run's times are never borrowed.
+    assert.equal(workflowElapsedText(workflowRunTimes(events, "run-1", later, { ...run, status: "running", finishedAt: null }).took), "8:53");
+    assert.equal(workflowElapsedText(workflowRunTimes(events, "run-1", later, { ...run, runId: "run-2" }).took), "8:53");
+    // The list (no events loaded) and the header (events loaded) say the same time: the run's own.
+    const failed = { runId: "run-1", mode: "live", status: "failed", createdAt: at(0), finishedAt: at(9) };
+    assert.equal(workflowElapsedText(workflowRunTimes(undefined, "run-1", later, failed).took), "0:09");
+    assert.equal(workflowElapsedText(workflowRunTimes([...events, { eventType: "workflow.failed", createdAt: at(0), data: { runId: "run-1" } }],
+        "run-1", later, failed).took), "0:09");
 });
 
 test("each icon button of the Workflow tab has its explanation, for a tooltip that reads 'name — explanation'", () => {
@@ -124,7 +144,7 @@ test("the Workflow tab's header and toolbar buttons are named icons with tooltip
     // Owner, 2026-11-07T00:03Z: each Workflow's version follows its number.
     assert.match(html, /<optgroup label="2 Workflows"><option value="wf-2">#2 · 1\.0\.0 · Failed<\/option><option value="wf-1"[^>]*>#1 · 1\.0\.0 · Running<\/option><\/optgroup><option value="__all__">All Workflows<\/option>/);
     // Desktop keeps its meta line.
-    assert.match(html, /<span class="ps-wf-bar-text"[^>]*>revision 1<\/span>/);
+    assert.match(html, /<span class="ps-wf-bar-text ps-wf-bar-meta"[^>]*>rev 1<\/span>/);
 });
 
 // Owner, 2026-11-06T19:40Z (F7): in full screen the portal hands the tab's header a framed Exit full screen (a Workflow tool
@@ -150,12 +170,12 @@ test("on a phone the Workflow tab has no meta line: the state carries the time t
         assert.match(phone, /^<section class="ps-wf-tab is-mobile is-phone"/);
         assert.ok(!phone.includes("ps-wf-bar-text"), "no meta line");
         // No events read here: no time taken yet, and the revision is in the state's tooltip.
-        assert.match(phone, /<span class="ps-wf-state is-running" data-state="running" title="revision 1">Running<\/span>/);
+        assert.match(phone, /<span class="ps-wf-state is-running" data-state="running" title="rev 1">Running<\/span>/);
         // A wide window in the mobile layout (601 to 920 px) is not a phone: it keeps the meta line.
         globalThis.window = { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) };
         const tablet = renderToStaticMarkup(React.createElement(WorkflowTab, { controller: mountTab(), mobile: true }));
         assert.match(tablet, /^<section class="ps-wf-tab is-mobile"/);
-        assert.match(tablet, /<span class="ps-wf-bar-text"[^>]*>revision 1<\/span>/);
+        assert.match(tablet, /<span class="ps-wf-bar-text ps-wf-bar-meta"[^>]*>rev 1<\/span>/);
     } finally {
         if (hadWindow) globalThis.window = before; else delete globalThis.window;
     }

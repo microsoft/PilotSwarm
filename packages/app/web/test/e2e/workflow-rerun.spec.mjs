@@ -634,7 +634,7 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
 
         // #3 opens: what it re-ran, its reused steps (✓ Reused from #2, muted), its supplied step (✎, a dashed edge).
         await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible();
-        await expect(main.locator('[data-field="rerun-of"]')).toHaveText(phone ? "Re-run of #2" : "Re-run of #2 · supplied provision · visit 1");
+        await expect(main.locator('[data-field="rerun-of"]')).toHaveText(phone ? "re-run of #2" : "re-run of #2 · supplied provision");
         const graph = graphOf(main);
         for (const id of ["validate", "plan"]) {
             const card = graph.locator(`.ps-workflow-node[data-node-id="${id}"]`);
@@ -948,11 +948,12 @@ for (const themeId of ["workspace-dark", "github-light"]) {
         const measured = await contrasts(page, [
             '.ps-workflow-node[data-reused="true"] .ps-workflow-node-meta.is-state',
             '.ps-workflow-node[data-supplied="true"] .ps-workflow-node-meta.is-state',
-            ".ps-wf-rerun-chip.is-supplied",
+            // Review 2026-11-28 (UX-A6): the re-run origin is a link in the meta line, not a chip.
+            ".ps-wf-rerun-of.is-supplied",
             ".ps-wf-provenance.is-supplied .ps-wf-provenance-head",
             '[data-field="supplied-reason"]',
         ]);
-        for (const selector of ['[data-reused="true"]', '[data-supplied="true"]', ".ps-wf-rerun-chip", ".ps-wf-provenance-head", "supplied-reason"]) {
+        for (const selector of ['[data-reused="true"]', '[data-supplied="true"]', ".ps-wf-rerun-of", ".ps-wf-provenance-head", "supplied-reason"]) {
             expect(measured.some((item) => item.selector.includes(selector)), `${themeId}: measured ${selector}`).toBe(true);
         }
         expect(measured.filter((item) => item.ratio < 4.5), `${themeId}: under 4.5:1`).toEqual([]);

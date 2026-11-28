@@ -312,7 +312,7 @@ export function workflowStateOf(session, view = null) {
  * Review UI-15: from the run's own record of its end, never a guess among older errors: the run's error names the
  * execution that ended it (details.nodeExecutionId); that execution's own error says why (else the run's), and its For
  * each item (its branch, `itemOf` or the item's number) says where. Coordinator 2026-11-06: the words, never the raw error
- * JSON (workflowErrorWords: "the script stopped with an error: Unknown model …"); the error as it arrived is `details`, for
+ * JSON (workflowErrorWords: "Unknown model …"); the error as it arrived is `details`, for
  * a folded block. `headline` reads "poll failed: …" ("check failed on item 3: …"); `reason`, beside a Failed chip, reads
  * "at poll: …". Null when nothing says.
  */
@@ -385,7 +385,7 @@ function failureRouteCause(rows, terminal) {
     return before && before.stateId !== terminal && before.resultKind === "runtime_error" && workflowServerErrorWords(before) ? before : null;
 }
 
-/** workflowFailure's headline ("poll failed: the script stopped with an error: …"); null when nothing says. */
+/** workflowFailure's headline ("poll failed: Unknown model …"); null when nothing says. */
 export function workflowFailureText(run, options = {}) {
     return workflowFailure(run, options)?.headline ?? null;
 }
@@ -1056,14 +1056,18 @@ export function workflowAttentionChildIds(byId, ownerId, views = {}, limit = 10)
 }
 
 const WORKFLOW_END_EVENTS = new Set(["workflow.completed", "workflow.failed", "workflow.cancelled", "workflow.stopped"]);
+const WORKFLOW_ENDED_STATUSES = new Set(["completed", "succeeded", "failed", "cancelled", "stopped"]);
 
 /**
- * When a Workflow started and how long it took (W1), from its own events: its live run's start and end (a test run's
- * are left out). { started, took } in ms; `took` runs to `now` while the run has not ended; null when not known.
+ * When a Workflow started and how long it took (W1), the one duration every screen shows (review UX-A 7): the run's own
+ * times from its read model (`run`: createdAt, finishedAt) when it has them, else its events (a test run's are left out).
+ * { started, took } in ms; `took` runs to `now` only while the run has not ended: an ended run's clock stops at its end
+ * (review UX-A 4: a live completion kept counting), and at its last event when its end time is not known yet.
  */
-export function workflowRunTimes(events, runId = null, now = Date.now()) {
+export function workflowRunTimes(events, runId = null, now = Date.now(), run = null) {
     let started = null;
     let ended = null;
+    let last = null;
     for (const event of Array.isArray(events) ? events : []) {
         const data = isRecord(event?.data) ? event.data : {};
         if (data.mode === "test" || (runId && data.runId && data.runId !== runId)) continue;
@@ -1071,8 +1075,15 @@ export function workflowRunTimes(events, runId = null, now = Date.now()) {
         if (!Number.isFinite(at)) continue;
         if (event.eventType === "workflow.started" && started === null) started = at;
         if (WORKFLOW_END_EVENTS.has(event.eventType)) ended = at;
+        if (started !== null) last = Math.max(last ?? at, at);
     }
-    return { started, took: started === null ? null : (ended ?? now) - started };
+    const own = isRecord(run) && run.mode !== "test" && (!runId || !run.runId || run.runId === runId) ? run : null;
+    const runStart = Date.parse(own?.createdAt ?? "");
+    const runEnd = Date.parse(own?.finishedAt ?? "");
+    if (Number.isFinite(runStart)) started = runStart;
+    if (Number.isFinite(runEnd)) ended = runEnd;
+    if (ended === null && own && WORKFLOW_ENDED_STATUSES.has(own.status)) ended = last ?? started;
+    return { started, took: started === null ? null : Math.max(0, (ended ?? now) - started) };
 }
 
 /**
@@ -1101,10 +1112,10 @@ export function workflowPickerGroupLabel(count) {
 /**
  * One option of the Workflow picker: `#number · version · state · started` (each as a person reads it, or null; owner,
  * 2026-11-07T00:03Z: "#1 · 1.0.0 · Canceled · 15:40"). Review UI2-F5: on a phone, where no meta line shows it, its run's
- * revision follows (`· revision 2`) when known.
+ * revision follows (`· rev 2`, the header meta's word) when known.
  */
 export function workflowPickerOptionLabel({ number, version = null, state = null, started = null, revision = null }) {
-    return [`#${number}`, text(version), text(state), text(started), Number.isSafeInteger(revision) ? `revision ${revision}` : null]
+    return [`#${number}`, text(version), text(state), text(started), Number.isSafeInteger(revision) ? `rev ${revision}` : null]
         .filter(Boolean).join(" · ");
 }
 

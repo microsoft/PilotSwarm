@@ -84,7 +84,7 @@ test("no option asks the session for a new definition, in either definition pick
 test("one row: Definition and its picker, Rev and its picker, the view icons, YAML, Compare, Start… at the end, then full screen", () => {
     const html = render({ view: "definition", sessionDefinitionId: "def-hn" });
     const head = header(html);
-    assert.match(head, /^<header class="ps-wf-tab-head is-pickers">/, "one row, not two lines, off the phone");
+    assert.match(head, /^<header class="ps-wf-tab-head is-pickers"[ >]/, "one row, not two lines, off the phone");
     const definitionId = labelFor(head, "Definition");
     const revisionId = labelFor(head, "Rev");
     assert.match(head, new RegExp(`<select id="${definitionId}"`), "a real label for the definition picker");
@@ -152,13 +152,13 @@ test("the Workflows view: Definition with its label and the view icons; no Rev, 
 test("a phone: the Definition view's row wraps to two lines, Definition with full screen first, then Rev, the icons and Start…", () => {
     const html = render({ view: "definition", sessionDefinitionId: "def-hn" }, undefined, { phone: true });
     const head = header(html);
-    assert.match(head, /^<header class="ps-wf-tab-head is-pickers is-two-lines">/);
+    assert.match(head, /^<header class="ps-wf-tab-head is-pickers is-two-lines"[ >]/);
     const order = ["Definition</label>", 'aria-label="Maximize canvas"', 'class="ps-wf-head-rest"', "Rev</label>", 'data-action="start"'].map(needle => head.indexOf(needle));
     assert.ok(order.every(index => index > 0), JSON.stringify(order));
     assert.deepEqual([...order].sort((a, b) => a - b), order);
     // The Workflows view stays one line on a phone (Definition, the icons, full screen).
     const list = header(render({ view: "workflows", sessionDefinitionId: "def-hn" }, undefined, { phone: true }));
-    assert.match(list, /^<header class="ps-wf-tab-head is-pickers">/);
+    assert.match(list, /^<header class="ps-wf-tab-head is-pickers"[ >]/);
     assert.ok(list.indexOf('aria-label="Definition or Workflows"') < list.indexOf('aria-label="Maximize canvas"'));
     // The CSS: the rest takes the second line on a phone; the old phone row for the revision picker is gone.
     const css = fs.readFileSync(new URL("../../../web/src/index.css", import.meta.url), "utf8");
