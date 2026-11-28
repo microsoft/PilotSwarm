@@ -963,6 +963,17 @@ records `null`, even with an `originatingSessionId`. `viaSessionId` is not in
 the request digest, so a retry through another surface replays the first
 receipt.
 
+The `type=approval` notice is best effort. Only the immediate parent is
+eligible: none is sent when the Workflow has no parent, the parent is a
+Workflow, or the parent may not be notified. The runtime sends it after the
+admission transaction commits; a worker lost between that commit and the
+enqueue sends none, because the retried admission finds the step already open.
+A parent whose session has not started yet gets no deferred notice (end
+notices are kept as a note; this one is not). A failed send is recorded as
+`workflow.approval_notice_failed`. A lost notice is not a lost approval: the
+approval stays readable and answerable through every surface until it is
+decided or times out.
+
 Migration 0091 adds `workflow_approvals` and the test-interception operation.
 Snapshot identity and an accepted decision are immutable. Under one locked
 transaction, the store commits the node result, audit, operation receipt and
@@ -974,8 +985,10 @@ retry returns the original receipt, including after the run ends.
 Reads include the approval on execution rows and details, including old open
 executions outside history pages. `workflowApprovalAnswers` sets each row's
 `approval.mayAnswer` for the caller from the same rules as the write path
-(caller, pinned and current owner, control, live run, stop, branch, deadline);
-`personCommands.approvals` and the agent's `approvals` mirror it. An
+(caller, pinned and current owner, control, live run, stop, branch, deadline),
+with `approval.answerReason` when it is false. It is the one field every
+surface reads (agent, SDK, Web, MCP, portal), on the overview, history pages
+and a single execution alike; there is no second copy. An
 unqualified direct read never assumes consent authority. The portal shows the full proposal before its
 controls. The TUI directs the person to the portal. Test answers are simulated
 interceptions and create no live consent audit. Consent does not grant

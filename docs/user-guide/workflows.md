@@ -1129,6 +1129,14 @@ when the deadline passed before the timeout was recorded, and
 run or branch no longer takes answers. Only a session's own
 `update_workflow` records that session as `viaSessionId` in the receipt.
 
+The notice is best effort. Only the immediate parent can get it, and none is
+sent when there is no parent, the parent is a Workflow, or the parent may not
+be notified. A worker lost just after the step opens, before the notice is
+queued, sends none. A parent session that has not started yet does not get it
+later. The approval does not depend on the notice: it stays in
+`read_workflow`, the portal and every other surface, and it can be answered
+until it is decided or times out.
+
 ```yaml
 consent:
   type: approval
