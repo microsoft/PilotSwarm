@@ -6,7 +6,7 @@
  * said twice. Pure: `now` only decides whether a time shows its date.
  */
 import { shortSessionId } from "./formatting.js";
-import { compareWorkflowVisitRank, formatSeconds, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind } from "./workflow-view.js";
+import { compareWorkflowVisitRank, formatSeconds, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind, workflowSenderText } from "./workflow-view.js";
 import { workflowErrorParts, workflowErrorLeavesOut, workflowServerErrorWords } from "./workflow-error-words.js";
 import { workflowDecisionSummary } from "./workflow-decision.js";
 import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowShortTime } from "./workflow-words.js";
@@ -282,9 +282,8 @@ export function workflowNodeSummary(node, { execution = node?.current ?? null, e
             receive: (() => {
                 const contracts = Array.isArray(node.contract) ? [...node.contract]
                     : typeof node.contract === "string" ? [node.contract] : [];
-                const rawSender = execution?.senderSessionId ?? execution?.inbox?.senderSessionId ?? null;
-                const resolvedName = typeof sessionName === "function" && typeof rawSender === "string" && rawSender
-                    ? (sessionName(rawSender)?.trim() || null) : null;
+                const resolvedName = execution ? workflowSenderText(execution.sender ?? execution.inbox?.sender,
+                    execution.senderSessionId ?? execution.inbox?.senderSessionId ?? null, sessionName) : null;
                 const took = execution && execution.status === "completed" && execution.resultKind !== "runtime_error"
                     && execution.outcome !== "elapsed" && execution.outcome !== "exhausted"
                     ? {

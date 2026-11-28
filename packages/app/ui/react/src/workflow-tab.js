@@ -2099,13 +2099,13 @@ export function StartDialog({ controller, sessionId, publication, control = null
                     busy ? "Starting…" : `Start #${number}`),
             // One way to leave without starting in words (the ✕ is the dialog's Close).
             h("button", { key: "cancel", type: "button", className: "ps-mini-button", onClick: onClose }, "Cancel"),
-            h("span", { key: "note", className: "ps-wf-muted" }, onAsk
-                ? `The session starts ${name} #${number} from the same definition.`
-                : `Workflow #${number} runs revision ${revision ?? "—"}.`),
+            onAsk ? h("span", { key: "note", className: "ps-wf-muted" }, `The session starts ${name} #${number} from the same definition.`) : null,
         ] },
-        h("p", { className: "ps-wf-muted ps-wf-dialog-sub" }, `revision ${revision ?? "—"} · ${publication.valid ? "valid" : "not valid"}`),
-        repeated && shape !== "none" ? h("p", { className: "ps-wf-muted", "data-field": "from-source" },
-            `Filled with the inputs of ${source?.number ? `#${source.number}` : "the Workflow it repeats"}.`) : null,
+        // Review UX-A8: one short line, "Rev 1 · inputs from #1" ("· not valid" only when it is not).
+        h("p", { className: "ps-wf-muted ps-wf-dialog-sub", "data-field": "start-meta" },
+            `Rev ${revision ?? "—"}${publication.valid ? "" : " · not valid"}`,
+            repeated && shape !== "none" ? h("span", { "data-field": "from-source" },
+                ` · inputs from ${source?.number ? `#${source.number}` : "the Workflow it repeats"}`) : null),
         startWith && source && !repeated && shape !== "none" ? h("p", { className: "ps-wf-muted", "data-field": "source-unread" },
             `This screen cannot read the inputs of ${source?.number ? `#${source.number}` : "the Workflow it repeats"}, so it shows sample values.`) : null,
         shape === "none"
@@ -2142,7 +2142,7 @@ export function StartDialog({ controller, sessionId, publication, control = null
             h("ul", { className: "ps-wf-models" }, models.map(entry => entry.kind === "decision"
                 ? h("li", { key: entry.id, className: "ps-wf-decision-model", "data-decision-node": entry.id },
                     h("label", null,
-                        h("span", null, `${entry.id}: `),
+                        canOverrideDecisions && entry.available ? h("span", null, `${entry.id} · `) : null,
                         canOverrideDecisions && entry.available
                             ? h("select", { className: "ps-workflow-input", value: decisionOverrides[entry.id] ?? "",
                                 "aria-label": `Decision model for ${entry.id}`,

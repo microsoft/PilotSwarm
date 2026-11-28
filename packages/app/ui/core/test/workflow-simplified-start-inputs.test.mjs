@@ -57,7 +57,7 @@ const render = props => renderToStaticMarkup(React.createElement(StartDialog, {
 
 test("Start another is filled with the source Workflow's inputs, not the schema's example", () => {
     const html = render({ publication: publication(SCHEMA), onAsk: async () => ({ ok: true }), source: { number: 2, inputs: { region: "east" } } });
-    assert.ok(html.includes("Filled with the inputs of #2."), html);
+    assert.ok(html.includes("inputs from #2"), html);
     assert.ok(html.includes('value="east"') && !html.includes('value="west"'), html);
 });
 
@@ -85,7 +85,7 @@ test("UI-D8: Start another keeps known inputs for an open, additionalProperties 
         const label = JSON.stringify(schema);
         assert.equal(workflowStartAnotherShape(schema), "json", label);
         const html = render({ publication: publication(schema), onAsk: async () => ({ ok: true }), source: { number: 2, inputs: original } });
-        assert.ok(!html.includes("Takes no inputs.") && html.includes(INPUTS_JSON) && html.includes("Filled with the inputs of #2."), html);
+        assert.ok(!html.includes("Takes no inputs.") && html.includes(INPUTS_JSON) && html.includes("inputs from #2"), html);
         // The JSON box holds the original object exactly: what Ask sends.
         const box = /<textarea[^>]*>([^<]*)<\/textarea>/.exec(html);
         assert.deepEqual(JSON.parse(box[1].replaceAll("&quot;", "\"")), original, label);
@@ -140,7 +140,7 @@ test("UX2D-F9: Run again of a revision read with no input schema takes no inputs
     const runAgain = (inputsSchemaKnown) => render({ publication: { ...publication(null), inputsSchemaKnown }, source: { number: 1, inputs: {} },
         startWith: async () => ({ ok: true }) });
     const read = runAgain(true);
-    assert.ok(read.includes("Takes no inputs.") && !read.includes(INPUTS_JSON) && !read.includes("Filled with the inputs"), read);
+    assert.ok(read.includes("Takes no inputs.") && !read.includes(INPUTS_JSON) && !read.includes("inputs from"), read);
     const start = render({ publication: publication(null), startWith: async () => ({ ok: true }) });
     assert.ok(start.includes("Takes no inputs."), "Start says the same");
     const unread = runAgain(false);

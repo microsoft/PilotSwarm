@@ -2690,7 +2690,7 @@ test("f-05: Start shows one field per input, filled from the schema, and Edit as
     await expect(form.getByLabel(/^state · one of a list · required$/)).toHaveValue(JSON.stringify("running"));
     // F-6: the button says what happens.
     await expect(form.getByRole("button", { name: "Start #1", exact: true })).toBeVisible();
-    await expect(form).toContainText("Workflow #1 runs revision 1.");
+    await expect(form.locator('[data-field="start-meta"]')).toHaveText("Rev 1");
     // F-5: variables are optional.
     await expect(form).toContainText("None. Add");
     // F-4: Edit as JSON shows the same values.

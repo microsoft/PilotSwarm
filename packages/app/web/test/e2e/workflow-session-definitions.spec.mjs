@@ -279,7 +279,7 @@ test("session definitions: one option per definition; each revision says who sav
     await start.click();
     const dialog = page.getByRole("dialog", { name: "Start hn-top-watch", exact: true });
     await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText("Workflow #3 runs revision 2.");
+    await expect(dialog.locator('[data-field="start-meta"]')).toHaveText("Rev 2");
     await dialog.getByLabel(/^topic · text · required/).fill("ai agents");
     await shot(page, "s21b-start-form-1440");
     await dialog.locator('[data-action="start-revision"]').click();
@@ -444,9 +444,9 @@ test("a Workflow says the revision it runs; Run again… starts that revision; D
     await expect(again).toBeEnabled();
     await again.click();
     const dialog = page.getByRole("dialog", { name: "Run hn-top-watch again", exact: true });
-    await expect(dialog).toContainText("Filled with the inputs of #1.");
+    await expect(dialog.locator('[data-field="start-meta"]')).toHaveText("Rev 1 · inputs from #1");
     await expect(dialog.getByLabel(/^topic · text · required/)).toHaveValue("rust");
-    await expect(dialog).toContainText("Workflow #3 runs revision 1.");
+    await expect(dialog).not.toContainText("runs revision");
     await shot(page, "s21b-run-again-1440");
     await dialog.locator('[data-action="run-again"]').click();
     await expect(dialog).toHaveCount(0);

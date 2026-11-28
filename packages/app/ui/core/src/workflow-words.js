@@ -221,7 +221,7 @@ export function workflowStartModels(states, { chosen = null, sessionModel = null
     const list = Array.isArray(states) ? states : [];
     const picked = id => (chosen && typeof chosen === "object" && chosen[id] && typeof chosen[id] === "object" ? chosen[id] : null);
     const agents = list.filter(state => state?.type === "agent" && typeof state.id === "string")
-        .map(state => ({ id: state.id, kind: "agent", text: `${state.id}: ${workflowAgentModel(picked(state.id), sessionModel).value}` }));
+        .map(state => ({ id: state.id, kind: "agent", text: `${state.id} · ${workflowAgentModel(picked(state.id), sessionModel).value}` }));
     return [...agents, ...workflowDecisionStartModels(list, { capability: decision, chosen })];
 }
 

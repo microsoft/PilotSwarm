@@ -14,7 +14,7 @@ import { workflowDecisionDefinition } from "./workflow-decision.js";
 import { WORKFLOW_VISIT_WORDS, workflowVisitValueText, workflowWholeInput } from "./workflow-visit-io.js";
 import {
     normalizeWorkflowDecisionCapability, reconcileWorkflowDecisionOverrideSelection, workflowDecisionOverrideMap,
-    workflowDecisionPercentage, workflowDecisionStartModels, workflowDecisionSummary, workflowDecisionUnavailableText,
+    workflowDecisionStartModels, workflowDecisionSummary, workflowDecisionUnavailableText,
 } from "./workflow-decision.js";
 import {
     WORKFLOW_TEST_NOTICE_TEXT, WORKFLOW_TEST_NEEDS_DRAFT_TEXT, WORKFLOW_TEST_REAL_AGENT_NOTICE_TEXT, WORKFLOW_VARIABLES_HELP_TEXT, workflowDefinitionControls, workflowDraftEdit, workflowDraftEditor, workflowDraftMarks,
@@ -1811,19 +1811,9 @@ function detailLines(selection, width, decisionCapability = null) {
     const shownDecisionVisit = workflowShownExecution(node, projection.flow?.runId ?? null, projection.selectedExecution).execution;
     if (node.kind === "decision") {
         const decision = workflowDecisionSummary(node, shownDecisionVisit);
-        add("Type: Decision", "cyan");
+        // Review UX-A3: the Portal's one verdict line, in the same words (workflowDecisionSummary), and the model's short name.
+        for (const text of wrapped(`Decision: ${decision.text}`, Math.max(20, width))) add(text, "cyan");
         if (decision.model) add(`Model: ${decision.model}`);
-        if (decision.questionType) add(`Question: ${decision.questionType === "noul" ? "yes or no" : decision.questionType}`);
-        if (decision.threshold !== null) add(`Threshold: ${workflowDecisionPercentage(decision.threshold)}`);
-        add(`Decision outcome: ${decision.supplied ? decision.text : decision.outcome}`);
-        if (decision.uncertain !== null) add(`Uncertain: ${decision.uncertain ? "yes" : "no"}`);
-        if (decision.confidence) add(`Confidence: ${decision.confidence}`);
-        if (decision.probabilities.length) for (const text of wrapped(`Probabilities: ${decision.probabilities
-            .map(item => `${item.label} ${workflowDecisionPercentage(item.probability)}`).join(" · ")}`, Math.max(20, width))) add(text);
-        if (decision.score !== null) add(`Score: ${decision.score}`);
-        if (decision.levels.length) for (const text of wrapped(`Levels: ${decision.levels
-            .map(item => `${item.label} ${workflowDecisionPercentage(item.probability)}`).join(" · ")}`, Math.max(20, width))) add(text);
-        if (decision.latency) add(`Latency: ${decision.latency}`);
         if (decision.warning) add(`! ${decision.warning}`, "yellow");
     }
     // An agent state's task, the workflow interface it names and what the shown run pins it to, as the portal says them.

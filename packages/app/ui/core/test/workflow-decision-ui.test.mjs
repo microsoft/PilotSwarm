@@ -179,7 +179,7 @@ test("Decision Start models use only the eligible catalog and preserve explicit 
     assert.equal(entries[0].id, "route_ticket");
     assert.equal(entries[0].kind, "decision");
     assert.equal(entries[0].model, CAPABILITY.defaultModel);
-    assert.equal(entries[0].text, `route_ticket: ${CAPABILITY.defaultModel} · Cluster Decision Default`);
+    assert.equal(entries[0].text, `route_ticket · ${CAPABILITY.defaultModel.split(":")[1]} · default`);
     assert.deepEqual(entries[0].choices, CAPABILITY.models);
     assert.doesNotMatch(entries[0].text, /gpt-chat|from the session/);
 
@@ -315,8 +315,8 @@ test("mixed Agent and Decision Start models keep chat fallback only on Agent nod
         chosen, decision: CAPABILITY, sessionModel: { model: "shared-chat:gpt-chat", reasoningEffort: "medium" },
     });
     assert.deepEqual(entries.map(entry => entry.kind), ["agent", "decision"]);
-    assert.equal(entries[0].text, "summarize: shared-chat:gpt-chat · low reasoning · chosen at start");
-    assert.equal(entries[1].text, `route_ticket: ${CAPABILITY.defaultModel} · pinned effective Decision model`);
+    assert.equal(entries[0].text, "summarize · shared-chat:gpt-chat · low reasoning · chosen at start");
+    assert.equal(entries[1].text, `route_ticket · ${CAPABILITY.defaultModel.split(":")[1]} · pinned`);
     assert.doesNotMatch(entries[1].text, /gpt-chat|from the session|chat fallback/);
 
     const projection = projectWorkflow({ readModel: readModel({
