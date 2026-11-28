@@ -39,10 +39,10 @@ test("a running item shows that it has no result yet, never another item's", () 
     const node = nodeOf(visitOne);
     const cherry = render(node, 1);
     assert.ok(!cherry.includes("apple is in stock"), cherry);
-    assert.ok(cherry.includes("No result yet"), cherry);
+    assert.ok(cherry.includes('data-output="pending"'), cherry); // UX-A2: "Output —"
     const apple = render(node, 0);
     assert.ok(apple.includes("apple is in stock"), apple);
-    assert.ok(!apple.includes("No result yet"), apple);
+    assert.ok(!apple.includes('data-output="pending"'), apple);
     // The model, directly: the chosen item's own ended visit decides, or says none.
     const cherryChoice = node.branches.choices.find(choice => choice.index === 1);
     const summary = workflowNodeSummary(node, { execution: cherryChoice.execution, ended: cherryChoice.ended ?? null });

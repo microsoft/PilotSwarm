@@ -14482,3 +14482,52 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
   .ps-wf-replay > .ps-wf-replay-track { flex: 1 1 60px; min-width: 60px; }
 }
+
+/* ux-a: Workflow panel content (review 2026-11-28, stream A). Sizes are literals (44px, 11px) for stream B's planned
+   tokens --ps-wf-target and --ps-wf-text-xs; swap them in when those land. */
+.ps-wf-status-line { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.ps-wf-node-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ps-wf-io { margin: 0; }
+.ps-wf-io > summary, .ps-wf-io.is-empty { display: flex; align-items: baseline; gap: 8px; min-width: 0; cursor: pointer; }
+.ps-wf-io.is-empty { cursor: default; }
+.ps-wf-io > summary h3, .ps-wf-io.is-empty h3 { display: inline; margin: 0; flex: none; }
+.ps-wf-io-digest { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ps-muted);
+  font-family: var(--ps-mono, ui-monospace, monospace); font-size: 11px; }
+.ps-wf-io[open] > summary .ps-wf-io-digest { display: none; }
+.ps-workflow-transition.is-taken { font-weight: 600; }
+.ps-wf-approval { display: grid; gap: 8px; min-width: 0; }
+.ps-wf-approval-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 0;
+  background: var(--ps-wf-ground, var(--ps-surface, var(--ps-background))); }
+.ps-wf-approval-answer { min-height: 44px; min-width: 96px; padding: 0 16px; font-weight: 600; }
+.ps-wf-approval-question { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.ps-wf-approval-answered { margin: 0; overflow-wrap: anywhere; }
+.ps-wf-approval-reason { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.ps-wf-approval-reason > input { flex: 1 1 auto; min-width: 0; }
+.ps-wf-approval-context > summary { display: flex; align-items: baseline; gap: 8px; min-width: 0; cursor: pointer; }
+.ps-wf-approval-context[open] > summary .ps-wf-io-digest { display: none; }
+.ps-wf-bar-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 4px; min-width: 0; color: var(--ps-muted); }
+.ps-wf-bar-meta .ps-link-button { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
+.ps-wf-bar.is-run .ps-mini-button.ps-workflow-tool-button { min-width: 44px; min-height: 44px; }
+.ps-mini-button.ps-workflow-tool-button:has(.ps-workflow-tool-text) { width: auto; gap: 6px; padding: 0 10px; }
+.ps-workflow-tool-text { white-space: nowrap; }
+.ps-wf-why { font-size: 11px; }
+.ps-wf-tab.is-phone .ps-wf-bar.is-run .ps-workflow-tool-text { display: none; }
+.ps-wf-tab.is-phone .ps-wf-bar.is-run .ps-mini-button.ps-workflow-tool-button:has(.ps-workflow-tool-text) { padding: 4px 6px; }
+.ps-wf-back { white-space: nowrap; }
+.ps-wf-check { display: inline-flex; align-items: center; gap: 8px; }
+.ps-wf-check > input[type="checkbox"] { margin: 0; width: 18px; height: 18px; flex: none; }
+.ps-wf-info-tip { cursor: help; color: var(--ps-muted); font-weight: 400; }
+.ps-wf-replay-live { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.ps-wf-replay .ps-wf-replay-live .ps-wf-replay-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-wf-replay-dot { color: var(--ps-success, #3fb950); }
+.ps-wf-replay-live.is-ended .ps-wf-replay-dot { color: var(--ps-muted); }
+@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .ps-wf-approval-bar > .ps-wf-approval-answer { flex: 1 1 0; }
+  .ps-wf-approval-reason > input, .ps-wf-dialog input:not([type="checkbox"]):not([type="radio"]), .ps-wf-dialog select, .ps-wf-dialog textarea {
+    min-height: 44px; font-size: 16px; }
+  .ps-wf-check > input[type="checkbox"] { width: 24px; height: 24px; }
+  .ps-wf-replay > .ps-wf-replay-live { flex: 0 1 auto; max-width: 40%; }
+  /* Item 14: on a phone the revision meta wraps beside Delete; it is never cut ("version …"). */
+  .ps-wf-line.ps-wf-info.has-remove > .ps-wf-info-text { overflow: visible; text-overflow: clip; white-space: normal; }
+}
+/* /ux-a */

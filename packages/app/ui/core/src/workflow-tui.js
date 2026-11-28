@@ -11,7 +11,7 @@ import {
 import { workflowRunPickerModel } from "./workflow-run-picker.js";
 import { workflowFirstSentence, workflowNodeNext, workflowNodeWhat } from "./workflow-node-summary.js";
 import { workflowDecisionDefinition } from "./workflow-decision.js";
-import { WORKFLOW_VISIT_WORDS, workflowVisitValueText, workflowWholeInput } from "./workflow-visit-io.js";
+import { WORKFLOW_VISIT_WORDS, workflowSendReceiptPreview, workflowVisitValueText, workflowWholeInput } from "./workflow-visit-io.js";
 import {
     normalizeWorkflowDecisionCapability, reconcileWorkflowDecisionOverrideSelection, workflowDecisionOverrideMap,
     workflowDecisionStartModels, workflowDecisionSummary, workflowDecisionUnavailableText,
@@ -1622,7 +1622,7 @@ function executionResultLines(node, projection) {
             lines.push({ text: `Error${detail ? ` · ${detail}` : ""}: ${result.value === null ? "no error text" : shownText(result.value)}`,
                 color: "red", indent: "  " });
         }
-    } else if (result.kind === "output") lines.push({ text: decision ? `Decision: ${decision.text}` : `${WORKFLOW_VISIT_WORDS.output}: ${shownText(result.value)}`,
+    } else if (result.kind === "output") lines.push({ text: decision ? `Decision: ${decision.text}` : `${WORKFLOW_VISIT_WORDS.output}: ${shownText(workflowSendReceiptPreview(result.value))}`,
         color: "white", indent: "  " });
     else lines.push({ text: "No output", color: "gray", indent: "  " });
     const needsWhole = decision ? decision.needsWholeValue : result.truncated;

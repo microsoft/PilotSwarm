@@ -2304,7 +2304,7 @@ const WORKFLOW_EVENT_TEXT = {
             + (data.session === "continue" ? " · no more visits" : "") }),
     },
     "workflow.agent_cycle_ended": {
-        short: data => ({ text: `${nodeOf(data)} · visit ended · agent session kept for the next visit`
+        short: data => ({ text: `${nodeOf(data)} · session kept`
             + (data.turnStopped === true ? " · turn stopped" : "") }),
     },
     "workflow.agent_session_restarted": {

@@ -78,13 +78,13 @@ test("one group per visit, newest first; each visit's session rows and Workflow 
     const [second, first] = log.groups;
     assert.deepEqual(first.rows.map(row => [row.kind, row.label, row.text.split("\n")[0]]), [
         ["workflow", "Workflow", "● talk started"],
-        ["prompt", "Prompt", "[SYSTEM: WORKFLOW NODE INVOCATION.]"],
+        ["prompt", "Prompt", "97 chars"],
         ["workflow", "Workflow", "Agent session started"],
         ["agent", "Tool", "read_facts — facts/%"],
         ["agent", "Agent", "PostgreSQL uses MVCC."],
         ["result", "Result", "again · {\"fact\":\"MVCC\"}"],
         ["workflow", "Workflow", "✓ talk · again"],
-        ["workflow", "Workflow", "talk · visit ended · agent session kept for the next visit · turn stopped"],
+        ["workflow", "Workflow", "talk · session kept · turn stopped"],
     ]);
     const tool = first.rows.find(row => row.label === "Tool");
     assert.match(tool.detail, /^Arguments\n\{\n {2}"key_pattern": "facts\/%"\n\}\n\nResult\n\{\n {2}"count": 0\n\}$/);
@@ -140,7 +140,8 @@ test("the base instructions: the recorded summary is a Base instructions row bef
     const log = workflowAgentNodeLog({ node, events, agentSessions: new Map([[AGENT_SESSION, withBase]]), runId: "run-1", now: NOW });
     const first = log.groups[1].rows.filter(row => row.kind === "prompt");
     assert.deepEqual(first.map(row => row.label), ["Base instructions", "Prompt"]);
-    assert.equal(first[0].text, "48,210 characters: You are the GitHub Copilot CLI, a terminal assistant built by GitHub. You are an interactive...");
+    assert.equal(first[0].text, "48k chars");
+    assert.equal(first[0].snippet, "You are the GitHub Copilot CLI, a terminal assistant built by GitHub. You are an interactive...");
     assert.deepEqual(first[0].instructions, { sessionId: "wf-1", artifact: "base-instructions-0123456789abcdef.md", sha256: SHA });
 });
 
@@ -153,7 +154,7 @@ test("S2SF-F2: a summary with no snippet is a Base instructions row that says it
     const withBase = [...agentSession.slice(0, 2), chatEvent(2.1, "system.message", "17:40:02", { content: plain, baseInstructions: KEPT }), ...agentSession.slice(2)];
     const log = workflowAgentNodeLog({ node, events, agentSessions: new Map([[AGENT_SESSION, withBase]]), runId: "run-1", now: NOW });
     const row = log.groups[1].rows.find(item => item.label === "Base instructions");
-    assert.equal(row.text, "48,210 characters");
+    assert.equal(row.text, "48k chars");
     assert.deepEqual(row.instructions, { sessionId: "wf-1", artifact: "base-instructions-0123456789abcdef.md", sha256: SHA });
     // Without its file named, and the earlier snippet form, as before.
     assert.equal(workflowBaseInstructions({ content: plain }).ref, null);
@@ -167,7 +168,7 @@ test("the portal's Base instructions row reads the kept text when opened, and sa
     const render = read => renderToStaticMarkup(React.createElement(WorkflowAgentLog, { openBodies: true, log, nodeId: "talk", readInstructions: read,
         onInstructions: ref => asked.push(ref) }));
     const closed = render(() => null);
-    assert.match(closed, /<details class="ps-wf-alog-base" open=""><summary>48,210 characters: You are the GitHub Copilot CLI/);
+    assert.match(closed, /<details class="ps-wf-alog-base" open=""><summary>48k chars<\/summary>/);
     assert.ok(closed.includes("Open to read the whole text."));
     assert.ok(closed.includes("Only this summary was kept."), "the second visit's echo kept no text");
     const loading = render(() => ({ loading: true, text: null, error: null }));
@@ -196,7 +197,7 @@ test("a reader who is not the Workflow's owner sees the summary row only; openin
     const log = workflowAgentNodeLog({ node, events, agentSessions: new Map([[AGENT_SESSION, withBase]]), runId: "run-1", now: NOW });
     const html = renderToStaticMarkup(React.createElement(WorkflowAgentLog, { openBodies: true, log, nodeId: "talk", readInstructions: () => ({ ownerOnly: true }),
         onInstructions: null }));
-    assert.match(html, /<details class="ps-wf-alog-base" open=""><summary>48,210 characters: You are the GitHub Copilot CLI/);
+    assert.match(html, /<details class="ps-wf-alog-base" open=""><summary>48k chars<\/summary>/);
     assert.ok(html.includes(WORKFLOW_BASE_INSTRUCTIONS_OWNER_ONLY.replace("'", "&#x27;")) && html.includes("data-owner-only"));
     assert.equal(WORKFLOW_BASE_INSTRUCTIONS_OWNER_ONLY, "Only this Workflow's owner can read the whole text.");
     assert.ok(!html.includes("Open to read the whole text.") && !html.includes("data-base-instructions="));

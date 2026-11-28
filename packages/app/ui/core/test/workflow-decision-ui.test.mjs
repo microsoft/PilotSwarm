@@ -398,7 +398,7 @@ test("choice, noul and score outputs reduce to semantic-only summaries", () => {
     });
     assert.match(workflowDecisionSummary({ type: "decision", question: { type: "choice" }, confidence: { minimumProbability: 0.8 } },
         { status: "completed", resultKind: "business", outputPreview: JSON.stringify(CHOICE_OUTPUT) }).text,
-    /Uncertain.*engineering.*75%.*engineering 75%/);
+    /^Uncertain \(engineering 75%, needs 80%\) · billing 13% · support 13%$/); // UX-A3: one verdict line
     assert.equal(workflowDecisionOutputSummary({ ...CHOICE_OUTPUT, policy: undefined }), null,
         "choice still requires policy validation");
 
@@ -452,15 +452,16 @@ test("Portal node summary and Output view show the semantic result, including un
     const summaryHtml = renderToStaticMarkup(React.createElement(WorkflowNodeSummary, {
         selected, nodes: projection.nodes, select() {}, runId: projection.runId,
     }));
-    for (const text of ["Decision", "shared-decision:ps-decision-1-1", "Uncertain", "engineering 75%", "80%"])
+    for (const text of ["Decision", "ps-decision-1-1", "Uncertain", "engineering 75%", "needs 80%"])
         assert.ok(summaryHtml.includes(text), text);
+    assert.ok(!summaryHtml.includes("shared-decision:"), "UX-A3: the model without its provider");
     assert.doesNotMatch(summaryHtml, /providerPayload|requestId|attemptId|latencyMs|usage|attempt-secret|request-secret|provider-secret/i);
 
     const detailsHtml = renderToStaticMarkup(React.createElement(WorkflowNodeContent, {
         tab: "details", selected, nodes: projection.nodes, select() {}, runId: projection.runId,
     }));
-    assert.match(detailsHtml, /Type<\/span><strong>Decision/);
-    assert.match(detailsHtml, /Decision outcome<\/span><strong>Uncertain/);
+    assert.doesNotMatch(detailsHtml, /Type<\/span><strong>Decision/, "UX-A2: the header already says Decision");
+    assert.match(detailsHtml, /Decision<\/span><strong>Uncertain/);
     assert.doesNotMatch(detailsHtml, /providerPayload|requestId|attemptId|latencyMs|usage|attempt-secret|request-secret|provider-secret/i);
 
     const outputHtml = renderToStaticMarkup(React.createElement(WorkflowNodeContent, {
@@ -512,13 +513,13 @@ test("the mounted Portal summaries render the exact production score object and 
         model: { qualified: CAPABILITY.defaultModel },
     };
     const yesNo = projectWorkflow({ readModel: decisionRead({ output: noul }) }).nodes.find(node => node.id === "route_ticket");
-    assert.match(renderToStaticMarkup(React.createElement(WorkflowNodeSummary, { selected: yesNo, nodes: [yesNo], select() {} })), /no 75%/);
+    assert.match(renderToStaticMarkup(React.createElement(WorkflowNodeSummary, { selected: yesNo, nodes: [yesNo], select() {} })), /no[^<]*\(75%, needs 75%\) · yes 25%/);
 
     const exact = projectWorkflow({ readModel: decisionRead({ output: SCORE_OUTPUT, states: SCORE_STATES }) })
         .nodes.find(node => node.id === "score_ticket");
     const exactHtml = renderToStaticMarkup(React.createElement(WorkflowNodeSummary, { selected: exact, nodes: [exact], select() {} }));
-    assert.match(exactHtml, /shared-decision:review-decision/);
-    assert.match(exactHtml, /data-fact="decision-score"[^>]*>.*?2\.37/);
+    assert.match(exactHtml, /data-fact="decision-model"[^>]*><span>Model<\/span><strong>review-decision</);
+    assert.match(exactHtml, /data-fact="decision-verdict"[^>]*>Scored 2\.37/);
     assert.match(exactHtml, /Cosmetic 1% · Minor 7% · Major 42% · Critical 50%/);
 
     const pollutedOutput = {
@@ -551,16 +552,14 @@ test("a completed Decision uses the server summary when its valid output preview
         selected, nodes: [selected], select() {}, runId: read.run.runId,
     }));
     assert.match(summaryHtml, /data-fact="now"[^>]*>.*?Done/);
-    assert.match(summaryHtml, /data-fact="decision-score"[^>]*>.*?2\.37/);
-    assert.match(summaryHtml, /data-fact="decision-levels"/);
+    assert.match(summaryHtml, /data-fact="decision-verdict"[^>]*>Scored 2\.37/);
     assert.ok(summaryHtml.includes(longLevel));
     assert.doesNotMatch(summaryHtml, /Not run|No Decision result yet/);
 
     const tui = await tuiDecisionLines({ output, states: SCORE_STATES, execution: { outputPreview, decisionSummary } });
     assert.ok(tui.includes("Status: Done"));
-    assert.ok(tui.includes("Decision outcome: scored"));
-    assert.ok(tui.includes("Score: 2.37"));
-    assert.ok(tui.includes("Levels: Cosmetic"));
+    assert.ok(tui.includes("Decision: Scored 2.37"), tui);
+    assert.ok(tui.includes("Cosmetic"));
     assert.doesNotMatch(tui, /Not run|No Decision result yet/);
 });
 
@@ -582,7 +581,7 @@ test("a truncated Decision summary stays completed and offers the whole-value re
         selected, nodes: [selected], select() {}, runId: read.run.runId, onReadWholeValue() {},
     }));
     assert.match(nodeHtml, /data-action="whole-value"/);
-    assert.match(nodeHtml, /Scored · score 2\.37/);
+    assert.match(nodeHtml, /Scored 2\.37/);
     assert.doesNotMatch(nodeHtml, /Not run|No Decision result yet/);
 
     const outputHtml = renderToStaticMarkup(React.createElement(WorkflowNodeContent, {
@@ -691,7 +690,7 @@ async function tuiDecisionLines({ output = CHOICE_OUTPUT, states = DECISION_STAT
 
 test("the TUI-adjacent mounted Workflow details use the same semantic Decision summary", async () => {
     const text = await tuiDecisionLines();
-    for (const expected of ["Type: Decision", "Model: shared-decision:ps-decision-1-1", "Uncertain", "engineering 75%", "second provider call", "Usage was not reported"])
+    for (const expected of ["Decision: Uncertain", "Model: ps-decision-1-1", "engineering 75%", "second provider call", "Usage was not reported"])
         assert.ok(text.includes(expected), expected + "\n" + text);
     assert.doesNotMatch(text, /operation-secret|attemptId|providerPayload|requestId|latencyMs|tokensTotal/);
 });
@@ -705,8 +704,7 @@ test("the TUI renders the exact production score object in provider level order 
         states: SCORE_STATES,
     });
     for (const expected of [
-        "Model: shared-decision:review-decision", "Decision outcome: scored", "Score: 2.37",
-        "Levels: Cosmetic 1% · Minor 7% · Major 42% · Critical 50%",
+        "Model: review-decision", "Decision: Scored 2.37", "Cosmetic 1% · Minor 7% · Major 42% · Critical 50%",
     ]) assert.ok(text.includes(expected), expected + "\n" + text);
     assert.doesNotMatch(text, /questionType|policy|attemptId|requestId|providerPayload|latencyMs|usage\s*:|score-(?:attempt|request|provider)-secret/i);
 });

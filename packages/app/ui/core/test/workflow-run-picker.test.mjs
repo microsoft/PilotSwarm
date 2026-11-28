@@ -65,10 +65,10 @@ test("saved definition revision 2 is distinct from copy revision 1 in the shared
     const model = { ...MODEL, definition: { ...MODEL.definition, source } };
     assert.equal(workflowSavedDefinitionRevision(model), 2);
     const picker = workflowRunPickerModel({ workflowModel: model, ownModelLoaded: true });
-    assert.equal(picker.options[0].label, "Workflow · Saved definition revision 2");
-    assert.match(picker.options[0].title, /Saved definition revision 2 · Workflow copy revision 1/);
+    assert.equal(picker.options[0].label, "Workflow · rev 2");
+    assert.match(picker.options[0].title, /saved definition rev 2 · Workflow copy rev 1/);
     const html = pane(seed({ view: { definition: def(), readModel: model, readModelRunId: null } }).controller);
-    assert.match(html, />Workflow · Saved definition revision 2<\/option>/);
+    assert.match(html, />Workflow · rev 2<\/option>/);
     for (const bad of [null, {}, "2", { ...source, revision: "2" }, { ...source, revision: 0 },
         { ...source, revision: -1 }, { ...source, revision: 1.5 }, Object.create(source)]) {
         assert.equal(workflowSavedDefinitionRevision({ definition: { source: bad } }), null);
@@ -89,11 +89,11 @@ test("the Workflow view and phone picker use the saved source pin, not a local c
         sessionRevision: 3,
     }));
     const desktop = render(false);
-    assert.match(desktop, /Saved definition revision 2/);
-    assert.ok(!desktop.includes("Saved definition revision 3"));
+    assert.match(desktop, /rev 2/);
+    assert.ok(!desktop.includes("rev 3"));
     const phone = render(true);
-    assert.match(phone, /<option[^>]*>[^<]*Saved definition revision 2<\/option>/);
-    assert.ok(!phone.includes("Saved definition revision 3"));
+    assert.match(phone, /<option[^>]*>[^<]*rev 2<\/option>/);
+    assert.ok(!phone.includes("rev 3"));
 });
 
 test("a selected id that is not listed, or whose list is not loaded, stays visible instead of falling back", () => {

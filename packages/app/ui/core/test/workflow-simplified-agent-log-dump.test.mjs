@@ -55,10 +55,11 @@ test("the Log of the dump: each visit has its base instructions (shown once), it
     const [visit2, visit1] = shown.groups;
     assert.deepEqual(agentSessionRows(visit1).map(row => row.label), ["Base instructions", "Prompt", "Result"]);
     assert.deepEqual(agentSessionRows(visit2).map(row => row.label), ["Base instructions", "Prompt", "Result"]);
-    assert.equal(agentSessionRows(visit1)[0].text.split(":")[0], "55,151 characters");
+    assert.equal(agentSessionRows(visit1)[0].text, "55k chars");
     assert.equal(agentSessionRows(visit2)[0].text, "Same as visit 1");
-    assert.ok(agentSessionRows(visit1)[1].text.startsWith("[SYSTEM: WORKFLOW NODE INVOCATION. You are an ordinary agent session"));
-    assert.ok(agentSessionRows(visit2)[1].text.startsWith("[SYSTEM: WORKFLOW NODE INVOCATION, CYCLE 2."));
+    assert.match(agentSessionRows(visit1)[1].text, /^\d+k? chars$/, "the runtime's prompt is folded behind its size");
+    assert.ok(agentSessionRows(visit1)[1].detail.startsWith("[SYSTEM: WORKFLOW NODE INVOCATION. You are an ordinary agent session"));
+    assert.ok(agentSessionRows(visit2)[1].detail.startsWith("[SYSTEM: WORKFLOW NODE INVOCATION, CYCLE 2."));
     assert.match(agentSessionRows(visit1)[2].text, /^success · \{"fact":"PostgreSQL uses multiversion concurrency control/);
     assert.ok(!shown.groups.some(group => group.rows.some(row => row.label === "Note to the agent")), "no echo or prompt reads as a note");
     // Its Workflow lines, in the Log's words.

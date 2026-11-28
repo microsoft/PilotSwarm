@@ -559,7 +559,7 @@ function variablesOf(kv) {
         const valueText = JSON.stringify(parsed[key]);
         return { key, valueText, displayText: valueText.length > VALUE_DISPLAY_LIMIT ? `${valueText.slice(0, VALUE_DISPLAY_LIMIT - 1)}…` : valueText };
     });
-    return { entries, complete: true, preview: null, note: entries.length ? null : "No variables yet." };
+    return { entries, complete: true, preview: null, note: entries.length ? null : "No variables." };
 }
 
 /**

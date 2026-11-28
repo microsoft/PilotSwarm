@@ -8,7 +8,7 @@ import {
 } from "../../core/src/workflow-view.js";
 import { workflowRunPickerModel } from "../../core/src/workflow-run-picker.js";
 import { workflowNodeSummary } from "../../core/src/workflow-node-summary.js";
-import { workflowDecisionPercentage, workflowDecisionSummary } from "../../core/src/workflow-decision.js";
+import { workflowDecisionSummary } from "../../core/src/workflow-decision.js";
 import { workflowOutcomeWord, workflowShortTime, workflowTimeTitle } from "../../core/src/workflow-words.js";
 import { WORKFLOW_BASE_INSTRUCTIONS_CHANGED, WORKFLOW_BASE_INSTRUCTIONS_OWNER_ONLY } from "../../core/src/workflow-agent-log.js";
 import { workflowTabButtonTip, workflowVersionCompareSides } from "../../core/src/workflow-owner.js";
@@ -455,7 +455,8 @@ function BaseInstructions({ row, readInstructions, onInstructions, openBodies = 
     !open ? null
         : row.inline ? (inlineOwnerOnly ? h("p", { className: "ps-wf-muted", "data-owner-only": "" }, WORKFLOW_BASE_INSTRUCTIONS_OWNER_ONLY)
             : h("pre", { "data-base-instructions": "inline" }, row.inline.text))
-        : !row.instructions ? h("p", { className: "ps-wf-muted" }, "Only this summary was kept.")
+        : !row.instructions ? h(React.Fragment, null, row.snippet ? h("p", { "data-snippet": "" }, row.snippet) : null,
+            h("p", { className: "ps-wf-muted" }, "Only this summary was kept."))
         : loaded?.ownerOnly ? h("p", { className: "ps-wf-muted", "data-owner-only": "" }, WORKFLOW_BASE_INSTRUCTIONS_OWNER_ONLY)
         : loaded?.changed ? h("p", { role: "status", "data-changed": "" }, WORKFLOW_BASE_INSTRUCTIONS_CHANGED)
         : loaded?.error ? h("p", { role: "alert" }, `Could not read them: ${loaded.error}`)
@@ -569,7 +570,7 @@ export function workflowNodeDetailsVisit(node, { runId, selection, branch, repla
  * Workflows a reused or supplied visit came from.
  */
 export function WorkflowNodeSummary({ selected, nodes, select, openSession = null, runId = null, executionValues = null, onReadWholeValue = null,
-    branchIndex = null, onBranch = null, onLog = null, sections = null, replay = null, visits = null, selection = null, sessionName = null, rerun = null }) {
+    branchIndex = null, onBranch = null, onLog = null, sections = null, replay = null, visits = null, selection = null, sessionName = null, rerun = null, hideNow = false }) {
     const branch = workflowBranchChoice(selected.branches, branchIndex);
     const current = branch ? branch.execution : selected.current ?? null;
     // Review UI-3: a chosen item shows its own result (its latest ended visit in that item), never another item's.
@@ -589,56 +590,63 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
         ? workflowWholeValue(workflowExecutionValue(executionValues, runId, result.executionId)) : null;
     const canRead = Boolean(result?.truncated && onReadWholeValue && runId && result.executionId);
     const known = id => nodes.some(node => node.id === id);
+    // Review 2026-11-28 (UX-A2): every kind reads in one order: the head (RunNodePanel), one status or verdict line, the
+    // actions, Next, then the facts and the visit's Input ▸ and Output ▸, closed. A sentence that only repeats the head
+    // ("Waits 20 s.", "Ends the Workflow: failed.") is left out, as are "Type Decision" and the message type the head names.
+    const kind = selected.kind ?? selected.type;
+    const what = summary.what && (selected.about?.description || !["wait", "terminal"].includes(kind)) ? summary.what : null;
+    const decision = summary.decision ?? null;
+    const actions = [
+        rerunState ? h("button", { key: "rerun", type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-node",
+            "data-execution": visit.id, disabled: !rerunState.enabled, title: rerunState.title, onClick: () => rerun.open(visit.id, rerunState.mode) },
+        "Re-run from here…") : null,
+        // Review 2026-11-28 (UX-A6): a Re-run that cannot start says why beside it, not only in a tooltip.
+        rerunState && !rerunState.enabled && rerunState.title ? h("span", { key: "rerun-why", className: "ps-wf-muted ps-wf-why", "data-field": "rerun-why" },
+            rerunState.title) : null,
+        summary.agent && openSession && summary.agent.sessionId ? h("button", { key: "open", type: "button", className: "ps-mini-button",
+            "data-action": "open-agent-session", "data-session": summary.agent.sessionId, onClick: () => openSession(summary.agent.sessionId) },
+        "Open agent session") : null,
+        onLog && selected.runs ? h("button", { key: "log", type: "button", className: "ps-mini-button ps-wf-to-log", "data-action": "node-log", onClick: onLog },
+            selected.runs === 1 ? "Show in Log" : `Show ${selected.runs} visits in Log`) : null,
+    ].filter(Boolean);
     return h("div", { className: "ps-wf-summary" },
-        rerunState ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-node", "data-execution": visit.id,
-            disabled: !rerunState.enabled, title: rerunState.title, onClick: () => rerun.open(visit.id, rerunState.mode) }, "Re-run from here…") : null,
-        summary.what ? h("p", { className: "ps-wf-what", "data-node-what": "true" }, summary.what) : null,
+        summary.now && !hideNow ? h("p", { className: "ps-wf-status-line", "data-fact": "now" }, summary.now) : null,
+        decision ? h("p", { className: `ps-wf-verdict${decision.failure ? " is-error" : ""}`, "data-fact": "decision-verdict" }, decision.text) : null,
+        decision?.warning ? h("p", { className: "ps-wf-muted", role: "status", "data-field": "decision-warning" }, decision.warning) : null,
+        actions.length ? h("div", { className: "ps-wf-node-actions", "data-field": "node-actions" }, ...actions) : null,
+        summary.next.lines.length || summary.next.failure ? h("div", { className: "ps-wf-next", "aria-label": "Next" },
+            h("h3", null, selected.kind === "parallel" ? "Next, after the join" : "Next"),
+            summary.next.lines.map(line => h("button", { key: line.label, type: "button", className: `ps-workflow-transition${line.taken ? " is-taken" : ""}`,
+                "data-route": line.label, "data-kind": line.kind, "data-taken": line.taken ? "true" : undefined, "aria-current": line.taken ? "step" : undefined,
+                disabled: !known(line.target), onClick: () => select(line.target) },
+            line.text, line.notes ? h("span", { className: "ps-workflow-notes" }, line.notes) : null)),
+            summary.next.failure ? h("p", { className: "ps-wf-muted", "data-route": "unrouted" }, summary.next.failure) : null) : null,
+        what ? h("p", { className: "ps-wf-what", "data-node-what": "true" }, what) : null,
         summary.notes ? h("section", { className: "ps-workflow-notes", "aria-label": "Notes" },
             h("h3", null, "Notes"), h("div", null, summary.notes)) : null,
         branch ? h(BranchPicker, { branches: selected.branches, chosen: branch, onBranch, named: Boolean(selected.branchName) }) : null,
         h("div", { className: "ps-wf-facts" },
-            fact("Now", summary.now, { "data-fact": "now" }),
             fact("Visits", summary.runs, { "data-fact": "runs", title: summary.runsTitle }),
             summary.agent ? fact("Agent session", summary.agent.sessionMode, { "data-fact": "session" }) : null,
             summary.agent?.tools ? fact("Tools", summary.agent.tools, { "data-fact": "tools", title: summary.agent.toolsTitle }) : null,
             // OF-S2-7: the model it uses, chosen at start or from the session.
             summary.agent?.model ? fact("Model", summary.agent.model, { "data-fact": "model" }) : null,
-            summary.spawn ? fact("Type", "Spawn", { "data-fact": "spawn-type" }) : null,
             summary.spawn?.definition ? fact("Child definition", summary.spawn.definition, { "data-fact": "spawn-definition" }) : null,
             summary.spawn?.revision ? fact("Pinned revision", String(summary.spawn.revision), { "data-fact": "spawn-revision" }) : null,
-            visitReceive?.contracts?.length ? fact(visitReceive.contracts.length > 1 ? "Message types" : "Message type",
-                visitReceive.contracts.join(", "), { "data-fact": "receive-contracts" }) : null,
+            visitReceive?.contracts?.length > 1 ? fact("Message types", visitReceive.contracts.join(", "), { "data-fact": "receive-contracts" }) : null,
             visitReceive?.taken?.contract ? fact("Message taken",
                 visitReceive.taken.senderName
                     ? `${visitReceive.taken.contract} from ${visitReceive.taken.senderName}`
                     : visitReceive.taken.contract,
                 { "data-fact": "receive-taken" }) : null,
-            summary.decision ? fact("Type", "Decision", { "data-fact": "decision-type" }) : null,
-            summary.decision?.model ? fact("Model", summary.decision.model, { "data-fact": "decision-model" }) : null,
-            summary.decision?.questionType ? fact("Question", summary.decision.questionType === "noul" ? "Yes or no"
-                : summary.decision.questionType[0].toUpperCase() + summary.decision.questionType.slice(1), { "data-fact": "decision-question" }) : null,
-            summary.decision?.threshold !== null && summary.decision?.threshold !== undefined
-                ? fact("Threshold", workflowDecisionPercentage(summary.decision.threshold), { "data-fact": "decision-threshold" }) : null,
-            summary.decision ? fact("Outcome", summary.decision.outcome, { "data-fact": "decision-outcome" }) : null,
-            summary.decision?.uncertain !== null && summary.decision?.uncertain !== undefined
-                ? fact("Uncertain", summary.decision.uncertain ? "Yes" : "No", { "data-fact": "decision-uncertain" }) : null,
-            summary.decision?.confidence ? fact("Confidence", summary.decision.confidence, { "data-fact": "decision-confidence" }) : null,
-            summary.decision?.probabilities?.length
-                ? fact("Probabilities", summary.decision.probabilities
-                    .map(item => `${item.label} ${workflowDecisionPercentage(item.probability)}`).join(" · "), { "data-fact": "decision-probabilities" }) : null,
-            summary.decision?.score !== null && summary.decision?.score !== undefined
-                ? fact("Score", String(summary.decision.score), { "data-fact": "decision-score" }) : null,
-            summary.decision?.levels?.length
-                ? fact("Levels", summary.decision.levels
-                    .map(item => `${item.label} ${workflowDecisionPercentage(item.probability)}`).join(" · "), { "data-fact": "decision-levels" }) : null,
-            summary.decision?.latency ? fact("Latency", summary.decision.latency, { "data-fact": "decision-latency" }) : null),
-        summary.decision?.warning ? h("p", { className: "ps-wf-muted", role: "status", "data-field": "decision-warning" }, summary.decision.warning) : null,
+            decision?.model ? fact("Model", decision.model, { "data-fact": "decision-model" }) : null,
+            decision?.latency ? fact("Latency", decision.latency, { "data-fact": "decision-latency" }) : null),
         io ? h(WorkflowVisitSection, { key: io.id, io, result: !result, runId, executionValues, onReadWholeValue, onOpenOrigin: openSession }) : null,
         result ? h("div", { className: `ps-wf-result${result.error ? " is-error" : ""}`, "data-fact": "result" },
             h("h3", null, result.label),
             h(CodeBlock, { text: result.text, language: "auto" }),
-            result.truncated ? h("p", { className: "ps-wf-muted" }, result.summary ? "Summary." : "Start only.") : null,
             canRead ? h("button", { type: "button", className: "ps-mini-button", "data-action": "whole-value", "data-execution": result.executionId,
+                title: result.summary ? "A summary is shown" : "Only its start is shown",
                 disabled: whole?.kind === "loading", onClick: () => onReadWholeValue(result.executionId) },
             whole && whole.kind !== "loading" ? "Show all again" : "Show all") : null,
             whole ? h(WholeValue, { whole }) : null) : null,
@@ -646,9 +654,7 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
         summary.agent ? h("div", { className: "ps-wf-agent" },
             summary.agent.told ? h("details", { className: "ps-wf-told" }, h("summary", null, "Prompt"), h("pre", null, summary.agent.told))
                 : summary.agent.toldWords ? h("p", { className: "ps-wf-muted" }, summary.agent.toldWords) : null,
-            ...workflowAgentBindingRows(selected.binding).map(([label, value, title]) => fact(label, value, title ? { title } : {})),
-            openSession && summary.agent.sessionId ? h("button", { type: "button", className: "ps-mini-button", "data-action": "open-agent-session",
-                "data-session": summary.agent.sessionId, onClick: () => openSession(summary.agent.sessionId) }, "Open agent session") : null) : null,
+            ...workflowAgentBindingRows(selected.binding).map(([label, value, title]) => fact(label, value, title ? { title } : {}))) : null,
         selected.kind === "parallel" ? h(ParallelSections, { selected, current, nodes, select, openSession }) : null,
         // Owner 2026-11-20: a Decision node's whole question and criteria, closed until opened, as in the Definition view.
         selected.kind === "decision" ? h(DecisionQuestionSection, { node: selected }) : null,
@@ -664,16 +670,8 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
                                 `${child.definition || "child"} #${child.visit ?? "?"}`)
                             : h("span", null, `${child.definition || "child"} #${child.visit ?? "?"}`),
                         h("span", { className: "ps-wf-muted" }, ` · ${child.status || "unknown"}${child.outcome ? ` (${child.outcome})` : ""}`))))) : null,
-        // OF-S2-8: the script and sample input and output (NodeCodeSections), before where it goes next.
-        sections,
-        summary.next.lines.length || summary.next.failure ? h("div", { className: "ps-wf-next", "aria-label": "Next" },
-            h("h3", null, selected.kind === "parallel" ? "Next, after the join" : "Next"),
-            summary.next.lines.map(line => h("button", { key: line.label, type: "button", className: "ps-workflow-transition", "data-route": line.label,
-                "data-kind": line.kind, disabled: !known(line.target), onClick: () => select(line.target) },
-            line.text, line.notes ? h("span", { className: "ps-workflow-notes" }, line.notes) : null)),
-            summary.next.failure ? h("p", { className: "ps-wf-muted", "data-route": "unrouted" }, summary.next.failure) : null) : null,
-        onLog && selected.runs ? h("button", { type: "button", className: "ps-mini-button ps-wf-to-log", "data-action": "node-log", onClick: onLog },
-            selected.runs === 1 ? "Show in Log" : `Show ${selected.runs} visits in Log`) : null);
+        // OF-S2-8: the script and sample input and output (NodeCodeSections).
+        sections);
 }
 
 /**
@@ -710,20 +708,10 @@ export function WorkflowNodeContent({ tab, selected, nodes, select, runOutput, r
             branch ? h(BranchPicker, { branches: selected.branches, chosen: branch, onBranch, named: Boolean(selected.branchName) }) : null,
             kindProperties(selected, current).map(([label, value]) => property(label, value)),
             decision ? h(React.Fragment, null,
-                property("Type", "Decision"),
+                // Review 2026-11-28 (UX-A3): one verdict line, as the Node panel and the TUI say it.
+                property("Decision", decision.text),
                 decision.model ? property("Model", decision.model) : null,
-                decision.questionType ? property("Question", decision.questionType === "noul" ? "Yes or no" : decision.questionType) : null,
-                decision.threshold !== null ? property("Threshold", workflowDecisionPercentage(decision.threshold)) : null,
-                property("Decision outcome", decision.supplied ? decision.text : decision.outcome),
-                decision.uncertain !== null ? property("Uncertain", decision.uncertain ? "Yes" : "No") : null,
-                decision.confidence ? property("Confidence", decision.confidence) : null,
-                decision.probabilities.length ? property("Probabilities", decision.probabilities
-                    .map(item => `${item.label} ${workflowDecisionPercentage(item.probability)}`).join(" · ")) : null,
-                decision.score !== null ? property("Score", String(decision.score)) : null,
-                decision.levels.length ? property("Levels", decision.levels
-                    .map(item => `${item.label} ${workflowDecisionPercentage(item.probability)}`).join(" · ")) : null,
                 decision.latency ? property("Latency", decision.latency) : null,
-                decision.failure ? h("p", { className: "ps-wf-line is-error" }, decision.text) : null,
                 decision.warning ? h("p", { className: "ps-wf-muted", role: "status", "data-field": "decision-warning" }, decision.warning) : null)
                 : null,
             description.map((line, i) => h("p", { key: i }, line)),
@@ -1090,9 +1078,14 @@ export function WorkflowVariables({ controller, sessionId, model, id }) {
         if (removal.ok) send({ delete: removal.delete });
     };
     const cell = { padding: "2px 8px 2px 0", verticalAlign: "top", overflowWrap: "anywhere" };
+    // Review 2026-11-28 (UX-A12): Remove is off when there is nothing to remove (no name, or a name the full list lacks).
+    const named = key.trim();
+    const removable = named !== "" && (model.complete === false || model.entries.some(entry => entry.key === named));
     return h("section", { id, className: "ps-workflow-variables ps-workflow-side-form", "aria-label": "Workflow variables", "data-run-id": model.runId },
-    h("h3", { style: { margin: 0, fontSize: "0.8rem" } }, model.revision === null ? "Variables" : `Variables · revision ${model.revision}`),
-    h("p", { style: { margin: 0, color: "var(--ps-muted)" } }, WORKFLOW_VARIABLES_HELP_TEXT),
+    h("h3", { style: { margin: 0, fontSize: "0.8rem" } }, model.revision === null ? "Variables" : `Variables · revision ${model.revision}`,
+        // Review 2026-11-28 (UX-A12): the help is an (i) tooltip, not a paragraph above the list.
+        " ", h("span", { className: "ps-wf-info-tip", tabIndex: 0, role: "img", "aria-label": WORKFLOW_VARIABLES_HELP_TEXT,
+            title: WORKFLOW_VARIABLES_HELP_TEXT, "data-field": "variables-help" }, "ⓘ")),
     model.note ? h("p", { role: "status", style: { margin: 0 } }, model.note) : null,
     model.preview ? h(CodeBlock, { text: model.preview, language: "auto", style: { margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "8em", overflow: "auto" } }) : null,
     model.entries.length ? h("table", { style: { borderCollapse: "collapse", width: "100%" } },
@@ -1111,8 +1104,8 @@ export function WorkflowVariables({ controller, sessionId, model, id }) {
         h(JsonBox, { label: "Value", title: "JSON", name: "The value", object: false, value, onChange: setValue, field: "value", className: "is-grow" }),
         h("button", { type: "submit", className: "ps-mini-button", disabled: model.busy || Boolean(editState.behind), "data-operation": "set" },
             model.pending ? "Saving…" : "Set"),
-        h("button", { type: "button", className: "ps-mini-button is-danger", disabled: model.busy || Boolean(editState.behind), "data-operation": "remove",
-            onClick: onRemove }, "Remove"),
+        h("button", { type: "button", className: "ps-mini-button is-danger", disabled: model.busy || Boolean(editState.behind) || !removable,
+            "data-operation": "remove", title: removable ? undefined : "Nothing to remove: type the name of a listed variable", onClick: onRemove }, "Remove"),
         editState.behind ? h("div", { role: "status", className: "ps-workflow-variables-behind", "data-base-revision": editState.behind.base,
             style: { flexBasis: "100%", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, color: TONES.warning } },
         h("span", { style: { flex: "1 1 16em", minWidth: 0 } }, `${editState.behind.text} Load the new values, or keep your edit and save it over them.`),

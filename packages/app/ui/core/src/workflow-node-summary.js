@@ -9,16 +9,16 @@ import { shortSessionId } from "./formatting.js";
 import { compareWorkflowVisitRank, formatSeconds, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind, workflowSenderText } from "./workflow-view.js";
 import { workflowErrorParts, workflowErrorLeavesOut, workflowServerErrorWords } from "./workflow-error-words.js";
 import { workflowDecisionSummary } from "./workflow-decision.js";
-import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowShortTime } from "./workflow-words.js";
+import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowUtcClock } from "./workflow-words.js";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = value => (typeof value === "string" && value.trim() ? value.trim() : null);
 const timeOf = value => (typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN);
 
-/** A time as people read it (workflowShortTime): the clock alone on the same day as `now`, else the date too; no zone. */
+/** A time as a node's status line says it (review 2026-11-28, UX-A7): "05:37 UTC" (workflowUtcClock). */
 export function workflowNodeClock(value, now = Date.now()) {
     const ms = timeOf(value);
-    return Number.isFinite(ms) ? workflowShortTime(ms, now) : null;
+    return Number.isFinite(ms) ? workflowUtcClock(ms) : null;
 }
 
 /** A duration (workflowDuration): "820 ms", "4 s", "2 min 5 s", "1 h 3 min". */
@@ -128,12 +128,12 @@ function lastEnded(node, execution, ended = undefined) {
     return done.reduce((best, item) => (!best || compareWorkflowVisitRank(item, best) > 0 ? item : best), null);
 }
 
-/** Words joined as a Workflow value is: "Running · since 17:40:01 · limit 17:41:34" (an empty part is left out). */
+/** Words joined as a Workflow value is: "Running · since 17:40 UTC · due 17:41 UTC" (an empty part is left out). */
 const line = (...parts) => parts.filter(Boolean).join(" · ");
 
 /**
  * Where the node is now, in one line (OF-S2-2 part 2): its state in one word, then its one fact and its times: "Running ·
- * since 17:40:01 · limit 17:41:34", "Done · produced · 17:40:04", "Failed · time limit · 17:40:04". A failure's words are
+ * since 17:40 UTC · due 17:41 UTC", "Done · produced · 17:40:04", "Failed · time limit · 17:40:04". A failure's words are
  * the result's (workflowNodeResult), never said twice.
  */
 export function workflowNodeNow(node, execution, now = Date.now()) {
@@ -141,12 +141,21 @@ export function workflowNodeNow(node, execution, now = Date.now()) {
     if (!execution) return node?.runs ? null : "Not reached";
     const at = value => workflowNodeClock(value, now);
     const since = execution.enteredAt ? `since ${at(execution.enteredAt)}` : null;
-    const limit = execution.deadline ? `limit ${at(execution.deadline)}` : null;
+    const limit = execution.deadline ? `due ${at(execution.deadline)}` : null;
     if (execution.status === "pending") {
         switch (node.kind) {
-            case "approval": return line("Waiting for owner approval", "Read and answer directly in the portal", limit);
+            // Review 2026-11-28 (UX-A1): the owner, or the session that controls the Workflow, answers.
+            case "approval": {
+                const due = execution.deadline ?? execution.approval?.deadlineAt ?? null;
+                return line("Waiting for you", due ? `due ${at(due)}` : null, "You or the session can answer");
+            }
             case "wait": return execution.deadline ? line("Waiting", `until ${at(execution.deadline)}`) : line("Waiting", since);
-            case "receive": return line("Waiting", "for a message", since, limit);
+            // Review 2026-11-28 (UX-A9): what it waits for and who may send it.
+            case "receive": {
+                const types = Array.isArray(node.contract) ? node.contract.join(" or ") : text(node.contract);
+                const from = node.from === null || node.from === undefined ? "a session or person can send it" : `from ${party(node.from)}`;
+                return line(types ? `Waiting for ${types}` : "Waiting for a message", from, limit);
+            }
             // Review 18:45Z: an Ask waits for its answer; a message queued at its recipient is sent (accepted, not read).
             case "request": return line(workflowAskAnswerWords(null, true), since, limit);
             case "send": return execution.outbox?.state === "delivered" ? line("Sent", "queued at recipient", since) : line("Sending", since);
@@ -236,12 +245,14 @@ function chatOf(node, execution) {
  * name ("generated → send_joke"), an error route with the error mark the graph's edges use ("✕ limit → retry"),
  * then "✕ error → Workflow fails" ("✕ other errors → item ends" when some errors are routed).
  */
-export function workflowNodeNext(node) {
+export function workflowNodeNext(node, taken = null) {
     if (!node || node.type === "terminal") return { lines: [], failure: null };
     const lines = Object.entries(isRecord(node.next) ? node.next : {}).map(([label, target]) => {
         const kind = workflowRouteKind(node, label);
         const words = kind === "outcome" ? label : workflowErrorRouteWords(label);
-        return { label, target, kind, text: `${words} → ${target}`,
+        // Review 2026-11-28 (UX-A3): ▶ marks the route the visit shown took.
+        const isTaken = taken !== null && label === taken;
+        return { label, target, kind, text: `${isTaken ? "▶ " : ""}${words} → ${target}`, ...(isTaken ? { taken: true } : {}),
             ...(typeof node.routeNotes?.[label] === "string" ? { notes: node.routeNotes[label] } : {}) };
     });
     const caught = Object.hasOwn(node.next ?? {}, "failure");
@@ -249,6 +260,10 @@ export function workflowNodeNext(node) {
     const failure = caught ? null : `✕ ${lines.some(entry => entry.kind === "error") ? "other errors" : "error"} → ${ends}`;
     return { lines, failure };
 }
+
+/** The route an ended visit took: its outcome, when it has one. */
+const takenRoute = execution => (execution && typeof execution.outcome === "string" && execution.outcome
+    && execution.status !== "running" && execution.status !== "pending" ? execution.outcome : null);
 
 /**
  * The whole summary of a node for the Node panel: { what, now, runs, result, agent, next }. `execution` is the visit
@@ -295,7 +310,7 @@ export function workflowNodeSummary(node, { execution = node?.current ?? null, e
             })(),
         } : {}),
         runsTitle: node.partial && node.runs ? "Older visits not loaded" : null,
-        result: workflowNodeResult(node, execution, { ended }), agent, next: workflowNodeNext(node),
+        result: workflowNodeResult(node, execution, { ended }), agent, next: workflowNodeNext(node, takenRoute(execution)),
         // A chosen item (`ended` given) or a For each step that has no result of its own here says so (review UI-3).
         noResult: noResultText(node, execution, ended),
     };

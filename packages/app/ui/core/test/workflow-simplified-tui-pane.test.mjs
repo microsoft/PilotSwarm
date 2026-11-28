@@ -115,7 +115,7 @@ test("UI-D10: the pane says a failed Workflow's failure in the portal's words", 
     await controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
     const text = selectWorkflowViewModal(store.getState(), 160, 60).detailsLines.map(line => line.text).join("\n");
     const headline = workflowFailure(failed.run).headline;
-    assert.equal(headline, "fetch failed: the script stopped with an error: Unknown model \"x:y\". Call list_available_models.");
+    assert.equal(headline, "fetch failed: Unknown model \"x:y\". Call list_available_models.");
     assert.ok(text.includes(headline), text);
     assert.ok(!/exitCode|stderr/.test(text.split("\n").find(line => line.includes("fetch failed")) ?? ""));
 });

@@ -56,13 +56,13 @@ test("what it does, in one sentence: the description, else from the prompt or th
 test("Now, Runs and the last result say where the node is, how often it ran and what it produced", () => {
     const node = nodeOf("fact");
     assert.equal(node.current.enteredAt, at("17:43:01"), "the read model's visit times reach the projection");
-    // OF-S2-2 part 2: a state word, then its fact and times; counts as numbers; local times without the zone.
-    assert.equal(workflowNodeNow(node, node.current, NOW), "Running · since 17:43:01 · limit 17:44:34");
+    // OF-S2-2 part 2: a state word, then its fact and times; counts as numbers. Review 2026-11-28 (UX-A7): times are "HH:MM UTC", due not limit.
+    assert.equal(workflowNodeNow(node, node.current, NOW), "Running · since 17:43 UTC · due 17:44 UTC");
     assert.equal(workflowNodeRuns(node, node.current, NOW), "3");
     const ended = node.executions.find(item => item.ordinal === 2);
-    assert.equal(workflowNodeNow(node, ended, NOW), "Done · produced · 17:42:05");
-    assert.equal(workflowNodeRuns(node, ended, NOW), "3 · last 4 s at 17:42:01");
-    assert.equal(workflowNodeRuns({ ...node, partial: true }, ended, NOW), "3+ · last 4 s at 17:42:01");
+    assert.equal(workflowNodeNow(node, ended, NOW), "Done · produced · 17:42 UTC");
+    assert.equal(workflowNodeRuns(node, ended, NOW), "3 · last 4 s at 17:42 UTC");
+    assert.equal(workflowNodeRuns({ ...node, partial: true }, ended, NOW), "3+ · last 4 s at 17:42 UTC");
     // The last result is the latest ended visit's own value, as text: the fact, not only "produced".
     const summary = workflowNodeSummary(node, { now: NOW });
     assert.deepEqual({ label: summary.result.label, text: summary.result.text }, { label: "Result", text: "VACUUM frees dead rows." });
@@ -73,11 +73,11 @@ test("Now, Runs and the last result say where the node is, how often it ran and 
     const failed = { status: "completed", resultKind: "runtime_error", outcome: "execution_failed", endedAt: at("17:44:00"),
         errorPreview: "{\"code\":\"execution_failed\",\"message\":\"The API refused the call. Try later.\"}" };
     // The error's words are the result's; Now gives the shortest reason (no fact said twice).
-    assert.equal(workflowNodeNow(node, failed, NOW), "Failed · execution failed · 17:44:00");
-    assert.equal(workflowNodeNow(node, { ...failed, outcome: "cancelled" }, NOW), "Canceled · 17:44:00");
-    assert.equal(workflowNodeNow(node, { ...failed, outcome: "timed_out" }, NOW), "Failed · limit · 17:44:00");
+    assert.equal(workflowNodeNow(node, failed, NOW), "Failed · execution failed · 17:44 UTC");
+    assert.equal(workflowNodeNow(node, { ...failed, outcome: "cancelled" }, NOW), "Canceled · 17:44 UTC");
+    assert.equal(workflowNodeNow(node, { ...failed, outcome: "timed_out" }, NOW), "Failed · limit · 17:44 UTC");
     assert.equal(workflowNodeNow(node, { status: "completed", resultKind: "runtime_error", outcome: null, effectStatus: "unknown", endedAt: at("17:44:00") }, NOW),
-        "Failed · action unknown · 17:44:00");
+        "Failed · action unknown · 17:44 UTC");
     const failedNode = { ...node, executions: [{ ...failed, id: "nx-9", ordinal: 9 }] };
     assert.deepEqual(workflowNodeSummary(failedNode, { execution: failedNode.executions[0], now: NOW }).result,
         { label: "Error", text: "The API refused the call. Try later. · execution_failed", truncated: false, executionId: "nx-9", error: true });
@@ -115,18 +115,18 @@ test("the portal's Node panel: one view, in words, with the agent's prompt folde
     const selected = projection.nodes.find(node => node.id === "fact");
     const html = renderToStaticMarkup(React.createElement(WorkflowNodeSummary, { selected, nodes: projection.nodes, select: () => {},
         openSession: () => {}, runId: projection.runId }));
-    for (const words of ["Asks an agent: “Tell one new fact about PostgreSQL.”", "Now", "Running · since ", "17:43:01", "Visits", "<strong>3</strong>",
+    for (const words of ["Asks an agent: “Tell one new fact about PostgreSQL.”", "Running · since ", "17:43 UTC", "Visits", "<strong>3</strong>",
         "Result", "VACUUM frees dead rows.", "Agent session", "Same each visit", "Prompt", "Open agent session",
         "produced → relay_to_session", "✕ limit → relay_to_session", "✕ other errors → Workflow fails"]) {
         assert.ok(html.includes(words), words);
     }
     // Owner 2026-11-20: the visit shown (the latest, still running) with its input and output; the latest result apart,
     // said as visit 2's. No zone on a time.
-    for (const words of ["Visit 3 of 3 · entered ", "· running", ">Input<", "Not loaded.", ">Output<", "No result yet: this visit is still running.",
+    for (const words of ["Visit 3 of 3 · entered ", "· running", ">Input<", "Not loaded.", ">Output<", 'data-output="pending"',
         "Result · visit 2"]) {
         assert.ok(html.includes(words), words);
     }
-    for (const gone of ["runtime error route", "Node detail views", "Last outcome", "Deadline at", "Inline prompt", ">Runs<", "UTC",
+    for (const gone of ["runtime error route", "Node detail views", "Last outcome", "Deadline at", "Inline prompt", ">Runs<", "No result yet: this visit is still running.",
         "What the agent is told", "Agent working", "Last result", "If it fails"]) {
         assert.ok(!html.includes(gone), `no "${gone}"`);
     }

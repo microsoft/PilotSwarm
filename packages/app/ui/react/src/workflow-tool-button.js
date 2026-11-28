@@ -112,7 +112,7 @@ export const WORKFLOW_TOOL_GLYPHS = Object.freeze({
 /** Review UI2-F7: the Workflow tooltip on screen ({ owner, close }), whichever input showed it; one at a time. */
 let shownTip = null;
 
-export function WorkflowToolButton({ label, glyph: glyphName, title = null, danger = false, disabled = false, badge = null, badgeLevel = null, tipAbove = false, onClick,
+export function WorkflowToolButton({ label, text = null, glyph: glyphName, title = null, danger = false, disabled = false, badge = null, badgeLevel = null, tipAbove = false, onClick,
     ...rest }) {
     const [tip, setTip] = React.useState(null);
     const buttonRef = React.useRef(null);
@@ -259,6 +259,8 @@ export function WorkflowToolButton({ label, glyph: glyphName, title = null, dang
         onKeyDown: event => { if (event.key === "Escape" && tip) { event.stopPropagation(); hide(); } },
         ...rest },
     h("span", { className: "ps-workflow-tool-glyph", "aria-hidden": "true" }, icon()),
+    // Review 2026-11-28 (UX-A6): a control that needs its words shows them beside its icon ("Run again").
+    text ? h("span", { className: "ps-workflow-tool-text", "aria-hidden": "true" }, text) : null,
     Number.isSafeInteger(badge) && badge > 0
         ? h("span", { className: "ps-workflow-tool-badge", "data-level": badgeLevel ?? undefined, "aria-hidden": "true" }, badge > 99 ? "99+" : String(badge))
         : null),

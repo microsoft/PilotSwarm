@@ -20,8 +20,10 @@ import {
 import { projectWorkflow, workflowExecutionOfRow, workflowExecutionsAt, workflowReplayFrames } from "../src/workflow-view.js";
 import { workflowDecisionOutputSummary, workflowDecisionSummary } from "../src/workflow-decision.js";
 import {
-    WORKFLOW_VISIT_WORDS, workflowDetailsVisit, workflowRecordedVisit, workflowVisitIo, workflowVisitValueText, workflowWholeInput,
+    WORKFLOW_VISIT_WORDS, workflowDetailsVisit, workflowRecordedVisit, workflowSendReceiptPreview, workflowVisitIo, workflowVisitValueText, workflowWholeInput,
 } from "../src/workflow-visit-io.js";
+import { workflowCharsWords } from "../src/workflow-agent-log.js";
+import { WorkflowVisitSection } from "../../react/src/workflow-visit-io.js";
 import { RunNodePanel } from "../../react/src/workflow-tab.js";
 import { RUN, done, readModel, row } from "./workflow-fixtures.mjs";
 
@@ -197,15 +199,15 @@ test("a Decision visit's own moment says no result yet: its later summary, evide
     assert.deepEqual([words.outcome, words.score, words.warning, words.text], ["Not run", null, null, "No Decision result yet."]);
     // Live, the same visit says its result and its second provider call.
     const now = live.nodes.find(node => node.id === "score_ticket");
-    assert.match(workflowDecisionSummary(now, now.current).text, /^Scored · score 2\.37/);
+    assert.match(workflowDecisionSummary(now, now.current).text, /^Scored 2\.37/);
     assert.equal(workflowDecisionSummary(now, now.current).warning, "A second provider call was used.");
     // The panel at that moment: Running, no score fact; the visit's Output is its semantic result, recorded after this point.
     const html = renderToStaticMarkup(React.createElement(RunNodePanel, { controller, selected: then, replayFrame: frame, visits: live.allExecutions,
         child: { sessionId: "wf-1", view: {}, projection: live, nodes: [then] } }));
     assert.ok(html.includes("Running"), html);
-    assert.ok(!html.includes("data-fact=\"decision-score\""), html);
+    assert.ok(!html.includes("data-fact=\"decision-verdict\">Scored"), html);
     assert.ok(!html.includes("A second provider call was used."), html);
-    assert.ok(html.includes("Decision result") && html.includes("Scored · score 2.37 · Minor 40% · Major 60%"), html);
+    assert.ok(html.includes("Decision result") && html.includes("Scored 2.37") && html.includes("Minor 40% · Major 60%"), html);
     assert.ok(html.includes("Recorded 2026-11-07 15:00:05 UTC, after this point"), html);
     assert.ok(html.includes(q("\"ticket\": \"down\"")), html);
     assert.ok(!html.includes("questionType") && !html.includes("policy"), "the raw output is never shown");
@@ -221,7 +223,7 @@ test("a Decision summary normalized from its read row reads whole again: choice 
     const node = projectWorkflow({ readModel: readModel({ graph: { revision: 1, initial: "route_ticket", states: [CHOICE, DONE] },
         nodeExecutions: [done("route_ticket", 1, "uncertain", { decisionSummary: server })] }) }).nodes.find(item => item.id === "route_ticket");
     const words = workflowDecisionSummary(node, execution);
-    assert.equal(words.text, "Uncertain · selected engineering · 75% confidence · threshold 80% · engineering 75% · billing 12.5% · support 12.5%");
+    assert.equal(words.text, "Uncertain · took done (engineering 75%, needs 80%) · billing 13% · support 13%");
     assert.equal(words.needsWholeValue, false);
     const noul = { ...server, questionType: "noul", outcome: "yes", selection: "yes", confidence: 0.9,
         probabilities: [{ label: "yes", probability: 0.9 }, { label: "no", probability: 0.1 }], policy: { minimumProbability: null, uncertain: false } };
@@ -230,7 +232,7 @@ test("a Decision summary normalized from its read row reads whole again: choice 
     // A bounded summary that kept none of its probabilities still says its selection; the whole value is offered.
     const cut = workflowDecisionSummary(node, workflowExecutionOfRow(done("route_ticket", 1, "uncertain",
         { decisionSummary: { ...server, probabilities: [], truncated: true } })));
-    assert.equal(cut.text, "Uncertain · selected engineering · 75% confidence · threshold 80%");
+    assert.equal(cut.text, "Uncertain · took done (engineering 75%, needs 80%)");
     assert.equal(cut.needsWholeValue, true);
 });
 
@@ -287,4 +289,27 @@ test("the TUI's [ ] show each visit's input beside its output, in the portal's w
     assert.ok(lines.includes("  Input · 511 bytes:"), lines.join("\n"));
     assert.ok(!lines.includes("  Input: only the start is shown · f reads all"), lines.join("\n"));
     assert.ok(!lines.some(line => line.includes("No value yet")), lines.join("\n"));
+});
+
+// Review 2026-11-28 (UX-A5): machinery is not shown. A send's receipt shows no envelope ids; an output that is its input
+// again (an End's error) is said once; the runtime's own prompt and base instructions fold behind their size.
+test("UX-A5: no envelope ids, no repeated error, the runtime prompt folded behind its size", () => {
+    const receipt = JSON.stringify({ exchangeId: "ex-1", workflowSessionId: "wf-1", runId: "run-1", nodeExecutionId: "nx-1", stateId: "tell_parent",
+        recipientSessionId: "parent-1", recipientKind: "agent", contract: "Note@1", payloadSha256: "ab".repeat(32), clientMessageId: "cm-1", input: null,
+        attempts: 1, deliveredAt: "2026-11-28T19:33:23.000Z" });
+    const shown = workflowSendReceiptPreview(receipt);
+    for (const leak of ["exchangeId", "payloadSha256", "clientMessageId", "nodeExecutionId", "parent-1", "ex-1"]) assert.ok(!shown.includes(leak), leak);
+    assert.deepEqual(JSON.parse(shown), { recipientKind: "agent", contract: "Note@1", attempts: 1, deliveredAt: "2026-11-28T19:33:23.000Z" });
+    assert.equal(workflowSendReceiptPreview('{"exchangeId":"ex-1","cut'), '{"exchangeId":"ex-1","cut', "a cut preview stays as it is");
+    assert.equal(workflowSendReceiptPreview('{"fact":"x"}'), '{"fact":"x"}');
+    const error = JSON.stringify({ code: "execution_failed", details: { exitCode: 1, stderr: "Error: The input asked for a failure." } });
+    const io = workflowVisitIo({ id: "fail", kind: "end" }, { id: "nx-f", status: "completed", inputPreview: error, outputPreview: error,
+        startedAt: "2026-11-28T19:31:29.000Z", endedAt: "2026-11-28T19:31:29.015Z" });
+    assert.equal(io.output.sameAsInput, true, "the End's error is said once, under Input");
+    const html = renderToStaticMarkup(React.createElement(WorkflowVisitSection, { io }));
+    assert.ok(html.includes("The input asked for a failure."));
+    assert.ok(!html.slice(html.indexOf('data-field="visit-output"')).includes("The input asked for a failure."), "not repeated as Output");
+    assert.ok(html.includes("Same as input"));
+    assert.equal(workflowCharsWords(64_717), "65k chars");
+    assert.equal(workflowCharsWords(812), "812 chars");
 });

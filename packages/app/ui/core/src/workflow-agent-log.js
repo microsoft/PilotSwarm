@@ -13,9 +13,11 @@
  */
 import { callText, firstCallLine } from "./chat-activity.js";
 import { compareWorkflowVisitRank, workflowEventText } from "./workflow-view.js";
-import { workflowNodeClock } from "./workflow-node-summary.js";
-import { workflowDuration, workflowFailureDetail, workflowModelWords, workflowOutcomeWord, workflowSpawnedModels } from "./workflow-words.js";
+import { workflowDuration, workflowFailureDetail, workflowModelWords, workflowOutcomeWord, workflowShortTime, workflowSpawnedModels } from "./workflow-words.js";
 import { sha256Hex } from "./sha256.js";
+
+// The Log keeps its seconds clock (rows a second apart stay ordered); status lines say "HH:MM UTC" (review 2026-11-28, UX-A7).
+const logClock = (value, now) => { const ms = typeof value === "number" ? value : Date.parse(value); return Number.isFinite(ms) ? workflowShortTime(ms, now) : null; };
 
 /** How many visits the Log shows before "Show older visits"; how long a text is before it folds. */
 export const WORKFLOW_AGENT_LOG_VISITS = 10;
@@ -139,6 +141,12 @@ export function workflowAgentLogVisits(node, limit = WORKFLOW_AGENT_LOG_VISITS) 
     return visits.slice().sort((a, b) => compareWorkflowVisitRank(b, a)).slice(0, Math.max(1, limit));
 }
 
+/** A text's size in short words: "812 chars", "65k chars" (review 2026-11-28, UX-A5). */
+export function workflowCharsWords(chars) {
+    const n = Number.isFinite(chars) && chars > 0 ? Math.round(chars) : 0;
+    return n < 1000 ? `${n} chars` : `${Math.round(n / 1000).toLocaleString("en-US")}k chars`;
+}
+
 /** The agent sessions the shown visits used (a continued session once): what the Log reads. */
 export function workflowAgentLogSessions(node, limit = WORKFLOW_AGENT_LOG_VISITS) {
     return [...new Set(workflowAgentLogVisits(node, limit).map(visit => visit.agent?.childSessionId).filter(id => typeof id === "string" && id))];
@@ -189,7 +197,9 @@ function agentSessionRows(events, visitId) {
             if (!content.trim()) continue;
             const own = prompted !== null && prompted === visitId;
             const from = typeof data.sender?.display === "string" && data.sender.display ? data.sender.display : null;
-            rows.push({ ...base, kind: "prompt", label: own ? "Prompt" : `Message${from ? ` from ${from}` : ""}`, ...workflowLogFold(content) });
+            // Review 2026-11-28 (UX-A5): the runtime's own prompt is machinery; it is folded behind its size ("Prompt ▸ 65k chars").
+            rows.push({ ...base, kind: "prompt", label: own ? "Prompt" : `Message${from ? ` from ${from}` : ""}`,
+                ...(own && /^\[SYSTEM:/i.test(content.trimStart()) ? { text: workflowCharsWords(content.length), detail: content } : workflowLogFold(content)) });
         } else if (event.eventType === "system.message") {
             const content = typeof data.content === "string" ? data.content : "";
             const instructions = workflowBaseInstructions(data);
@@ -200,7 +210,7 @@ function agentSessionRows(events, visitId) {
                 if (key === lastInstructions) continue;
                 lastInstructions = key;
                 rows.push({ ...base, kind: "prompt", label: "Base instructions",
-                    text: `${instructions.chars.toLocaleString("en-US")} characters${instructions.snippet ? `: ${instructions.snippet}` : ""}`, instructions: instructions.ref,
+                    text: workflowCharsWords(instructions.chars), ...(instructions.snippet ? { snippet: instructions.snippet } : {}), instructions: instructions.ref,
                     instructionsKept: instructions.ref !== null || Boolean(instructions.inline), ...(instructions.inline ? { inline: instructions.inline } : {}) });
             } else if (content.trim()) rows.push({ ...base, kind: "prompt", label: "Note to the agent", ...workflowLogFold(content) });
         } else if (event.eventType === "assistant.message") {
@@ -247,7 +257,7 @@ function agentSessionRows(events, visitId) {
  */
 function agentLogWorkflowLine(event, data, now) {
     const agentSessionId = typeof data.childSessionId === "string" && data.childSessionId ? data.childSessionId : null;
-    const limit = data.deadline ? workflowNodeClock(data.deadline, now) : null;
+    const limit = data.deadline ? logClock(data.deadline, now) : null;
     if (event.eventType === "workflow.agent_spawned") {
         const later = data.session === "continue" && Number.isSafeInteger(data.cycle) && data.cycle > 1;
         const words = later ? "same agent session" : "Agent session";
@@ -401,8 +411,8 @@ export function workflowAgentNodeLog({ node, events = [], agentSessions = new Ma
         const base = sorted.findIndex(row => row.label === "Base instructions");
         const asked = sorted.findIndex(row => row.label === "Prompt");
         if (base > asked && asked >= 0) sorted.splice(asked, 0, ...sorted.splice(base, 1));
-        const rows = sorted.map(({ order, ...row }) => ({ ...row, time: row.at === null ? null : workflowNodeClock(row.at, now) }));
-        const started = visit.enteredAt ? workflowNodeClock(visit.enteredAt, now) : null;
+        const rows = sorted.map(({ order, ...row }) => ({ ...row, time: row.at === null ? null : logClock(row.at, now) }));
+        const started = visit.enteredAt ? logClock(visit.enteredAt, now) : null;
         // UI-10: the visit's start (its prompt) is not loaded while the session has older events: the group is not complete.
         const truncated = !waiting && Boolean(agentSessionId) && covered.get(agentSessionId)?.hasOlder === true && !rows.some(row => row.label === "Prompt");
         const inBranch = Boolean(visit.branch?.parallelNodeExecutionId || (Number.isSafeInteger(visit.parallelOrdinal) && visit.parallelOrdinal > 0));
@@ -459,7 +469,7 @@ export function workflowAgentNodeLog({ node, events = [], agentSessions = new Ma
         const rows = byVisit.has(EARLIER) ? agentSessionRows(byVisit.get(EARLIER), null) : [];
         return rows.length ? [{ agentSessionId, header: "Earlier in this agent session · run not loaded", hasOlder: covered.get(agentSessionId)?.hasOlder === true,
             older: workflowAgentLogOlder(covered.get(agentSessionId)),
-            rows: rows.map(row => ({ ...row, time: row.at === null ? null : workflowNodeClock(row.at, now) })) }] : [];
+            rows: rows.map(row => ({ ...row, time: row.at === null ? null : logClock(row.at, now) })) }] : [];
     });
     // `more`: older visits are loaded but not shown ("Show older visits"); `partial`: the run's loaded history has no older ones.
     return { groups, earlier, more: all.length > visits.length, partial: Boolean(node?.partial), loading, note: WORKFLOW_AGENT_LOG_NOTE };

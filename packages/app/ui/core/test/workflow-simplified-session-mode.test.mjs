@@ -62,8 +62,8 @@ test("the Workflow log says a later visit reuses the session, a visit ended with
     assert.equal(short("workflow.agent_spawned", { stateId: "talk", childSessionId: "owner-1234567890", session: "continue", cycle: 3,
         deadline: "2026-11-06T03:00:00Z" }), "talk · visit 3 · same agent session · limit 2026-11-06 03:00:00");
     assert.equal(short("workflow.agent_cycle_ended", { stateId: "talk", turnStopped: true }),
-        "talk · visit ended · agent session kept for the next visit · turn stopped");
-    assert.equal(short("workflow.agent_cycle_ended", { stateId: "talk" }), "talk · visit ended · agent session kept for the next visit");
+        "talk · session kept · turn stopped");
+    assert.equal(short("workflow.agent_cycle_ended", { stateId: "talk" }), "talk · session kept");
     assert.equal(short("workflow.agent_ended", { stateId: "talk", end: "done", session: "continue" }),
         `talk · agent session ended${short("workflow.agent_ended", { stateId: "talk", end: "done" }).slice("talk · agent session ended".length)}`
         + " · no more visits");

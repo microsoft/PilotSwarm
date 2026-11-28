@@ -56,7 +56,7 @@ test("the list is read from the preview of the map: names and JSON values, a cut
         [["note", "\"review backup\""], ["pollSeconds", "120"], ["reviewer", "null"]]);
     assert.deepEqual({ runId: shown.runId, revision: shown.revision, complete: shown.complete, note: shown.note, editable: shown.editable, reason: shown.reason },
         { runId: RUN, revision: 9, complete: true, note: null, editable: true, reason: null });
-    assert.equal(variablesOf({}).note, "No variables yet.");
+    assert.equal(variablesOf({}).note, "No variables.");
 
     // A preview cut at 4,000 characters ends with "…": only its start is shown, and a named variable can still be changed.
     const cut = variablesOf({ kv: `{"a":"${"x".repeat(20)}…`, kvRevision: 2 });

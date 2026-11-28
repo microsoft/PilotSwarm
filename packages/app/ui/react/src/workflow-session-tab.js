@@ -139,8 +139,9 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
                 title: yamlAccess ? workflowTabButtonTip("yaml") : "Only this session's owner or an admin can read the YAML.",
                 "aria-pressed": yaml, tipAbove: true,
                 onClick: () => setTab({ sessionYaml: !yaml }) }),
-            h(WorkflowToolButton, { label: "Compare", glyph: "compare", title: "compare any two revisions side by side", "aria-pressed": compare,
-                tipAbove: true, onClick: () => setTab({ definitionPanel: compare ? null : "revisions" }) }),
+            // Review 2026-11-28 (UX-A14): Compare needs two revisions; with one it is not shown.
+            definition.revisions.length > 1 || compare ? h(WorkflowToolButton, { label: "Compare", glyph: "compare", title: "compare any two revisions side by side", "aria-pressed": compare,
+                tipAbove: true, onClick: () => setTab({ definitionPanel: compare ? null : "revisions" }) }) : null,
             // Start… asks the Definition view to open the Start form (as Start… in the Workflows view does).
             h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start",
                 disabled: !start.enabled || decisionBlocked, tipAbove: true,
@@ -629,7 +630,7 @@ function SessionWorkflowList({ controller, definition, byId, views, onOpen, onSt
                     const model = workflowChildModel(view);
                     const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
                     const times = workflowRunTimes(histories?.get?.(row.sessionId)?.events, live?.runId ?? null, Date.now(), model?.run ?? null);
-                    const reason = state?.key === "failed" && model?.run && model.run.mode !== "test" ? workflowFailure(model.run)?.reason ?? null : null;
+                    const reason = state?.key === "failed" && model?.run && model.run.mode !== "test" ? workflowFailure(model.run)?.headline ?? null : null;
                     const started = times.started !== null ? shownTime(times.started) : row.createdAt ? shownTime(row.createdAt) : null;
                     return h("div", { key: row.sessionId, role: "row", className: "ps-wf-list-row is-action", "data-session-id": row.sessionId,
                         "data-revision": row.revision ?? undefined, onClick: event => { if (!event.target.closest?.("button")) onOpen(row.sessionId); } },
@@ -643,7 +644,7 @@ function SessionWorkflowList({ controller, definition, byId, views, onOpen, onSt
                         h("span", { role: "cell", className: "ps-wf-list-took" }, times.took !== null ? workflowElapsedText(times.took) : "—"));
                 })),
         rows.length && startable ? h("div", { className: "ps-wf-bar is-foot" },
-            h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start",
+            h(WorkflowToolButton, { label: "Start…", text: "Start", glyph: "start", "data-action": "start",
                 title: `start Workflow #${sessionNextWorkflowNumber(definition)} from revision ${definition.newestValidRevision}`, onClick: onStart })) : null);
 }
 
@@ -669,16 +670,16 @@ function SessionRunView({ controller, ownerId, definition, workflow, tab, setTab
     const ownerStatus = useControllerSelector(controller, state => state.sessions.byId?.[ownerId]?.status ?? null);
     const rerun = definition.deleted ? null
         : { ownerId, definitionId: definition.definitionId, nextNumber, ownerStatus, locked: definition.locked === true, numberOf };
-    const extraActions = h(WorkflowToolButton, { label: "Run again…", glyph: "start-another", "data-action": "run-again-dialog",
+    const extraActions = h(WorkflowToolButton, { label: "Run again…", text: "Run again", glyph: "start-another", "data-action": "run-again-dialog",
         disabled: !control.enabled || decisionBlocked,
         title: decisionBlocked ? "Decision nodes are unavailable for this definition"
             : control.enabled ? `start Workflow #${nextNumber} from revision ${revision}, the revision #${workflow.number} ran` : control.title,
         onClick: () => setAgain(true) });
     return h(React.Fragment, null,
-        h("p", { className: "ps-wf-line" },
-            h("button", { type: "button", className: "ps-link-button", "data-action": "back-to-workflows", onClick: onBack }, "Back to Workflows")),
+        // Review 2026-11-28 (UX-A6): Back joins the Workflow's own row (two rows of chrome, not four).
         h(WorkflowRunView, { controller, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen, nodeStateId, sessionRevision: revision, extraActions,
-            rerun }),
+            rerun, back: h("button", { type: "button", className: "ps-link-button ps-wf-back", "data-action": "back-to-workflows",
+                "aria-label": "Back to Workflows", title: "Back to Workflows", onClick: onBack }, "← Workflows") }),
         again ? h(StartDialog, { controller, sessionId: definition.definitionId, name: definition.name, number: nextNumber,
             source: { number: workflow.number, inputs: workflowRunInputs(workflowChildModel(view)) },
             // UX2D-F9: once its revision is read, its schema is the contract (none: it takes no inputs), as Start's is.

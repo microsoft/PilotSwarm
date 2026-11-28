@@ -312,7 +312,7 @@ export function workflowStateOf(session, view = null) {
  * Review UI-15: from the run's own record of its end, never a guess among older errors: the run's error names the
  * execution that ended it (details.nodeExecutionId); that execution's own error says why (else the run's), and its For
  * each item (its branch, `itemOf` or the item's number) says where. Coordinator 2026-11-06: the words, never the raw error
- * JSON (workflowErrorWords: "the script stopped with an error: Unknown model …"); the error as it arrived is `details`, for
+ * JSON (workflowErrorWords: "Unknown model …"); the error as it arrived is `details`, for
  * a folded block. `headline` reads "poll failed: …" ("check failed on item 3: …"); `reason`, beside a Failed chip, reads
  * "at poll: …". Null when nothing says.
  */
@@ -385,7 +385,7 @@ function failureRouteCause(rows, terminal) {
     return before && before.stateId !== terminal && before.resultKind === "runtime_error" && workflowServerErrorWords(before) ? before : null;
 }
 
-/** workflowFailure's headline ("poll failed: the script stopped with an error: …"); null when nothing says. */
+/** workflowFailure's headline ("poll failed: Unknown model …"); null when nothing says. */
 export function workflowFailureText(run, options = {}) {
     return workflowFailure(run, options)?.headline ?? null;
 }

@@ -191,14 +191,17 @@ test("the bar: Live by default (Latest once ended), Play off with its reason; hi
     assert.equal(attr("min"), FRAMES[0].atMs);
     assert.equal(attr("max"), FRAMES[3].atMs);
     assert.equal(attr("value"), FRAMES[3].atMs);
-    assert.match(live, /class="ps-wf-replay-label"[^>]*>Live · [^<]*done visit 4</);
+    // Review 2026-11-28 (UX-A10): one control "● Live 19:27:58 · done"; the slider's words are readable, not epochs.
+    assert.match(live, /data-action="replay-live"[^>]*><span class="ps-wf-replay-dot" aria-hidden="true">●<\/span><span class="ps-wf-replay-label">Live [^<]* · done<\/span>/);
+    assert.match(range, /aria-valuetext="Live [^"]* · done"/);
     assert.match(button(live, "Play"), /aria-disabled="true"/);
     assert.ok(live.includes(`data-title="${TIMELINE_PLAY_LIVE_TITLE}"`), "Play's reason in Live");
     assert.match(button(live, "Step on"), /aria-disabled="true"/);
     assert.ok(!/aria-disabled/.test(button(live, "Step back")), "Step back from Live is on");
-    assert.match(live, /data-action="replay-live"[^>]*aria-disabled="true"[^>]*aria-pressed="true"[^>]*>Live</);
-    // Ended: Latest.
-    assert.match(render({ ended: true }), /data-action="replay-live"[^>]*>Latest</);
+    assert.match(live, /data-action="replay-live" aria-label="Live" aria-disabled="true" aria-pressed="true"/);
+    // Ended: still Live (one name).
+    assert.match(render({ ended: true }), /data-action="replay-live" aria-label="Live"/);
+    assert.doesNotMatch(render({ ended: true }), /Latest/);
     // History, at the first visit: three newer; Step back off, Step on, Play and Live on.
     const history = render({ index: 0 });
     assert.match(history, /data-mode="history"/);
