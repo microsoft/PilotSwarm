@@ -27,7 +27,7 @@ import {
 } from "../../core/src/workflow-agent-log.js";
 import {
     selectWorkflowTabContext, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowElapsedText, workflowFailure,
-    workflowPanelHeight, workflowPanelIsSide, workflowPanelWidth, workflowPickerFace, workflowPickerGroupLabel, workflowPickerOptionLabel, workflowRunTimes, workflowStarted,
+    workflowPanelHeight, workflowPanelIsSide, workflowPanelWidth, workflowPickerFace, workflowPickerGroupLabel, workflowPickerOptionLabel, workflowSessionClock, workflowStarted,
     workflowStateOf, workflowChildDefinitionFacts, workflowDefinitionHeaderText, workflowDefinitionOptionLabel, workflowListVersionText,
     workflowUnstartedChildren, workflowUnstartedLine, workflowChosenVersion, workflowDefinitionVersions, workflowVersionFromOptionValue,
     workflowVersionOptionValue, workflowVersionChoice, workflowVersionChoicePatch, workflowPickerChoicePatch, workflowVersionDiscriminator, workflowVersionReadIds, workflowMadeNumbers, workflowMadeWords,
@@ -872,7 +872,7 @@ function WorkflowList({ controller, definition, byId, views, onOpen, onStart, on
                     const state = workflowStateOf(session, view);
                     const model = workflowChildModel(view);
                     const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
-                    const times = workflowRunTimes(histories?.get?.(row.sessionId)?.events, live?.runId ?? null, Date.now(), model?.run ?? null);
+                    const times = workflowSessionClock(session, view, histories?.get?.(row.sessionId)?.events);
                     const reason = state?.key === "failed" && model?.run && model.run.mode !== "test" ? workflowFailure(model.run)?.headline ?? null : null;
                     // Review UI-16: a real row with cells; its action is a named button in its first cell (a click anywhere on
                     // the row does the same).
@@ -1068,7 +1068,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const [branchPick, setBranchPick] = React.useState(null);
     const branchKey = workflowBranchPickKey(sessionId, runId, selected);
     const branchIndex = branchPick?.key === branchKey ? branchPick.index : null;
-    const times = workflowRunTimes(events, runId, Date.now(), readModel?.run ?? null);
+    const times = workflowSessionClock(session, view, events);
     // Stage 2.1b: a Workflow of a session's definition says the definition's revision it runs (its own copy is revision 1).
     const savedRevision = workflowSavedDefinitionRevision(readModel ?? workflowModel)
         ?? (Number.isSafeInteger(sessionRevision) ? sessionRevision : null);
@@ -1144,7 +1144,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const onGraphView = React.useCallback(graphView => controller.dispatch({ type: "ui/workflowView", sessionId, view: { graphView } }), [controller, sessionId]);
     const number = workflow.number;
     const started = times.started !== null ? shownTime(times.started) : null;
-    const took = times.took !== null ? workflowElapsedText(times.took) : null;
+    // Review fixes, ruling 7: a replay shows the whole run's clock, so it says so ("run 7:22"), never a replay position.
+    const took = times.took !== null ? `${frame ? "run " : ""}${workflowElapsedText(times.took)}` : null;
     // Its words in full, for the header's tooltip: the start with its date and zone, and how long it ran.
     const headerTitle = [revisionWords, times.started !== null ? `started ${shownTimeTitle(times.started)}` : null,
         took ? `ran ${took}` : null].filter(Boolean).join(" · ");
@@ -1393,7 +1394,7 @@ export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, p
         const view = views?.[row.sessionId] ?? null;
         const model = workflowChildModel(view);
         const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
-        const times = workflowRunTimes(histories?.get?.(row.sessionId)?.events, live?.runId ?? null, Date.now(), model?.run ?? null);
+        const times = workflowSessionClock(byId?.[row.sessionId] ?? null, view, histories?.get?.(row.sessionId)?.events);
         const savedRevision = workflowSavedDefinitionRevision(model)
             ?? (definition.definitionId && Number.isSafeInteger(row.revision) ? row.revision : null);
         const words = workflowPickerOptionLabel({ number: row.number, version: workflowChildDefinitionFacts(view).version,

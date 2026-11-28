@@ -1061,10 +1061,13 @@ const WORKFLOW_ENDED_STATUSES = new Set(["completed", "succeeded", "failed", "ca
 /**
  * When a Workflow started and how long it took (W1), the one duration every screen shows (review UX-A 7): the run's own
  * times from its read model (`run`: createdAt, finishedAt) when it has them, else its events (a test run's are left out).
- * { started, took } in ms; `took` runs to `now` only while the run has not ended: an ended run's clock stops at its end
- * (review UX-A 4: a live completion kept counting), and at its last event when its end time is not known yet.
+ * { started, took } in ms; `took` runs to `now` only while the run has not ended. An ended run's clock stops at its
+ * end (review UX-A 4: a live completion kept counting), from its own evidence only (review fixes, ruling 7): the run's
+ * finishedAt, else its own end event, else `endedAt` (the state chip's evidence: the session row that says it ended), else
+ * its last event that names this run. When the run has ended (its status, or `ended`) and none of these says when, `took`
+ * is null: an unknown end, never a clock that keeps counting nor one taken from unrelated events.
  */
-export function workflowRunTimes(events, runId = null, now = Date.now(), run = null) {
+export function workflowRunTimes(events, runId = null, now = Date.now(), run = null, { ended: endedHint = false, endedAt = null } = {}) {
     let started = null;
     let ended = null;
     let last = null;
@@ -1075,15 +1078,41 @@ export function workflowRunTimes(events, runId = null, now = Date.now(), run = n
         if (!Number.isFinite(at)) continue;
         if (event.eventType === "workflow.started" && started === null) started = at;
         if (WORKFLOW_END_EVENTS.has(event.eventType)) ended = at;
-        if (started !== null) last = Math.max(last ?? at, at);
+        if (started !== null && runId && data.runId === runId) last = Math.max(last ?? at, at);
     }
     const own = isRecord(run) && run.mode !== "test" && (!runId || !run.runId || run.runId === runId) ? run : null;
     const runStart = Date.parse(own?.createdAt ?? "");
     const runEnd = Date.parse(own?.finishedAt ?? "");
     if (Number.isFinite(runStart)) started = runStart;
     if (Number.isFinite(runEnd)) ended = runEnd;
-    if (ended === null && own && WORKFLOW_ENDED_STATUSES.has(own.status)) ended = last ?? started;
-    return { started, took: started === null ? null : Math.max(0, (ended ?? now) - started) };
+    const isEnded = ended !== null || endedHint === true || (own !== null && WORKFLOW_ENDED_STATUSES.has(own.status));
+    if (ended === null && isEnded) {
+        const hinted = msOf(endedAt);
+        ended = Number.isFinite(hinted) ? hinted : last;
+    }
+    if (started !== null && ended !== null && ended < started) ended = started;
+    const took = started === null || (isEnded && ended === null) ? null : Math.max(0, (ended ?? now) - started);
+    return { started, took };
+}
+
+/**
+ * A Workflow child's clock as its state chip reads it (review fixes, ruling 7): the run it shows (the read model's full
+ * run when it is the live run, else the live run's summary row in `runs[]`, which has createdAt and finishedAt: a list
+ * with no detailed read), its events, and the chip's own end evidence: a session row that ended after the model was read
+ * (a stale read, a reconnect) stops the clock at that row's update. { started, took } (workflowRunTimes).
+ */
+export function workflowSessionClock(session, view, events = null, now = Date.now()) {
+    const model = workflowChildModel(view);
+    const live = Array.isArray(model?.runs) ? model.runs.find(run => isRecord(run) && run.mode === "live") ?? null : null;
+    const full = liveRunModel(model);
+    const run = full && (!live || full.runId === live.runId) ? full : live;
+    const runId = live?.runId ?? run?.runId ?? null;
+    const key = session ? workflowStateOf(session, view)?.key ?? null : null;
+    const chipEnded = ["completed", "failed", "canceled", "stopped"].includes(key);
+    const status = run?.status ?? null;
+    const runEnded = WORKFLOW_ENDED_STATUSES.has(status);
+    const endedAt = chipEnded && !runEnded ? session?.updatedAt ?? null : null;
+    return workflowRunTimes(events, runId, now, run, { ended: chipEnded, endedAt });
 }
 
 /**

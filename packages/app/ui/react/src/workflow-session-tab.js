@@ -5,7 +5,7 @@ import {
 } from "../../core/src/workflow-view.js";
 import { workflowDraftMarks, workflowRunInputs } from "../../core/src/workflow-commands.js";
 import {
-    workflowChildModel, workflowElapsedText, workflowFailure, workflowRunTimes, workflowStateOf, workflowTabButtonTip,
+    workflowChildModel, workflowElapsedText, workflowFailure, workflowSessionClock, workflowStateOf, workflowTabButtonTip,
     WORKFLOW_DEFINITION_PANELS, workflowPanelIsSide,
 } from "../../core/src/workflow-owner.js";
 import {
@@ -630,7 +630,7 @@ function SessionWorkflowList({ controller, definition, byId, views, onOpen, onSt
                     const state = session ? workflowStateOf(session, view) : listedState(row.runStatus);
                     const model = workflowChildModel(view);
                     const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
-                    const times = workflowRunTimes(histories?.get?.(row.sessionId)?.events, live?.runId ?? null, Date.now(), model?.run ?? null);
+                    const times = workflowSessionClock(session, view, histories?.get?.(row.sessionId)?.events);
                     const reason = state?.key === "failed" && model?.run && model.run.mode !== "test" ? workflowFailure(model.run)?.headline ?? null : null;
                     const started = times.started !== null ? shownTime(times.started) : row.createdAt ? shownTime(row.createdAt) : null;
                     return h("div", { key: row.sessionId, role: "row", className: "ps-wf-list-row is-action", "data-session-id": row.sessionId,
