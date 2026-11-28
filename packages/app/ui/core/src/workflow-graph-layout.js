@@ -84,9 +84,9 @@ function workflowEdgeLabelTextOf(edge, states) {
     return workflowEdgeLabelText(edge.outcome);
 }
 
-/** The width reserved for a label: about the width of its characters at the label's 10px size, plus padding. */
+/** The width reserved for a label at 14 px, including padding. */
 function labelWidth(text) {
-    return Math.ceil(text.length * 6.2) + 14;
+    return Math.ceil(text.length * 8.7) + 14;
 }
 
 /**

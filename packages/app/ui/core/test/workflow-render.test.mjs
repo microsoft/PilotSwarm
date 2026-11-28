@@ -142,7 +142,7 @@ test("an unverified run status is shown with its notice", () => {
 
 // Batch 5 (g-01, g-02): the server, and the browser until React Flow has loaded, draw the same top-to-bottom layout as a
 // plain picture: each step a button card at its layout position, each edge a curve with its label box.
-const slots = html => [...html.matchAll(/<div class="ps-workflow-node-slot" style="left:([\d.]+)px;top:([\d.]+)px;width:202px;height:66px"><div class="ps-workflow-node[^"]*"[^>]*data-node-id="([^"]+)"/g)]
+const slots = html => [...html.matchAll(/<div class="ps-workflow-node-slot" style="left:([\d.]+)px;top:([\d.]+)px;width:202px;height:66px">(?:<span class="ps-workflow-node-start"[^>]*><span>Start<\/span><\/span>)?<div class="ps-workflow-node[^"]*"[^>]*data-node-id="([^"]+)"/g)]
     .map(match => ({ id: match[3], x: Number(match[1]), y: Number(match[2]) }));
 
 test("the graph is drawn top to bottom: each step below the one that leads to it, its card a button, its edges curves", () => {

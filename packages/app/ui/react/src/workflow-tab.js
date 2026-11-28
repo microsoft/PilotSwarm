@@ -291,9 +291,10 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     }
     return h("section", { className: `ps-wf-tab${mobile ? " is-mobile" : ""}${phone ? " is-phone" : ""}`, "aria-label": "Workflow", "data-view": view,
         "data-definition": definition.name, "data-version": chosenVersion?.version ?? undefined },
-        h("header", { className: "ps-wf-tab-head" },
+        h("header", { className: `ps-wf-tab-head${phone && runShown ? " has-run-picker" : ""}` },
             h(DefinitionPicker, { definitions, chosen: definition, versions, chosenVersion, byId, views,
                 onChoose: value => setTab(workflowPickerChoicePatch(value, { definitions, definition, versions, byId, views })) }),
+            phone && runShown ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, phone }) : null,
             // Owner, 2026-11-06T13:43Z (F1): two icon toggles with tooltips; no count beside the definition (F2: it is in the
             // Workflow picker).
             h("div", { className: "ps-wf-switch is-icons", role: "group", "aria-label": "Definition or Workflows" },
@@ -303,7 +304,7 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
                     "aria-pressed": view === "workflows", onClick: () => setTab({ view: "workflows" }) })),
             modeButtons ? h("span", { className: "ps-wf-tab-modes" }, modeButtons) : null),
         view === "definition"
-            ? h(DefinitionView, { key: shownDefinition.newestId, controller, definition: shownDefinition, tab, setTab, mobile, displayMode,
+            ? h(DefinitionView, { key: shownDefinition.newestId, controller, definition: shownDefinition, tab, setTab, mobile, phone, displayMode,
                 // "Not the newest" only for a child the person chose that is not its entry's newest (one of the same definition).
                 newestId: chosenChild ? chosenVersion?.newestId ?? definition.newestId : shownChildId,
                 onShowNewest: () => setTab({ definitionChild: null, versionChild: chosenVersion?.newestId ?? null }),
@@ -312,7 +313,7 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
                 ownerWorking: ownerId ? workflowParentWorking(byId?.[ownerId]) : false, onStarted: id => openWorkflow(id), askSession })
             : workflow
                 ? h(WorkflowRunView, { key: workflow.sessionId, controller, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen: openWorkflow,
-                    nodeStateId: context.nodeStateId })
+                    nodeStateId: context.nodeStateId, pickerInHeader: phone })
                 : h(WorkflowList, { controller, definition, byId, views, onOpen: openWorkflow,
                     // The list is the whole name: its Start… and Start another… are the definition's newest child's.
                     onStart: () => setTab({ view: "definition", start: true, definitionChild: definition.newestId, versionChild: null }),
@@ -456,9 +457,9 @@ const PANEL_ROOM_ABOVE = 190;
  * height is remembered per device class in the profile settings (workflowPanelHeights). With `side` (OF-S2-1: a desktop
  * in full screen or zen, workflowPanelIsSide), the same panel is a column to the right of the graph instead (SidePanel).
  */
-export function BottomPanel({ controller, panels, panel, onPanel, mobile, children, extra = null, side = false }) {
+export function BottomPanel({ controller, panels, panel, onPanel, mobile, phone = false, children, extra = null, side = false }) {
     if (side && !mobile) return h(SidePanel, { controller, panels, panel, onPanel, extra }, children);
-    return h(UnderPanel, { controller, panels, panel, onPanel, mobile, extra }, children);
+    return h(UnderPanel, { controller, panels, panel, onPanel, mobile, phone, extra }, children);
 }
 
 /** The panel's tab buttons: one per panel; a second click on the shown one closes it (not on a phone, whose sheet has Back). */
@@ -470,12 +471,24 @@ function PanelTabs({ panels, panel, onPanel, mobile = false, vertical = false })
 }
 
 /** The bottom panel, as it was (normal mode, and a phone's sheet). */
-function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extra = null }) {
+function UnderPanel({ controller, panels, panel, onPanel, mobile, phone, children, extra = null }) {
     const sheetRef = React.useRef(null);
+    const backRef = React.useRef(null);
+    const returnFocus = React.useRef(null);
+    const fullSheet = phone && panel === "node";
     const device = mobile ? "phone" : "desktop";
     const stored = useControllerSelector(controller, state => state.ui.workflowPanelHeights?.[device] ?? null);
     const [dragHeight, setDragHeight] = React.useState(null);
     const [room, setRoom] = React.useState(Infinity);
+    React.useLayoutEffect(() => {
+        if (fullSheet) {
+            returnFocus.current = document.activeElement;
+            backRef.current?.focus({ preventScroll: true });
+        } else if (returnFocus.current) {
+            returnFocus.current.focus({ preventScroll: true });
+            returnFocus.current = null;
+        }
+    }, [fullSheet]);
     // The panel's container height bounds it: the graph keeps its minimum above it.
     React.useEffect(() => {
         const box = sheetRef.current?.parentElement;
@@ -534,14 +547,22 @@ function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extr
         else if (event.key === "Home") { event.preventDefault(); keep(WORKFLOW_PANEL_HEIGHT_MIN); }
         else if (event.key === "End") { event.preventDefault(); keep(Number.isFinite(room) ? room : height + PANEL_BIG_STEP * 4); }
     };
-    return h("div", { ref: sheetRef, className: `ps-wf-panel${mobile ? " is-sheet" : ""}`, "data-panel": panel, style: { height: `${height}px` } },
-        h("div", { className: "ps-wf-panel-resize", role: "separator", tabIndex: 0, "aria-orientation": "horizontal",
+    return h("div", { ref: sheetRef, className: `ps-wf-panel${mobile ? " is-sheet" : ""}${fullSheet ? " is-node-sheet" : ""}`,
+        "data-panel": panel, style: fullSheet ? undefined : { height: `${height}px` },
+        ...(fullSheet ? { role: "dialog", "aria-modal": true, "aria-label": "Node", onKeyDown: event => {
+            if (event.key === "Escape" && !event.defaultPrevented) {
+                event.preventDefault();
+                event.stopPropagation();
+                onPanel(null);
+            } else if (event.key === "Tab") dialogKey(event, event.currentTarget);
+        } } : {}) },
+        fullSheet ? null : h("div", { className: "ps-wf-panel-resize", role: "separator", tabIndex: 0, "aria-orientation": "horizontal",
             "aria-label": "Resize the bottom panel", "aria-valuemin": WORKFLOW_PANEL_HEIGHT_MIN,
             "aria-valuemax": Number.isFinite(room) ? Math.round(room) : undefined, "aria-valuenow": Math.round(height),
             title: "Drag, or use the arrow keys, to resize. Double-click puts it back.",
             onPointerDown, onKeyDown, onDoubleClick: () => keep(null) }),
         h("div", { className: "ps-wf-panel-bar" },
-            mobile ? h("button", { type: "button", className: "ps-mini-button ps-wf-back", onClick: () => onPanel(null) }, "← Graph") : null,
+            mobile ? h("button", { ref: backRef, type: "button", className: "ps-mini-button ps-wf-back", onClick: () => onPanel(null) }, "← Graph") : null,
             tabs, extra,
             mobile ? null : h("button", { type: "button", className: "ps-wf-panel-close", "aria-label": "Close the panel", title: "Close", onClick: () => onPanel(null) }, "✕")),
         h("div", { className: "ps-wf-panel-body" }, children));
@@ -640,7 +661,7 @@ export function workflowGraphMode(displayMode, side, panelOpen) {
 }
 
 /** The Definition view (07). `definition.newestId` is the workflow child whose definition it shows. */
-function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted, ownerTitle = null, ownerWorking = false, displayMode = "normal",
+function DefinitionView({ controller, definition, tab, setTab, mobile, phone, onStarted, ownerTitle = null, ownerWorking = false, displayMode = "normal",
     newestId = null, onShowNewest = null, versions = [], chosenVersion = null, gone = false }) {
     const child = useWorkflowChild(controller, definition.newestId);
     const { sessionId, session, view, workflowModel, places } = child;
@@ -684,10 +705,10 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted
     const panel = panels.includes(tab.definitionPanel) ? tab.definitionPanel : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
-    const select = id => {
+    const select = (id, { open = false } = {}) => {
         controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } });
         // A desktop click opens the node's facts; a phone tap only selects, and a second tap opens them (12).
-        if (!mobile || id === view.selectedNodeId) setTab({ definitionPanel: "node" });
+        if (open || !mobile || id === view.selectedNodeId) setTab({ definitionPanel: "node" });
     };
     const onPlaces = React.useCallback(steps => controller.dispatch({ type: "ui/workflowLayout", key: `session:${sessionId}`, steps, at: Date.now() }),
         [controller, sessionId]);
@@ -732,7 +753,7 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted
             line.text) : null,
         h(DecisionAvailabilityNotice, { states: graph?.states, decision }),
         notice ? h(WorkflowRunCommandNotice, { controller, sessionId, notice }) : null,
-        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, side, onPanel: id => setTab({ definitionPanel: id }) },
+        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, phone, side, onPanel: id => setTab({ definitionPanel: id }) },
             panel === "node" ? h(NodeFacts, { node: selected, ...nodeCode, decision })
                 : panel === "test" ? h(TestPanel, { controller, child, runCommand })
                 : panel === "revisions"
@@ -747,7 +768,7 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted
                     : null) },
         h("div", { className: "ps-wf-main", hidden: mode !== "graph" || undefined },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: sessionId, viewport: view.graphView ?? null, onViewport: onGraphView,
-                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
+                places: places ?? null, onPlaces, phone, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
                 // No graph to draw: the line above says why; its errors are listed under it (folded while the session writes).
                 : projection && line ? (line.calm
                     ? h("details", { className: "ps-wf-errors" }, h("summary", null, "Errors so far"), h(WorkflowDiagnostics, { diagnostics: projection.diagnostics }))
@@ -917,7 +938,7 @@ function RunAgainSplit({ start, label, action, visit, state, onRerun }) {
 
 /** One Workflow (08): its header, controls by state, its failure first, its graph and its bottom panel. */
 export function WorkflowRunView({ controller, definition, workflow, tab, setTab, mobile, phone = false, onOpen, nodeStateId = null, displayMode = "normal",
-    sessionRevision = null, extraActions = null, rerun = null }) {
+    sessionRevision = null, extraActions = null, rerun = null, pickerInHeader = false }) {
     const child = useWorkflowChild(controller, workflow.sessionId, rerun?.numberOf ?? null);
     const { sessionId, session, view, places, events, projection, readModel, workflowModel, readError } = child;
     // Live while it is shown, also when its session's chat is the active session (the companion subscription).
@@ -1117,7 +1138,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         took ? `ran ${took}` : null].filter(Boolean).join(" · ");
     return h("div", { className: "ps-wf-body", "data-session-id": sessionId },
         h("div", { className: "ps-wf-bar is-run" },
-            h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
+            pickerInHeader ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
             // A phone's second header row: the time taken joins the state ("Running · 2:45"); its start and revision move to
             // the state's tooltip and the picker's options (owner, 2026-11-06T13:43Z: relocated, not removed).
             phone
@@ -1165,7 +1186,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             h("button", { type: "button", className: "ps-mini-button", onClick: () => controller.ensureWorkflowReadModel(sessionId, { force: true }) }, "Retry")) : null,
         notice ? h(WorkflowRunCommandNotice, { controller, sessionId, notice }) : null,
         h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels: variables ? WORKFLOW_RUN_PANELS : WORKFLOW_RUN_PANELS.filter(id => id !== "variables"),
-            panel, mobile, side, onPanel: id => setTab({ runPanel: id }) },
+            panel, mobile, phone, side, onPanel: id => setTab({ runPanel: id }) },
             panel === "node" ? h(RunNodePanel, { controller, child: replayed ? { ...child, nodes } : child, selected, replayFrame: replayed ? frame : null,
                 liveBranchIndex: branchIndex, onLiveBranch: index => setBranchPick({ key: branchKey, index }),
                 visits, rerun: nodeRerun, onLog: () => { setLogScope("node"); setTab({ runPanel: "log" }); } }) : null,
@@ -1176,7 +1197,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 : null) },
         h("div", { className: "ps-wf-main" },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: sessionId, viewport: view.graphView ?? null, onViewport: onGraphView,
-                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)), lit })
+                places: places ?? null, onPlaces, phone, mode: workflowGraphMode(displayMode, side, Boolean(panel)), lit })
                 : projection ? h(WorkflowNoGraph, { projection })
                 : h("p", { className: "ps-wf-muted" }, view.error || "Loading the Workflow…")),
         // The timeline stays with the graph (OF-S2-1).
@@ -1330,7 +1351,7 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
  * select keeps the name "Workflow" and its value. The newest Workflows' states and starts come from their read models
  * and events, read as the Workflows list reads them (the shown one by its own view).
  */
-function WorkflowNumberPicker({ controller, definition, chosen, onOpen, phone = false }) {
+export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, phone = false }) {
     const id = `wf-number-${React.useId().replace(/:/g, "")}`;
     const byId = useControllerSelector(controller, state => state.sessions.byId);
     const views = useControllerSelector(controller, state => state.ui.workflowViews);

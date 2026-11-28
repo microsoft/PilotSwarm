@@ -1267,7 +1267,7 @@ const viewerContrast = (page) => page.evaluate(() => {
         measure("edge line", path, parse(getComputedStyle(path).stroke), behind(path.closest("svg").parentElement), 3);
     }
     for (const start of tab.querySelectorAll(".ps-workflow-node-start")) {
-        measure("Start marker", start, parse(getComputedStyle(start).borderTopColor), behind(start.closest(".ps-workflow-node").parentElement), 3);
+        measure("Start marker", start, parse(getComputedStyle(start).borderTopColor), behind(start.parentElement), 3);
     }
     for (const ring of tab.querySelectorAll(".ps-workflow-node-ring")) {
         measure("end ring", ring, parse(getComputedStyle(ring).borderTopColor), behind(ring.closest(".ps-workflow-node").parentElement), 3);
@@ -1489,6 +1489,28 @@ test("UX2D-F12: at 390 px the Workflows list wraps nothing, and the run bar's pi
 test.describe("UXP-TL-01: a phone (390 x 844, touch)", () => {
     test.use({ hasTouch: true, isMobile: true });
 
+    test("Workflow UX B: Definition tabs, revision picker and dialog close are reachable on a phone", async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await routeSession(page, { controls: true });
+        const main = await openTab(page);
+        const revision = main.getByRole("combobox", { name: "Revision", exact: true });
+        const atLeast44 = async control => {
+            await expect(control).toBeVisible();
+            const box = await control.boundingBox();
+            expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44 - 0.01);
+        };
+        await atLeast44(revision);
+        await expect(revision).toHaveCSS("font-size", "16px");
+        await revision.selectOption("2");
+        const graph = main.getByRole("group", { name: "Workflow graph" });
+        const tabs = main.getByRole("tablist", { name: "Workflow panel" });
+        await expect(graph).toBeVisible();
+        const tabBox = await tabs.boundingBox();
+        expect(tabBox.y + tabBox.height).toBeLessThanOrEqual((await graph.boundingBox()).y + 1);
+        await main.locator('[data-action="start"]').click();
+        await atLeast44(page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }));
+    });
+
     test("UXP-TL-01: a running Workflow's state chip keeps its words beside Pause, Stop… and Run again…", async ({ page }) => {
         await page.setViewportSize({ width: 390, height: 844 });
         const errors = [];
@@ -1512,7 +1534,7 @@ test.describe("UXP-TL-01: a phone (390 x 844, touch)", () => {
             const size = await cut(part);
             expect(size.scroll, `not cut: ${JSON.stringify(size)}`).toBeLessThanOrEqual(size.client + 1);
         }
-        const face = bar.locator(".ps-wf-picker.is-number");
+        const face = main.locator(".ps-wf-tab-head .ps-wf-picker.is-number");
         const boxes = [await face.boundingBox(), await chip.boundingBox(), ...await Promise.all(buttons.map((button) => button.boundingBox()))];
         for (const box of boxes) expect(box.x + box.width, "inside the screen").toBeLessThanOrEqual(390 + 0.5);
         const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;

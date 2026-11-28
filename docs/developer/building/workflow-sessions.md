@@ -123,8 +123,9 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   with the graph, which keeps at least 360 px. Its left edge resizes it (drag,
   arrow keys, double-click for the default 400 px; at least 280 px); the width
   is kept in the profile (`workflowPanelWidths`). Closed, it is a slim strip of
-  its tabs at the right edge. Normal mode and a phone (its maximize too) keep
-  the bottom panel; the terminal has no zen or full screen.
+  its tabs at the right edge. Desktop normal mode keeps the bottom panel.
+  On a phone, Node opens as a full-height sheet; Log and Variables keep their
+  bottom sheets. The terminal has no zen or full screen.
 - **Start another… (Run again).** A definition that has started offers
   **Start another…** in its Definition view and its Workflows list. Its form
   is filled with the inputs of the Workflow it repeats (the definition's
@@ -371,11 +372,12 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   one line over the graph, the Workflow state, the Log) or went away. The
   older workflow screen (`workflow-workspace.js`) is no longer shown anywhere
   but still holds them in its code until stage 2 removes it.
-- **Phone (390 px):** the Workflow tab opens as a sheet over the session; in a
-  panel, **← Graph** returns to the graph. A run's state keeps its words and
-  its time ("Running · 2:45"): the Workflow picker shortens first, and when
-  the row still cannot hold them, the run's buttons move to a line of their
-  own. Fitting the graph keeps it clear of its zoom controls at the bottom.
+- **Phone (390 px):** the Definition and Workflow pickers share a row. The
+  zoom controls dock below the graph; **Nodes** switches to a scrollable
+  outline using the same node states, including during replay. Tap an outline
+  row to inspect the node in a full-height sheet. **← Graph** returns to the
+  previous graph or outline view. On all devices, Fit stops shrinking at
+  readable text; pan to see the rest of a larger graph.
 - **Terminal UI:** the same model. `w` opens the Workflow pane for the session
   (its selected Workflow, an agent session's own Workflow at that node, else
   its newest Workflow); Esc goes back to the session. In the session list, `c`,
@@ -731,15 +733,17 @@ workflow, a link) instead of its cron.
   sibling branches sit side by side, and the edge that closes a loop curves
   back up beside the loop's steps. Edges are curves that never pass through
   an unrelated step. The graph is fitted to its area once, the first time it
-  is shown. After that, when the area changes size (a pane opens, closes or is
-  resized), the zoom stays and the graph's top-left stays in place; only **Fit
-  to screen** fits it again. Its zoom and position are kept for this workflow,
+  is shown. If it cannot fit at a readable scale, Fit shows the current or
+  running step, the selected step, or the start at top left, in that order.
+  Resizing a pane keeps the zoom and position; rotating the screen refits
+  if you have not moved the view. Its zoom and position are kept for this workflow,
   so switching tabs, panels or sessions and back shows it exactly as you left
   it. Use **Zoom in**, **Zoom out** and **Fit to screen** at its bottom left. With **Move the
   graph** (the hand, on by default) drag the background to move the graph,
   and pinch or scroll to zoom. Turn the hand off to keep the graph still while
   you scroll the page. A run's progress never moves the view; a new definition
   or revision is fitted once.
+  The graph uses React Flow under its MIT license with the on-canvas attribution hidden.
 - Drag a step's box to move it, with the hand on or off; a click still
   selects the step, and a drag does not. The edges that touch a moved box
   follow it as smooth curves. Where you put the boxes is kept for you, per

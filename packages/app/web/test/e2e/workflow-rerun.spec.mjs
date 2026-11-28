@@ -545,6 +545,17 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
 
         // Supply this step's result: the plan is read again in supply, and the editor shows the step's outcomes.
         await sheet.getByRole("radio", { name: "Supply this step's result and go on", exact: true }).check();
+        const cancel = sheet.getByRole("button", { name: "Cancel", exact: true });
+        const fontPixels = control => control.evaluate(element => parseFloat(getComputedStyle(element).fontSize));
+        const sharedControlPixels = await cancel.evaluate(element => {
+            const probe = document.createElement("span");
+            probe.style.fontSize = "var(--ps-control-font-size, 0.92rem)";
+            element.append(probe);
+            const pixels = parseFloat(getComputedStyle(probe).fontSize);
+            probe.remove();
+            return pixels;
+        });
+        expect(await fontPixels(cancel)).toBeGreaterThanOrEqual(sharedControlPixels);
         await expect.poll(() => state.plans.at(-1).query).toEqual({ executionId: "nx-provision-1", mode: "supply", revision: 3 });
         const supply = sheet.locator('[data-field="rerun-supply"]');
         await expect(supply).toBeVisible();
@@ -553,6 +564,7 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
         await expect(start).toBeDisabled();
         await expect(start).toHaveAttribute("title", "Choose an outcome.");
         const outcome = supply.locator('[data-field="rerun-outcome"]');
+        expect(await fontPixels(outcome)).toBeGreaterThanOrEqual(phone ? 16 : 12.5);
         await expect(outcome.locator("option")).toHaveText(["Choose an outcome…", "provisioned → configure · visit 1", "failed → no route"]);
         await outcome.selectOption("provisioned");
         await expect.poll(() => state.plans.at(-1).query).toEqual({ executionId: "nx-provision-1", mode: "supply", revision: 3, outcome: "provisioned" });
@@ -636,6 +648,19 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
         await expect(supplied.locator('.ps-workflow-node-meta.is-state[data-state-mark="supplied"]')).toHaveText("✎Supplied (provisioned)");
         expect(await supplied.evaluate((element) => getComputedStyle(element).borderTopStyle)).toBe("dashed");
         await expect(graph.locator('.ps-workflow-node[data-node-id="configure"]')).not.toHaveAttribute("data-reused", /.*/);
+        if (phone) {
+            await graph.getByRole("button", { name: "Nodes list" }).click();
+            const row = id => graph.locator(`.ps-workflow-outline-row[data-node-id="${id}"]`);
+            for (const id of ["validate", "plan"]) {
+                await expect(row(id)).toHaveAttribute("data-reused", "true");
+                await expect(row(id)).not.toHaveAttribute("data-supplied", /.*/);
+                await expect(row(id)).toContainText("Reused from #2");
+            }
+            await expect(row("provision")).toHaveAttribute("data-supplied", "true");
+            await expect(row("provision")).toHaveAttribute("data-mark", "supplied");
+            await expect(row("provision")).not.toHaveAttribute("data-reused", /.*/);
+            await graph.getByRole("button", { name: "Graph view" }).click();
+        }
         // The timeline's hatched band runs to where the re-run starts, the supplied visit marked at its end.
         const timeline = main.getByRole("group", { name: "Timeline" });
         const band = timeline.locator('[data-field="rerun-band"]');

@@ -91,6 +91,12 @@ const NODE_NAME = ".ps-wf-node-head strong";
 const panelTab = (tab, name) => tab.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab", { name, exact: true });
 /** The bottom panel's content while it shows `panel`. */
 const bottomPanel = (tab, panel) => tab.locator(`.ps-wf-panel[data-panel="${panel}"]`);
+const nodeMarkers = (graph, selector) => graph.locator(selector).evaluateAll(rows => Object.fromEntries(rows.map(row => {
+    const { nodeId, state, phase, current, lit, litAge, reused, supplied, branchGroup } = row.dataset;
+    return [nodeId, { state, phase, current, lit, litAge, reused, supplied, branchGroup,
+        mark: row.dataset.mark ?? row.querySelector("[data-state-mark]")?.dataset.stateMark,
+        selected: row.getAttribute("aria-pressed") }];
+})));
 /** The Definition | Workflows switch of the Workflow tab: two icon toggles, the one shown pressed (owner, 2026-11-06T13:43Z). */
 const viewSwitch = (tab, name) => tab.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name, exact: true });
 /** A phone's way from the Workflow pane back to the session: the toolbar's Workflow button. */
@@ -283,19 +289,20 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         for (const end of terminals) expect(end.y).toBeGreaterThan(evaluate.y + evaluate.height - 1);
         expect(new Set(terminals.map(end => Math.round(end.y))).size).toBe(1);
         expect(new Set(terminals.map(end => Math.round(end.x))).size).toBe(3);
-        // Fitted: every step is inside the graph's area when it opens.
-        const area = await graph.boundingBox();
-        for (const step of [collect, evaluate, ...terminals]) {
-            expect(step.x).toBeGreaterThanOrEqual(area.x - 1);
-            expect(step.x + step.width).toBeLessThanOrEqual(area.x + area.width + 1);
-            expect(step.y).toBeGreaterThanOrEqual(area.y - 1);
-            expect(step.y + step.height).toBeLessThanOrEqual(area.y + area.height + 1);
-        }
+        // All branches remain reachable when the readable fit cannot show them together.
+        if (viewport.width >= 920) await expectFitted(graph);
         await expect(graph.getByRole("button", { name: "Inspect evaluate_quality", exact: true })).toHaveClass(/is-failed/);
         // The old picture's controls are gone.
         await expect(main.getByRole("button", { name: "100%", exact: true })).toHaveCount(0);
         await expect(main.getByText("Full graph · scroll to explore")).toHaveCount(0);
         await shot(page, `quality-branches-fit-${viewport.width}`);
+        if (viewport.width < 920) {
+            const cards = await nodeMarkers(graph, ".ps-workflow-node");
+            await graph.getByRole("button", { name: "Nodes list" }).click();
+            expect(await nodeMarkers(graph, ".ps-workflow-outline-row")).toEqual(cards);
+            await graph.getByRole("button", { name: "Graph view" }).click();
+            for (const id of ["approved", "failed", "blocked"]) await panToNode(page, graph, graph.locator(`[data-node-id="${id}"]`));
+        }
         await graph.getByRole("button", { name: "Inspect blocked", exact: true }).click();
         if (viewport.width < 920) {
             // On a phone a tap only selects the node; a second tap opens its Node panel as a sheet (12).
@@ -328,9 +335,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         const fitted = await settledView(graph);
         await controls.getByRole("button", { name: "Zoom in", exact: true }).click();
         await expect.poll(async () => (await viewportOf()).scale).toBeGreaterThan(fitted.scale * 1.05);
+        const enlarged = await settledView(graph);
         await controls.getByRole("button", { name: "Zoom out", exact: true }).click();
         await controls.getByRole("button", { name: "Zoom out", exact: true }).click();
-        await expect.poll(async () => (await viewportOf()).scale).toBeLessThan(fitted.scale * 0.95);
+        await expect.poll(async () => (await viewportOf()).scale).toBeLessThan(enlarged.scale * 0.95);
+        expect((await settledView(graph)).scale).toBeGreaterThanOrEqual(0.8 - 0.001);
         await controls.getByRole("button", { name: "Fit to screen", exact: true }).click();
         await expect.poll(async () => Math.abs((await viewportOf()).scale - fitted.scale)).toBeLessThan(0.01);
         await expect.poll(async () => Math.abs((await viewportOf()).x - fitted.x)).toBeLessThan(2);
@@ -1475,7 +1484,7 @@ test("f-03: a moved step is saved once in the profile, comes back after a reload
     expect(Math.abs(reloaded.y - place[1])).toBeLessThan(1);
     await expect(controls.getByRole("button", { name: "Reset layout", exact: true })).toBeVisible();
 
-    // Fit to screen fits the boxes where they are: a box moved past the right edge comes back inside the fitted view.
+    // Fit uses the moved positions, at the readable scale or anchored on the current step if they overflow.
     // The pointer stops just inside the graph's right edge (a drag released outside the window is not one a person can
     // make), so the moved box's right half is past that edge.
     const area = await graph.boundingBox();
@@ -1484,11 +1493,31 @@ test("f-03: a moved step is saved once in the profile, comes back after a reload
     const outside = await graph.getByRole("button", { name: "Inspect done", exact: true }).boundingBox();
     expect(outside.x + outside.width).toBeGreaterThan(area.x + area.width);
     await controls.getByRole("button", { name: "Fit to screen", exact: true }).click();
-    await settledView(graph);
-    for (const id of ["poll", "pause", "done", "failed"]) {
-        const box = await graph.getByRole("button", { name: `Inspect ${id}`, exact: true }).boundingBox();
-        expect(box.x).toBeGreaterThanOrEqual(area.x - 1);
-        expect(box.x + box.width).toBeLessThanOrEqual(area.x + area.width + 1);
+    const fit = await settledView(graph);
+    expect(fit.scale).toBeGreaterThanOrEqual(0.8);
+    const canvas = await graph.locator(".react-flow").boundingBox();
+    const ids = await graph.locator(".ps-workflow-node").evaluateAll(cards => cards.map(card => card.dataset.nodeId));
+    const boxes = await Promise.all(ids.map(id => flowNodeAt(graph, id)));
+    const left = Math.min(...boxes.map(box => box.x)), top = Math.min(...boxes.map(box => box.y));
+    const right = Math.max(...boxes.map(box => box.x + box.width)), bottom = Math.max(...boxes.map(box => box.y + box.height));
+    if ((right - left) * 0.8 <= canvas.width && (bottom - top) * 0.8 <= canvas.height) {
+        await expectFitted(graph);
+        expect(fit.x + (left + right) * fit.scale / 2).toBeCloseTo(canvas.width / 2, 0);
+        expect(fit.y + (top + bottom) * fit.scale / 2).toBeCloseTo(canvas.height / 2, 0);
+    } else {
+        const current = graph.locator('.ps-workflow-node[data-current="true"]');
+        const anchor = await current.count() ? current : graph.getByRole("button", { name: "Inspect poll", exact: true });
+        const box = await anchor.boundingBox();
+        expect(fit.scale).toBe(0.8);
+        expect(box.x).toBeGreaterThanOrEqual(canvas.x);
+        expect(box.y).toBeGreaterThanOrEqual(canvas.y);
+        expect(box.x + box.width).toBeLessThanOrEqual(canvas.x + canvas.width);
+        expect(box.y + box.height).toBeLessThanOrEqual(canvas.y + canvas.height);
+        if (!(await current.count())) {
+            expect(box.x - canvas.x).toBeLessThan(12);
+            expect(box.y - canvas.y).toBeLessThan(48);
+        }
+        await expect.poll(() => shownOnScreen(anchor)).toBe(true);
     }
 
     // Reset layout: every box back in its automatic place; the next save has no entry for this workflow.
@@ -2445,6 +2474,36 @@ async function expectFitted(graph) {
     }
 }
 
+async function panToNode(page, graph, node) {
+    const pane = graph.locator(".react-flow__pane");
+    const area = await pane.boundingBox();
+    const inside = async () => {
+        const box = await node.boundingBox();
+        return box.x >= area.x - 1 && box.x + box.width <= area.x + area.width + 1
+            && box.y >= area.y - 1 && box.y + box.height <= area.y + area.height + 1;
+    };
+    for (let i = 0; i < 12 && !(await inside()); i++) {
+        const box = await node.boundingBox();
+        const dx = area.x + area.width / 2 - box.x - box.width / 2;
+        const dy = area.y + area.height / 2 - box.y - box.height / 2;
+        const candidates = [[0.08, 0.2], [0.92, 0.2], [0.08, 0.8], [0.92, 0.8], [0.5, 0.2], [0.5, 0.8]];
+        const start = await pane.evaluate((el, points) => {
+            const rect = el.getBoundingClientRect();
+            return points.map(([x, y]) => [rect.left + x * rect.width, rect.top + y * rect.height])
+                .find(([x, y]) => el === document.elementFromPoint(x, y));
+        }, candidates.sort(([ax, ay], [bx, by]) => (ax - bx) * dx + (ay - by) * dy));
+        expect(start, "graph has a background point to start a pan").toBeDefined();
+        const [x, y] = start;
+        const endX = Math.max(area.x + 4, Math.min(area.x + area.width - 4, x + dx));
+        const endY = Math.max(area.y + 4, Math.min(area.y + area.height - 4, y + dy));
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(endX, endY, { steps: 6 });
+        await page.mouse.up();
+    }
+    await expect.poll(inside).toBe(true);
+}
+
 test("f-06: the graph is fitted once and keeps its view through the bottom panel, the Workflow tab, the window, views and rows", async ({ page }) => {
     // Twelve settled views (each waits out the zoom/fit animation and needs two equal reads): more than the default 30 s
     // leaves on a slow runner.
@@ -2807,7 +2866,7 @@ test("UI-6: saved places that arrive after the first fit are fitted once", async
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
     await routeWorkflow(page, { onCommand: (route, command) => accept(route, command) });
-    // Far, yet within what the Workflow tab's right block shows at the smallest zoom (0.2).
+    // Too far to show every node at readable fit.
     const saved = { workflowLayouts: { [LAYOUT_KEY]: { at: Date.now(), steps: { done: [2400, 1600] } } } };
     await page.route("**/api/v1/**", async (route) => {
         const pathname = new URL(route.request().url()).pathname;
@@ -2821,10 +2880,12 @@ test("UI-6: saved places that arrive after the first fit are fitted once", async
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const graph = workflowTab(page).getByRole("group", { name: "Workflow graph" });
     await flowReady(graph);
-    // The places arrive: the box moves far away, and the graph is fitted again to show it.
+    const first = await settledView(graph);
+    // The places arrive: the box moves far away, and the graph refits without shrinking below readable zoom.
     await expect.poll(async () => (await flowNodeAt(graph, "done")).x, { timeout: 15_000 }).toBe(2400);
-    await settledView(graph);
-    await expectFitted(graph);
+    await expect.poll(async () => Math.abs((await viewOf(graph)).x - first.x)).toBeGreaterThan(10);
+    expect((await settledView(graph)).scale).toBeGreaterThanOrEqual(0.8 - 0.001);
+    await panToNode(page, graph, graph.getByRole("button", { name: "Inspect done", exact: true }));
     expect(errors).toEqual([]);
 });
 
@@ -3602,10 +3663,139 @@ function chainFixture() {
     return { events, model };
 }
 
+test.describe("Workflow UX B", () => {
+    for (const phone of [false, true]) {
+        test.describe(phone ? "phone" : "desktop", () => {
+            test.use({ viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: phone, isMobile: phone });
+
+            async function openFixture(page) {
+                const { events, model } = chainFixture();
+                await routeApi(page, { workflowEvents: events, workflowState: { title: "Workflow: chain-flow", status: "running" },
+                    onReadWorkflow: route => route.fulfill({ json: { ok: true, result: model } }) });
+                await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+                const main = workflowTab(page);
+                const graph = main.getByRole("group", { name: "Workflow graph" });
+                await expect(graph).toHaveAttribute("data-renderer", "flow");
+                return { main, graph };
+            }
+
+            test("fit and zoom out preserve readable text", async ({ page }) => {
+                const { main, graph } = await openFixture(page);
+                const fit = graph.getByRole("button", { name: "Fit to screen" });
+                await fit.click();
+                await settledView(graph);
+                await shot(page, `ux-b-fit-${phone ? "phone" : "desktop"}`);
+                const minLabel = () => graph.locator(".ps-workflow-node-name, .ps-workflow-edge-label text").evaluateAll(labels =>
+                    Math.min(...labels.map(label => {
+                        const viewport = label.closest(".react-flow__viewport");
+                        const scale = new DOMMatrixReadOnly(getComputedStyle(viewport).transform).a;
+                        return parseFloat(getComputedStyle(label).fontSize) * scale;
+                    })));
+                await expect.poll(minLabel).toBeGreaterThanOrEqual(11);
+                const out = graph.getByRole("button", { name: "Zoom out" });
+                for (let i = 0; i < 3; i++) {
+                    await out.click();
+                    await settledView(graph);
+                }
+                await expect.poll(minLabel).toBeGreaterThanOrEqual(11);
+                await expect(graph.getByText("React Flow", { exact: true })).toHaveCount(0);
+
+                await panelTab(main, "Node").click();
+                const undersized = await main.locator("*").evaluateAll(elements => elements.filter(el => {
+                    const hasText = [...el.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+                    return hasText && el.checkVisibility({ visibilityProperty: true }) && parseFloat(getComputedStyle(el).fontSize) < 11;
+                }).map(el => `${el.className || el.tagName}: ${el.textContent.trim().slice(0, 40)}`));
+                expect(undersized).toEqual([]);
+            });
+
+            if (phone) test("outline matches the graph and opens a full-height sheet", async ({ page }) => {
+                const { main, graph } = await openFixture(page);
+                const header = main.locator(".ps-wf-tab-head");
+                const runPicker = header.getByRole("combobox", { name: "Workflow", exact: true });
+                const definitionPicker = header.getByRole("combobox", { name: "Workflow definition" });
+                expect(Math.abs((await runPicker.boundingBox()).y - (await definitionPicker.boundingBox()).y)).toBeLessThan(3);
+                const expected = await nodeMarkers(graph, ".ps-workflow-node");
+                expect(Object.keys(expected)).toHaveLength(CHAIN_STATES.length);
+                expect(expected.s7).toMatchObject({ state: "running", current: "true", lit: "1", litAge: "0" });
+                for (const target of [runPicker, definitionPicker, header.getByRole("button", { name: "Maximize canvas" }),
+                    graph.getByRole("button", { name: "Zoom in" }),
+                    graph.getByRole("button", { name: "Fit to screen" }), graph.getByRole("button", { name: "Nodes list" }),
+                    graph.getByRole("button", { name: /^Inspect s1$/ }), main.getByRole("slider", { name: "Timeline position" })]) {
+                    const box = await target.boundingBox();
+                    expect(box?.width).toBeGreaterThanOrEqual(44);
+                    expect(box?.height).toBeGreaterThanOrEqual(44);
+                }
+                for (const picker of [runPicker, definitionPicker]) {
+                    await expect(picker).toHaveCSS("font-size", "16px");
+                }
+                await graph.getByRole("button", { name: "Nodes list" }).click();
+                await expect(graph.getByRole("list", { name: "Workflow nodes" })).toBeVisible();
+                expect(await nodeMarkers(graph, ".ps-workflow-outline-row")).toEqual(expected);
+                await shot(page, "ux-b-phone-outline");
+                const row = graph.getByRole("list", { name: "Workflow nodes" }).getByRole("button", { name: /^Inspect s7/ });
+                expect((await row.boundingBox()).height).toBeGreaterThanOrEqual(44);
+                await row.click();
+                const sheet = main.getByRole("dialog", { name: "Node", exact: true });
+                await expect(sheet).toHaveAttribute("aria-modal", "true");
+                const back = sheet.getByRole("button", { name: "← Graph" });
+                await expect(back).toBeFocused();
+                const [backSize, controlSize] = await back.evaluate(element => {
+                    const probe = document.createElement("span");
+                    probe.style.fontSize = "var(--ps-control-font-size, 0.92rem)";
+                    element.append(probe);
+                    const sizes = [element, probe].map(el => parseFloat(getComputedStyle(el).fontSize));
+                    probe.remove();
+                    return sizes;
+                });
+                expect(backSize).toBeGreaterThanOrEqual(controlSize);
+                const bounds = await sheet.boundingBox();
+                expect(bounds.y).toBeLessThan(2);
+                expect(bounds.height).toBeGreaterThanOrEqual(842);
+                expect((await back.boundingBox()).height).toBeGreaterThanOrEqual(44);
+                await shot(page, "ux-b-phone-node");
+                await back.press("Shift+Tab");
+                expect(await sheet.evaluate(el => el.contains(document.activeElement))).toBe(true);
+                await page.keyboard.press("Escape");
+                await expect(sheet).toBeHidden();
+                await expect(row).toBeFocused();
+                await graph.getByRole("button", { name: "Graph view" }).click();
+                await expect(graph.getByRole("button", { name: "Zoom in" })).toBeVisible();
+                const card = graph.getByRole("button", { name: "Inspect s7", exact: true });
+                await card.tap();
+                await expect(sheet).toBeVisible();
+                await back.click();
+                await expect(card).toBeFocused();
+                await viewSwitch(main, "Definition").click();
+                const definitionGraph = main.getByRole("group", { name: "Workflow graph" });
+                await expect(definitionGraph).toBeVisible();
+                const revisions = await panelTab(main, "Revisions").boundingBox();
+                expect(revisions.y + revisions.height).toBeLessThanOrEqual((await definitionGraph.boundingBox()).y + 1);
+                await shot(page, "ux-b-phone-definition");
+            });
+        });
+    }
+});
+
+test("the 768 px tablet keeps the graph and resizable Node panel together without an outline", async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 900 });
+    const { events, model } = chainFixture();
+    await routeApi(page, { workflowEvents: events, workflowState: { title: "Workflow: chain-flow", status: "running" },
+        onReadWorkflow: route => route.fulfill({ json: { ok: true, result: model } }) });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const main = workflowTab(page);
+    const graph = main.getByRole("group", { name: "Workflow graph" });
+    await flowReady(graph);
+    await expect(graph.getByRole("button", { name: "Nodes list" })).toHaveCount(0);
+    await panelTab(main, "Node").click();
+    await expect(main.getByRole("dialog", { name: "Node" })).toHaveCount(0);
+    await expect(bottomPanel(main, "node").getByRole("separator", { name: "Resize the bottom panel" })).toBeVisible();
+    await expect(graph.getByRole("button", { name: "Fit to screen" })).toBeVisible();
+});
+
 for (const [name, size, touch] of [["a phone (390 x 844, touch)", { width: 390, height: 844 }, true], ["a desktop (1440 x 900)", { width: 1440, height: 900 }, false]]) {
     test.describe(`UXP-TL-02: ${name}`, () => {
         if (touch) test.use({ hasTouch: true, isMobile: true });
-        test(`UXP-TL-02: on ${name} the fitted graph's current step is clear of the graph's controls`, async ({ page }) => {
+        test(`UXP-TL-02: on ${name} first fit and Fit to screen show the current step clear of the controls`, async ({ page }) => {
             await page.setViewportSize(size);
             const errors = [];
             page.on("pageerror", collectPageErrors(errors));
@@ -3621,17 +3811,34 @@ for (const [name, size, touch] of [["a phone (390 x 844, touch)", { width: 390, 
             // Live: the current step is the newest visit's, at the bottom of the chain.
             await expect.poll(() => litOf(card)).toEqual([expect.any(String), "0", "true"]);
             const controls = main.locator(".ps-workflow-graph-controls");
+            const viewport = graph.locator(".ps-workflow-graph-viewport");
             const clear = async () => {
-                const [a, b, area] = [await card.boundingBox(), await controls.boundingBox(), await graph.boundingBox()];
+                const [a, b, area] = [await card.boundingBox(), await controls.boundingBox(), await viewport.boundingBox()];
+                if (!a || !b || !area) return false;
                 const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
-                const inside = a.y >= area.y - 0.5 && a.y + a.height <= area.y + area.height + 0.5;
+                const inside = a.x >= area.x - 0.5 && a.x + a.width <= area.x + area.width + 0.5
+                    && a.y >= area.y - 0.5 && a.y + a.height <= area.y + area.height + 0.5;
                 return apart && inside;
             };
-            // The first fit, then Fit to screen after the person zoomed in.
-            await expect.poll(clear, { timeout: 5_000 }).toBe(true);
+            const expectCurrentAtFit = async () => {
+                expect((await settledView(graph)).scale).toBeGreaterThanOrEqual(0.8);
+                await expect.poll(clear).toBe(true);
+            };
+            await expectCurrentAtFit();
+            if (touch) {
+                const portrait = await viewOf(graph);
+                await page.setViewportSize({ width: size.height, height: size.width });
+                await expectCurrentAtFit();
+                expect(Math.abs((await viewOf(graph)).y - portrait.y)).toBeGreaterThan(1);
+            }
             await main.getByRole("button", { name: "Zoom in", exact: true }).click();
+            const zoomed = await settledView(graph);
+            if (touch) {
+                await page.setViewportSize(size);
+                sameView(zoomed, await settledView(graph));
+            }
             await main.getByRole("button", { name: "Fit to screen", exact: true }).click();
-            await expect.poll(clear, { timeout: 5_000 }).toBe(true);
+            await expectCurrentAtFit();
             await shot(page, `uxp-tl-02-fit-${size.width}`);
             expect(errors).toEqual([]);
         });
@@ -4296,6 +4503,15 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
             expect(item.x + item.width).toBeLessThanOrEqual(groupBox.x + groupBox.width + 1);
             expect(item.y + item.height).toBeLessThanOrEqual(groupBox.y + groupBox.height + 1);
         }
+        if (viewport.width < 600) {
+            const cards = await nodeMarkers(graph, ".ps-workflow-node");
+            expect(cards.careful_prep.branchGroup).toBe("views");
+            expect(cards.quick_work.branchGroup).toBe("views");
+            await graph.getByRole("button", { name: "Nodes list" }).click();
+            expect(await nodeMarkers(graph, ".ps-workflow-outline-row")).toEqual(cards);
+            await expect(graph.getByRole("list").getByRole("button", { name: /^Inspect quick_work/ })).toContainText("views");
+            await graph.getByRole("button", { name: "Graph view" }).click();
+        }
         // The Node panel in branch words: a branch step, then the parallel step.
         const details = nodeDetails(page);
         const open = async id => {
@@ -4780,10 +4996,11 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
             }
             const [head, run] = await main.locator(".ps-wf-tab-head, .ps-wf-bar.is-run").evaluateAll(elements => elements.map(element => element.getBoundingClientRect().height));
             expect(head).toBeLessThan(60);
-            // UXP-TL-01: the run bar is the picker and the state on one line, the buttons on the next.
+            // The picker shares the Definition row, with the state and buttons below it.
             expect(run).toBeLessThan(60 + 48);
             const middle = async (locator) => { const box = await locator.boundingBox(); return box.y + box.height / 2; };
-            expect(Math.abs(await middle(bar.locator(".ps-wf-state")) - await middle(shown))).toBeLessThanOrEqual(1);
+            expect(Math.abs(await middle(main.getByRole("combobox", { name: "Workflow definition" })) - await middle(shown))).toBeLessThanOrEqual(1);
+            expect(await middle(bar.locator(".ps-wf-state"))).toBeGreaterThan(await middle(shown) + 35);
             expect(await middle(bar.getByRole("button", { name: "Pause", exact: true }))).toBeGreaterThan(await middle(shown) + 40);
         } else {
             await expect(bar.locator(".ps-wf-bar-text")).toHaveText(/^revision 1 · \d/);
@@ -4795,7 +5012,8 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
         await viewSwitch(main, "Definition").click();
         await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
         await checkIcons(["Definition", "Workflows", "Start another…", "YAML", "Compare"]);
-        if (phone) expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(150);
+        // Definition now keeps its 44 px Node/Revisions tabs above the graph.
+        if (phone) expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(150 + 44);
         await shot(page, `owner-1343-icons-definition-${viewport.width}`);
         // Stop's dialog keeps its words.
         await viewSwitch(main, "Workflows").click();
@@ -5430,7 +5648,7 @@ test("the bottom panel keeps one height across its tabs, resizes by drag and key
     expect(errors).toEqual([]);
 });
 
-test("on a phone the bottom panel's sheet keeps one height across its tabs", async ({ page }) => {
+test("on a phone Log and Variables keep their sheet height; Node fills the viewport", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
@@ -5440,10 +5658,13 @@ test("on a phone the bottom panel's sheet keeps one height across its tabs", asy
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
     await panelTab(main, "Log").click();
     await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
-    const heights = await everyPanelHeight(main);
-    expect(heights.length).toBeGreaterThan(1);
-    expect(new Set(heights).size).toBe(1);
+    const height = await panelHeight(main);
     await expect(main.getByRole("separator", { name: "Resize the bottom panel", exact: true })).toBeVisible();
+    await panelTab(main, "Variables").click();
+    expect(await panelHeight(main)).toBe(height);
+    await panelTab(main, "Node").click();
+    expect(await panelHeight(main)).toBe(844);
+    await expect(main.getByRole("separator", { name: "Resize the bottom panel", exact: true })).toHaveCount(0);
     expect(errors).toEqual([]);
 });
 

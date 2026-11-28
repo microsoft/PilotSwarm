@@ -21,7 +21,7 @@ import { WorkflowToolButton } from "./workflow-tool-button.js";
 import { PHONE_MEDIA_QUERY, useMediaQuery } from "./use-media-query.js";
 import { WORKFLOW_RUN_STATE_WORDS, workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowStartModels } from "../../core/src/workflow-words.js";
 import {
-    BottomPanel, DecisionAvailabilityNotice, Dialog, FacedPicker, LIST_READ_LIMIT, NodeFacts, StartDialog, StateChip, WorkflowRunView, WorkflowStage, revisionLine, shownTime, shownTimeTitle,
+    BottomPanel, DecisionAvailabilityNotice, Dialog, FacedPicker, LIST_READ_LIMIT, NodeFacts, StartDialog, StateChip, WorkflowNumberPicker, WorkflowRunView, WorkflowStage, revisionLine, shownTime, shownTimeTitle,
     workflowGraphMode,
 } from "./workflow-tab.js";
 
@@ -150,8 +150,9 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
     return h("section", { className: `ps-wf-tab${mobile ? " is-mobile" : ""}${phone ? " is-phone" : ""}`, "aria-label": "Workflow", "data-view": view,
         "data-definition": definition.name, "data-definition-id": definition.definitionId, "data-revision": revision ?? undefined,
         "data-session-definitions": "true" },
-        h("header", { className: `ps-wf-tab-head is-pickers${wraps ? " is-two-lines" : ""}` },
+        h("header", { className: `ps-wf-tab-head is-pickers${wraps ? " is-two-lines" : ""}${phone && !onDefinition && workflow ? " has-run-picker" : ""}` },
             h(SessionDefinitionPicker, { definitions, chosen: definition, onChoose: chooseDefinition }),
+            phone && !onDefinition && workflow ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, phone }) : null,
             wraps ? modes : null,
             rest,
             wraps ? null : modes),
@@ -254,9 +255,9 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
     const panel = panels.includes(tab.definitionPanel) ? tab.definitionPanel : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
-    const select = id => {
+    const select = (id, { open = false } = {}) => {
         setSelectedId(id);
-        if (!mobile || id === selectedId) setTab({ definitionPanel: "node" });
+        if (open || !mobile || id === selectedId) setTab({ definitionPanel: "node" });
     };
     const line = revisionLine(model, { writing: ownerWorking && revision === definition.currentRevision, writer: ownerTitle });
     const nextNumber = sessionNextWorkflowNumber(definition);
@@ -311,7 +312,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
             h("button", { type: "button", className: "ps-mini-button", onClick: retry }, "Retry")) : null,
         line ? h("p", { className: `ps-wf-line ${line.calm ? "is-quiet" : "is-error"}`, role: "status", "data-drafting": line.calm ? "true" : undefined }, line.text) : null,
         h(DecisionAvailabilityNotice, { states: model?.graph?.states, decision }),
-        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, side, onPanel: id => setTab({ definitionPanel: id }) },
+        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, phone, side, onPanel: id => setTab({ definitionPanel: id }) },
             // OF-S2-8: the node's script and samples come from the revision's YAML, for those who may read it.
             panel === "node" ? h(NodeFacts, { node: selected, yaml: read?.phase === "ready" ? access.yaml : null, pending: read?.phase !== "ready" && read?.phase !== "failed",
                 hidden: read?.phase === "failed" ? `The script could not be read: ${read.error ?? "no reason given"}`
@@ -320,7 +321,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
                 : null) },
         h("div", { className: "ps-wf-main", hidden: mode !== "graph" || undefined },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: placesKey, viewport: graphView, onViewport: setGraphView,
-                places, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
+                places, onPlaces, phone, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
                 : projection && line ? h("div", { className: "ps-wf-errors" }, h(WorkflowDiagnostics, { diagnostics: projection.diagnostics }))
                 : projection ? h(WorkflowNoGraph, { projection })
                 : h("p", { className: "ps-wf-muted" }, Number.isSafeInteger(revision) ? `Reading revision ${revision}…` : "No revisions yet.")),
@@ -678,7 +679,7 @@ function SessionRunView({ controller, ownerId, definition, workflow, tab, setTab
         h("p", { className: "ps-wf-line" },
             h("button", { type: "button", className: "ps-link-button", "data-action": "back-to-workflows", onClick: onBack }, "Back to Workflows")),
         h(WorkflowRunView, { controller, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen, nodeStateId, sessionRevision: revision, extraActions,
-            rerun }),
+            rerun, pickerInHeader: phone }),
         again ? h(StartDialog, { controller, sessionId: definition.definitionId, name: definition.name, number: nextNumber,
             source: { number: workflow.number, inputs: workflowRunInputs(workflowChildModel(view)) },
             // UX2D-F9: once its revision is read, its schema is the contract (none: it takes no inputs), as Start's is.
