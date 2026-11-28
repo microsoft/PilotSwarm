@@ -6,7 +6,7 @@
  * said twice. Pure: `now` only decides whether a time shows its date.
  */
 import { shortSessionId } from "./formatting.js";
-import { compareWorkflowVisitRank, formatSeconds, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind, workflowSenderText } from "./workflow-view.js";
+import { compareWorkflowVisitRank, formatSeconds, workflowReplayFrames, workflowVisitScope, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind, workflowSenderText } from "./workflow-view.js";
 import { workflowErrorParts, workflowErrorLeavesOut, workflowServerErrorWords } from "./workflow-error-words.js";
 import { workflowDecisionSummary } from "./workflow-decision.js";
 import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowUtcClock } from "./workflow-words.js";
@@ -261,15 +261,44 @@ export function workflowNodeNext(node, taken = null) {
     return { lines, failure };
 }
 
-/** The route an ended visit took: its outcome, when it has one. */
-const takenRoute = execution => (execution && typeof execution.outcome === "string" && execution.outcome
-    && execution.status !== "running" && execution.status !== "pending" ? execution.outcome : null);
+/**
+ * Review 2026-11-28 (R2): the route `visit` took, from evidence only, or null. The evidence is the visit that followed it
+ * in its own scope: the one that names it as its predecessor, else the next visit entered in the same scope (one that
+ * names no other predecessor and was not a catch-all's entry). The route is the one of the node's routes that leads to
+ * that visit's step: the visit's outcome when it is among them, else the only one. A visit still running, or one that
+ * ended with no later visit took none, unless the run ended at a terminal step one of its routes names (`terminalState`,
+ * the ended run's, as the moment shown has it: a terminal step has no visit of its own), the last visit of the run's
+ * root. `visits`: every loaded visit; `atMs`: the moment the timeline shows, when a later visit had not been entered yet.
+ * Pure.
+ */
+export function workflowRouteTaken(node, visit, visits, { atMs = null, terminalState = null } = {}) {
+    if (!isRecord(node) || !isRecord(node.next) || !isRecord(visit) || typeof visit.id !== "string") return null;
+    if (visit.status === "pending" || visit.status === "running") return null;
+    const by = Number.isFinite(atMs) ? atMs : Infinity;
+    const others = (Array.isArray(visits) ? visits : []).filter(item => isRecord(item) && typeof item.id === "string"
+        && item.id !== visit.id && typeof item.stateId === "string" && !(timeOf(item.enteredAt) > by));
+    let next = others.find(item => item.predecessorId === visit.id && item.catchAll !== true) ?? null;
+    if (!next) {
+        const frames = workflowReplayFrames([visit, ...others]);
+        const at = frames.findIndex(frame => frame.nodeExecutionId === visit.id);
+        const scope = workflowVisitScope(visit);
+        const byId = new Map(others.map(item => [item.id, item]));
+        const later = at < 0 ? undefined : frames.slice(at + 1).map(frame => byId.get(frame.nodeExecutionId))
+            .find(item => item && workflowVisitScope(item) === scope);
+        next = later && later.catchAll !== true && (typeof later.predecessorId !== "string" || later.predecessorId === visit.id) ? later : null;
+        if (!later && at >= 0 && scope === "root" && typeof terminalState === "string" && terminalState) next = { stateId: terminalState };
+    }
+    if (!next) return null;
+    const labels = Object.entries(node.next).filter(([, target]) => target === next.stateId).map(([label]) => label);
+    if (typeof visit.outcome === "string" && labels.includes(visit.outcome)) return visit.outcome;
+    return labels.length === 1 ? labels[0] : null;
+}
 
 /**
  * The whole summary of a node for the Node panel: { what, now, runs, result, agent, next }. `execution` is the visit
- * shown (a branch step's chosen branch, else the node's current visit).
+ * shown (a branch step's chosen branch, else the node's current visit); `taken`, the route it took (workflowRouteTaken), or null.
  */
-export function workflowNodeSummary(node, { execution = node?.current ?? null, ended = undefined, now = Date.now(), sessionName = null } = {}) {
+export function workflowNodeSummary(node, { execution = node?.current ?? null, ended = undefined, now = Date.now(), sessionName = null, taken = null } = {}) {
     if (!node) return null;
     const agent = node.kind === "agent" ? {
         sessionMode: workflowAgentSessionMode(node),
@@ -285,7 +314,7 @@ export function workflowNodeSummary(node, { execution = node?.current ?? null, e
     return {
         what: workflowNodeWhat(node), now: workflowNodeNow(node, execution, now), runs: workflowNodeRuns(node, execution, now),
         ...(typeof node.about?.notes === "string" ? { notes: node.about.notes } : {}),
-        ...(node.kind === "decision" || node.type === "decision" ? { decision: workflowDecisionSummary(node, execution) } : {}),
+        ...(node.kind === "decision" || node.type === "decision" ? { decision: workflowDecisionSummary(node, execution, { taken }) } : {}),
         ...(node.kind === "spawn" || node.type === "spawn" ? {
             spawn: {
                 definition: typeof node.definition === "string" ? node.definition : null,
@@ -310,7 +339,7 @@ export function workflowNodeSummary(node, { execution = node?.current ?? null, e
             })(),
         } : {}),
         runsTitle: node.partial && node.runs ? "Older visits not loaded" : null,
-        result: workflowNodeResult(node, execution, { ended }), agent, next: workflowNodeNext(node, takenRoute(execution)),
+        result: workflowNodeResult(node, execution, { ended }), agent, next: workflowNodeNext(node, taken),
         // A chosen item (`ended` given) or a For each step that has no result of its own here says so (review UI-3).
         noResult: noResultText(node, execution, ended),
     };

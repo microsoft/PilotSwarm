@@ -551,7 +551,7 @@ test("a completed Decision uses the server summary when its valid output preview
     const summaryHtml = renderToStaticMarkup(React.createElement(WorkflowNodeSummary, {
         selected, nodes: [selected], select() {}, runId: read.run.runId,
     }));
-    assert.match(summaryHtml, /data-fact="now"[^>]*>.*?Done/);
+    assert.doesNotMatch(summaryHtml, /data-fact="now"/); // R6: the verdict line is the status; no generic "Done" beside it
     assert.match(summaryHtml, /data-fact="decision-verdict"[^>]*>Scored 2\.37/);
     assert.ok(summaryHtml.includes(longLevel));
     assert.doesNotMatch(summaryHtml, /Not run|No Decision result yet/);

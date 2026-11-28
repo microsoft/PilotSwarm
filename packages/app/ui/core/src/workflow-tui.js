@@ -9,7 +9,7 @@ import {
     workflowJoinWords,
 } from "./workflow-view.js";
 import { workflowRunPickerModel } from "./workflow-run-picker.js";
-import { workflowFirstSentence, workflowNodeNext, workflowNodeWhat } from "./workflow-node-summary.js";
+import { workflowFirstSentence, workflowNodeNext, workflowNodeWhat, workflowRouteTaken } from "./workflow-node-summary.js";
 import { workflowDecisionDefinition } from "./workflow-decision.js";
 import { WORKFLOW_VISIT_WORDS, workflowSendReceiptPreview, workflowVisitValueText, workflowWholeInput } from "./workflow-visit-io.js";
 import {
@@ -1616,14 +1616,17 @@ function executionResultLines(node, projection) {
         color: input === null ? "gray" : "white", indent: "  " });
     if (result.kind === "pending") lines.push({ text: "No result yet", color: "yellow", indent: "  " });
     else if (result.kind === "error") {
-        if (decision) lines.push({ text: `Decision failure: ${decision.text}`, color: "red", indent: "  " });
-        else {
+        // Review R6: a Decision's failure is its verdict line, said once above.
+        if (!decision) {
             const detail = result.code ? workflowFailureDetail(result.code) : result.effectStatus ? `action ${result.effectStatus}` : null;
             lines.push({ text: `Error${detail ? ` · ${detail}` : ""}: ${result.value === null ? "no error text" : shownText(result.value)}`,
                 color: "red", indent: "  " });
         }
-    } else if (result.kind === "output") lines.push({ text: decision ? `Decision: ${decision.text}` : `${WORKFLOW_VISIT_WORDS.output}: ${shownText(workflowSendReceiptPreview(result.value))}`,
-        color: "white", indent: "  " });
+    } else if (result.kind === "output") {
+        // Review R6: a Decision's verdict is the details' one line; it is not said again here.
+        if (!decision) lines.push({ text: `${WORKFLOW_VISIT_WORDS.output}: ${shownText(workflowSendReceiptPreview(result.value, node))}`,
+            color: "white", indent: "  " });
+    }
     else lines.push({ text: "No output", color: "gray", indent: "  " });
     const needsWhole = decision ? decision.needsWholeValue : result.truncated;
     const entry = typeof execution.id === "string" ? workflowExecutionValue(projection.executionValues, runId, execution.id) : null;
@@ -1809,11 +1812,16 @@ function detailLines(selection, width, decisionCapability = null) {
     const ending = workflowVisitEnding(workflowShownExecution(node, projection.flow?.runId ?? null, projection.selectedExecution).execution);
     if (ending) for (const text of wrapped(`Why it ended: ${ending.text}`, Math.max(20, width))) add(text);
     const shownDecisionVisit = workflowShownExecution(node, projection.flow?.runId ?? null, projection.selectedExecution).execution;
+    // Review R2: the route the visit shown took, from evidence only (workflowRouteTaken, as the Portal): ▶ in Next, "took".
+    const taken = shownDecisionVisit ? workflowRouteTaken(node, shownDecisionVisit, projection.flow?.allExecutions ?? node.executions,
+        { terminalState: projection.flow?.status?.terminalState ?? null }) : null;
     if (node.kind === "decision") {
-        const decision = workflowDecisionSummary(node, shownDecisionVisit);
-        // Review UX-A3: the Portal's one verdict line, in the same words (workflowDecisionSummary), and the model's short name.
+        const decision = workflowDecisionSummary(node, shownDecisionVisit, { taken });
+        // Review UX-A3, R6: the Portal's one verdict line, once, in the same words (workflowDecisionSummary), the model's
+        // short name and the call's latency.
         for (const text of wrapped(`Decision: ${decision.text}`, Math.max(20, width))) add(text, "cyan");
         if (decision.model) add(`Model: ${decision.model}`);
+        if (decision.latency) add(`Latency: ${decision.latency}`);
         if (decision.warning) add(`! ${decision.warning}`, "yellow");
     }
     // An agent state's task, the workflow interface it names and what the shown run pins it to, as the portal says them.
@@ -1889,13 +1897,14 @@ function detailLines(selection, width, decisionCapability = null) {
     }
     if (selected.transitions.length) {
         // Where each outcome goes, in the portal's words (finding 7): an error route says when it is taken, never "runtime error route".
-        const next = workflowNodeNext(node);
+        const next = workflowNodeNext(node, taken);
         const words = new Map(next.lines.map(line => [line.label, line.text]));
         add("Next:", "cyan");
         for (const route of selected.transitions) {
             const notes = [route.kind === "branch" ? (route.lane !== undefined ? `where branch ${route.lane} starts` : "where each item starts") : null,
                 route.loop ? "↺ in a loop" : null].filter(Boolean);
-            const said = route.kind === "error" && words.has(route.label) ? words.get(route.label) : `${route.label} → ${route.target}`;
+            const said = route.kind === "error" && words.has(route.label) ? words.get(route.label)
+                : `${route.label === taken ? "▶ " : ""}${route.label} → ${route.target}`;
             add(`  ${said}${notes.length ? ` · ${notes.join(" · ")}` : ""}`);
             if (typeof node.routeNotes?.[route.label] === "string") {
                 for (const paragraph of node.routeNotes[route.label].split("\n")) for (const text of wrapped(paragraph, Math.max(20, width), "    ")) add(text);

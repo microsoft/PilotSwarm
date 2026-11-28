@@ -7,7 +7,7 @@ import {
     workflowRevisionErrorsText, workflowJoinWords, workflowVisitScope, workflowNotReachedText, workflowItemList,
 } from "../../core/src/workflow-view.js";
 import { workflowRunPickerModel } from "../../core/src/workflow-run-picker.js";
-import { workflowNodeSummary } from "../../core/src/workflow-node-summary.js";
+import { workflowNodeSummary, workflowRouteTaken } from "../../core/src/workflow-node-summary.js";
 import { workflowDecisionSummary } from "../../core/src/workflow-decision.js";
 import { workflowOutcomeWord, workflowShortTime, workflowTimeTitle } from "../../core/src/workflow-words.js";
 import { WORKFLOW_BASE_INSTRUCTIONS_CHANGED, WORKFLOW_BASE_INSTRUCTIONS_OWNER_ONLY } from "../../core/src/workflow-agent-log.js";
@@ -570,20 +570,28 @@ export function workflowNodeDetailsVisit(node, { runId, selection, branch, repla
  * Workflows a reused or supplied visit came from.
  */
 export function WorkflowNodeSummary({ selected, nodes, select, openSession = null, runId = null, executionValues = null, onReadWholeValue = null,
-    branchIndex = null, onBranch = null, onLog = null, sections = null, replay = null, visits = null, selection = null, sessionName = null, rerun = null, hideNow = false }) {
+    branchIndex = null, onBranch = null, onLog = null, sections = null, replay = null, visits = null, selection = null, sessionName = null, rerun = null, hideNow = false,
+    terminalState = null }) {
     const branch = workflowBranchChoice(selected.branches, branchIndex);
     const current = branch ? branch.execution : selected.current ?? null;
+    const visit = workflowNodeDetailsVisit(selected, { runId, selection, branch, replay });
+    // Review 2026-11-28 (R2): the route the visit shown took, from evidence only; ▶ in Next and "took" in the verdict.
+    const taken = visit ? workflowRouteTaken(selected, visit, visits ?? selected.executions,
+        { atMs: replay?.frame?.atMs ?? null, terminalState }) : null;
     // Review UI-3: a chosen item shows its own result (its latest ended visit in that item), never another item's.
-    const summary = workflowNodeSummary(selected, { execution: current, ...(branch ? { ended: branch.ended ?? null } : {}) });
+    const summary = workflowNodeSummary(selected, { execution: current, taken, ...(branch ? { ended: branch.ended ?? null } : {}) });
     const fact = (label, value, extra = {}) => value ? h("div", { className: "ps-wf-fact", key: label, ...extra, title: extra.title ?? undefined },
         h("span", null, label), h("strong", null, value)) : null;
-    const visit = workflowNodeDetailsVisit(selected, { runId, selection, branch, replay });
     const visitReceive = selected.kind === "receive"
         ? workflowNodeSummary(selected, { execution: visit ?? current, sessionName }).receive : null;
     const io = visit ? workflowVisitIo(selected, visit, { recorded: workflowRecordedVisit(visits, visit), atMs: replay?.frame?.atMs ?? null,
         numberOf: rerun?.numberOf ?? null, workflowNumber: rerun?.workflowNumber ?? null }) : null;
     const rerunState = rerun && visit ? rerun.stateOf(workflowRecordedVisit(visits, visit) ?? visit, selected) : null;
-    const apart = summary.result && (!io || (!replay && io.output.kind === "pending" && summary.result.executionId !== io.id)) ? summary.result : null;
+    // The verdict is the visit shown's (review R2, R6), once: it stands for the status line and the result.
+    const decision = summary.decision ? workflowDecisionSummary(selected, visit ?? current, { taken }) : null;
+    // Review 2026-11-28 (R6): a Decision's verdict is said once: no "Done · …" line, no result block or Output digest again.
+    const verdict = Boolean(decision && decision.outcome !== "Not run");
+    const apart = summary.result && !(verdict && !summary.result.truncated) && (!io || (!replay && io.output.kind === "pending" && summary.result.executionId !== io.id)) ? summary.result : null;
     const apartVisit = apart && io ? (selected.executions ?? []).find(item => item?.id === apart.executionId) : null;
     const result = apart ? { ...apart, label: `${apart.label}${Number.isSafeInteger(apartVisit?.ordinal) ? ` · visit ${apartVisit.ordinal}` : ""}` } : null;
     const whole = result?.executionId && runId && (!result.semantic || result.truncated)
@@ -596,7 +604,6 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
     const kind = selected.kind ?? selected.type;
     const stub = kind === "wait" || (kind === "terminal" && /^Ends the Workflow: /.test(summary.what || ""));
     const what = summary.what && (selected.about?.description || !stub) ? summary.what : null;
-    const decision = summary.decision ?? null;
     const actions = [
         rerunState ? h("button", { key: "rerun", type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-node",
             "data-execution": visit.id, disabled: !rerunState.enabled, title: rerunState.title, onClick: () => rerun.open(visit.id, rerunState.mode) },
@@ -611,7 +618,7 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
             selected.runs === 1 ? "Show in Log" : `Show ${selected.runs} visits in Log`) : null,
     ].filter(Boolean);
     return h("div", { className: "ps-wf-summary" },
-        summary.now && !hideNow ? h("p", { className: "ps-wf-status-line", "data-fact": "now" }, summary.now) : null,
+        summary.now && !hideNow && !verdict ? h("p", { className: "ps-wf-status-line", "data-fact": "now" }, summary.now) : null,
         decision ? h("p", { className: `ps-wf-verdict${decision.failure ? " is-error" : ""}`, "data-fact": "decision-verdict" }, decision.text) : null,
         decision?.warning ? h("p", { className: "ps-wf-muted", role: "status", "data-field": "decision-warning" }, decision.warning) : null,
         actions.length ? h("div", { className: "ps-wf-node-actions", "data-field": "node-actions" }, ...actions) : null,
@@ -642,7 +649,7 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
                 { "data-fact": "receive-taken" }) : null,
             decision?.model ? fact("Model", decision.model, { "data-fact": "decision-model" }) : null,
             decision?.latency ? fact("Latency", decision.latency, { "data-fact": "decision-latency" }) : null),
-        io ? h(WorkflowVisitSection, { key: io.id, io, result: !result, runId, executionValues, onReadWholeValue, onOpenOrigin: openSession }) : null,
+        io ? h(WorkflowVisitSection, { key: io.id, io, result: !result, said: verdict && io.output.semantic && !io.output.truncated, runId, executionValues, onReadWholeValue, onOpenOrigin: openSession }) : null,
         result ? h("div", { className: `ps-wf-result${result.error ? " is-error" : ""}`, "data-fact": "result" },
             h("h3", null, result.label),
             h(CodeBlock, { text: result.text, language: "auto" }),

@@ -84,15 +84,23 @@ export function workflowRecordedVisit(visits, visit) {
 /** The ids a send's delivery receipt records for the runtime (review 2026-11-28, UX-A5: envelope ids are not shown). */
 const RECEIPT_IDS = ["exchangeId", "workflowSessionId", "runId", "nodeExecutionId", "stateId", "recipientSessionId", "payloadSha256", "clientMessageId"];
 
+/** Whether `node` is a send step (a tell_parent or any other messaging send), the only node whose output is an engine receipt. */
+export function workflowIsSendNode(node) {
+    return node?.kind === "send" || (node?.type === "messaging" && node?.mode === "send");
+}
+
 /**
  * A send's delivery receipt (its recorded output: the ids of its envelope, its contract, attempts and time) as a person
- * reads it: the ids left out. Any other preview, also a receipt cut short, is returned as it is. Pure.
+ * reads it: the engine's ids left out. Only a send step's output that is a proven receipt (its exchange id, payload digest
+ * and contract) is changed; any other node's output, a payload with the same keys, or a receipt cut short is returned as
+ * it is (review 2026-11-28, R3: customer fields and nulls are never dropped). Pure.
  */
-export function workflowSendReceiptPreview(preview) {
-    if (typeof preview !== "string" || !preview.startsWith("{")) return preview;
+export function workflowSendReceiptPreview(preview, node) {
+    if (!workflowIsSendNode(node) || typeof preview !== "string" || !preview.startsWith("{")) return preview;
     let parsed;
     try { parsed = JSON.parse(preview); } catch { return preview; }
-    if (!isRecord(parsed) || typeof parsed.exchangeId !== "string" || typeof parsed.payloadSha256 !== "string") return preview;
+    if (!isRecord(parsed) || typeof parsed.exchangeId !== "string" || typeof parsed.contract !== "string"
+        || typeof parsed.payloadSha256 !== "string" || !/^[0-9a-f]{64}$/.test(parsed.payloadSha256)) return preview;
     const kept = Object.fromEntries(Object.entries(parsed).filter(([key, item]) => !RECEIPT_IDS.includes(key) && item !== null));
     return JSON.stringify(kept);
 }
@@ -108,7 +116,7 @@ function outputOf(node, full) {
             summary: Boolean(result.summary), semantic: Boolean(result.semantic), error: Boolean(result.error), executionId: full.id };
         return { kind: "none", label: WORKFLOW_VISIT_WORDS.output, text: WORKFLOW_VISIT_WORDS.noOutput, truncated: false, executionId: full.id };
     }
-    const value = full.outputPreview === "null" ? null : workflowVisitValueText(workflowSendReceiptPreview(full.outputPreview));
+    const value = full.outputPreview === "null" ? null : workflowVisitValueText(workflowSendReceiptPreview(full.outputPreview, node));
     if (value) return { kind: "output", label: WORKFLOW_VISIT_WORDS.output, text: value.text, truncated: value.truncated, summary: false,
         semantic: false, error: false, executionId: full.id };
     // A message sent or taken, when the visit records no output of its own.
@@ -149,8 +157,9 @@ export function workflowVisitIo(node, visit, { recorded = null, atMs = null, now
     const output = ended ? outputOf(node, full)
         : { kind: "pending", label: WORKFLOW_VISIT_WORDS.output, text: WORKFLOW_VISIT_WORDS.running, truncated: false, executionId: full.id };
     const input = workflowVisitValueText(visit.inputPreview ?? full.inputPreview);
-    // Review 2026-11-28 (UX-A5): an output that is its input again (an End's error) is said once, under Input.
-    const same = Boolean(input) && output.kind !== "pending" && output.kind !== "none" && !output.semantic && output.text === input.text;
+    // Review 2026-11-28 (UX-A5): an output that is its input again (an End's error) is said once, under Input; only when both
+    // are whole (R3: two long values that share a preview are not the same).
+    const same = Boolean(input) && !input.truncated && !output.truncated && output.kind !== "pending" && output.kind !== "none" && !output.semantic && output.text === input.text;
     return {
         id: visit.id, ordinal, header, input,
         output: { ...output, ...(same ? { sameAsInput: true } : {}), recordedAfter: after ? WORKFLOW_VISIT_WORDS.recordedAfter(workflowTimeTitle(endMs)) : null },

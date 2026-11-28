@@ -222,7 +222,7 @@ test("a Decision summary normalized from its read row reads whole again: choice 
     const execution = workflowExecutionOfRow(done("route_ticket", 1, "uncertain", { decisionSummary: server, outputPreview: `{"questionType":"choice","x":"${"y".repeat(480)}…` }));
     const node = projectWorkflow({ readModel: readModel({ graph: { revision: 1, initial: "route_ticket", states: [CHOICE, DONE] },
         nodeExecutions: [done("route_ticket", 1, "uncertain", { decisionSummary: server })] }) }).nodes.find(item => item.id === "route_ticket");
-    const words = workflowDecisionSummary(node, execution);
+    const words = workflowDecisionSummary(node, execution, { taken: "uncertain" }); // R2: "took" needs route evidence
     assert.equal(words.text, "Uncertain · took done (engineering 75%, needs 80%) · billing 12.5% · support 12.5%");
     assert.equal(words.needsWholeValue, false);
     const noul = { ...server, questionType: "noul", outcome: "yes", selection: "yes", confidence: 0.9,
@@ -231,7 +231,7 @@ test("a Decision summary normalized from its read row reads whole again: choice 
     assert.deepEqual([twice.selection, twice.threshold, twice.uncertain], ["yes", null, false]);
     // A bounded summary that kept none of its probabilities still says its selection; the whole value is offered.
     const cut = workflowDecisionSummary(node, workflowExecutionOfRow(done("route_ticket", 1, "uncertain",
-        { decisionSummary: { ...server, probabilities: [], truncated: true } })));
+        { decisionSummary: { ...server, probabilities: [], truncated: true } })), { taken: "uncertain" });
     assert.equal(cut.text, "Uncertain · took done (engineering 75%, needs 80%)");
     assert.equal(cut.needsWholeValue, true);
 });
@@ -297,11 +297,12 @@ test("UX-A5: no envelope ids, no repeated error, the runtime prompt folded behin
     const receipt = JSON.stringify({ exchangeId: "ex-1", workflowSessionId: "wf-1", runId: "run-1", nodeExecutionId: "nx-1", stateId: "tell_parent",
         recipientSessionId: "parent-1", recipientKind: "agent", contract: "Note@1", payloadSha256: "ab".repeat(32), clientMessageId: "cm-1", input: null,
         attempts: 1, deliveredAt: "2026-11-28T19:33:23.000Z" });
-    const shown = workflowSendReceiptPreview(receipt);
+    const send = { id: "tell_parent", kind: "send" };
+    const shown = workflowSendReceiptPreview(receipt, send);
     for (const leak of ["exchangeId", "payloadSha256", "clientMessageId", "nodeExecutionId", "parent-1", "ex-1"]) assert.ok(!shown.includes(leak), leak);
     assert.deepEqual(JSON.parse(shown), { recipientKind: "agent", contract: "Note@1", attempts: 1, deliveredAt: "2026-11-28T19:33:23.000Z" });
-    assert.equal(workflowSendReceiptPreview('{"exchangeId":"ex-1","cut'), '{"exchangeId":"ex-1","cut', "a cut preview stays as it is");
-    assert.equal(workflowSendReceiptPreview('{"fact":"x"}'), '{"fact":"x"}');
+    assert.equal(workflowSendReceiptPreview('{"exchangeId":"ex-1","cut', send), '{"exchangeId":"ex-1","cut', "a cut preview stays as it is");
+    assert.equal(workflowSendReceiptPreview('{"fact":"x"}', send), '{"fact":"x"}');
     const error = JSON.stringify({ code: "execution_failed", details: { exitCode: 1, stderr: "Error: The input asked for a failure." } });
     const io = workflowVisitIo({ id: "fail", kind: "end" }, { id: "nx-f", status: "completed", inputPreview: error, outputPreview: error,
         startedAt: "2026-11-28T19:31:29.000Z", endedAt: "2026-11-28T19:31:29.015Z" });
@@ -312,4 +313,48 @@ test("UX-A5: no envelope ids, no repeated error, the runtime prompt folded behin
     assert.ok(html.includes("Same as input"));
     assert.equal(workflowCharsWords(64_717), "65k chars");
     assert.equal(workflowCharsWords(812), "812 chars");
+});
+
+// Review R3: only an engine receipt of a send step is trimmed. A customer payload with the same keys, on any other node,
+// keeps every field and its nulls; two long values that share a preview are not "the same as input".
+test("R3: a non-send payload with receipt keys keeps every field; distinct long values are not the same", () => {
+    const payload = JSON.stringify({ exchangeId: "customer-ex", runId: "r-9", payloadSha256: "ab".repeat(32), contract: "Note@1", note: null });
+    for (const node of [{ id: "build", kind: "script" }, { id: "draft", kind: "agent" }, { id: "inbox", kind: "receive" }]) {
+        assert.equal(workflowSendReceiptPreview(payload, node), payload, node.kind);
+        const io = workflowVisitIo(node, { id: `nx-${node.id}`, status: "completed", outputPreview: payload, enteredAt: "2026-11-28T19:31:29.000Z", endedAt: "2026-11-28T19:31:30.000Z" });
+        assert.deepEqual(JSON.parse(io.output.text), JSON.parse(payload), `${node.kind} keeps the ids and the null`);
+    }
+    const send = { id: "tell_parent", kind: "send" };
+    const unproven = JSON.stringify({ exchangeId: "ex-1", contract: "Note@1", payloadSha256: "not-a-digest", runId: "r-1" });
+    assert.equal(workflowSendReceiptPreview(unproven, send), unproven, "a receipt without a real digest is not a proven receipt");
+    const head = '{"report":"' + "x".repeat(40);
+    const io = workflowVisitIo({ id: "copy", kind: "script" }, { id: "nx-long", status: "completed",
+        inputPreview: `${head}…`, outputPreview: `${head}…`, enteredAt: "2026-11-28T19:31:29.000Z", endedAt: "2026-11-28T19:31:30.000Z" });
+    assert.equal(io.input.truncated, true);
+    assert.equal(io.output.truncated, true);
+    assert.equal(io.output.sameAsInput, undefined, "cut previews that match are not the same value");
+    const html = renderToStaticMarkup(React.createElement(WorkflowVisitSection, { io, runId: "run-1", onReadWholeValue: () => {} }));
+    assert.ok(html.includes('data-action="whole-value"'), "the cut output keeps Show all");
+});
+
+// Review R3, the TUI: the same rule. A send's proven receipt shows no envelope ids; another node's payload with the same
+// keys keeps all of them.
+test("R3: the TUI trims only a send step's proven receipt", async () => {
+    const receipt = JSON.stringify({ exchangeId: "ex-1", runId: "run-1", nodeExecutionId: "nx-1", contract: "Alert@1",
+        payloadSha256: "ab".repeat(32), recipientKind: "agent", attempts: 1 });
+    const payload = JSON.stringify({ exchangeId: "customer-ex", payloadSha256: "ab".repeat(32), contract: "Alert@1", note: null });
+    const model = readModel({ nodeExecutions: [
+        done("poll", 1, "changed", { inputPreview: "{}", outputPreview: payload }),
+        done("notify", 2, "sent", { inputPreview: "{}", outputPreview: receipt }),
+    ] });
+    const h = harness(model);
+    await h.controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
+    await settle();
+    h.store.dispatch({ type: "ui/modal", modal: { ...h.store.getState().ui.modal, selectedNodeId: "notify" } });
+    let lines = details(h.store).join("\n");
+    assert.ok(lines.includes('"recipientKind":"agent"'), lines);
+    for (const leak of ["ex-1", "nx-1", "payloadSha256"]) assert.ok(!lines.includes(leak), `${leak}\n${lines}`);
+    h.store.dispatch({ type: "ui/modal", modal: { ...h.store.getState().ui.modal, selectedNodeId: "poll" } });
+    lines = details(h.store).join("\n");
+    assert.ok(lines.includes('"exchangeId":"customer-ex"') && lines.includes('"note":null'), lines);
 });

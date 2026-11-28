@@ -55,9 +55,9 @@ function VisitProvenance({ provenance, onOpen }) {
 /**
  * One visit's section in the Node panel (workflowVisitIo's model, `io`). `result`: its Output block is the node's result
  * (data-fact "result"), as the Result block was. `runId`, `executionValues` and `onReadWholeValue` read and show the
- * visit's whole values. `onOpenOrigin` opens the Workflow a re-run's reused or supplied visit came from.
+ * visit's whole values. `said`: its Output is a Decision's whole verdict, already shown, so it is left out. `onOpenOrigin` opens the Workflow a re-run's reused or supplied visit came from.
  */
-export function WorkflowVisitSection({ io, result = true, runId = null, executionValues = null, onReadWholeValue = null, onOpenOrigin = null }) {
+export function WorkflowVisitSection({ io, result = true, said = false, runId = null, executionValues = null, onReadWholeValue = null, onOpenOrigin = null }) {
     const entry = runId ? workflowExecutionValue(executionValues, runId, io.id) : null;
     const output = io.output;
     const canRead = Boolean(onReadWholeValue && runId);
@@ -78,10 +78,14 @@ export function WorkflowVisitSection({ io, result = true, runId = null, executio
             io.input?.truncated && canRead ? button(wholeInput && !loading ? `${WORKFLOW_VISIT_WORDS.showAllInput} again` : WORKFLOW_VISIT_WORDS.showAllInput,
                 "whole-input", WORKFLOW_VISIT_WORDS.cut) : null,
             wholeInput ? h(Whole, { whole: wholeInput, label: WORKFLOW_VISIT_WORDS.input, field: "input" }) : null),
-        output.kind === "pending" || output.kind === "none" || output.sameAsInput
+        // Review 2026-11-28 (R6): a Decision's result the verdict line already says (`said`) is not said again here.
+        said ? null
+        : output.kind === "pending" || output.kind === "none" || output.sameAsInput
             ? h("div", { className: "ps-wf-result ps-wf-io is-empty", "data-field": "visit-output", "data-output": output.kind,
                 "data-same-as-input": output.sameAsInput ? "" : undefined },
-                h("h3", null, output.label), h("span", { className: "ps-wf-io-digest" }, output.sameAsInput ? WORKFLOW_VISIT_WORDS.sameAsInput : output.text))
+                h("h3", null, output.label), h("span", { className: "ps-wf-io-digest" }, output.sameAsInput ? WORKFLOW_VISIT_WORDS.sameAsInput : output.text),
+                output.sameAsInput && output.recordedAfter
+                    ? h("p", { className: "ps-wf-muted", "data-field": "visit-recorded-after", style: { margin: 0 } }, output.recordedAfter) : null)
             : h("details", { className: `ps-wf-result ps-wf-io${output.error ? " is-error" : ""}`, "data-field": "visit-output", "data-output": output.kind, open: output.error || undefined,
                 "data-fact": result ? "result" : undefined },
             h("summary", null, h("h3", null, output.label), h("span", { className: "ps-wf-io-digest" }, digestOf(output.text))),

@@ -309,7 +309,7 @@ function modelOf(node, output) {
  * One presentation model for Portal and TUI. It accepts no provider payload, request id or usage into its output; the only
  * timing is the ledger's recorded provider-call latency (`latency`, words), never a value taken from the node output.
  */
-export function workflowDecisionSummary(node, execution = node?.current ?? null) {
+export function workflowDecisionSummary(node, execution = node?.current ?? null, { taken = null } = {}) {
     const structured = execution?.decisionSummary === undefined ? null
         : workflowDecisionOutputSummary(execution.decisionSummary, isRecord(execution.supplied));
     const output = structured ?? workflowDecisionOutputSummary(execution?.outputPreview);
@@ -330,9 +330,10 @@ export function workflowDecisionSummary(node, execution = node?.current ?? null)
         : workflowDecisionPercentage(output.confidence);
     const levelText = output?.levels?.length
         ? output.levels.map(item => `${item.label} ${workflowDecisionPercentage(item.probability)}`).join(" · ") : null;
-    // Review 2026-11-28 (UX-A3): one verdict line, the same words in the Portal and the TUI. "took" names the node the
-    // taken route leads to, when the node's routes are known; percentages keep at most one decimal place.
-    const route = output && isRecord(node?.next) ? nonBlank(node.next[output.outcome]) : null;
+    // Review 2026-11-28 (UX-A3, R2): one verdict line, the same words in the Portal and the TUI. "took" names the node the
+    // route the visit took leads to, only from evidence (`taken`: workflowRouteTaken, the same that marks ▶ in Next);
+    // percentages keep at most one decimal place.
+    const route = output && typeof taken === "string" && isRecord(node?.next) ? nonBlank(node.next[taken]) : null;
     const took = route ? ` · took ${route}` : "";
     const whole = value => (finiteProbability(value) ? `${Number((value * 100).toFixed(1))}%` : null);
     let text;
