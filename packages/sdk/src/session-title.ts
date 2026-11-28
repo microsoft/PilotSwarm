@@ -81,8 +81,21 @@ export function sessionSummaryTitlePrompt(transcript: string): string {
 
 const META_TITLE = /^(?:(?:a|the)\s+)?(?:(?:session|conversation|chat)\s+)?(?:title|naming|name)(?:\s+(?:generation|generator|summari[sz]ation|request|creation|writing))?$|^(?:short\s+|specific\s+)*(?:session|conversation)\s+title(?:\s+\w+)?$|^(?:title|summari[sz]e|name)\s+(?:this|the)\s+(?:session|conversation|transcript)$/i;
 
-/** Whether a model's title names the titling request itself ("Session Title Generation") rather than the session. */
+function plainTitle(title: string): string {
+    return String(title ?? "").trim().replace(/[.。!?…"'`“”‘’]+$/g, "").replace(/^["'`“”‘’]+/, "").replace(/\s+/g, " ");
+}
+
+/** Whether a title has the shape of the titling request itself ("Session Title Generation") rather than a topic. */
 export function isMetaSummaryTitle(title: string): boolean {
-    const text = String(title ?? "").trim().replace(/[.。!?…"'`“”‘’]+$/g, "").replace(/^["'`“”‘’]+/, "").replace(/\s+/g, " ");
-    return META_TITLE.test(text);
+    return META_TITLE.test(plainTitle(title));
+}
+
+/**
+ * Whether a model's title is a demonstrable echo of the titling prompt: it has the request's shape AND the
+ * conversation never says it. A conversation about a "Title Generator" keeps that title.
+ */
+export function isSummaryPromptEcho(title: string, transcript: string): boolean {
+    const text = plainTitle(title);
+    if (!META_TITLE.test(text)) return false;
+    return !String(transcript ?? "").replace(/\s+/g, " ").toLowerCase().includes(text.toLowerCase());
 }

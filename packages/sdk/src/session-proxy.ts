@@ -1,7 +1,7 @@
 import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES, routeHandoffActivity, routedActivityName, registerHandoffActivity, registerTurnControlActivity, registerWorkflowIntakeTurnActivity, registerToolCompositionTurnActivity, routeToolCompositionActivity, routeTurnControlActivity, routeWorkflowRequestActivity, routeWorkspaceActivity, type ActivityRoutingContract } from "./activity-routing.js";
 import { agentSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
-import { isMetaSummaryTitle, sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
+import { isSummaryPromptEcho, sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
 import { createCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
 import { isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
 import { assertControlBridgeOpen } from "./control-bridge-fence.js";
@@ -6600,7 +6600,9 @@ export function registerActivities(
                     .replace(/&amp;/g, "&")
                     .trim();
                 const title = cleaned.slice(0, 60).trim();
-                if (!title || isMetaSummaryTitle(title)) return null;
+                if (!title) return null;
+                // Only a model answer can echo the prompt; the fallback is the user's own words.
+                if (source === "llm" && isSummaryPromptEcho(title, transcript)) return null;
                 const finalTitle = agentTitlePrefix ? `${agentTitlePrefix}: ${title}` : title;
                 // The reread avoids unnecessary writes; the CMS predicate closes
                 // the remaining race with a rename, deletion or system conversion.

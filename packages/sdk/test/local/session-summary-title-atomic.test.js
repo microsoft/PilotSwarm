@@ -119,12 +119,12 @@ describe("atomic CMS summary titles", () => {
     });
 });
 
-function summaryHarness({ fallback = false, guard, modelTitle = "Generated title", initialRow = {} } = {}) {
+function summaryHarness({ fallback = false, guard, modelTitle = "Generated title", initialRow = {}, userMessage = "Analyze replication lag" } = {}) {
     let row = { sessionId: "summary", title: "Old", titleLocked: false, ...initialRow };
     const handlers = {};
     const catalog = {
         getSession: vi.fn(async () => row === null ? null : ({ ...row })),
-        getSessionEvents: async () => [{ eventType: "user.message", data: { content: "Analyze replication lag" } }],
+        getSessionEvents: async () => [{ eventType: "user.message", data: { content: userMessage } }],
         updateSession: vi.fn(async (_id, patch) => { row = { ...row, ...patch }; }),
         updateSessionTitleIfUnlocked: vi.fn(async (id, title) => {
             if (guard) return guard({ id, title, setRow: patch => { row = patch === null ? null : { ...row, ...patch }; } });
@@ -208,6 +208,33 @@ describe("summary activity uses the atomic title guard", () => {
         const h = summaryHarness({ initialRow: { agentId: "analyst", title: "Analyst: Old" }, modelTitle: '"PostgreSQL &amp; MySQL."' });
         expect(await h.run()).toBe("PostgreSQL & MySQL");
         expect(h.catalog.updateSessionTitleIfUnlocked).toHaveBeenCalledExactlyOnceWith("summary", "Analyst: PostgreSQL & MySQL");
+    });
+
+    it("a model echo of the titling prompt is refused and the transcript fallback is kept", async () => {
+        const h = summaryHarness({ modelTitle: "Session Title Generation" });
+        expect(await h.run()).toBe("Analyze replication lag");
+        expect(h.catalog.updateSessionTitleIfUnlocked).toHaveBeenCalledExactlyOnceWith("summary", "Analyze replication lag");
+    });
+
+    it("a conversation that is really about a title generator keeps that title", async () => {
+        const h = summaryHarness({ modelTitle: "Title Generator", userMessage: "Review the Title Generator service config" });
+        expect(await h.run()).toBe("Title Generator");
+        expect(h.catalog.updateSessionTitleIfUnlocked).toHaveBeenCalledExactlyOnceWith("summary", "Title Generator");
+    });
+
+    it("the fallback is never refused, even when it reads like a titling request", async () => {
+        const h = summaryHarness({ fallback: true, userMessage: "Session title generation" });
+        expect(await h.run()).toBe("Session title generation");
+        expect(h.catalog.updateSessionTitleIfUnlocked).toHaveBeenCalledExactlyOnceWith("summary", "Session title generation");
+    });
+
+    it("an echo on a named agent falls back with the prefix; a locked title is kept", async () => {
+        const named = summaryHarness({ initialRow: { agentId: "analyst", title: "Analyst: Old" }, modelTitle: "Title Generation" });
+        expect(await named.run()).toBe("Analyze replication lag");
+        expect(named.catalog.updateSessionTitleIfUnlocked).toHaveBeenCalledExactlyOnceWith("summary", "Analyst: Analyze replication lag");
+        const locked = summaryHarness({ initialRow: { title: "Pinned", titleLocked: true }, modelTitle: "Session Title Generation" });
+        expect(await locked.run()).toBe("Pinned");
+        expect(locked.catalog.updateSessionTitleIfUnlocked).not.toHaveBeenCalled();
     });
 
     it("failure to read the stored title after a rejected write propagates", async () => {
