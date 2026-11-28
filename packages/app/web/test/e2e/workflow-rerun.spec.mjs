@@ -546,10 +546,8 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
         // Supply this step's result: the plan is read again in supply, and the editor shows the step's outcomes.
         await sheet.getByRole("radio", { name: "Supply this step's result and go on", exact: true }).check();
         const cancel = sheet.getByRole("button", { name: "Cancel", exact: true });
-        const outcome = sheet.locator('[data-field="rerun-outcome"]');
         const fontPixels = control => control.evaluate(element => parseFloat(getComputedStyle(element).fontSize));
         expect(await fontPixels(cancel)).toBeGreaterThanOrEqual(14.7);
-        expect(await fontPixels(outcome)).toBeGreaterThanOrEqual(phone ? 16 : 12.5);
         await expect.poll(() => state.plans.at(-1).query).toEqual({ executionId: "nx-provision-1", mode: "supply", revision: 3 });
         const supply = sheet.locator('[data-field="rerun-supply"]');
         await expect(supply).toBeVisible();
@@ -558,6 +556,7 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
         await expect(start).toBeDisabled();
         await expect(start).toHaveAttribute("title", "Choose an outcome.");
         const outcome = supply.locator('[data-field="rerun-outcome"]');
+        expect(await fontPixels(outcome)).toBeGreaterThanOrEqual(phone ? 16 : 12.5);
         await expect(outcome.locator("option")).toHaveText(["Choose an outcome…", "provisioned → configure · visit 1", "failed → no route"]);
         await outcome.selectOption("provisioned");
         await expect.poll(() => state.plans.at(-1).query).toEqual({ executionId: "nx-provision-1", mode: "supply", revision: 3, outcome: "provisioned" });
