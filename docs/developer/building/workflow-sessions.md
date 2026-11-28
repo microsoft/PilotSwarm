@@ -955,22 +955,24 @@ An authenticated person uses the existing commands endpoint:
 The host stamps the actor; the body cannot. The person must match both the
 pinned owner and current owner under the session lock. Management access,
 administrator status and sharing do not grant consent; anonymous and system
-actors are refused. MCP forwards the same command. The immediate parent gets
-a `type=approval` notice. Any session that may control the Workflow answers
+actors are refused. MCP forwards the same command. The immediate parent may
+get a `type=approval` notice. Any session that may control the Workflow answers
 with `update_workflow` `approval_respond` as its own owner, and only that path
 records the session as `viaSessionId` in the receipt; a person's command
 records `null`, even with an `originatingSessionId`. `viaSessionId` is not in
 the request digest, so a retry through another surface replays the first
 receipt.
 
-The `type=approval` notice is best effort. Only the immediate parent is
-eligible: none is sent when the Workflow has no parent, the parent is a
-Workflow, or the parent may not be notified. The runtime sends it after the
+The `type=approval` notice is best effort. It may reach the immediate parent
+session when that parent is live, is not a Workflow, and has the same
+effective owner; an ended parent is skipped, and none is sent when the
+Workflow has no parent. The runtime sends it after the
 admission transaction commits; a worker lost between that commit and the
 enqueue sends none, because the retried admission finds the step already open.
 A parent whose session has not started yet gets no deferred notice (end
-notices are kept as a note; this one is not). A failed send is recorded as
-`workflow.approval_notice_failed`. A lost notice is not a lost approval: the
+notices are kept as a note; this one is not). When the send throws, the runtime
+tries to record `workflow.approval_notice_failed`; that event is a best-effort
+record of thrown notification errors only. A lost notice is not a lost approval: the
 approval stays readable and answerable through every surface until it is
 decided or times out.
 
@@ -986,7 +988,10 @@ Reads include the approval on execution rows and details, including old open
 executions outside history pages. `workflowApprovalAnswers` sets each row's
 `approval.mayAnswer` for the caller from the same rules as the write path
 (caller, pinned and current owner, control, live run, stop, branch, deadline),
-with `approval.answerReason` when it is false. It is the one field every
+with `approval.answerReason` when it is false. The run, branch and deadline
+are judged by PostgreSQL's clock, with the write path's inclusive deadline
+test; a missing branch parent is closed. Web applies only its viewer access
+gate on top. The write-time check stays authoritative. It is the one field every
 surface reads (agent, SDK, Web, MCP, portal), on the overview, history pages
 and a single execution alike; there is no second copy. An
 unqualified direct read never assumes consent authority. The portal shows the full proposal before its
