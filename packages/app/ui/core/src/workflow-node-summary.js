@@ -185,7 +185,7 @@ export function workflowNodeNowTitle(node, execution) {
  * since 17:40 UTC · due 17:41 UTC", "Done · produced · 17:40:04", "Failed · time limit · 17:40:04". A failure's words are
  * the result's (workflowNodeResult), never said twice.
  */
-export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer = false } = {}) {
+export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer = false, failure = null } = {}) {
     if (node?.notReached) return "Not reached";
     if (!execution) return node?.runs ? null : "Not reached";
     const at = value => workflowNodeClock(value, now);
@@ -211,7 +211,8 @@ export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer =
         }
     }
     const ended = execution.endedAt ? at(execution.endedAt) : null;
-    if (node.type === "terminal") return line("Reached", ended);
+    // Fix 2 (ruling 11): the terminal a failed run ended at, with no failed step of its own, says the run's failure sentence.
+    if (node.type === "terminal") return failure?.stateId === node.id ? line("Failed", failure.words, ended) : line("Reached", ended);
     // Review R5: an answered approval says its verdict, who and when, never "Done · approved".
     const answered = node.kind === "approval" && execution.resultKind !== "runtime_error"
         ? workflowApprovalAnswered(execution.approval ?? (text(execution.outcome) ? { status: execution.outcome, decision: null } : null)) : null;
@@ -360,7 +361,7 @@ const WORKFLOW_BRANCH_ROUTE = "@branch";
  * shown (a branch step's chosen branch, else the node's current visit); `taken`, the route it took (workflowRouteTaken), or null.
  */
 export function workflowNodeSummary(node, { execution = node?.current ?? null, ended = undefined, now = Date.now(), sessionName = null, taken = null,
-    mayAnswer = false } = {}) {
+    mayAnswer = false, failure = null } = {}) {
     if (!node) return null;
     const agent = node.kind === "agent" ? {
         sessionMode: workflowAgentSessionMode(node),
@@ -374,7 +375,7 @@ export function workflowNodeSummary(node, { execution = node?.current ?? null, e
         model: node.model?.value ?? null,
     } : null;
     return {
-        what: workflowNodeWhat(node), now: workflowNodeNow(node, execution, now, { mayAnswer }), nowTitle: workflowNodeNowTitle(node, execution),
+        what: workflowNodeWhat(node), now: workflowNodeNow(node, execution, now, { mayAnswer, failure }), nowTitle: workflowNodeNowTitle(node, execution),
         runs: workflowNodeRuns(node, execution, now),
         ...(typeof node.about?.notes === "string" ? { notes: node.about.notes } : {}),
         ...(node.kind === "decision" || node.type === "decision" ? { decision: workflowDecisionSummary(node, execution, { taken }) } : {}),

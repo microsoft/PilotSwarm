@@ -28,6 +28,7 @@ import { WorkflowNodeContent, WorkflowNodeSummary } from "../../react/src/workfl
 import { AdminModelProvidersSection } from "../../react/src/web-app.js";
 import { StartDialog } from "../../react/src/workflow-tab.js";
 import { done, readModel } from "./workflow-fixtures.mjs";
+import { workflowRunFailure } from "../src/workflow-owner.js";
 
 const DECISION_STATES = [
     {
@@ -482,7 +483,11 @@ test("Portal node summary and Output view show the semantic result, including un
         selected: failed, nodes: [failed], select() {}, runId: "run-1",
     }));
     assert.match(failureHtml, /Failure.*unavailable/i);
-    assert.match(failureHtml, /The Decision provider is unavailable\. Try again later\./);
+    // Fix 2 (ruling 11): the banner's and lists' one code-free sentence (the server's words), no code before it.
+    assert.match(failureHtml, /data-fact="decision-verdict">Failure · The provider was unavailable\.</);
+    // The run that failed there: the banner, the Node and the lists read the same words.
+    const failedRun = { ...failedRead.run, status: "failed", terminalState: "route_ticket", error: failed.executions.at(-1).errorPreview ?? null };
+    assert.match(workflowRunFailure(failedRun, []).headline, /The provider was unavailable\.$/);
     assert.doesNotMatch(failureHtml, /request-secret|provider-secret|latencyMs|tokens|usage/i);
 });
 

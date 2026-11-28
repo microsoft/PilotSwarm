@@ -6343,3 +6343,55 @@ test("OF-S2-3b: full screen and zen survive choosing another definition, another
     }
     expect(errors).toEqual([]);
 });
+
+// Fix round 2 (ruling 11): one failure sentence. watch-flow #2 ended at its failed terminal with only the end event's summary
+// (no error, no failed step): once that event is loaded, the banner, the terminal Node and the Workflows list all read the
+// same sentence, and the Node never says "Reached" with no reason.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "ruling 11" (from packages/app/web, after build).
+test("ruling 11: a terminal-only failure reads one sentence in the Workflows list, the banner and its terminal Node", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const SENTENCE = "The feed had no stories.";
+    const at = seconds => new Date(now - 40_000 + seconds * 1_000).toISOString();
+    const run = (status) => ({ ...FIXTURE_READ_MODEL.run, runId: "run-f", status, terminalState: status === "failed" ? "failed" : null,
+        outcome: status === "failed" ? "failed" : null, error: null,
+        nodeExecutions: [
+            { nodeExecutionId: "nx-poll-1", stateId: "poll", ordinal: 1, state: "completed", outcome: "failure", resultKind: "business",
+                winner: "controller", attempts: 0, kvRevision: 1, enteredAt: at(1), endedAt: at(2) },
+            { nodeExecutionId: "nx-failed-1", stateId: "failed", ordinal: 1, predecessorId: "nx-poll-1", state: "completed", outcome: "failed",
+                resultKind: "business", winner: "controller", attempts: 0, kvRevision: 1, enteredAt: at(2), endedAt: at(2) },
+        ] });
+    const models = { ...OWNED_MODELS, [OWNED.failed]: { ...FIXTURE_READ_MODEL, workflowId: OWNED.failed,
+        runs: [{ runId: "run-f", mode: "live", status: "failed", revision: 1, outcome: "failed" }], run: run("failed") } };
+    await routeOwned(page, { models });
+    const events = [
+        { ...FIXTURE_EVENTS[0], sessionId: OWNED.failed, seq: 1, createdAt: at(0), data: { ...FIXTURE_EVENTS[0].data, runId: "run-f" } },
+        { sessionId: OWNED.failed, seq: 2, eventType: "workflow.failed", createdAt: at(3),
+            data: { runId: "run-f", name: "watch-flow", stateId: "failed", outcome: "failed", summary: SENTENCE } },
+    ];
+    await page.route(`**/api/v1/**/sessions/${OWNED.failed}/events**`, (route) => {
+        const url = new URL(route.request().url());
+        const after = Number(url.searchParams.get("afterSeq") ?? 0) || 0;
+        const list = url.pathname.endsWith("/events-before") ? [] : events.filter(event => event.seq > after);
+        return route.fulfill({ json: { ok: true, result: list } });
+    });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+    await page.getByRole("button", { name: "Workflow — needs attention", exact: true }).click();
+    const main = workflowTab(page);
+    await main.getByRole("combobox", { name: "Workflow definition", exact: true }).selectOption("watch-flow");
+    await viewSwitch(main, "Workflows").click();
+    const list = main.getByRole("table", { name: "Workflows of watch-flow" });
+    const failedRow = list.getByRole("row").filter({ has: page.getByRole("button", { name: "Open watch-flow #2", exact: true }) });
+    await expect(failedRow.locator(".ps-wf-state")).toHaveText("Failed");
+    await list.getByRole("button", { name: "Open watch-flow #2", exact: true }).click();
+    await expect(main.locator(".ps-wf-failure .ps-wf-line.is-error")).toHaveText(SENTENCE);
+    await main.getByRole("group", { name: "Workflow graph" }).getByRole("button", { name: "Inspect failed", exact: true }).click();
+    const node = main.getByRole("region", { name: "Node details", exact: true });
+    await expect(node.locator('[data-fact="now"]')).toHaveText(/^Failed · The feed had no stories\. · \d/);
+    await expect(node).not.toContainText("Reached");
+    await main.getByRole("combobox", { name: "Workflow", exact: true }).selectOption("__all__");
+    await expect(failedRow.locator(".ps-wf-state")).toHaveText("Failed");
+    await expect(failedRow.locator(".ps-wf-list-reason")).toHaveText(SENTENCE);
+    expect(errors).toEqual([]);
+});

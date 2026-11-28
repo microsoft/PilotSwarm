@@ -1,4 +1,4 @@
-import { workflowFailure, workflowNodeSessionTitle } from "./workflow-owner.js";
+import { workflowNodeSessionTitle, workflowRunFailure } from "./workflow-owner.js";
 import { WORKFLOW_STATE_MARKS, workflowFailureDetail, workflowItemsFraction, workflowOutcomeWord, workflowRunStateWord, workflowRunsText,
     workflowSessionModel } from "./workflow-words.js";
 import {
@@ -1784,7 +1784,7 @@ function detailLines(selection, width, decisionCapability = null) {
     if (status?.detail && !projection.flow?.ending && status.phase !== "unverified") add(`! ${status.detail}`, "yellow");
     // Review UI-D10: a failed Workflow's failure first, in the portal's plain words (workflowFailure), wrapped.
     const shownRun = projection.runReadModel?.run ?? null;
-    const failure = shownRun && shownRun.mode !== "test" ? workflowFailure(shownRun, { events: projection.events }) : null;
+    const failure = shownRun && shownRun.mode !== "test" ? workflowRunFailure(shownRun, projection.events) : null;
     if (failure) for (const text of wrapped(failure.headline, Math.max(20, width))) add(text, "red");
     // Why the shown run ended (owner decision q14), wrapped: it is read whole.
     if (projection.flow?.ending) for (const text of wrapped(projection.flow.ending.text, Math.max(20, width))) add(text, "yellow");
@@ -1804,7 +1804,9 @@ function detailLines(selection, width, decisionCapability = null) {
         add("Notes:", "cyan");
         for (const paragraph of node.about.notes.split("\n")) for (const text of wrapped(paragraph, Math.max(20, width))) add(text);
     }
-    add(`Status: ${selected.stateLabel}`);
+    // Fix 2 (ruling 11): the terminal a failed run ended at, with no failed step of its own, says its failure sentence.
+    const terminalFailed = failure && node.type === "terminal" && failure.stateId === selected.id && projection.flow?.status?.terminalState === selected.id;
+    for (const text of wrapped(`Status: ${terminalFailed ? ["Failed", failure.words].filter(Boolean).join(" · ") : selected.stateLabel}`, Math.max(20, width))) add(text);
     // Review 19:27Z (rows 6, 7): "Visits: 3+" (older visits not loaded); "Outcome: ✕ limit", in the Workflow's words.
     add(`Visits: ${workflowRunsText(selected.runs, selected.partial)}`);
     const shownDecisionVisit = workflowShownExecution(node, projection.flow?.runId ?? null, projection.selectedExecution).execution;

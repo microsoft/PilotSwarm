@@ -1,3 +1,5 @@
+import { workflowServerErrorWords } from "./workflow-error-words.js";
+
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const nonBlank = value => typeof value === "string" && value.trim() ? value.trim() : null;
 const finiteProbability = value => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
@@ -348,7 +350,8 @@ export function workflowDecisionSummary(node, execution = node?.current ?? null,
     } else if (output?.questionType === "score") {
         text = `Scored ${output.score}${took}${levelText ? ` · ${levelText}` : ""}`;
     } else if (failure) {
-        text = `Failure · ${failure.code} — ${failure.message}`;
+        // Fix 2 (ruling 11): the failure's one code-free sentence, the banner's and the lists' (the server's words).
+        text = `Failure · ${workflowServerErrorWords(execution) ?? failure.message}`;
     } else if (completedBusiness) {
         text = "Completed · the Decision result needs its whole value to be shown.";
     } else {

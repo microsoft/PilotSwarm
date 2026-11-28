@@ -26,7 +26,7 @@ import {
     WORKFLOW_AGENT_LOG_VISITS, workflowAgentLogSessions, workflowAgentNodeLog, workflowBaseInstructionsMatch, workflowBaseInstructionsReadable,
 } from "../../core/src/workflow-agent-log.js";
 import {
-    selectWorkflowTabContext, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowElapsedText, workflowFailedSummary, workflowFailure,
+    selectWorkflowTabContext, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowElapsedText, workflowRunFailure,
     workflowPanelHeight, workflowPanelIsSide, workflowPanelWidth, workflowPickerFace, workflowPickerGroupLabel, workflowPickerOptionLabel, workflowPickerTitle, workflowSessionClock, workflowStarted,
     workflowStateOf, workflowChildDefinitionFacts, workflowDefinitionHeaderText, workflowDefinitionOptionLabel, workflowListVersionText,
     workflowUnstartedChildren, workflowUnstartedLine, workflowChosenVersion, workflowDefinitionVersions, workflowVersionFromOptionValue,
@@ -886,7 +886,7 @@ function WorkflowList({ controller, definition, byId, views, onOpen, onStart, on
                     const model = workflowChildModel(view);
                     const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
                     const times = workflowSessionClock(session, view, histories?.get?.(row.sessionId)?.events);
-                    const reason = state?.key === "failed" && model?.run && model.run.mode !== "test" ? workflowFailure(model.run, { events: histories?.get?.(row.sessionId)?.events })?.headline ?? null : null;
+                    const reason = state?.key === "failed" ? workflowRunFailure(model?.run ?? null, histories?.get?.(row.sessionId)?.events, { runId: live?.runId ?? null })?.headline ?? null : null;
                     // Review UI-16: a real row with cells; its action is a named button in its first cell (a click anywhere on
                     // the row does the same).
                     return h("div", { key: row.sessionId, role: "row", className: "ps-wf-list-row is-action", "data-session-id": row.sessionId,
@@ -1089,9 +1089,10 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const revision = savedRevision
         ?? (Number.isSafeInteger(projection?.readModel?.runRevision) ? projection.readModel.runRevision : null);
     const revisionWords = savedRevision !== null ? `rev ${savedRevision}` : revision !== null ? `rev ${revision}` : null;
-    // F6: a failed terminal's summary, from the run's end event, for a run whose failure route ended it with no error of its own.
-    const endSummary = React.useMemo(() => workflowFailedSummary(events, runId), [events, runId]);
-    const failure = state?.key === "failed" && readModel?.run && readModel.run.mode !== "test" ? workflowFailure(readModel.run, { summary: endSummary }) : null;
+    // Fix 2 (ruling 11): the run's one failure sentence (its read, else its own end event), shared by the banner, the Node
+    // and both lists.
+    const failure = React.useMemo(() => state?.key === "failed" ? workflowRunFailure(readModel?.run ?? null, events, { runId }) : null,
+        [state?.key, readModel?.run, events, runId]);
     const [stopping, setStopping] = React.useState(false);
     // r3 (390 px): a phone shows the failure on one line beside Details; a tap on it shows all of it.
     const [failureOpen, setFailureOpen] = React.useState(false);
@@ -1217,6 +1218,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             panel === "node" ? h(RunNodePanel, { controller, child: replayed ? { ...child, nodes } : child, selected, replayFrame: replayed ? frame : null,
                 // Review R2: the run's end as the moment shown has it (a replay before the end has none).
                 terminalState: (replayed ?? projection)?.status?.terminalState ?? null,
+                failure: (replayed ?? projection)?.status?.terminalState ? failure : null,
                 liveBranchIndex: branchIndex, onLiveBranch: index => setBranchPick({ key: branchKey, index }),
                 visits, rerun: nodeRerun, onLog: () => { setLogScope("node"); setTab({ runPanel: "log" }); } }) : null,
             panel === "log" ? h(RunLogPanel, { controller, workflowSessionId: sessionId, events, runId,
@@ -1482,7 +1484,7 @@ export function useWorkflowRevisionYaml(controller, sessionId, view, model, want
  * else the node's latest visit by then; `visits` (the timeline's, as recorded) give an output recorded after that moment.
  */
 export function RunNodePanel({ controller, child, selected, onLog = null, replayFrame = null, visits = null, rerun = null,
-    liveBranchIndex = null, onLiveBranch = null, terminalState = null }) {
+    liveBranchIndex = null, onLiveBranch = null, terminalState = null, failure = null }) {
     const { sessionId, view, projection } = child;
     const sessionName = React.useCallback(id => {
         if (typeof child.sessionName === "function") return child.sessionName(id);
@@ -1527,6 +1529,7 @@ export function RunNodePanel({ controller, child, selected, onLog = null, replay
             // Phase 3 I7: Re-run from here… for the visit shown.
             rerun,
             terminalState,
+            failure,
             onBranch: index => {
                 if (replayFrame) setReplayPick({ key: replayKey, index });
                 else onLiveBranch?.(index);

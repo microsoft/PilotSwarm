@@ -302,9 +302,9 @@ export function workflowStateOf(session, view = null, events = null) {
         const stopping = Boolean(full && isRecord(full.stop) && ["admitted", "running", "paused"].includes(status));
         key = stateFromStatus(status, { stopping, waiting: Boolean(full) && !stopping && waitsForInput(model, full) });
         outcome = text(full?.outcome) ?? text(live?.outcome);
-        if (status === "failed" && full) reason = workflowFailureText(full);
     }
     if (!key) key = stateFromRow(session);
+    if (key === "failed") reason = workflowRunFailure(full, events, { runId: live?.runId ?? full?.runId ?? null })?.headline ?? null;
     const words = STATE_WORDS[key];
     const label = key === "completed" && outcome && outcome !== "succeeded" ? `${words.label} · ${outcome}` : words.label;
     const tone = key === "completed" && outcome && outcome !== "succeeded" ? (outcome === "failed" ? "failed" : "waiting") : words.tone;
@@ -401,6 +401,26 @@ function failureRouteCause(rows, terminal) {
         before = candidates[0] ?? null;
     }
     return before && before.stateId !== terminal && before.resultKind === "runtime_error" && workflowServerErrorWords(before) ? before : null;
+}
+
+/**
+ * Fix 2 (ruling 11): a run's one failure (workflowFailure), for the banner, the Node and both lists: the run's read when
+ * it says the run failed, else the run's own loaded `workflow.failed` event (its terminal, outcome, masked error, words
+ * and summary). `runId` names the run (a list's live run); never another run's event. Null when neither says.
+ */
+export function workflowRunFailure(run, events = null, { runId = null } = {}) {
+    if (isRecord(run) && run.mode === "test") run = null;
+    const id = text(runId) ?? (isRecord(run) ? text(run.runId) : null);
+    if (isRecord(run) && run.status === "failed" && (!id || run.runId === id)) return workflowFailure(run, { events });
+    const list = id && Array.isArray(events) ? events : [];
+    for (let at = list.length - 1; at >= 0; at -= 1) {
+        const data = list[at]?.eventType === "workflow.failed" && isRecord(list[at].data) && list[at].data.runId === id ? list[at].data : null;
+        if (!data) continue;
+        return workflowFailure({ runId: id, status: "failed", terminalState: text(data.stateId), outcome: text(data.outcome),
+            ...(typeof data.error === "string" ? { error: data.error } : {}), ...(text(data.errorWords) ? { errorWords: data.errorWords } : {}) },
+        { summary: text(data.summary) });
+    }
+    return null;
 }
 
 /** workflowFailure's headline ("poll failed: Unknown model …"); null when nothing says. */
