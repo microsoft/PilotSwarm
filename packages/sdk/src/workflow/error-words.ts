@@ -6,7 +6,8 @@
  * gives them beside each failed visit and a failed run (`errorWords`), so the portal, the terminal and an agent's
  * read_workflow say the same sentence. The rules are the portal's (packages/app/ui/core/src/workflow-error-words.js) on
  * the whole error:
- * - a script that failed: "the script stopped with an error: <the first line of its stderr that names an error>", else
+ * - a script that failed: the first line of its stderr that names an error (review 2026-11-28: one error string, without
+ *   "the script stopped with an error:"), else
  *   "the script exited with code N";
  * - any other error: its message, else its code.
  * At most 240 characters, "…" last when shortened. The error is redacted before it is read, and the words again.
@@ -65,7 +66,7 @@ export function workflowErrorWords(value: unknown): string | null {
     const details = isJsonObject(safe.details ?? null) ? safe.details as { [key: string]: JsonValue } : {};
     if (code === "execution_failed") {
         const line = workflowScriptErrorLine(details.stderr);
-        if (line) return bounded(redactWorkflowSecrets(`the script stopped with an error: ${line}`));
+        if (line) return bounded(redactWorkflowSecrets(line));
         if (Number.isSafeInteger(details.exitCode)) return `the script exited with code ${details.exitCode as number}`;
     }
     const said = text(safe.message) ?? text(safe.error) ?? code;

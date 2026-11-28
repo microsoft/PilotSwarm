@@ -3,7 +3,7 @@
  * event and given by every read beside the visit and the failed run, made on the server from the whole stored error.
  * A script that writes a long stack to stderr before the line that names its error (HN #2's shape: the 500-character
  * preview is cut before that line) fails its step: the `workflow.state_failed` event, the run's `workflow.failed` event,
- * the read's visit row and its run all say "the script stopped with an error: <that line>"; the preview stays as it was.
+ * the read's visit row and its run all say "<that line>" (review 2026-11-28, UX-A7: one error string); the preview stays as it was.
  *
  * Run: npx vitest run test/local/workflow-error-words.test.js
  */
@@ -18,7 +18,7 @@ const getEnv = useSuiteEnv(import.meta.url);
 const ACTOR = { kind: "system", name: "workflow-error-words-test" };
 const TIMEOUT = 120_000;
 const LINE = "Unknown model: gpt-imaginary (try one of the listed models)";
-const WORDS = `the script stopped with an error: ${LINE}`;
+const WORDS = LINE;
 
 const FAILING = `
 apiVersion: pilotswarm.dev/v1

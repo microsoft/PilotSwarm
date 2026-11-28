@@ -407,7 +407,7 @@ describe("an agent's test of a revision, on request (stage 2.2)", () => {
                 const report = await h.tool({ operation: "test", revision,
                     fixtures: [{ tool: form, response: { kind: "success", value: {} } }, ...FIXTURES] }, randomUUID(), undefined, binding);
                 expect(report, JSON.stringify(report)).toMatchObject({ status: "failed", firstError: { step: "poll" } });
-                expect(report.firstError.words, label).toBe(`the script stopped with an error: Canvas tool '${form}' cannot run in a Workflow script.`);
+                expect(report.firstError.words, label).toBe(`Canvas tool '${form}' cannot run in a Workflow script.`);
                 expect(report.answeredCalls, label).toEqual([]);
             }
         } finally { await h.stop(); }

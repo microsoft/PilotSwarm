@@ -22,7 +22,7 @@ const STDERR = [
 // canonicalJson sorts keys: code, details { exitCode, stderr }, message.
 const WHOLE = JSON.stringify({ code: "execution_failed", details: { exitCode: 1, stderr: STDERR }, message: "The script exited with code 1." });
 const CUT = `${WHOLE.slice(0, 499)}…`;
-const WORDS = "the script stopped with an error: Unknown model \"azure-openai:gpt-5.6-terra\". Call list_available_models and choose an exact configured provider:model value.";
+const WORDS = "Unknown model \"azure-openai:gpt-5.6-terra\". Call list_available_models and choose an exact configured provider:model value.";
 
 test("a script error reads as the error its script raised, whole or cut", () => {
     assert.ok(!CUT.includes("The script exited"), "the cut preview has lost its message");
@@ -100,7 +100,7 @@ test("UI-D7: a summarized error keeps the whole error readable, in the Node pane
         const render = executionValues => renderToStaticMarkup(React.createElement(WorkflowNodeSummary, { selected: node, nodes: [node], select: () => {},
             runId: "run-1", executionValues, onReadWholeValue: id => asked.push(id) }));
         const before = render(null);
-        assert.ok(before.includes(">Summary.<"), before);
+        assert.ok(before.includes(`title="Summary."`), before); // UX-A2: "Summary." is the Show-all title, not a label
         assert.ok(/data-action="whole-value"[^>]*data-execution="nx-poll-7"/.test(before), before);
         const after = render(values);
         assert.ok(after.includes("<h3>Error · ") && after.includes("Node.js v24.11.0"), "the tail of the stored stderr is reachable");
@@ -141,7 +141,7 @@ test("a node's error preview that is a JSON string of its envelope reads in word
     const envelopeText = JSON.stringify(sorted({ code: "execution_failed", message: "The script exited with code 1.", details: { exitCode: 1, stderr } }));
     const cut = previewOf(envelopeText);
     assert.ok(cut.startsWith("\"{\\\"code\\\":\\\"execution_failed\\\"") && cut.endsWith("…") && cut.length === 501, "the live shape");
-    assert.equal(workflowErrorWords(cut), "the script stopped with an error: Expected ',' or ']' after array element in JSON at position 4002 (line 3 column 1)");
+    assert.equal(workflowErrorWords(cut), "Expected ',' or ']' after array element in JSON at position 4002 (line 3 column 1)");
     assert.ok(workflowErrorDetails(cut).startsWith("{\"code\":\"execution_failed\",\"details\":{\"exitCode\":1,\"stderr\":\"<anonymous_script>:3\\n"),
         "the details are the envelope's text, not escaped twice");
     // r3's ux-boom: short enough to arrive whole.
@@ -149,7 +149,7 @@ test("a node's error preview that is a JSON string of its envelope reads in word
         details: { exitCode: 1, stderr: "file:///tmp/s.mjs:1\nthrow new Error('ux-boom-4821');\n^\n\nError: ux-boom-4821\n    at file:///tmp/s.mjs:1:7" } }));
     const whole = previewOf(boomText);
     assert.ok(!whole.endsWith("…"));
-    assert.equal(workflowErrorWords(whole), "the script stopped with an error: ux-boom-4821");
+    assert.equal(workflowErrorWords(whole), "ux-boom-4821");
     // A plain JSON string still reads as itself; a cut that ends inside an escape keeps what arrived.
     assert.equal(workflowErrorWords("\"no stock\""), "no stock");
     const literal = JSON.stringify("{\"message\":\"a \\u00e9 b\"}");
@@ -166,15 +166,15 @@ const HN2_PREVIEW = "\"{\\\"code\\\":\\\"execution_failed\\\",\\\"details\\\":{\
 test("HN #2's exact error preview reads as its SyntaxError; a line the cut ends in ends with '…'; a short JSON error is unchanged", () => {
     assert.equal(HN2_PREVIEW.length, 501);
     assert.equal(workflowErrorWords(HN2_PREVIEW),
-        "the script stopped with an error: Expected ',' or ']' after array element in JSON at position 4002 (line 3 column 1)",
+        "Expected ',' or ']' after array element in JSON at position 4002 (line 3 column 1)",
         "its SyntaxError line arrived whole");
     // Cut inside that line, the words say so.
     const inLine = `${HN2_PREVIEW.slice(0, HN2_PREVIEW.indexOf("after array element") + 3)}…`;
-    assert.equal(workflowErrorWords(inLine), "the script stopped with an error: Expected ',' or ']' aft…");
+    assert.equal(workflowErrorWords(inLine), "Expected ',' or ']' aft…");
     // The existing paths: a whole short JSON error, and a plain envelope's JSON text, read as before.
     assert.equal(workflowErrorWords(JSON.stringify({ code: "timed_out", message: "The script ran past its 30s timeout." })), "The script ran past its 30s timeout.");
     assert.equal(workflowErrorWords(JSON.stringify({ code: "execution_failed", details: { exitCode: 1, stderr: "Error: ux-boom-4821\n    at x" },
-        message: "The script exited with code 1." })), "the script stopped with an error: ux-boom-4821");
+        message: "The script exited with code 1." })), "ux-boom-4821");
     assert.equal(workflowErrorWords(WHOLE), WORDS);
     assert.equal(workflowErrorWords(CUT), WORDS, "a cut plain preview whose error line arrived whole has no '…'");
 });
