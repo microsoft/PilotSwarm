@@ -166,6 +166,21 @@ function lastEnded(node, execution, ended = undefined) {
 const line = (...parts) => parts.filter(Boolean).join(" · ");
 
 /**
+ * Review fixes, ruling 8: the status line's tooltip, its times in full UTC ("since 2026-11-28 17:40:04 UTC · due …"), or
+ * null when it says no time.
+ */
+export function workflowNodeNowTitle(node, execution) {
+    if (!execution || node?.notReached) return null;
+    const full = value => (value ? workflowUtcTitle(value) : null);
+    if (execution.status === "pending") {
+        const due = execution.deadline ?? (node?.kind === "approval" ? execution.approval?.deadlineAt ?? null : null);
+        return line(execution.enteredAt ? `since ${full(execution.enteredAt)}` : null, due ? `${node?.kind === "wait" ? "until" : "due"} ${full(due)}` : null) || null;
+    }
+    const at = node?.kind === "approval" ? execution.approval?.decision?.decidedAt ?? execution.endedAt : execution.endedAt;
+    return at ? full(at) : null;
+}
+
+/**
  * Where the node is now, in one line (OF-S2-2 part 2): its state in one word, then its one fact and its times: "Running ·
  * since 17:40 UTC · due 17:41 UTC", "Done · produced · 17:40:04", "Failed · time limit · 17:40:04". A failure's words are
  * the result's (workflowNodeResult), never said twice.
@@ -348,7 +363,8 @@ export function workflowNodeSummary(node, { execution = node?.current ?? null, e
         model: node.model?.value ?? null,
     } : null;
     return {
-        what: workflowNodeWhat(node), now: workflowNodeNow(node, execution, now, { mayAnswer }), runs: workflowNodeRuns(node, execution, now),
+        what: workflowNodeWhat(node), now: workflowNodeNow(node, execution, now, { mayAnswer }), nowTitle: workflowNodeNowTitle(node, execution),
+        runs: workflowNodeRuns(node, execution, now),
         ...(typeof node.about?.notes === "string" ? { notes: node.about.notes } : {}),
         ...(node.kind === "decision" || node.type === "decision" ? { decision: workflowDecisionSummary(node, execution, { taken }) } : {}),
         ...(node.kind === "spawn" || node.type === "spawn" ? {

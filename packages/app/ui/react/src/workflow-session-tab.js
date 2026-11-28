@@ -21,7 +21,7 @@ import { WorkflowToolButton } from "./workflow-tool-button.js";
 import { PHONE_MEDIA_QUERY, useMediaQuery } from "./use-media-query.js";
 import { WORKFLOW_RUN_STATE_WORDS, workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowStartModels } from "../../core/src/workflow-words.js";
 import {
-    BottomPanel, DecisionAvailabilityNotice, Dialog, FacedPicker, LIST_READ_LIMIT, NodeFacts, StartDialog, StateChip, WorkflowNumberPicker, WorkflowRunView, WorkflowStage, revisionLine, shownTime, shownTimeTitle,
+    BottomPanel, DecisionAvailabilityNotice, Dialog, FacedPicker, LIST_READ_LIMIT, NodeFacts, StartDialog, StateChip, WorkflowNumberPicker, WorkflowRunView, WorkflowStage, revisionLine, runClock, runClockTitle, shownTime, shownTimeTitle,
     workflowGraphMode,
 } from "./workflow-tab.js";
 
@@ -632,7 +632,8 @@ function SessionWorkflowList({ controller, definition, byId, views, onOpen, onSt
                     const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
                     const times = workflowSessionClock(session, view, histories?.get?.(row.sessionId)?.events);
                     const reason = state?.key === "failed" && model?.run && model.run.mode !== "test" ? workflowFailure(model.run)?.headline ?? null : null;
-                    const started = times.started !== null ? shownTime(times.started) : row.createdAt ? shownTime(row.createdAt) : null;
+                    const startedAt = times.started !== null ? times.started : row.createdAt ?? null;
+                    const started = startedAt !== null ? runClock(startedAt) : null;
                     return h("div", { key: row.sessionId, role: "row", className: "ps-wf-list-row is-action", "data-session-id": row.sessionId,
                         "data-revision": row.revision ?? undefined, onClick: event => { if (!event.target.closest?.("button")) onOpen(row.sessionId); } },
                         h("span", { role: "cell", className: "ps-wf-list-number" },
@@ -641,7 +642,7 @@ function SessionWorkflowList({ controller, definition, byId, views, onOpen, onSt
                         h("span", { role: "cell", className: "ps-wf-list-state" }, h(StateChip, { state }),
                             reason ? h("span", { className: "ps-wf-list-reason" }, reason) : null),
                         h("span", { role: "cell", className: "ps-wf-list-version" }, Number.isSafeInteger(row.revision) ? `revision ${row.revision}` : "—"),
-                        h("span", { role: "cell", className: "ps-wf-list-started" }, started ?? "—"),
+                        h("span", { role: "cell", className: "ps-wf-list-started", title: started ? runClockTitle(startedAt) : undefined }, started ?? "—"),
                         h("span", { role: "cell", className: "ps-wf-list-took" }, times.took !== null ? workflowElapsedText(times.took) : "—"));
                 })),
         rows.length && startable ? h("div", { className: "ps-wf-bar is-foot" },

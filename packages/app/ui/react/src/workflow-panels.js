@@ -618,7 +618,7 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
             selected.runs === 1 ? "Show in Log" : `Show ${selected.runs} visits in Log`) : null,
     ].filter(Boolean);
     return h("div", { className: "ps-wf-summary" },
-        summary.now && !hideNow && !verdict ? h("p", { className: "ps-wf-status-line", "data-fact": "now" }, summary.now) : null,
+        summary.now && !hideNow && !verdict ? h("p", { className: "ps-wf-status-line", "data-fact": "now", title: summary.nowTitle ?? undefined }, summary.now) : null,
         decision ? h("p", { className: `ps-wf-verdict${decision.failure ? " is-error" : ""}`, "data-fact": "decision-verdict" }, decision.text) : null,
         decision?.warning ? h("p", { className: "ps-wf-muted", role: "status", "data-field": "decision-warning" }, decision.warning) : null,
         actions.length ? h("div", { className: "ps-wf-node-actions", "data-field": "node-actions" }, ...actions) : null,

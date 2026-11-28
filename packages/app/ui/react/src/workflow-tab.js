@@ -130,6 +130,19 @@ export function shownTimeTitle(value) {
 }
 
 /**
+ * Review fixes, ruling 8: a Workflow's start as the run header, both lists and the picker say it, "17:37 UTC"
+ * (workflowUtcClock); runClockTitle, its tooltip, has the date and seconds.
+ */
+export function runClock(value) {
+    return workflowUtcClock(value);
+}
+
+/** A run clock's tooltip: "2026-11-28 17:37:04 UTC" (workflowUtcTitle). */
+export function runClockTitle(value) {
+    return workflowUtcTitle(value);
+}
+
+/**
  * The tone class of a state chip. `text` replaces its label; `time` (a phone: the time taken) follows the label in a part
  * of its own that never gives way, so a narrow bar cuts the label, never the time (UX2D-F12); `title` says more on hover.
  */
@@ -886,7 +899,8 @@ function WorkflowList({ controller, definition, byId, views, onOpen, onStart, on
                         // Owner, 2026-11-07T00:03Z: every Workflow says its version (and its revision when past 1).
                         h("span", { role: "cell", className: "ps-wf-list-version" }, workflowListVersionText({ revision: live?.revision ?? null,
                             version: workflowChildDefinitionFacts(view).version })),
-                        h("span", { role: "cell", className: "ps-wf-list-started" }, times.started !== null ? shownTime(times.started) : "—"),
+                        h("span", { role: "cell", className: "ps-wf-list-started", title: times.started !== null ? runClockTitle(times.started) : undefined },
+                            times.started !== null ? runClock(times.started) : "—"),
                         h("span", { role: "cell", className: "ps-wf-list-took" }, times.took !== null ? workflowElapsedText(times.took) : "—"));
                 })),
         rows.length ? h("div", { className: "ps-wf-bar is-foot" },
@@ -1143,11 +1157,11 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         [controller, sessionId]);
     const onGraphView = React.useCallback(graphView => controller.dispatch({ type: "ui/workflowView", sessionId, view: { graphView } }), [controller, sessionId]);
     const number = workflow.number;
-    const started = times.started !== null ? shownTime(times.started) : null;
+    const started = times.started !== null ? runClock(times.started) : null;
     // Review fixes, ruling 7: a replay shows the whole run's clock, so it says so ("run 7:22"), never a replay position.
     const took = times.took !== null ? `${frame ? "run " : ""}${workflowElapsedText(times.took)}` : null;
     // Its words in full, for the header's tooltip: the start with its date and zone, and how long it ran.
-    const headerTitle = [revisionWords, times.started !== null ? `started ${shownTimeTitle(times.started)}` : null,
+    const headerTitle = [revisionWords, times.started !== null ? `started ${runClockTitle(times.started)}` : null,
         took ? `ran ${took}` : null].filter(Boolean).join(" · ");
     return h("div", { className: "ps-wf-body", "data-session-id": sessionId },
         h("div", { className: "ps-wf-bar is-run", "data-wf-chrome": "run-row" },
@@ -1399,7 +1413,7 @@ export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, p
             ?? (definition.definitionId && Number.isSafeInteger(row.revision) ? row.revision : null);
         const words = workflowPickerOptionLabel({ number: row.number, version: workflowChildDefinitionFacts(view).version,
             state: workflowStateOf(byId?.[row.sessionId], view)?.label ?? null,
-            started: times.started !== null ? shownTime(times.started) : null,
+            started: times.started !== null ? runClock(times.started) : null,
             revision: phone && savedRevision === null ? live?.revision ?? null : null });
         return phone && savedRevision !== null ? `${words} · rev ${savedRevision}` : words;
     };
