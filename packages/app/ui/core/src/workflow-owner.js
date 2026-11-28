@@ -1167,9 +1167,18 @@ export function workflowPickerGroupLabel(count) {
  * 2026-11-07T00:03Z: "#1 · 1.0.0 · Canceled · 15:40"). Review UI2-F5: on a phone, where no meta line shows it, its run's
  * revision follows (`· rev 2`, the header meta's word) when known.
  */
-export function workflowPickerOptionLabel({ number, version = null, state = null, started = null, revision = null }) {
-    return [`#${number}`, text(version), text(state), text(started), Number.isSafeInteger(revision) ? `rev ${revision}` : null]
+export function workflowPickerOptionLabel({ number, version = null, state = null, started = null, revision = null, origin = null }) {
+    return [`#${number}`, text(version), text(state), text(started), Number.isSafeInteger(revision) ? `rev ${revision}` : null, text(origin)]
         .filter(Boolean).join(" · ");
+}
+
+/**
+ * Fix 2, rulings 8 and 9: a Workflow's words in full, for the picker's face and option tooltips (and a phone's state):
+ * "#1 · Running · rev 2 · re-run from X · started 2026-11-28 17:37:05 UTC · ran 2:00:35". `started`: already formatted.
+ */
+export function workflowPickerTitle({ number, state = null, revision = null, origin = null, started = null, took = null }) {
+    return [Number.isSafeInteger(number) ? `#${number}` : null, text(state), Number.isSafeInteger(revision) ? `rev ${revision}` : null,
+        text(origin), text(started) ? `started ${started}` : null, text(took) ? `ran ${took}` : null].filter(Boolean).join(" · ");
 }
 
 /** The closed Workflow picker: `#7` (review fixes, ruling 9: the count is in the open list, not the face). */

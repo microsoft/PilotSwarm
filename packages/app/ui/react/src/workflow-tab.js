@@ -27,7 +27,7 @@ import {
 } from "../../core/src/workflow-agent-log.js";
 import {
     selectWorkflowTabContext, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowElapsedText, workflowFailedSummary, workflowFailure,
-    workflowPanelHeight, workflowPanelIsSide, workflowPanelWidth, workflowPickerFace, workflowPickerGroupLabel, workflowPickerOptionLabel, workflowSessionClock, workflowStarted,
+    workflowPanelHeight, workflowPanelIsSide, workflowPanelWidth, workflowPickerFace, workflowPickerGroupLabel, workflowPickerOptionLabel, workflowPickerTitle, workflowSessionClock, workflowStarted,
     workflowStateOf, workflowChildDefinitionFacts, workflowDefinitionHeaderText, workflowDefinitionOptionLabel, workflowListVersionText,
     workflowUnstartedChildren, workflowUnstartedLine, workflowChosenVersion, workflowDefinitionVersions, workflowVersionFromOptionValue,
     workflowVersionOptionValue, workflowVersionChoice, workflowVersionChoicePatch, workflowPickerChoicePatch, workflowVersionDiscriminator, workflowVersionReadIds, workflowMadeNumbers, workflowMadeWords,
@@ -1160,18 +1160,23 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     return h("div", { className: "ps-wf-body", "data-session-id": sessionId },
         h("div", { className: "ps-wf-bar is-run", "data-wf-chrome": "run-row" },
             back,
-            pickerInHeader ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
+            phone && !pickerInHeader ? h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }) : null,
             // A phone's second header row: the time taken joins the state ("Running · 2:45"); its start and revision move to
             // the state's tooltip and the picker's options (owner, 2026-11-06T13:43Z: relocated, not removed).
+            // Fix 2, ruling 8: the phone's state tooltip has the start in full (date, seconds, UTC) and where a re-run started.
             phone
                 ? h(StateChip, { state, time: took,
-                    title: [state.title, started ? `Started ${started}` : null, revisionWords].filter(Boolean).join(" · ") })
-                : h(StateChip, { state }),
-            // Review 2026-11-28 (UX-A6), ruling 9: one plain meta line that never wraps: "rev 2 · re-run from review_routing ·
-            // 17:37 UTC · 2:00:35". The re-run origin is a link (its tooltip names the Workflow and visit); "Re-run as #3" follows.
+                    title: [state.title, times.started !== null ? `Started ${runClockTitle(times.started)}` : null, revisionWords,
+                        workflowRerunChip(rerunOf)].filter(Boolean).join(" · ") })
+                : null,
             phone ? (rerunLink ? h("span", { className: "ps-wf-bar-meta", "data-wf-chrome": "meta" }, rerunLink) : null)
-                : h("span", { className: "ps-wf-bar-text ps-wf-bar-meta", "data-wf-chrome": "meta", title: headerTitle || undefined },
-                    ...joinMeta([revisionWords, rerunLink, rerunsChip ? h("span", { key: "reruns", "data-field": "reruns" }, rerunsChip) : null, started, took])),
+                // Fix 2, ruling 9: a desktop's face, picker, state and meta, is one status group that never wraps, apart from the
+                // controls: "#1 ▾ Running · rev 2 · re-run from X · 17:37 UTC · 2:00:35"; only the re-run origin gives way.
+                : h("span", { className: "ps-wf-bar-status", "data-wf-chrome": "status" },
+                    pickerInHeader ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
+                    h(StateChip, { state }),
+                    h("span", { className: "ps-wf-bar-text ps-wf-bar-meta", "data-wf-chrome": "meta", title: headerTitle || undefined },
+                        ...joinMeta([revisionWords, rerunLink, rerunsChip ? h("span", { key: "reruns", "data-field": "reruns" }, rerunsChip) : null, started, took]))),
             phone && rerunsChip ? h("span", { className: "ps-wf-bar-meta", "data-field": "reruns" }, rerunsChip) : null,
             child?.spawnedBy ? h("button", { type: "button", className: "ps-mini-button", "data-field": "spawned-by",
                 "data-session": child.spawnedBy.workflowId,
@@ -1405,17 +1410,28 @@ export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, p
         const times = workflowSessionClock(byId?.[row.sessionId] ?? null, view, histories?.get?.(row.sessionId)?.events);
         const savedRevision = workflowSavedDefinitionRevision(model)
             ?? (definition.definitionId && Number.isSafeInteger(row.revision) ? row.revision : null);
-        const words = workflowPickerOptionLabel({ number: row.number, version: workflowChildDefinitionFacts(view).version,
-            state: workflowStateOf(byId?.[row.sessionId], view, histories?.get?.(row.sessionId)?.events)?.label ?? null,
-            started: times.started !== null ? runClock(times.started) : null,
-            revision: phone && savedRevision === null ? live?.revision ?? null : null });
-        return phone && savedRevision !== null ? `${words} · rev ${savedRevision}` : words;
+        const state = workflowStateOf(byId?.[row.sessionId], view, histories?.get?.(row.sessionId)?.events)?.label ?? null;
+        const revision = savedRevision ?? live?.revision ?? null;
+        // Fix 2, ruling 9: a phone's closed picker is "#1"; the open list names where a re-run started ("re-run from X").
+        const origin = workflowRerunChip(model?.run?.rerunOf ?? null);
+        return {
+            words: workflowPickerOptionLabel({ number: row.number, version: workflowChildDefinitionFacts(view).version, state,
+                started: times.started !== null ? runClock(times.started) : null,
+                revision: phone ? revision : null, origin: phone ? origin : null }),
+            // Fix 2, ruling 8: the full start (date, seconds, UTC) is each option's tooltip and the face's.
+            title: workflowPickerTitle({ number: row.number, state, revision, origin,
+                started: times.started !== null ? runClockTitle(times.started) : null,
+                took: times.took !== null ? workflowElapsedText(times.took) : null }),
+        };
     };
+    const labels = new Map(rows.map(row => [row.sessionId, label(row)]));
     // OF-S2-8 (owner, 2026-11-07T23:19Z): the picker says what it picks, "Workflow", in words beside it.
     return h(FacedPicker, { id, label: "Workflow", kind: "is-number", chrome: "run-picker", face: shown ? workflowPickerFace(shown.number) : "—", value: chosen,
+        faceTitle: shown ? labels.get(shown.sessionId)?.title || null : null,
         onChange: event => onOpen(event.target.value === "__all__" ? null : event.target.value) },
         h("optgroup", { label: workflowPickerGroupLabel(count) },
-            rows.map(row => h("option", { key: row.sessionId, value: row.sessionId }, label(row)))),
+            rows.map(row => h("option", { key: row.sessionId, value: row.sessionId, title: labels.get(row.sessionId).title || undefined },
+                labels.get(row.sessionId).words))),
         h("option", { value: "__all__" }, "All Workflows"));
 }
 

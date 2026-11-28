@@ -216,7 +216,7 @@ test("the Workflow tab's header and toolbar buttons are named icons with tooltip
     // The Workflow picker: one group that says how many, newest first; closed, "#1 of 2". OF-S2-8: "Workflow" in words beside it.
     assert.match(html, /<label for="(wf-number-[^"]+)" class="ps-wf-picker-label">Workflow<\/label><span class="ps-wf-picker is-faced is-number"><span class="ps-workflow-input ps-wf-picker-face" aria-hidden="true"><span class="ps-wf-picker-face-text">#1<\/span><\/span><select id="\1"/);
     // Owner, 2026-11-07T00:03Z: each Workflow's version follows its number.
-    assert.match(html, /<optgroup label="2 Workflows"><option value="wf-2">#2 · 1\.0\.0 · Failed<\/option><option value="wf-1"[^>]*>#1 · 1\.0\.0 · Running<\/option><\/optgroup><option value="__all__">All Workflows<\/option>/);
+    assert.match(html, /<optgroup label="2 Workflows"><option value="wf-2"[^>]*>#2 · 1\.0\.0 · Failed<\/option><option value="wf-1"[^>]*>#1 · 1\.0\.0 · Running<\/option><\/optgroup><option value="__all__">All Workflows<\/option>/);
     // Desktop keeps its meta line.
     assert.match(html, /<span class="ps-wf-bar-text ps-wf-bar-meta"[^>]*>rev 1<\/span>/);
 });
