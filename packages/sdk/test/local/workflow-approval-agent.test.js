@@ -434,7 +434,7 @@ describe("workflow approval answered by the controlling session", () => {
             // A Workflow (the child_workflows tool) reads the approval row as one it cannot answer.
             const child = JSON.parse(await childWorkflowsFromTool({ operation: "read", workflow_id: workflowId },
                 { callerWorkflowSessionId: parentId, host: h.host }));
-            expect(child.run.openExecutions.find(execution => execution.approval?.approvalId === approvalId).approval)
+            expect([...child.run.nodeExecutions, ...child.run.openExecutions].find(execution => execution.approval?.approvalId === approvalId).approval)
                 .toMatchObject({ mayAnswer: false, answerReason: "Only the pinned owner, while still the Workflow's owner, can answer." });
 
             const approvalsIn = view => (view.run ? [...view.run.nodeExecutions, ...view.run.openExecutions] : [...(view.items ?? []), view.execution])
