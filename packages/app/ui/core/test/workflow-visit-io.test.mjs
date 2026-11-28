@@ -78,7 +78,7 @@ test("the visit shown follows the timeline: the replayed visit on its node, else
     assert.equal(later.output.recordedAfter, null);
     // Pause, the replayed node: its own visit.
     assert.equal(shown(1, "pause").id, "nx-pause-1");
-    assert.equal(shown(1, "pause").output.text, WORKFLOW_VISIT_WORDS.noOutput);
+    assert.equal(shown(1, "pause").output.text, "null", "a recorded JSON null is shown as null (R3)");
     // Step on: poll's second visit, its own input and output, never the first visit's.
     const two = shown(2);
     assert.equal(two.header, "Visit 2 of 2 · entered 15:00:40 · running");
@@ -335,6 +335,30 @@ test("R3: a non-send payload with receipt keys keeps every field; distinct long 
     assert.equal(io.output.sameAsInput, undefined, "cut previews that match are not the same value");
     const html = renderToStaticMarkup(React.createElement(WorkflowVisitSection, { io, runId: "run-1", onReadWholeValue: () => {} }));
     assert.ok(html.includes('data-action="whole-value"'), "the cut output keeps Show all");
+    // The same cut value in a replay's moment before it ended: Show all and the recorded-later notice both stay.
+    const replayed = workflowVisitIo({ id: "copy", kind: "script" }, { id: "nx-long", status: "completed",
+        inputPreview: `${head}…`, outputPreview: `${head}…`, enteredAt: "2026-11-28T19:31:29.000Z", endedAt: "2026-11-28T19:31:30.000Z" },
+    { atMs: Date.parse("2026-11-28T19:31:29.500Z") });
+    const replayHtml = renderToStaticMarkup(React.createElement(WorkflowVisitSection, { io: replayed, runId: "run-1", onReadWholeValue: () => {} }));
+    assert.ok(replayHtml.includes('data-action="whole-value"'), "the replayed cut output keeps Show all");
+    assert.ok(replayHtml.includes("Recorded 2026-11-28 19:31:30 UTC, after this point"), replayHtml);
+});
+
+// Review R3 (fix 2): a recorded JSON null business result is a result, shown as null in the Portal as in the TUI; a visit
+// with no recorded preview still has no output.
+test("R3: a recorded JSON null is shown as null on both surfaces; no preview is no output", async () => {
+    const io = preview => workflowVisitIo({ id: "check", kind: "script" }, { id: "nx-check", status: "completed", resultKind: "business",
+        ...(preview === undefined ? {} : { outputPreview: preview }), enteredAt: "2026-11-28T19:31:29.000Z", endedAt: "2026-11-28T19:31:30.000Z" });
+    assert.deepEqual([io("null").output.kind, io("null").output.text], ["output", "null"]);
+    assert.deepEqual([io(undefined).output.kind, io(undefined).output.text], ["none", WORKFLOW_VISIT_WORDS.noOutput]);
+    const html = renderToStaticMarkup(React.createElement(WorkflowVisitSection, { io: io("null") }));
+    assert.match(html, />null</);
+    const h = harness(readModel({ nodeExecutions: [done("poll", 1, "changed", { inputPreview: "{}", outputPreview: "null" })] }));
+    await h.controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
+    await settle();
+    h.store.dispatch({ type: "ui/modal", modal: { ...h.store.getState().ui.modal, selectedNodeId: "poll" } });
+    const lines = details(h.store).join("\n");
+    assert.match(lines, /^  Output: null$/m, lines);
 });
 
 // Review R3, the TUI: the same rule. A send's proven receipt shows no envelope ids; another node's payload with the same

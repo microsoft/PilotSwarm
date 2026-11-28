@@ -116,7 +116,8 @@ function outputOf(node, full) {
             summary: Boolean(result.summary), semantic: Boolean(result.semantic), error: Boolean(result.error), executionId: full.id };
         return { kind: "none", label: WORKFLOW_VISIT_WORDS.output, text: WORKFLOW_VISIT_WORDS.noOutput, truncated: false, executionId: full.id };
     }
-    const value = full.outputPreview === "null" ? null : workflowVisitValueText(workflowSendReceiptPreview(full.outputPreview, node));
+    // A recorded JSON null is a result ("null", as the TUI says it); only a visit with no preview has no output.
+    const value = workflowVisitValueText(workflowSendReceiptPreview(full.outputPreview, node));
     if (value) return { kind: "output", label: WORKFLOW_VISIT_WORDS.output, text: value.text, truncated: value.truncated, summary: false,
         semantic: false, error: false, executionId: full.id };
     // A message sent or taken, when the visit records no output of its own.
