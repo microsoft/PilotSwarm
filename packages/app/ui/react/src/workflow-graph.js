@@ -279,6 +279,13 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
     const [outline, setOutline] = React.useState(false);
     const [dock, setDock] = React.useState(null);
     const showOutline = phone && outline;
+    let outlineNodes;
+    if (showOutline) {
+        const byId = new Map(nodes.map(node => [node.id, node]));
+        const ordered = Array.from(layout.positions.keys(), id => byId.get(id)).filter(Boolean);
+        const needsAttention = node => node.state === "running" || node.state === "failed" || node.phase === "waiting";
+        outlineNodes = [...ordered.filter(needsAttention), ...ordered.filter(node => !needsAttention(node))];
+    }
     const selectRef = React.useRef(select);
     selectRef.current = select;
     const selectFromOutline = React.useCallback(id => selectRef.current(id, { open: true }), []);
@@ -296,7 +303,7 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
         Flow ? h(Flow, { key: `${scope ?? ""}\u0000${key}`, layout, nodes, selected, select, viewport: remembered, onViewport: report, places, onPlaces, mode, lit,
             dock: phone ? dock : null, groups, phone })
             : h(WorkflowGraphStatic, { layout, nodes, selected, select, lit, groups, phone })),
-        showOutline ? h("ul", { className: "ps-workflow-outline", "aria-label": "Workflow nodes" }, nodes.map(node => {
+        showOutline ? h("ul", { className: "ps-workflow-outline", "aria-label": "Workflow nodes" }, outlineNodes.map(node => {
             const shown = lit?.nodes?.get(node.id);
             return h(WorkflowOutlineRow, { key: node.id, id: node.id, label: stepDescription(node), state: node.state, phase: node.phase,
                 stateLabel: node.stateLabel || node.state, mark: node.card?.row2 ? node.card.mark?.word ?? "none" : undefined,

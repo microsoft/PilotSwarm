@@ -1891,6 +1891,22 @@ test("OF-S2-5: the open session's title wears the mark when it has grown Workflo
 // UX2P-F1: on a 390 px phone the picker's Workflow row was 31.66 px tall and Create Session 34 px. Both are 44 px targets.
 // Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs -g "UX2" (from packages/app/web, after build).
 // ------------------------------------------------------------------------------------------------------------
+test("N9: desktop View Workflow and Open Workflow buttons have 24 px targets", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const state = await routeSession(page);
+    state.hn.workflows.splice(1);
+    state.rows.splice(1);
+    const main = await openTab(page);
+    const view = main.getByRole("button", { name: "View Workflow #1", exact: true });
+    await expect(view).toBeVisible();
+    const viewHeight = (await view.boundingBox()).height;
+    await viewSwitch(main, "Workflows").click();
+    const open = main.getByRole("button", { name: "Open hn-top-watch #1", exact: true });
+    await expect(open).toBeVisible();
+    expect.soft(viewHeight, "View Workflow #1").toBeGreaterThanOrEqual(24);
+    expect((await open.boundingBox()).height, "Open hn-top-watch #1").toBeGreaterThanOrEqual(24);
+});
+
 test("UX2R-F1: the tab opened on the Definition view names the newest Workflow and its state; View it shows it", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const errors = [];

@@ -472,7 +472,7 @@ export function layoutWorkflowGraphTB(definition) {
         body.dy = group.y + WORKFLOW_GRAPH_GROUP_HEADER;
     }
     const positions = new Map();
-    for (const node of states) {
+    for (const node of order) {
         const parallel = parts.memberOf.get(node.id);
         if (parallel === undefined) {
             positions.set(node.id, placed(node.id));
