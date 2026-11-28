@@ -185,7 +185,7 @@ export function workflowNodeNowTitle(node, execution) {
  * since 17:40 UTC · due 17:41 UTC", "Done · produced · 17:40:04", "Failed · time limit · 17:40:04". A failure's words are
  * the result's (workflowNodeResult), never said twice.
  */
-export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer = false } = {}) {
+export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer = false, failure = null } = {}) {
     if (node?.notReached) return "Not reached";
     if (!execution) return node?.runs ? null : "Not reached";
     const at = value => workflowNodeClock(value, now);
@@ -211,7 +211,8 @@ export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer =
         }
     }
     const ended = execution.endedAt ? at(execution.endedAt) : null;
-    if (node.type === "terminal") return line("Reached", ended);
+    // Fix 2 (ruling 11): the terminal a failed run ended at, with no failed step of its own, says the run's failure sentence.
+    if (node.type === "terminal") return failure?.stateId === node.id ? line("Failed", failure.words, ended) : line("Reached", ended);
     // Review R5: an answered approval says its verdict, who and when, never "Done · approved".
     const answered = node.kind === "approval" && execution.resultKind !== "runtime_error"
         ? workflowApprovalAnswered(execution.approval ?? (text(execution.outcome) ? { status: execution.outcome, decision: null } : null)) : null;
@@ -312,46 +313,55 @@ export function workflowNodeNext(node, taken = null) {
 }
 
 /**
- * Review 2026-11-28 (R2): the route `visit` took, from evidence only, or null. The evidence is the visit that followed it
- * in its own scope: the one that names it as its predecessor, else the next visit entered in the same scope (one that
- * names no other predecessor and was not a catch-all's entry). The route is the one of the node's routes that leads to
- * that visit's step: the visit's outcome when it is among them, else the only one. A visit still running, or one that
- * ended with no later visit took none, unless the run ended at a terminal step one of its routes names (`terminalState`,
- * the ended run's, as the moment shown has it: a terminal step has no visit of its own), the last visit of the run's
- * root. `visits`: every loaded visit; `atMs`: the moment the timeline shows, when a later visit had not been entered yet.
- * Pure.
+ * Review 2026-11-28 (R2; round 2 R1): the route `visit` took, from evidence only, or null. The evidence is a recorded
+ * successor in the same run and scope: the visit that names it as its predecessor, else the next visit entered in that
+ * scope (one that names no other predecessor and was not a catch-all's or a branch's entry). The route is the one the
+ * successor records it arrived by (`arrivalRoute`), else the visit's outcome when it is among the routes to that step,
+ * else the only route to it. The run's terminal step (`terminalState`, the ended run's, as the moment shown has it) is
+ * evidence only for the root's last visit, and only when it names another step with no visit of its own: an unrouted
+ * failure ends the run naming the failed step itself, which is no route. A visit still running took none. `visits`: the
+ * run's loaded visits; `atMs`: the moment the timeline shows, when a later visit had not been entered yet. Pure.
  */
 export function workflowRouteTaken(node, visit, visits, { atMs = null, terminalState = null } = {}) {
     if (!isRecord(node) || !isRecord(node.next) || !isRecord(visit) || typeof visit.id !== "string") return null;
     if (visit.status === "pending" || visit.status === "running") return null;
     const by = Number.isFinite(atMs) ? atMs : Infinity;
-    const others = (Array.isArray(visits) ? visits : []).filter(item => isRecord(item) && typeof item.id === "string"
-        && item.id !== visit.id && typeof item.stateId === "string" && !(timeOf(item.enteredAt) > by));
-    let next = others.find(item => item.predecessorId === visit.id && item.catchAll !== true) ?? null;
+    const scope = workflowVisitScope(visit);
+    const sameRun = item => typeof item.runId !== "string" || typeof visit.runId !== "string" || item.runId === visit.runId;
+    const all = (Array.isArray(visits) ? visits : []).filter(item => isRecord(item) && typeof item.id === "string"
+        && item.id !== visit.id && typeof item.stateId === "string" && sameRun(item) && !(timeOf(item.enteredAt) > by));
+    const others = all.filter(item => workflowVisitScope(item) === scope);
+    const entry = item => item.catchAll !== true && item.arrivalRoute !== WORKFLOW_CATCH_ALL_ROUTE && item.arrivalRoute !== WORKFLOW_BRANCH_ROUTE;
+    let next = others.find(item => item.predecessorId === visit.id && entry(item)) ?? null;
     if (!next) {
         const frames = workflowReplayFrames([visit, ...others]);
         const at = frames.findIndex(frame => frame.nodeExecutionId === visit.id);
-        const scope = workflowVisitScope(visit);
         const byId = new Map(others.map(item => [item.id, item]));
-        const later = at < 0 ? undefined : frames.slice(at + 1).map(frame => byId.get(frame.nodeExecutionId))
-            .find(item => item && workflowVisitScope(item) === scope);
-        next = later && later.catchAll !== true && (typeof later.predecessorId !== "string" || later.predecessorId === visit.id) ? later : null;
+        const later = at < 0 ? undefined : frames.slice(at + 1).map(frame => byId.get(frame.nodeExecutionId)).find(Boolean);
+        next = later && entry(later) && (typeof later.predecessorId !== "string" || later.predecessorId === visit.id) ? later : null;
         // A visit with no recorded times has no frame: it is the root's last only when it is the root's only visit.
-        const last = at >= 0 ? !later : others.every(item => workflowVisitScope(item) !== scope);
-        if (last && scope === "root" && typeof terminalState === "string" && terminalState) next = { stateId: terminalState };
+        const last = at >= 0 ? !later : others.length === 0;
+        // An unrouted failure ends the run naming the failed step itself (controller finishRun): no route out of it.
+        if (last && scope === "root" && typeof terminalState === "string" && terminalState
+            && terminalState !== visit.stateId && !all.some(item => item.stateId === terminalState)) next = { stateId: terminalState };
     }
     if (!next) return null;
     const labels = Object.entries(node.next).filter(([, target]) => target === next.stateId).map(([label]) => label);
+    if (typeof next.arrivalRoute === "string" && labels.includes(next.arrivalRoute)) return next.arrivalRoute;
     if (typeof visit.outcome === "string" && labels.includes(visit.outcome)) return visit.outcome;
     return labels.length === 1 ? labels[0] : null;
 }
+
+/** The engine's arrival routes that are not a route out of the step before (controller/runtime.ts). */
+const WORKFLOW_CATCH_ALL_ROUTE = "@catchAll";
+const WORKFLOW_BRANCH_ROUTE = "@branch";
 
 /**
  * The whole summary of a node for the Node panel: { what, now, runs, result, agent, next }. `execution` is the visit
  * shown (a branch step's chosen branch, else the node's current visit); `taken`, the route it took (workflowRouteTaken), or null.
  */
 export function workflowNodeSummary(node, { execution = node?.current ?? null, ended = undefined, now = Date.now(), sessionName = null, taken = null,
-    mayAnswer = false } = {}) {
+    mayAnswer = false, failure = null } = {}) {
     if (!node) return null;
     const agent = node.kind === "agent" ? {
         sessionMode: workflowAgentSessionMode(node),
@@ -365,7 +375,7 @@ export function workflowNodeSummary(node, { execution = node?.current ?? null, e
         model: node.model?.value ?? null,
     } : null;
     return {
-        what: workflowNodeWhat(node), now: workflowNodeNow(node, execution, now, { mayAnswer }), nowTitle: workflowNodeNowTitle(node, execution),
+        what: workflowNodeWhat(node), now: workflowNodeNow(node, execution, now, { mayAnswer, failure }), nowTitle: workflowNodeNowTitle(node, execution),
         runs: workflowNodeRuns(node, execution, now),
         ...(typeof node.about?.notes === "string" ? { notes: node.about.notes } : {}),
         ...(node.kind === "decision" || node.type === "decision" ? { decision: workflowDecisionSummary(node, execution, { taken }) } : {}),

@@ -9,7 +9,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-    workflowElapsedText, workflowPickerFace, workflowPickerGroupLabel, workflowPickerOptionLabel, workflowRunTimes, workflowSessionClock, workflowTabButtonTip,
+    workflowElapsedText, workflowPickerFace, workflowPickerGroupLabel, workflowPickerOptionLabel, workflowRunTimes, workflowSessionClock, workflowStateOf, workflowTabButtonTip,
 } from "../src/workflow-owner.js";
 
 test("the Workflow picker's group says the count, each option its number, state and start, and the closed picker '#n of count'", () => {
@@ -57,8 +57,8 @@ test("review UX-A 4: an ended run's clock stops at its end, and the list and hea
     // The live completion arrived in the read model before its end event: the clock froze at the run's end (7:22), not now (8:53).
     const run = { runId: "run-1", mode: "live", status: "completed", createdAt: at(0), finishedAt: at(442) };
     assert.equal(workflowElapsedText(workflowRunTimes(events, "run-1", later, run).took), "7:22");
-    // Ended with no end time known yet: the clock stops at its last event, never at now.
-    assert.equal(workflowElapsedText(workflowRunTimes(events, "run-1", later, { ...run, finishedAt: null }).took), "6:40");
+    // Fix 2, ruling 7: ended with no end time known yet: no clock, never one taken from its last event nor now.
+    assert.equal(workflowRunTimes(events, "run-1", later, { ...run, finishedAt: null }).took, null);
     // A running run still counts up to now; another run's times are never borrowed.
     assert.equal(workflowElapsedText(workflowRunTimes(events, "run-1", later, { ...run, status: "running", finishedAt: null }).took), "8:53");
     assert.equal(workflowElapsedText(workflowRunTimes(events, "run-1", later, { ...run, runId: "run-2" }).took), "8:53");
@@ -78,7 +78,8 @@ test("review fixes, ruling 7: the clock freezes from the state chip's own end ev
         { eventType: "session.note", createdAt: at(500), data: {} },
         { eventType: "workflow.node.completed", createdAt: at(510), data: { runId: "run-2" } }];
     const ended = { runId: "run-1", mode: "live", status: "completed", createdAt: at(0), finishedAt: null };
-    assert.equal(workflowElapsedText(workflowRunTimes(events, "run-1", later, ended).took), "1:40");
+    // Fix 2, ruling 7: neither the run's finishedAt nor its own end event: no end is invented.
+    assert.equal(workflowRunTimes(events, "run-1", later, ended).took, null);
     // Ended with no evidence of when: unknown, never a clock that keeps counting.
     assert.equal(workflowRunTimes([], "run-1", later, { ...ended, createdAt: at(0) }).took, null);
     const child = (status, updatedAt) => ({ sessionId: "wf-1", parentSessionId: "owner", sessionKind: "workflow", status, updatedAt,
@@ -88,16 +89,58 @@ test("review fixes, ruling 7: the clock freezes from the state chip's own end ev
     const running = { runId: "run-1", mode: "live", status: "running", createdAt: at(0), finishedAt: null };
     // A live run counts up to now.
     assert.equal(workflowElapsedText(workflowSessionClock(child("running", at(200)), view(running), events, later).took), "8:53");
-    // Stale read, then a reconnect: the row says it ended after the read, so the chip says Completed and the clock stops at
-    // that row's update (7:22), not now.
+    // Stale read, then a reconnect: the row says it ended after the read, so the chip says Completed and the clock stops
+    // with no time (fix 2, ruling 7: never the row's update), not now.
     const stale = child("completed", at(442));
-    assert.equal(workflowElapsedText(workflowSessionClock(stale, view(running), [], later).took), "7:22");
+    assert.equal(workflowSessionClock(stale, view(running), [], later).took, null);
     // The list with no detailed run read: the live summary row in runs[] has the run's own times.
     const listed = { readModel: { run: null, runs: [{ runId: "run-1", mode: "live", status: "failed", createdAt: at(0), finishedAt: at(9) }] } };
     assert.equal(workflowElapsedText(workflowSessionClock(child("failed", at(9)), listed, undefined, later).took), "0:09");
     // A detailed read of another run (a replayed or older run) never lends its times to the live run.
     const other = { readModel: { run: { ...running, runId: "run-0", finishedAt: at(3) }, runs: listed.readModel.runs } };
     assert.equal(workflowElapsedText(workflowSessionClock(child("failed", at(9)), other, undefined, later).took), "0:09");
+});
+
+test("fix 2 R7: the state chip and the clock end on one run-scoped observation, never a session update", () => {
+    const at = seconds => new Date(Date.UTC(2026, 10, 28, 19, 20, 0) + seconds * 1000).toISOString();
+    const later = Date.parse(at(900));
+    const child = (status, updatedAt) => ({ sessionId: "wf-1", parentSessionId: "owner", sessionKind: "workflow", status, updatedAt,
+        workflowRun: { status }, title: "Workflow: flow" });
+    const runRow = (status, finishedAt = null) => ({ runId: "run-1", mode: "live", status, createdAt: at(0), finishedAt });
+    const view = (run, readAt = at(100)) => ({ readModel: { run, runs: [{ ...run }] }, readModelAt: readAt });
+    // As the runtime records them: started, node lines and the end event, each naming its run; another run's end too.
+    const replay = [
+        { eventType: "workflow.started", createdAt: at(0), data: { runId: "run-1", name: "flow" } },
+        { eventType: "workflow.node.started", createdAt: at(1), data: { runId: "run-1", stateId: "draft" } },
+        { eventType: "workflow.node.completed", createdAt: at(300), data: { runId: "run-1", stateId: "draft", outcome: "succeeded" } },
+        { eventType: "workflow.failed", createdAt: at(350), data: { runId: "run-0", stateId: "fail", outcome: "failed" } },
+        { eventType: "workflow.completed", createdAt: at(442), data: { runId: "run-1", name: "flow", stateId: "done", outcome: "succeeded" } },
+    ];
+    // Event before row: the end event is loaded while the read model and the row still say running. Both end together.
+    const running = view(runRow("running"));
+    const early = child("running", at(100));
+    assert.equal(workflowStateOf(early, running, replay).key, "completed");
+    assert.equal(workflowElapsedText(workflowSessionClock(early, running, replay, later).took), "7:22");
+    // Without the end event (only another run's), both still run.
+    const others = replay.filter(event => event.eventType !== "workflow.completed");
+    assert.equal(workflowStateOf(early, running, others).key, "running");
+    assert.equal(workflowElapsedText(workflowSessionClock(early, running, others, later).took), "15:00");
+    // A title written after the end, then a reconnect: the row's update moves, the clock does not.
+    for (const updated of [at(442), at(800)]) {
+        const row = child("completed", updated);
+        assert.equal(workflowStateOf(row, running, replay).key, "completed");
+        assert.equal(workflowElapsedText(workflowSessionClock(row, running, replay, later).took), "7:22");
+        // Only the row says it ended: the chip ends and the clock stops with no time, never at the row's update.
+        assert.equal(workflowStateOf(row, running, []).key, "completed");
+        assert.equal(workflowSessionClock(row, running, [], later).took, null);
+    }
+    // A summary-only list (runs[] row, no detailed read, no events): the run's own finishedAt.
+    const listed = { readModel: { run: null, runs: [runRow("completed", at(442))] } };
+    assert.equal(workflowElapsedText(workflowSessionClock(child("completed", at(800)), listed, undefined, later).took), "7:22");
+    // The read caught up: same chip, same time.
+    const caught = view(runRow("completed", at(442)), at(442));
+    assert.equal(workflowStateOf(child("completed", at(800)), caught, replay).key, "completed");
+    assert.equal(workflowElapsedText(workflowSessionClock(child("completed", at(800)), caught, replay, later).took), "7:22");
 });
 
 test("each icon button of the Workflow tab has its explanation, for a tooltip that reads 'name — explanation'", () => {
@@ -173,7 +216,7 @@ test("the Workflow tab's header and toolbar buttons are named icons with tooltip
     // The Workflow picker: one group that says how many, newest first; closed, "#1 of 2". OF-S2-8: "Workflow" in words beside it.
     assert.match(html, /<label for="(wf-number-[^"]+)" class="ps-wf-picker-label">Workflow<\/label><span class="ps-wf-picker is-faced is-number"><span class="ps-workflow-input ps-wf-picker-face" aria-hidden="true"><span class="ps-wf-picker-face-text">#1<\/span><\/span><select id="\1"/);
     // Owner, 2026-11-07T00:03Z: each Workflow's version follows its number.
-    assert.match(html, /<optgroup label="2 Workflows"><option value="wf-2">#2 · 1\.0\.0 · Failed<\/option><option value="wf-1"[^>]*>#1 · 1\.0\.0 · Running<\/option><\/optgroup><option value="__all__">All Workflows<\/option>/);
+    assert.match(html, /<optgroup label="2 Workflows"><option value="wf-2"[^>]*>#2 · 1\.0\.0 · Failed<\/option><option value="wf-1"[^>]*>#1 · 1\.0\.0 · Running<\/option><\/optgroup><option value="__all__">All Workflows<\/option>/);
     // Desktop keeps its meta line.
     assert.match(html, /<span class="ps-wf-bar-text ps-wf-bar-meta"[^>]*>rev 1<\/span>/);
 });

@@ -139,7 +139,7 @@ test("a Workflow shown is its own version: the picker says 1.0.0 for #1; the Wor
     const html = render(h, { view: "workflows", workflowId: "wf-1", versionChild: "wf-2" }, { row: "wf-1" });
     assert.deepEqual(definitionOptions(html).map(option => [option.words, option.selected]).slice(0, 2),
         [[`${NAME} · 1.1.0`, false], [`${NAME} · 1.0.0`, true]]);
-    assert.match(html, /<optgroup label="2 Workflows"><option value="wf-2">#2 · 1\.1\.0 · Completed<\/option><option value="wf-1"[^>]*>#1 · 1\.0\.0 · Canceled<\/option><\/optgroup>/);
+    assert.match(html, /<optgroup label="2 Workflows"><option value="wf-2"[^>]*>#2 · 1\.1\.0 · Completed<\/option><option value="wf-1"[^>]*>#1 · 1\.0\.0 · Canceled<\/option><\/optgroup>/);
 });
 
 test("the Workflows list says each Workflow's version", () => {

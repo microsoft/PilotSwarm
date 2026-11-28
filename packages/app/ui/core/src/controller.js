@@ -7499,7 +7499,8 @@ export class PilotSwarmUiController {
         try {
             const receipt = await this.transport.updateWorkflow(sessionId, workflowRunCommandWire(operation, run, operationId, args));
             this.dispatch({ type: "ui/workflowView", sessionId, view: { runCommand: null } });
-            this.dispatch({ type: "ui/status", text: workflowRunCommandAccepted(operation, run, receipt, args) });
+            const accepted = workflowRunCommandAccepted(operation, run, receipt, args);
+            if (accepted) this.dispatch({ type: "ui/status", text: accepted });
             this.ensureWorkflowReadModel(sessionId, { force: true }).catch(() => {});
             return { ok: true, receipt };
         } catch (error) {

@@ -741,6 +741,93 @@ async function openFailureSheet(page) {
         retry: failed.locator('[data-action="rerun-retry"]') };
 }
 
+// Fix 2, rulings 8 and 9: the run header across UTC midnight in a browser whose zone is not UTC (Los Angeles: 18:30 the day
+// before). A desktop's face is one status group on one line, apart from the controls, even in a narrow pane; a phone's is
+// compact ("#3", "Completed · 2:00:35") and its full words (the start with its UTC date, the rev, where it re-ran from) are
+// the state's tooltip and the picker's face and option tooltips.
+test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
+    test.use({ timezoneId: "America/Los_Angeles" });
+    const STARTED = "2026-11-29T02:30:05.000Z";
+    const ENDED = "2026-11-29T04:30:40.000Z";
+    const FULL = "started 2026-11-29 02:30:05 UTC";
+    const midnight = async (page) => {
+        await routeRerun(page, { rerunDone: true });
+        await page.route(`**/api/v1/**/sessions/${W3}/events**`, (route) => route.fulfill({ json: { ok: true, result: [
+            { sessionId: W3, seq: 1, eventType: "workflow.started", createdAt: STARTED, data: { runId: `run-${W3}`, mode: "live", revision: 3,
+                definitionHash: `h-${W3}`, irSha256: "ir", name: "provision-cluster", version: "1.2.0", initial: "validate", states: STATES } },
+            { sessionId: W3, seq: 2, eventType: "workflow.completed", createdAt: ENDED, data: { runId: `run-${W3}`, name: "provision-cluster",
+                stateId: "done", outcome: "succeeded" } },
+        ] } }));
+    };
+    const oneLine = (locator) => locator.evaluate((element) => {
+        const line = parseFloat(getComputedStyle(element).lineHeight) || parseFloat(getComputedStyle(element).fontSize) * 1.4;
+        return { height: element.getBoundingClientRect().height, line, wraps: element.scrollWidth > element.clientWidth + 1 };
+    });
+
+    for (const width of [1280, 720]) {
+        test(`desktop at ${width} px: one status group, its text and tooltips in UTC, the controls apart`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 800 });
+            const errors = watchErrors(page);
+            await midnight(page);
+            const main = await openWorkflow(page, 3);
+            const bar = main.locator(".ps-wf-bar.is-run");
+            const status = bar.locator('[data-wf-chrome="status"]');
+            await expect(status.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#3");
+            await expect(status.locator(".ps-wf-state")).toHaveText("Completed");
+            await expect(status.locator('[data-wf-chrome="meta"]')).toHaveText("rev 3 · re-run · supplied provision · 02:30 UTC · 2:00:35");
+            await expect(status.locator('[data-wf-chrome="meta"]')).toHaveAttribute("title", `rev 3 · ${FULL} · ran 2:00:35`);
+            const select = status.getByRole("combobox", { name: "Workflow", exact: true });
+            await expect(select).toHaveAttribute("title", `#3 · Completed · rev 3 · re-run · supplied provision · ${FULL} · ran 2:00:35`);
+            await expect(select.locator(`option[value="${W3}"]`)).toHaveAttribute("title", `#3 · Completed · rev 3 · re-run · supplied provision · ${FULL} · ran 2:00:35`);
+            await expect(select.locator(`option[value="${W3}"]`)).toHaveText(/^#3 · 1\.2\.0 · Completed · 02:30 UTC$/);
+            // One line: the group's parts share a row, nothing in it wraps, and it stays clear of the controls.
+            const box = await status.boundingBox();
+            const parts = [status.locator(".ps-wf-picker.is-number"), status.locator(".ps-wf-state"), status.locator('[data-wf-chrome="meta"]')];
+            for (const part of parts) {
+                const partBox = await part.boundingBox();
+                expect(Math.abs(partBox.y + partBox.height / 2 - (box.y + box.height / 2)), "one row").toBeLessThan(4);
+            }
+            const meta = await oneLine(status.locator('[data-wf-chrome="meta"]'));
+            expect(meta.height, `the meta is one line ${JSON.stringify(meta)}`).toBeLessThan(meta.line * 1.6);
+            expect(box.height).toBeLessThan(52);
+            const barBox = await bar.boundingBox();
+            expect(box.x + box.width).toBeLessThanOrEqual(barBox.x + barBox.width + 0.5);
+            const controls = await bar.locator('[data-wf-chrome="controls"]').boundingBox();
+            const apart = box.x + box.width <= controls.x + 0.5 || box.y + box.height <= controls.y + 0.5;
+            expect(apart, "the controls are beside or below the group, never over it").toBe(true);
+            await shot(page, `fix2-r9-header-${width}`);
+            expect(errors).toEqual([]);
+        });
+    }
+
+    test.describe("a phone (390 x 844, touch)", () => {
+        test.use({ hasTouch: true, isMobile: true });
+        test("phone at 390 px: the compact face, its words in the tooltips and options", async ({ page }) => {
+            await page.setViewportSize(PHONE);
+            const errors = watchErrors(page);
+            await midnight(page);
+            const main = await openWorkflow(page, 3);
+            const face = main.locator(".ps-wf-tab-head .ps-wf-picker.is-number");
+            await expect(face.locator(".ps-wf-picker-face")).toHaveText("#3");
+            const chip = main.locator(".ps-wf-bar.is-run .ps-wf-state");
+            await expect(chip).toHaveText("Completed · 2:00:35");
+            await expect(chip).toHaveAttribute("title", /Started 2026-11-29 02:30:05 UTC · rev 3 · re-run · supplied provision$/);
+            await expect(main.locator('.ps-wf-bar.is-run [data-wf-chrome="meta"]')).toHaveText("re-run");
+            const select = main.getByRole("combobox", { name: "Workflow", exact: true });
+            await expect(select).toHaveAttribute("title", `#3 · Completed · rev 3 · re-run · supplied provision · ${FULL} · ran 2:00:35`);
+            const option = select.locator(`option[value="${W3}"]`);
+            await expect(option).toHaveText("#3 · 1.2.0 · Completed · 02:30 UTC · rev 3 · re-run · supplied provision");
+            await expect(option).toHaveAttribute("title", `#3 · Completed · rev 3 · re-run · supplied provision · ${FULL} · ran 2:00:35`);
+            const chipSize = await oneLine(chip);
+            expect(chipSize.wraps, "the chip is not cut").toBe(false);
+            const faceBox = await face.boundingBox();
+            expect(faceBox.x + faceBox.width).toBeLessThanOrEqual(390 + 0.5);
+            await shot(page, "fix2-r9-header-390");
+            expect(errors).toEqual([]);
+        });
+    });
+});
+
 test("H1: a plan read that fails keeps Start off and sends nothing; Try again reads the plan of the choice shown, and Start sends that", async ({ page }) => {
     await page.setViewportSize(DESKTOP);
     const errors = watchErrors(page);

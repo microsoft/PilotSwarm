@@ -26,8 +26,8 @@ import {
     WORKFLOW_AGENT_LOG_VISITS, workflowAgentLogSessions, workflowAgentNodeLog, workflowBaseInstructionsMatch, workflowBaseInstructionsReadable,
 } from "../../core/src/workflow-agent-log.js";
 import {
-    selectWorkflowTabContext, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowElapsedText, workflowFailedSummary, workflowFailure,
-    workflowPanelHeight, workflowPanelIsSide, workflowPanelWidth, workflowPickerFace, workflowPickerGroupLabel, workflowPickerOptionLabel, workflowSessionClock, workflowStarted,
+    selectWorkflowTabContext, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowElapsedText, workflowRunFailure,
+    workflowPanelHeight, workflowPanelIsSide, workflowPanelWidth, workflowPickerFace, workflowPickerGroupLabel, workflowPickerOptionLabel, workflowPickerTitle, workflowSessionClock, workflowStarted,
     workflowStateOf, workflowChildDefinitionFacts, workflowDefinitionHeaderText, workflowDefinitionOptionLabel, workflowListVersionText,
     workflowUnstartedChildren, workflowUnstartedLine, workflowChosenVersion, workflowDefinitionVersions, workflowVersionFromOptionValue,
     workflowVersionOptionValue, workflowVersionChoice, workflowVersionChoicePatch, workflowPickerChoicePatch, workflowVersionDiscriminator, workflowVersionReadIds, workflowMadeNumbers, workflowMadeWords,
@@ -882,11 +882,11 @@ function WorkflowList({ controller, definition, byId, views, onOpen, onStart, on
                 rows.map(row => {
                     const session = byId?.[row.sessionId] ?? null;
                     const view = views?.[row.sessionId] ?? null;
-                    const state = workflowStateOf(session, view);
+                    const state = workflowStateOf(session, view, histories?.get?.(row.sessionId)?.events);
                     const model = workflowChildModel(view);
                     const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
                     const times = workflowSessionClock(session, view, histories?.get?.(row.sessionId)?.events);
-                    const reason = state?.key === "failed" && model?.run && model.run.mode !== "test" ? workflowFailure(model.run, { events: histories?.get?.(row.sessionId)?.events })?.headline ?? null : null;
+                    const reason = state?.key === "failed" ? workflowRunFailure(model?.run ?? null, histories?.get?.(row.sessionId)?.events, { runId: live?.runId ?? null })?.headline ?? null : null;
                     // Review UI-16: a real row with cells; its action is a named button in its first cell (a click anywhere on
                     // the row does the same).
                     return h("div", { key: row.sessionId, role: "row", className: "ps-wf-list-row is-action", "data-session-id": row.sessionId,
@@ -1073,7 +1073,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const chosen = nodeStateId && view.selectedNodeId == null ? nodeStateId : view.selectedNodeId;
     const selected = nodes.find(node => node.id === chosen) || (projection ? nodes.find(node => node.pending) : null)
         || nodes.find(node => node.id === graph?.initial) || nodes[0] || null;
-    const state = workflowStateOf(session, view);
+    const state = workflowStateOf(session, view, events);
     const runCommand = view.runCommand ?? null;
     const runControls = React.useMemo(() => workflowRunControls(readModel, runCommand), [readModel, runCommand]);
     const variables = React.useMemo(() => workflowRunVariables(readModel, runCommand), [readModel, runCommand]);
@@ -1089,9 +1089,10 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const revision = savedRevision
         ?? (Number.isSafeInteger(projection?.readModel?.runRevision) ? projection.readModel.runRevision : null);
     const revisionWords = savedRevision !== null ? `rev ${savedRevision}` : revision !== null ? `rev ${revision}` : null;
-    // F6: a failed terminal's summary, from the run's end event, for a run whose failure route ended it with no error of its own.
-    const endSummary = React.useMemo(() => workflowFailedSummary(events, runId), [events, runId]);
-    const failure = state?.key === "failed" && readModel?.run && readModel.run.mode !== "test" ? workflowFailure(readModel.run, { summary: endSummary }) : null;
+    // Fix 2 (ruling 11): the run's one failure sentence (its read, else its own end event), shared by the banner, the Node
+    // and both lists.
+    const failure = React.useMemo(() => state?.key === "failed" ? workflowRunFailure(readModel?.run ?? null, events, { runId }) : null,
+        [state?.key, readModel?.run, events, runId]);
     const [stopping, setStopping] = React.useState(false);
     // r3 (390 px): a phone shows the failure on one line beside Details; a tap on it shows all of it.
     const [failureOpen, setFailureOpen] = React.useState(false);
@@ -1160,18 +1161,23 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     return h("div", { className: "ps-wf-body", "data-session-id": sessionId },
         h("div", { className: "ps-wf-bar is-run", "data-wf-chrome": "run-row" },
             back,
-            pickerInHeader ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
+            phone && !pickerInHeader ? h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }) : null,
             // A phone's second header row: the time taken joins the state ("Running · 2:45"); its start and revision move to
             // the state's tooltip and the picker's options (owner, 2026-11-06T13:43Z: relocated, not removed).
+            // Fix 2, ruling 8: the phone's state tooltip has the start in full (date, seconds, UTC) and where a re-run started.
             phone
                 ? h(StateChip, { state, time: took,
-                    title: [state.title, started ? `Started ${started}` : null, revisionWords].filter(Boolean).join(" · ") })
-                : h(StateChip, { state }),
-            // Review 2026-11-28 (UX-A6), ruling 9: one plain meta line that never wraps: "rev 2 · re-run from review_routing ·
-            // 17:37 UTC · 2:00:35". The re-run origin is a link (its tooltip names the Workflow and visit); "Re-run as #3" follows.
+                    title: [state.title, times.started !== null ? `Started ${runClockTitle(times.started)}` : null, revisionWords,
+                        workflowRerunChip(rerunOf)].filter(Boolean).join(" · ") })
+                : null,
             phone ? (rerunLink ? h("span", { className: "ps-wf-bar-meta", "data-wf-chrome": "meta" }, rerunLink) : null)
-                : h("span", { className: "ps-wf-bar-text ps-wf-bar-meta", "data-wf-chrome": "meta", title: headerTitle || undefined },
-                    ...joinMeta([revisionWords, rerunLink, rerunsChip ? h("span", { key: "reruns", "data-field": "reruns" }, rerunsChip) : null, started, took])),
+                // Fix 2, ruling 9: a desktop's face, picker, state and meta, is one status group that never wraps, apart from the
+                // controls: "#1 ▾ Running · rev 2 · re-run from X · 17:37 UTC · 2:00:35"; only the re-run origin gives way.
+                : h("span", { className: "ps-wf-bar-status", "data-wf-chrome": "status" },
+                    pickerInHeader ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
+                    h(StateChip, { state }),
+                    h("span", { className: "ps-wf-bar-text ps-wf-bar-meta", "data-wf-chrome": "meta", title: headerTitle || undefined },
+                        ...joinMeta([revisionWords, rerunLink, rerunsChip ? h("span", { key: "reruns", "data-field": "reruns" }, rerunsChip) : null, started, took]))),
             phone && rerunsChip ? h("span", { className: "ps-wf-bar-meta", "data-field": "reruns" }, rerunsChip) : null,
             child?.spawnedBy ? h("button", { type: "button", className: "ps-mini-button", "data-field": "spawned-by",
                 "data-session": child.spawnedBy.workflowId,
@@ -1212,6 +1218,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             panel === "node" ? h(RunNodePanel, { controller, child: replayed ? { ...child, nodes } : child, selected, replayFrame: replayed ? frame : null,
                 // Review R2: the run's end as the moment shown has it (a replay before the end has none).
                 terminalState: (replayed ?? projection)?.status?.terminalState ?? null,
+                failure: (replayed ?? projection)?.status?.terminalState ? failure : null,
                 liveBranchIndex: branchIndex, onLiveBranch: index => setBranchPick({ key: branchKey, index }),
                 visits, rerun: nodeRerun, onLog: () => { setLogScope("node"); setTab({ runPanel: "log" }); } }) : null,
             panel === "log" ? h(RunLogPanel, { controller, workflowSessionId: sessionId, events, runId,
@@ -1405,17 +1412,28 @@ export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, p
         const times = workflowSessionClock(byId?.[row.sessionId] ?? null, view, histories?.get?.(row.sessionId)?.events);
         const savedRevision = workflowSavedDefinitionRevision(model)
             ?? (definition.definitionId && Number.isSafeInteger(row.revision) ? row.revision : null);
-        const words = workflowPickerOptionLabel({ number: row.number, version: workflowChildDefinitionFacts(view).version,
-            state: workflowStateOf(byId?.[row.sessionId], view)?.label ?? null,
-            started: times.started !== null ? runClock(times.started) : null,
-            revision: phone && savedRevision === null ? live?.revision ?? null : null });
-        return phone && savedRevision !== null ? `${words} · rev ${savedRevision}` : words;
+        const state = workflowStateOf(byId?.[row.sessionId], view, histories?.get?.(row.sessionId)?.events)?.label ?? null;
+        const revision = savedRevision ?? live?.revision ?? null;
+        // Fix 2, ruling 9: a phone's closed picker is "#1"; the open list names where a re-run started ("re-run from X").
+        const origin = workflowRerunChip(model?.run?.rerunOf ?? null);
+        return {
+            words: workflowPickerOptionLabel({ number: row.number, version: workflowChildDefinitionFacts(view).version, state,
+                started: times.started !== null ? runClock(times.started) : null,
+                revision: phone ? revision : null, origin: phone ? origin : null }),
+            // Fix 2, ruling 8: the full start (date, seconds, UTC) is each option's tooltip and the face's.
+            title: workflowPickerTitle({ number: row.number, state, revision, origin,
+                started: times.started !== null ? runClockTitle(times.started) : null,
+                took: times.took !== null ? workflowElapsedText(times.took) : null }),
+        };
     };
+    const labels = new Map(rows.map(row => [row.sessionId, label(row)]));
     // OF-S2-8 (owner, 2026-11-07T23:19Z): the picker says what it picks, "Workflow", in words beside it.
     return h(FacedPicker, { id, label: "Workflow", kind: "is-number", chrome: "run-picker", face: shown ? workflowPickerFace(shown.number) : "—", value: chosen,
+        faceTitle: shown ? labels.get(shown.sessionId)?.title || null : null,
         onChange: event => onOpen(event.target.value === "__all__" ? null : event.target.value) },
         h("optgroup", { label: workflowPickerGroupLabel(count) },
-            rows.map(row => h("option", { key: row.sessionId, value: row.sessionId }, label(row)))),
+            rows.map(row => h("option", { key: row.sessionId, value: row.sessionId, title: labels.get(row.sessionId).title || undefined },
+                labels.get(row.sessionId).words))),
         h("option", { value: "__all__" }, "All Workflows"));
 }
 
@@ -1466,7 +1484,7 @@ export function useWorkflowRevisionYaml(controller, sessionId, view, model, want
  * else the node's latest visit by then; `visits` (the timeline's, as recorded) give an output recorded after that moment.
  */
 export function RunNodePanel({ controller, child, selected, onLog = null, replayFrame = null, visits = null, rerun = null,
-    liveBranchIndex = null, onLiveBranch = null, terminalState = null }) {
+    liveBranchIndex = null, onLiveBranch = null, terminalState = null, failure = null }) {
     const { sessionId, view, projection } = child;
     const sessionName = React.useCallback(id => {
         if (typeof child.sessionName === "function") return child.sessionName(id);
@@ -1511,6 +1529,7 @@ export function RunNodePanel({ controller, child, selected, onLog = null, replay
             // Phase 3 I7: Re-run from here… for the visit shown.
             rerun,
             terminalState,
+            failure,
             onBranch: index => {
                 if (replayFrame) setReplayPick({ key: replayKey, index });
                 else onLiveBranch?.(index);
@@ -1542,14 +1561,15 @@ export function WorkflowApprovalDetails({ controller, sessionId, approval }) {
         const result = await controller.sendWorkflowRunCommand(sessionId, { operation: "approval_respond", runId: approval.runId,
             approvalId: approval.approvalId, contextSha256: approval.contextSha256, decision, reason: reason || null });
         setBusy(false);
-        // Review R5: an accepted answer is the answered line, not a second "Answer accepted".
-        if (result?.ok) { setSent(decision); setMessage(null); return; }
+        // Review R5: an accepted answer is the answered line, not a second "Answer accepted". Until the read catches up, the
+        // line is the masked receipt's (who and when), worded as the read will word it.
+        if (result?.ok) { setSent({ decision, receipt: result.receipt ?? null }); setMessage(null); return; }
         setMessage(result?.reason === "unconfirmed" ? "Answer not confirmed. Retry the same answer to recover its receipt."
             : result?.error?.message ?? "No answer was accepted.");
     };
     // Review R1, R5: pending, it reads the question, one due line, a labelled optional Reason, then Approve and Reject, which
     // stay in view while the Node panel scrolls; the context once, closed. Answered, it is one line.
-    const answered = workflowApprovalAnswered(sent && pending ? { status: sent, decision: null } : approval);
+    const answered = workflowApprovalAnswered(sent && pending ? { status: sent.decision, decision: sent.receipt } : approval);
     const context = JSON.stringify(approval.context ?? null, null, 2);
     const digest = workflowApprovalDigest(approval.context);
     const due = pending && approval.deadlineAt ? workflowApprovalWaiting(approval.deadlineAt, { mayAnswer: canAnswer }) : null;
@@ -1557,7 +1577,7 @@ export function WorkflowApprovalDetails({ controller, sessionId, approval }) {
         h("section", { className: "ps-wf-approval", "aria-label": "Owner approval", "data-status": approval.status },
             answered ? h("p", { className: "ps-wf-approval-answered", "data-field": "approval-answered", title: answered.title ?? undefined },
                 h("strong", null, answered.verdict),
-                answered.rest ? ` ${answered.rest}` : sent ? " by you" : null,
+                answered.rest ? ` ${answered.rest}` : null,
                 answered.reason ? h("span", { className: "ps-wf-muted" }, ` · ${answered.reason}`) : null) : null,
             h("p", { className: "ps-wf-approval-question", "data-field": "approval-question", style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } },
                 approval.question),

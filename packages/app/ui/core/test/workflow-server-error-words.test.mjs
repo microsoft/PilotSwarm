@@ -25,7 +25,8 @@ test("the server's words first; the preview's only without them", () => {
     assert.equal(workflowServerErrorWords({ errorWords: WORDS, errorPreview: CUT }), SAID);
     assert.notEqual(workflowErrorWords(CUT), WORDS, "the cut preview alone cannot say the line");
     assert.equal(workflowServerErrorWords({ errorPreview: "\"{\\\"code\\\":\\\"timed_out\\\",\\\"message\\\":\\\"Too slow.\\\"}\"" }), "Too slow.");
-    assert.equal(workflowServerErrorWords({ errorWords: WORDS, error: JSON.stringify({ code: "execution_failed", message: "x" }) }, "error"), SAID);
+    assert.equal(workflowServerErrorWords({ errorWords: WORDS, error: JSON.stringify({ code: "execution_failed", message: "x",
+        details: { exitCode: 1, stderr: "Error: x" } }) }, "error"), SAID);
     assert.equal(workflowServerErrorWords({ error: "the feed did not answer" }, "error"), "the feed did not answer");
     assert.equal(workflowServerErrorWords(null), null);
 });
@@ -77,7 +78,13 @@ test("ruling 11: the legacy lead goes only from a proven script error, and the c
     const lead = "the script stopped with an error: not a script";
     assert.equal(workflowServerErrorWords({ errorWords: lead, errorPreview: JSON.stringify({ code: "tool_failed", message: "m" }) }), lead,
         "a non-script error keeps its own words");
-    assert.equal(workflowServerErrorWords({ errorWords: lead, errorPreview: JSON.stringify({ code: "execution_failed", message: "m" }) }), "not a script");
+    assert.equal(workflowServerErrorWords({ errorWords: lead, errorPreview: JSON.stringify({ code: "execution_failed", message: "m",
+        details: { exitCode: 1, stderr: "Error: not a script" } }) }), "not a script", "a script's error loses the lead");
+    // Fix 2 (ruling 10): an agent or effect also fails execution_failed; without a script's exit code or stderr it keeps its words.
+    assert.equal(workflowServerErrorWords({ errorWords: lead, errorPreview: JSON.stringify({ code: "execution_failed", message: "m" }) }), lead,
+        "a non-script execution_failed keeps its own words");
+    assert.equal(workflowServerErrorWords({ errorWords: lead, errorPreview: JSON.stringify({ code: "execution_failed", message: "m",
+        details: { childSessionId: "s-1" } }) }), lead, "an agent's execution_failed keeps its own words");
     const node = { id: "notify", type: "send", runs: 1 };
     const visit = { id: "nx-1", status: "completed", resultKind: "runtime_error", outcome: "send_failed",
         errorPreview: JSON.stringify({ code: "send_failed", message: "The parent session is gone." }) };

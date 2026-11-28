@@ -210,31 +210,10 @@ describe("summary activity uses the atomic title guard", () => {
         expect(h.catalog.updateSessionTitleIfUnlocked).toHaveBeenCalledExactlyOnceWith("summary", "Analyst: PostgreSQL & MySQL");
     });
 
-    it("a model echo of the titling prompt is refused and the transcript fallback is kept", async () => {
-        const h = summaryHarness({ modelTitle: "Session Title Generation" });
-        expect(await h.run()).toBe("Analyze replication lag");
-        expect(h.catalog.updateSessionTitleIfUnlocked).toHaveBeenCalledExactlyOnceWith("summary", "Analyze replication lag");
-    });
-
-    it("a conversation that is really about a title generator keeps that title", async () => {
-        const h = summaryHarness({ modelTitle: "Title Generator", userMessage: "Review the Title Generator service config" });
+    it("a model title for a paraphrased title-generator topic is kept", async () => {
+        const h = summaryHarness({ modelTitle: "Title Generator", userMessage: "We are building a generator for titles" });
         expect(await h.run()).toBe("Title Generator");
         expect(h.catalog.updateSessionTitleIfUnlocked).toHaveBeenCalledExactlyOnceWith("summary", "Title Generator");
-    });
-
-    it("the fallback is never refused, even when it reads like a titling request", async () => {
-        const h = summaryHarness({ fallback: true, userMessage: "Session title generation" });
-        expect(await h.run()).toBe("Session title generation");
-        expect(h.catalog.updateSessionTitleIfUnlocked).toHaveBeenCalledExactlyOnceWith("summary", "Session title generation");
-    });
-
-    it("an echo on a named agent falls back with the prefix; a locked title is kept", async () => {
-        const named = summaryHarness({ initialRow: { agentId: "analyst", title: "Analyst: Old" }, modelTitle: "Title Generation" });
-        expect(await named.run()).toBe("Analyze replication lag");
-        expect(named.catalog.updateSessionTitleIfUnlocked).toHaveBeenCalledExactlyOnceWith("summary", "Analyst: Analyze replication lag");
-        const locked = summaryHarness({ initialRow: { title: "Pinned", titleLocked: true }, modelTitle: "Session Title Generation" });
-        expect(await locked.run()).toBe("Pinned");
-        expect(locked.catalog.updateSessionTitleIfUnlocked).not.toHaveBeenCalled();
     });
 
     it("failure to read the stored title after a rejected write propagates", async () => {

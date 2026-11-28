@@ -1802,6 +1802,9 @@ function nodeExecutionViewOf(node: WorkflowNodeExecutionRow, agents: ReadonlyMap
         // A parallel branch's state: its branch's parallel state execution and index, and the state before
         // it in its branch (its last state is the one no other names; owner decision join-k-of-n, review J1-R1).
         ...(node.scopeId !== ROOT_SCOPE ? { scopeId: node.scopeId, ...branchViewOf(node.scopeId), predecessorId: node.predecessorId } : {}),
+        // The route the engine entered this visit by (its predecessor's outcome label, or @branch / @catchAll), so a reader
+        // marks the route a visit took from the record, not by guessing among labels that name the same step (review R1).
+        ...(node.arrivalRoute !== null ? { arrivalRoute: node.arrivalRoute } : {}),
         ...(node.nodeType === "parallel" && Array.isArray(node.input) ? { branches: node.input.length } : {}),
         // When a parallel state or a branch state ended (J1c): a success counts only when stored by the time limit.
         ...((node.nodeType === "parallel" || node.scopeId !== ROOT_SCOPE) && node.completedAt !== null ? { completedAt: node.completedAt.toISOString() } : {}),

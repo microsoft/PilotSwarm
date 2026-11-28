@@ -28,6 +28,7 @@ import { WorkflowNodeContent, WorkflowNodeSummary } from "../../react/src/workfl
 import { AdminModelProvidersSection } from "../../react/src/web-app.js";
 import { StartDialog } from "../../react/src/workflow-tab.js";
 import { done, readModel } from "./workflow-fixtures.mjs";
+import { workflowRunFailure } from "../src/workflow-owner.js";
 
 const DECISION_STATES = [
     {
@@ -482,7 +483,11 @@ test("Portal node summary and Output view show the semantic result, including un
         selected: failed, nodes: [failed], select() {}, runId: "run-1",
     }));
     assert.match(failureHtml, /Failure.*unavailable/i);
-    assert.match(failureHtml, /The Decision provider is unavailable\. Try again later\./);
+    // Fix 2 (ruling 11): the banner's and lists' one code-free sentence (the server's words), no code before it.
+    assert.match(failureHtml, /data-fact="decision-verdict">Failure · The provider was unavailable\.</);
+    // The run that failed there: the banner, the Node and the lists read the same words.
+    const failedRun = { ...failedRead.run, status: "failed", terminalState: "route_ticket", error: failed.executions.at(-1).errorPreview ?? null };
+    assert.match(workflowRunFailure(failedRun, []).headline, /The provider was unavailable\.$/);
     assert.doesNotMatch(failureHtml, /request-secret|provider-secret|latencyMs|tokens|usage/i);
 });
 
@@ -669,11 +674,12 @@ test("a completed node with an unsettled claimed call exposes a distinct durable
     assert.match(tui, /Usage settlement is incomplete/);
 });
 
-async function tuiDecisionLines({ output = CHOICE_OUTPUT, states = DECISION_STATES, execution = {} } = {}) {
+async function tuiDecisionLines({ output = CHOICE_OUTPUT, states = DECISION_STATES, execution = {}, more = [] } = {}) {
     const shown = decisionRead({ output, states, execution: {
         inference: { operationId: "operation-secret", attempt: 2, tokensTotal: null, settledAt: "2026-11-19T00:00:00Z" },
         ...execution,
     } });
+    shown.run.nodeExecutions.push(...more);
     const transport = { getSessionEventsBefore: async () => [], readWorkflow: async () => shown };
     const store = createStore(appReducer, createInitialState({ mode: "local" }));
     const controller = new PilotSwarmUiController({ store, transport });
@@ -901,4 +907,61 @@ test("the Admin controller loads eligible Decision models and writes cluster_dec
         scope: "cluster_decision", provider: "shared-decision", model: "shared-decision:ps-decision-1-1",
         reasoningEffort: null, contextTier: null,
     });
+});
+
+test("fix 2 R5: a Decision says one verdict; clipped, error and supplied; an older clipped result is never shown apart", () => {
+    const count = (html, text) => html.split(text).length - 1;
+    const node = (read, extra = {}) => {
+        const selected = projectWorkflow({ readModel: read }).nodes.find(item => item.id === read.graph.initial);
+        return renderToStaticMarkup(React.createElement(WorkflowNodeSummary, {
+            selected, nodes: [selected], select() {}, runId: read.run.runId, onReadWholeValue() {}, visits: selected.executions, ...extra,
+        }));
+    };
+    // Clipped: the verdict once, then a neutral Output with Show all, its digest not the verdict again.
+    const output = { ...SCORE_OUTPUT, levels: [{ label: `Critical ${"z".repeat(12_000)}`, probability: 1 }] };
+    const outputPreview = `${JSON.stringify(output).slice(0, 500)}…`;
+    const decisionSummary = semanticSummaryFixture(output, true);
+    decisionSummary.levels = [{ label: `${decisionSummary.levels[0].label.slice(0, 160)}…`, probability: 1 }];
+    const clipped = node(decisionRead({ output, states: SCORE_STATES, execution: { outputPreview, decisionSummary } }));
+    assert.equal(count(clipped, "Scored 2.37"), 1, clipped);
+    assert.match(clipped, /data-field="visit-output"[^>]*>.*?<span class="ps-wf-io-digest">Cut short\.<\/span>/s);
+    assert.equal(count(clipped, 'data-action="whole-value"'), 1);
+    assert.doesNotMatch(clipped, /data-fact="now"/);
+
+    // Error: the failure verdict once; no Output block says it again.
+    const failed = node(decisionRead({ output: null }));
+    assert.equal(count(failed, "The Decision provider is unavailable. Try again later."), 1, failed);
+    assert.doesNotMatch(failed, /data-field="visit-output"/);
+
+    // Supplied: the supplied sentence is the verdict, once.
+    const text = "Supplied · engineering · Engineering confirmed.";
+    const supplied = node(decisionRead({ output: { questionType: "choice", outcome: "engineering", selection: "engineering", model: null }, execution: {
+        decisionSummary: { supplied: true, outcome: "engineering", text },
+        supplied: { from: { executionId: "source-visit" }, note: "Engineering confirmed." },
+    } }));
+    assert.equal(count(supplied, text), 1, supplied);
+    assert.doesNotMatch(supplied, /data-field="visit-output"/);
+
+    // A later pending visit: its own Output is "—"; visit 1's clipped result is not shown apart.
+    const read = decisionRead({ output, states: SCORE_STATES, execution: { outputPreview, decisionSummary, enteredAt: "2026-11-28T19:00:00.000Z",
+        endedAt: "2026-11-28T19:00:05.000Z" } });
+    read.run.nodeExecutions.push({ ...read.run.nodeExecutions[0], nodeExecutionId: "nx-score_ticket-2", ordinal: 2, state: "pending", outcome: null,
+        resultKind: null, outputPreview: undefined, decisionSummary: undefined, enteredAt: "2026-11-28T19:01:00.000Z", endedAt: undefined });
+    const pending = node(read);
+    assert.doesNotMatch(pending, /Scored 2\.37/, pending);
+    assert.doesNotMatch(pending, /data-fact="result"[^>]*><h3>/);
+    assert.doesNotMatch(pending, /data-action="whole-value"/);
+    assert.match(pending, /data-output="pending"/);
+});
+
+test("fix 2 R6: the mounted TUI says a Decision's verdict once, with no generic Outcome row, its latency and the route it took", async () => {
+    const text = await tuiDecisionLines({
+        execution: { inference: { operationId: "operation-secret", attempt: 1, latencyMs: 379, settledAt: "2026-11-19T00:00:00Z" } },
+        more: [done("done", 2, "succeeded", { predecessorId: "nx-route_ticket-1", arrivalRoute: "uncertain" })],
+    });
+    assert.doesNotMatch(text, /^Outcome:/m, text);
+    assert.equal(text.split("Decision: Uncertain").length - 1, 1, text);
+    assert.match(text, /^Latency: 379 ms$/m);
+    assert.match(text, /▶ uncertain → done/);
+    assert.doesNotMatch(text, /▶ (engineering|billing|support|failure)/);
 });

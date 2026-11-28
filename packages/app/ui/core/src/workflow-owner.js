@@ -279,7 +279,7 @@ function rowEndedAfterRead(session, view) {
  * succeeded ("Completed · blocked"); `reason` says where a Failed run failed, when the read model says it. Null for a
  * session that is not a started workflow child.
  */
-export function workflowStateOf(session, view = null) {
+export function workflowStateOf(session, view = null, events = null) {
     if (!isWorkflowChild(session)) return null;
     const model = workflowChildModel(view);
     const live = Array.isArray(model?.runs) ? model.runs.find(run => isRecord(run) && run.mode === "live") ?? null : null;
@@ -290,15 +290,21 @@ export function workflowStateOf(session, view = null) {
     let reason = null;
     const status = live || full ? full?.status ?? live.status : null;
     const ended = ["completed", "failed", "cancelled", "stopped"].includes(status);
-    const rowEnded = status && !ended ? rowEndedAfterRead(session, view) : null;
-    if (rowEnded) key = rowEnded;
+    // Fix 2, ruling 7: the run's own end event, loaded before the read model or the row says it ended, ends the chip and
+    // stops the clock (workflowSessionClock) from the same observation.
+    const endEvent = status && !ended ? workflowRunEndEvent(events, live?.runId ?? full?.runId ?? null) : null;
+    const rowEnded = status && !ended && !endEvent ? rowEndedAfterRead(session, view) : null;
+    if (endEvent) {
+        key = stateFromStatus(endEvent.status);
+        outcome = text(endEvent.outcome);
+    } else if (rowEnded) key = rowEnded;
     else if (live || full) {
         const stopping = Boolean(full && isRecord(full.stop) && ["admitted", "running", "paused"].includes(status));
         key = stateFromStatus(status, { stopping, waiting: Boolean(full) && !stopping && waitsForInput(model, full) });
         outcome = text(full?.outcome) ?? text(live?.outcome);
-        if (status === "failed" && full) reason = workflowFailureText(full);
     }
     if (!key) key = stateFromRow(session);
+    if (key === "failed") reason = workflowRunFailure(full, events, { runId: live?.runId ?? full?.runId ?? null })?.headline ?? null;
     const words = STATE_WORDS[key];
     const label = key === "completed" && outcome && outcome !== "succeeded" ? `${words.label} · ${outcome}` : words.label;
     const tone = key === "completed" && outcome && outcome !== "succeeded" ? (outcome === "failed" ? "failed" : "waiting") : words.tone;
@@ -395,6 +401,26 @@ function failureRouteCause(rows, terminal) {
         before = candidates[0] ?? null;
     }
     return before && before.stateId !== terminal && before.resultKind === "runtime_error" && workflowServerErrorWords(before) ? before : null;
+}
+
+/**
+ * Fix 2 (ruling 11): a run's one failure (workflowFailure), for the banner, the Node and both lists: the run's read when
+ * it says the run failed, else the run's own loaded `workflow.failed` event (its terminal, outcome, masked error, words
+ * and summary). `runId` names the run (a list's live run); never another run's event. Null when neither says.
+ */
+export function workflowRunFailure(run, events = null, { runId = null } = {}) {
+    if (isRecord(run) && run.mode === "test") run = null;
+    const id = text(runId) ?? (isRecord(run) ? text(run.runId) : null);
+    if (isRecord(run) && run.status === "failed" && (!id || run.runId === id)) return workflowFailure(run, { events });
+    const list = id && Array.isArray(events) ? events : [];
+    for (let at = list.length - 1; at >= 0; at -= 1) {
+        const data = list[at]?.eventType === "workflow.failed" && isRecord(list[at].data) && list[at].data.runId === id ? list[at].data : null;
+        if (!data) continue;
+        return workflowFailure({ runId: id, status: "failed", terminalState: text(data.stateId), outcome: text(data.outcome),
+            ...(typeof data.error === "string" ? { error: data.error } : {}), ...(text(data.errorWords) ? { errorWords: data.errorWords } : {}) },
+        { summary: text(data.summary) });
+    }
+    return null;
 }
 
 /** workflowFailure's headline ("poll failed: Unknown model …"); null when nothing says. */
@@ -1071,26 +1097,38 @@ const WORKFLOW_END_EVENTS = new Set(["workflow.completed", "workflow.failed", "w
 const WORKFLOW_ENDED_STATUSES = new Set(["completed", "succeeded", "failed", "cancelled", "stopped"]);
 
 /**
+ * Fix 2, ruling 7: the last end event (workflow.completed, failed, cancelled or stopped) of run `runId`, as
+ * { status, outcome, at } (`at` in ms); null when none is loaded. Only an event that names this run counts.
+ */
+export function workflowRunEndEvent(events, runId) {
+    if (!runId || !Array.isArray(events)) return null;
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+        const event = events[index];
+        if (!WORKFLOW_END_EVENTS.has(event?.eventType) || !isRecord(event.data) || event.data.runId !== runId) continue;
+        const at = Date.parse(event.createdAt ?? "");
+        return { status: event.eventType.slice("workflow.".length), outcome: event.data.outcome ?? null, at: Number.isFinite(at) ? at : null };
+    }
+    return null;
+}
+
+/**
  * When a Workflow started and how long it took (W1), the one duration every screen shows (review UX-A 7): the run's own
  * times from its read model (`run`: createdAt, finishedAt) when it has them, else its events (a test run's are left out).
- * { started, took } in ms; `took` runs to `now` only while the run has not ended. An ended run's clock stops at its
- * end (review UX-A 4: a live completion kept counting), from its own evidence only (review fixes, ruling 7): the run's
- * finishedAt, else its own end event, else `endedAt` (the state chip's evidence: the session row that says it ended), else
- * its last event that names this run. When the run has ended (its status, or `ended`) and none of these says when, `took`
- * is null: an unknown end, never a clock that keeps counting nor one taken from unrelated events.
+ * { started, took } in ms; `took` runs to `now` only while the run has not ended. Fix 2, ruling 7: an ended run's clock
+ * stops at its one terminal observation: the run's finishedAt, else its own end event (one that names `runId`). When the
+ * run has ended (its status, or `ended`: the state chip's) and neither says when, `took` is null: an unknown end, never
+ * a clock that keeps counting nor one taken from a row's update or another event.
  */
-export function workflowRunTimes(events, runId = null, now = Date.now(), run = null, { ended: endedHint = false, endedAt = null } = {}) {
+export function workflowRunTimes(events, runId = null, now = Date.now(), run = null, { ended: endedHint = false } = {}) {
     let started = null;
     let ended = null;
-    let last = null;
     for (const event of Array.isArray(events) ? events : []) {
         const data = isRecord(event?.data) ? event.data : {};
         if (data.mode === "test" || (runId && data.runId && data.runId !== runId)) continue;
         const at = Date.parse(event?.createdAt ?? "");
         if (!Number.isFinite(at)) continue;
         if (event.eventType === "workflow.started" && started === null) started = at;
-        if (WORKFLOW_END_EVENTS.has(event.eventType)) ended = at;
-        if (started !== null && runId && data.runId === runId) last = Math.max(last ?? at, at);
+        if (WORKFLOW_END_EVENTS.has(event.eventType) && (!runId || data.runId === runId)) ended = at;
     }
     const own = isRecord(run) && run.mode !== "test" && (!runId || !run.runId || run.runId === runId) ? run : null;
     const runStart = Date.parse(own?.createdAt ?? "");
@@ -1098,20 +1136,17 @@ export function workflowRunTimes(events, runId = null, now = Date.now(), run = n
     if (Number.isFinite(runStart)) started = runStart;
     if (Number.isFinite(runEnd)) ended = runEnd;
     const isEnded = ended !== null || endedHint === true || (own !== null && WORKFLOW_ENDED_STATUSES.has(own.status));
-    if (ended === null && isEnded) {
-        const hinted = msOf(endedAt);
-        ended = Number.isFinite(hinted) ? hinted : last;
-    }
     if (started !== null && ended !== null && ended < started) ended = started;
     const took = started === null || (isEnded && ended === null) ? null : Math.max(0, (ended ?? now) - started);
     return { started, took };
 }
 
 /**
- * A Workflow child's clock as its state chip reads it (review fixes, ruling 7): the run it shows (the read model's full
- * run when it is the live run, else the live run's summary row in `runs[]`, which has createdAt and finishedAt: a list
- * with no detailed read), its events, and the chip's own end evidence: a session row that ended after the model was read
- * (a stale read, a reconnect) stops the clock at that row's update. { started, took } (workflowRunTimes).
+ * A Workflow child's clock as its state chip reads it (fix 2, ruling 7: one source): the run it shows (the read model's
+ * full run when it is the live run, else the live run's summary row in `runs[]`, which has createdAt and finishedAt: a
+ * list with no detailed read) and its events. The chip (workflowStateOf with the same events) and the clock end on the
+ * same observation: the run's finishedAt, else its own end event; a chip that ended only from the session row (a stale
+ * read, a reconnect) stops the clock with no time (`took` null), never at the row's update. { started, took }.
  */
 export function workflowSessionClock(session, view, events = null, now = Date.now()) {
     const model = workflowChildModel(view);
@@ -1119,12 +1154,9 @@ export function workflowSessionClock(session, view, events = null, now = Date.no
     const full = liveRunModel(model);
     const run = full && (!live || full.runId === live.runId) ? full : live;
     const runId = live?.runId ?? run?.runId ?? null;
-    const key = session ? workflowStateOf(session, view)?.key ?? null : null;
+    const key = session ? workflowStateOf(session, view, events)?.key ?? null : null;
     const chipEnded = ["completed", "failed", "canceled", "stopped"].includes(key);
-    const status = run?.status ?? null;
-    const runEnded = WORKFLOW_ENDED_STATUSES.has(status);
-    const endedAt = chipEnded && !runEnded ? session?.updatedAt ?? null : null;
-    return workflowRunTimes(events, runId, now, run, { ended: chipEnded, endedAt });
+    return workflowRunTimes(events, runId, now, run, { ended: chipEnded });
 }
 
 /**
@@ -1155,9 +1187,18 @@ export function workflowPickerGroupLabel(count) {
  * 2026-11-07T00:03Z: "#1 · 1.0.0 · Canceled · 15:40"). Review UI2-F5: on a phone, where no meta line shows it, its run's
  * revision follows (`· rev 2`, the header meta's word) when known.
  */
-export function workflowPickerOptionLabel({ number, version = null, state = null, started = null, revision = null }) {
-    return [`#${number}`, text(version), text(state), text(started), Number.isSafeInteger(revision) ? `rev ${revision}` : null]
+export function workflowPickerOptionLabel({ number, version = null, state = null, started = null, revision = null, origin = null }) {
+    return [`#${number}`, text(version), text(state), text(started), Number.isSafeInteger(revision) ? `rev ${revision}` : null, text(origin)]
         .filter(Boolean).join(" · ");
+}
+
+/**
+ * Fix 2, rulings 8 and 9: a Workflow's words in full, for the picker's face and option tooltips (and a phone's state):
+ * "#1 · Running · rev 2 · re-run from X · started 2026-11-28 17:37:05 UTC · ran 2:00:35". `started`: already formatted.
+ */
+export function workflowPickerTitle({ number, state = null, revision = null, origin = null, started = null, took = null }) {
+    return [Number.isSafeInteger(number) ? `#${number}` : null, text(state), Number.isSafeInteger(revision) ? `rev ${revision}` : null,
+        text(origin), text(started) ? `started ${started}` : null, text(took) ? `ran ${took}` : null].filter(Boolean).join(" · ");
 }
 
 /** The closed Workflow picker: `#7` (review fixes, ruling 9: the count is in the open list, not the face). */

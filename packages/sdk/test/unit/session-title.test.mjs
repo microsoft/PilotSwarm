@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SESSION_TITLE_EVENT_MAX, isMetaSummaryTitle, isSummaryPromptEcho, sessionSummaryTitlePrompt, sessionTitleChangedForRecord, startsWithRuntimeNote,
+import { SESSION_TITLE_EVENT_MAX, sessionSummaryTitlePrompt, sessionTitleChangedForRecord, startsWithRuntimeNote,
     stripLeadingRuntimeNotes }
     from "../../dist/session-title.js";
 import { workflowParentNotification } from "../../dist/workflow/runtime.js";
@@ -88,16 +88,9 @@ test("nothing reads the runtime's session.title_changed event as a session's tit
     assert.deepEqual(readers, []);
 });
 
-test("a summary title that names the titling request is refused; the transcript is delimited", () => {
-    // Review finding: a model titled a session "Session Title Generation", and the Workflow it drove then showed
-    // "Message taken Note@1 from Session Title Generation".
-    for (const meta of ["Session Title Generation", "session title generation.", "Title Generation", "\"Conversation Title\"",
-        "Session title", "Title this session", "Naming"]) assert.equal(isMetaSummaryTitle(meta), true, meta);
-    for (const real of ["ux-sample Workflow review run", "Fix the login bug", "Title bar layout fix", "PR 482 session titles regression"])
-        assert.equal(isMetaSummaryTitle(real), false, real);
-    assert.equal(isSummaryPromptEcho("Session Title Generation", "User: start the run"), true);
-    assert.equal(isSummaryPromptEcho("Title Generator", "User: debug the Title Generator service"), false);
-    assert.equal(isSummaryPromptEcho("Fix the login bug", "User: start the run"), false);
+test("the summary prompt delimits the transcript and asks for its topic, not the instructions", () => {
+    // Review finding: an undelimited transcript let a model title a session "Session Title Generation", and the Workflow
+    // it drove then showed "Message taken Note@1 from Session Title Generation".
     const prompt = sessionSummaryTitlePrompt("User: start the run");
     assert.match(prompt, /<transcript>\nUser: start the run\n<\/transcript>$/);
     assert.match(prompt, /not these instructions/);

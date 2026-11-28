@@ -161,10 +161,11 @@ const SCRIPT_ERROR_LEAD = /^the script stopped with an error:\s*/;
  */
 export function workflowServerErrorWords(item, preview = "errorPreview") {
     if (!isRecord(item)) return null;
-    // An earlier server's words began "the script stopped with an error: "; one error says one string (UX-A7). Review of
-    // 3b8103ae3 (ruling 11): that lead is dropped only from a proven script error, whose recorded error says execution_failed.
+    // An earlier server's words began "the script stopped with an error: "; one error says one string (UX-A7). Fix 2
+    // (ruling 10): that lead is dropped only from a script's error: execution_failed with the script's exit code or stderr.
     const said = text(item.errorWords);
-    if (said && SCRIPT_ERROR_LEAD.test(said) && workflowErrorParts(item[preview])?.code === "execution_failed") {
+    const parts = said && SCRIPT_ERROR_LEAD.test(said) ? workflowErrorParts(item[preview]) : null;
+    if (parts?.code === "execution_failed" && (parts.exitCode !== null || parts.stderr !== null)) {
         return text(said.replace(SCRIPT_ERROR_LEAD, "")) ?? workflowErrorWords(item[preview]);
     }
     return said ?? workflowErrorWords(item[preview]);
