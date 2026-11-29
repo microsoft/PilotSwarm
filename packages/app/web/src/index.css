@@ -14667,9 +14667,9 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker .ps-wf-head-rest { flex: none; }
 /* Owner bug 4 (build 4.2): a long definition name gives way in the merged row: the definition takes only the room left
    (its face ends in an ellipsis); Back, the run picker and the buttons keep their own widths. */
-.ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker > :not(.is-definition) { flex: none; }
-.ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker > .ps-wf-picker-group.is-definition { flex: 1 1 0; min-width: 0; max-width: 24em; }
-.ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker > .ps-wf-picker-group.is-definition > .ps-wf-picker { flex: 1 1 0; min-width: 0; }
+.ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker[data-wf-chrome="definition-row"] > :not(.is-definition) { flex: none; }
+.ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker[data-wf-chrome="definition-row"] > .ps-wf-picker-group.is-definition { flex: 1 1 0; min-width: 0; max-width: 24em; }
+.ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker[data-wf-chrome="definition-row"] > .ps-wf-picker-group.is-definition > .ps-wf-picker { flex: 1 1 0; min-width: 0; }
 .ps-wf-tab.is-phone :is(.ps-wf-back, .ps-wf-panel-close, .ps-wf-picker-select, .ps-wf-picker-face, .ps-wf-replay-range,
   .ps-wf-tab-modes .ps-canvas-max-btn, .ps-mini-button.ps-workflow-tool-button, .ps-wf-panel-tabs button) {
   min-width: var(--ps-wf-target);
