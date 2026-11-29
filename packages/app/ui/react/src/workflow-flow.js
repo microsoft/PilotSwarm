@@ -388,7 +388,7 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
             return [keep({ id: join.id, type: "workflowJoin", position: { x: place.at.x, y: place.at.y }, width: join.width, height: join.height,
                 ...(place.parent ? { parentId: place.parent } : {}),
                 data: { join, node: byId.get(join.parallel) ?? null, selected: join.parallel === selectedId, onSelect },
-                ...fixed, draggable: false, className: "nopan", style: { ...NODE_STYLE, "--ps-wf-join-height": `${join.height}px` },
+                ...fixed, draggable: false, className: "nopan", style: { ...NODE_STYLE, "--join-layout-height": `${join.height}px` },
                 handles: handles(join.width, join.height) })];
         });
         made.current = next;

@@ -14510,7 +14510,7 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-workflow-graph:not(.is-phone) .ps-workflow-flow .ps-workflow-join { position: relative; }
 .ps-workflow-graph:not(.is-phone) .ps-workflow-flow .ps-workflow-join::before {
   /* Leave the next rank (64 graph px away) and the start of the outgoing edge free. */
-  --join-slop: clamp(0px, calc((25px / var(--ps-wf-graph-zoom) - var(--ps-wf-join-height)) / 2), 63px);
+  --join-slop: clamp(0px, calc((25px / var(--ps-wf-graph-zoom) - var(--join-layout-height)) / 2), 63px);
   --join-edge: calc(3px / var(--ps-wf-graph-zoom));
   content: "";
   position: absolute;
