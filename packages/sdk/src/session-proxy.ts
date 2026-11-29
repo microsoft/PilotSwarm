@@ -111,6 +111,94 @@ import type { SpawnWorkflowToolArgs } from "./workflow/tool-spec.js";
 
 const SYSTEM_AGENT_IDS = new Set(["pilotswarm", "sweeper", "resourcemgr", "facts-manager"]);
 
+const TURN_EVENT_BATCH_WINDOW_MS = 12;
+const TURN_EVENT_BATCH_MAX_SIZE = 32;
+const TURN_EVENT_IMMEDIATE_FLUSH_TYPES = new Set([
+    "session.wait_started",
+    "session.input_required_started",
+    "session.turn_completed",
+    "session.error",
+    "assistant.turn_end",
+]);
+
+export interface TurnEventBatcherOptions {
+    windowMs?: number;
+    maxBatchSize?: number;
+    writeBatch: (events: { eventType: string; data: unknown }[]) => Promise<unknown>;
+    onFlushPromise?: (promise: Promise<unknown>) => void;
+}
+
+/**
+ * Per-turn coalescing batcher for durable `session_events` writes.
+ *
+ * Groups rapid non-terminal turn events within `windowMs` (default 12 ms) up
+ * to `maxBatchSize` (default 32) into a single `recordEvents` DB round-trip
+ * while chaining dispatches strictly in FIFO order so CMS `seq` monotonicity
+ * is preserved. Call `await flush()` before `completeTurnWriteback` or any
+ * early exit so zero buffered events race past turn completion.
+ */
+export class TurnEventBatcher {
+    private readonly windowMs: number;
+    private readonly maxBatchSize: number;
+    private readonly writeBatch: (events: { eventType: string; data: unknown }[]) => Promise<unknown>;
+    private readonly onFlushPromise?: (promise: Promise<unknown>) => void;
+    private buffer: { eventType: string; data: unknown }[] = [];
+    private timer: ReturnType<typeof setTimeout> | null = null;
+    private tail: Promise<unknown> = Promise.resolve();
+
+    constructor(options: TurnEventBatcherOptions) {
+        this.windowMs = Math.max(0, options.windowMs ?? TURN_EVENT_BATCH_WINDOW_MS);
+        this.maxBatchSize = Math.max(1, options.maxBatchSize ?? TURN_EVENT_BATCH_MAX_SIZE);
+        this.writeBatch = options.writeBatch;
+        this.onFlushPromise = options.onFlushPromise;
+    }
+
+    enqueue(event: { eventType: string; data: unknown }): void {
+        this.buffer.push(event);
+        if (this.buffer.length >= this.maxBatchSize || TURN_EVENT_IMMEDIATE_FLUSH_TYPES.has(event.eventType)) {
+            this._dispatchBuffer();
+            return;
+        }
+        if (!this.timer) {
+            this.timer = setTimeout(() => {
+                this.timer = null;
+                this._dispatchBuffer();
+            }, this.windowMs);
+            (this.timer as any).unref?.();
+        }
+    }
+
+    private _dispatchBuffer(): void {
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+        if (this.buffer.length === 0) return;
+        const batch = this.buffer.splice(0, this.maxBatchSize);
+        const run = this.tail.then(() => this.writeBatch(batch)).catch(() => {});
+        this.tail = run;
+        this.onFlushPromise?.(run);
+        if (this.buffer.length > 0) {
+            this._dispatchBuffer();
+        }
+    }
+
+    async flush(): Promise<void> {
+        while (this.buffer.length > 0) {
+            this._dispatchBuffer();
+            await this.tail;
+        }
+        await this.tail;
+    }
+
+    dispose(): void {
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+    }
+}
+
 /** The trimmed agent definition both resolution paths hand to their callers. */
 export interface ResolvedAgentDefinition {
     name: string;
@@ -2595,6 +2683,8 @@ export function registerActivities(
             && (!workflowTurnVisit.open || !workflowTurnVisit.inherited));
         // Review S4/S5 (#376): set when this attempt's body exits (runBody); the control-tool bridge checks it.
         let controlBridgeClosed = false;
+        let activeEventBatcher: TurnEventBatcher | null = null;
+        let activeDrainPendingEventWrites: (() => Promise<void>) | null = null;
         const executeTurnBody = async (): Promise<TurnResult> => {
         let session: any = null;
         let effectivePrompt = input.prompt;
@@ -4579,6 +4669,25 @@ export function registerActivities(
                 if (!promise || typeof (promise as Promise<unknown>).then !== "function") return;
                 pendingEventWrites.push((promise as Promise<unknown>).catch(() => {}));
             };
+            const eventBatcher = catalog
+                ? new TurnEventBatcher({
+                    windowMs: TURN_EVENT_BATCH_WINDOW_MS,
+                    maxBatchSize: TURN_EVENT_BATCH_MAX_SIZE,
+                    writeBatch: (events) => cmsRetryBestEffort(
+                        `runTurn.onEvent recordEvents (${events.length} events) session=${input.sessionId}`,
+                        () => catalog.recordEvents(input.sessionId, events, workerNodeId),
+                        (msg) => activityCtx.traceInfo(msg),
+                    ),
+                    onFlushPromise: trackEventWrite,
+                })
+                : null;
+            const drainPendingEventWrites = async () => {
+                if (eventBatcher) await eventBatcher.flush();
+                const pending = pendingEventWrites.splice(0);
+                if (pending.length > 0) await Promise.allSettled(pending);
+            };
+            activeEventBatcher = eventBatcher;
+            activeDrainPendingEventWrites = drainPendingEventWrites;
             // The CLI's model.* trace events are recorded only while the
             // debug.enable_model_event_logging feature is on for the session
             // owner. Resolved once per turn from the in-memory feature cache.
@@ -4731,18 +4840,19 @@ export function registerActivities(
                     } else if (event.eventType === "tool.execution_complete" && isFailureToolCompletion(event.data)) {
                         turnTelemetry.toolErrors += 1;
                     }
-                    // Best-effort with one transient retry. trackEventWrite tracks
-                    // the wrapped promise so the post-turn barrier waits for the
-                    // retry to settle before emitting turn_completed.
-                    const writePromise = cmsRetryBestEffort(
-                        `runTurn.onEvent recordEvent ${persistedEvent.eventType} session=${input.sessionId}`,
-                        () => catalog.recordEvents(input.sessionId, [persistedEvent], workerNodeId),
-                        (msg) => activityCtx.traceInfo(msg),
-                    );
                     // Task summaries are a redundant UI projection. The
-                    // original tool/lifecycle events still use the barrier;
+                    // original tool/lifecycle events coalesce through
+                    // eventBatcher and flush at the post-turn barrier;
                     // a stuck projection write must not delay turn commit.
-                    if (event.eventType !== "native.task_updated") trackEventWrite(writePromise);
+                    if (event.eventType === "native.task_updated") {
+                        void cmsRetryBestEffort(
+                            `runTurn.onEvent recordEvent ${persistedEvent.eventType} session=${input.sessionId}`,
+                            () => catalog.recordEvents(input.sessionId, [persistedEvent], workerNodeId),
+                            (msg) => activityCtx.traceInfo(msg),
+                        );
+                    } else {
+                        eventBatcher?.enqueue(persistedEvent);
+                    }
                 }
                 : undefined;
 
@@ -4952,7 +5062,7 @@ export function registerActivities(
                     tc.earlyStop = true;
                     tc.startCursor = start;
                     tc.carriedTaken = tc.carried.length > 0;
-                    await Promise.allSettled(pendingEventWrites.splice(0));
+                    await drainPendingEventWrites();
                     notRunAtAdmission = Boolean(decided);
                     activityCtx.traceInfo(decided && !started.stopped && !openStop
                         ? `[turn-control] session=${input.sessionId} turn=${tc.turn} not run: its workflow visit ${decided} is decided`
@@ -4998,7 +5108,7 @@ export function registerActivities(
                 const decided = await decidedAtAdmission();
                 if (decided) {
                     session.closeWorkflowTools();
-                    await Promise.allSettled(pendingEventWrites.splice(0));
+                    await drainPendingEventWrites();
                     notRunAtAdmission = true;
                     activityCtx.traceInfo(`[runTurn] session=${input.sessionId} not run: its workflow visit ${decided} is decided`);
                     return { type: "stopped", reason: `The workflow already ended cycle ${decided}; this turn was not run.` } as TurnResult;
@@ -5547,10 +5657,7 @@ export function registerActivities(
             // larger sleep.
             if (catalog) {
                 await new Promise((resolve) => setTimeout(resolve, 100));
-                const pendingWritesAtBarrier = pendingEventWrites.splice(0);
-                if (pendingWritesAtBarrier.length > 0) {
-                    await Promise.allSettled(pendingWritesAtBarrier);
-                }
+                await drainPendingEventWrites();
                 // Deliberately do not await the live publisher here: an
                 // ephemeral database write must never extend the durable turn
                 // commit path. Its in-flight promise retains the publisher
@@ -5725,6 +5832,9 @@ export function registerActivities(
             } finally {
                 // Review S5 (#376): a bridge call still in flight after the attempt's body ends takes no further step.
                 controlBridgeClosed = true;
+                // Flush any buffered turn events and clear any pending 12ms timer on every exit/error path.
+                await activeDrainPendingEventWrites?.().catch(() => {});
+                activeEventBatcher?.dispose();
             }
         };
         const fullBodyResult: TurnResult = (runConfig as ManagedSessionConfig).workspaceAttach
