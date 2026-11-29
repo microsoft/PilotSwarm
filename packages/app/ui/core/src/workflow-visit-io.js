@@ -107,8 +107,26 @@ export function workflowSendReceiptPreview(preview, node) {
     return JSON.stringify(kept);
 }
 
+/**
+ * UX C2 (ruling 9a): what a send step sent, as its Output: its contract and its payload, never the envelope (ids, attempts,
+ * delivery time). Null when the read has neither.
+ */
+function sentOutput(node, full) {
+    const contract = typeof full.outbox?.contract === "string" ? full.outbox.contract : typeof node?.contract === "string" ? node.contract : null;
+    const payload = typeof full.outbox?.payloadPreview === "string" ? workflowVisitValueText(full.outbox.payloadPreview) : null;
+    if (!contract && !payload) return null;
+    // A payload cut short stays cut ("…"); Show all would read the envelope, so it is not offered.
+    if (payload?.truncated) return { text: `${JSON.stringify({ contract }, null, 2).slice(0, -2)},\n  "payload": ${payload.text}`, truncated: false };
+    return { text: JSON.stringify({ ...(contract ? { contract } : {}), ...(payload ? { payload: JSON.parse(payload.text) } : {}) }, null, 2), truncated: false };
+}
+
 /** Its output as recorded (`full`, ended): { kind, label, text, truncated, summary, semantic, error, executionId }. */
 function outputOf(node, full) {
+    if (workflowIsSendNode(node) && full.resultKind !== "runtime_error") {
+        const sent = sentOutput(node, full);
+        if (sent) return { kind: "output", label: WORKFLOW_VISIT_WORDS.output, text: sent.text, truncated: sent.truncated, summary: false,
+            semantic: false, error: false, executionId: full.id };
+    }
     const plain = node?.notReached ? { ...node, notReached: undefined } : node;
     const decision = node?.kind === "decision" || node?.type === "decision";
     // A Decision's semantic result and an error in words, as the node's result says them (workflowNodeResult).
@@ -155,8 +173,9 @@ export function workflowVisitIo(node, visit, { recorded = null, atMs = null, now
     const count = !place && ordinal !== null && runs !== null && runs >= ordinal ? ` of ${workflowRunsText(runs, Boolean(node.partial))}` : "";
     const entered = clock(visit.enteredAt);
     const endedAt = ended && !after ? clock(full.endedAt ?? full.completedAt) : null;
-    const header = [ordinal === null ? "This visit" : `Visit ${ordinal}${count}`, place, entered ? `entered ${entered}` : null,
-        ended && !after ? (endedAt ? `ended ${endedAt}` : "ended") : "running"].filter(Boolean).join(" · ");
+    // UX C2 (ruling 10): its times are UTC, said once, after the last one ("entered 15:13:30 · ended 15:13:33 UTC").
+    const header = [ordinal === null ? "This visit" : `Visit ${ordinal}${count}`, place, entered ? `entered ${entered}${endedAt ? "" : " UTC"}` : null,
+        ended && !after ? (endedAt ? `ended ${endedAt} UTC` : "ended") : "running"].filter(Boolean).join(" · ");
     const output = ended ? outputOf(node, full)
         : { kind: "pending", label: WORKFLOW_VISIT_WORDS.output, text: WORKFLOW_VISIT_WORDS.running, truncated: false, executionId: full.id };
     const input = workflowVisitValueText(visit.inputPreview ?? full.inputPreview);

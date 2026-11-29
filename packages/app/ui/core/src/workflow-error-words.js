@@ -175,3 +175,19 @@ export function workflowServerErrorWords(item, preview = "errorPreview", nodeTyp
 export function workflowErrorDetails(value) {
     return workflowErrorParts(value)?.raw ?? null;
 }
+
+/** UX C2 (ruling 9b): the most stderr lines a failure's Details shows; the rest is in Raw. */
+export const WORKFLOW_ERROR_STDERR_LINES = 20;
+
+/**
+ * UX C2 (ruling 9b): a failure's Details as people read it: `line` "code · message · exit code 1", `stderr` (at most
+ * WORKFLOW_ERROR_STDERR_LINES lines, "…" when there were more) and `raw`, the error as it arrived. Null for none. Pure.
+ */
+export function workflowErrorDetailView(value) {
+    const parts = workflowErrorParts(value);
+    if (!parts) return null;
+    const line = [parts.code, parts.message, parts.exitCode !== null ? `exit code ${parts.exitCode}` : null].filter(Boolean).join(" · ") || null;
+    const lines = parts.stderr ? parts.stderr.split("\n") : [];
+    const stderr = lines.length > WORKFLOW_ERROR_STDERR_LINES ? [...lines.slice(0, WORKFLOW_ERROR_STDERR_LINES), "…"].join("\n") : parts.stderr;
+    return { line, stderr, raw: parts.raw };
+}

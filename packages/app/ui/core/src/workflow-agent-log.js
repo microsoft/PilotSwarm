@@ -23,7 +23,8 @@ const logClock = (value, now) => { const ms = typeof value === "number" ? value 
 export const WORKFLOW_AGENT_LOG_VISITS = 10;
 export const WORKFLOW_AGENT_LOG_FOLD = 600;
 /** The Log's one line about what its rows are (finding 8). */
-export const WORKFLOW_AGENT_LOG_NOTE = "Prompt: what the agent got · Agent: what it did";
+// UX C2 (ruling 10): the Log's times are UTC, said once here.
+export const WORKFLOW_AGENT_LOG_NOTE = "Prompt: what the agent got · Agent: what it did · times UTC";
 
 /** The summary the runtime records for the SDK's echo of the full system prompt (session-proxy summarizeSdkSystemPromptEchoEvent). */
 /** What a reader who is not the Workflow's owner sees in an opened Base instructions row (review SF-3). */

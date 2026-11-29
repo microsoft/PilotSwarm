@@ -31,18 +31,19 @@ test("a time in a named zone: its date, its time and the zone's short name; the 
     assert.equal(workflowEventTime("no time"), null);
 });
 
-test("with no zone named, the reader's own (here America/Los_Angeles): event times, deadlines, the join's time limit and the step log", () => {
-    assert.equal(workflowEventTime(WINTER), "2026-11-04 12:30:00 PST");
-    assert.equal(workflowEventTime(SUMMER), "2026-07-01 05:00:05 PDT");
+// UX C2 (ruling 10) replaces local-time-20261104 for Workflow screens: every Workflow time is UTC, whatever the reader's zone.
+test("with no zone named, a Workflow time is UTC (here read from America/Los_Angeles): event times, deadlines, the join's time limit and the step log", () => {
+    assert.equal(workflowEventTime(WINTER), "2026-11-04 20:30:00 UTC");
+    assert.equal(workflowEventTime(SUMMER), "2026-07-01 12:00:05 UTC");
     assert.equal(formatLocalTime(WINTER, { clock: true }), "12:30:00 PST");
     assert.deepEqual(workflowJoinLimit({ timeoutSeconds: 120 }, { deadline: WINTER }, { running: true }),
-        { text: "limit 2026-11-04 12:30:00", title: "Time limit 2 min from the node's start; it passes at 2026-11-04 12:30:00 PST." });
+        { text: "limit 2026-11-04 20:30:00", title: "Time limit 2 min from the node's start; it passes at 2026-11-04 20:30:00 UTC." });
     // A time an event carries as ISO text is shown the same way.
     assert.equal(workflowEventText("workflow.stop_requested", { deadlineAt: WINTER, reason: "release" }).text,
-        "Stop asked · started nodes may finish until 2026-11-04 12:30:00: release");
+        "Stop asked · started nodes may finish until 2026-11-04 20:30:00: release");
     // A wait's deadline in its step's description.
     const view = projectWorkflow({ readModel: readModel({ nodeExecutions: [row("pause", 1, "pending", { deadline: WINTER })] }) });
-    assert.deepEqual(view.nodes.find(node => node.id === "pause").description, ["Waiting until 2026-11-04 12:30:00."]);
+    assert.deepEqual(view.nodes.find(node => node.id === "pause").description, ["Waiting until 2026-11-04 20:30:00."]);
     // The step log's "last checked" time, on a polling step's row.
     let seq = 0;
     const event = (eventType, data) => ({ seq: ++seq, sessionId: "workflow", eventType, data, createdAt: new Date(Date.parse(WINTER) + seq * 1_000) });
@@ -54,7 +55,7 @@ test("with no zone named, the reader's own (here America/Los_Angeles): event tim
             event("workflow.state_completed", { stateId: "poll", step, outcome: "unchanged", resultKind: "business", durationMs: 120 }));
     }
     const summary = buildHistoryModel(rows).chat.find(item => item.workflowProgress)?.workflowNotice.summary ?? "";
-    assert.match(summary, /last checked 2026-11-04 12:30:05 · /);
+    assert.match(summary, /last checked 2026-11-04 20:30:05 · /);
     assert.ok(!summary.includes("UTC"), summary);
     // Appending live keeps the same words.
     const live = appendEventToHistory(buildHistoryModel(rows.slice(0, -1)), rows.at(-1));

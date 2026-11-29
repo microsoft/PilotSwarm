@@ -241,7 +241,8 @@ test("the Workflow tab's header and toolbar buttons are named icons with tooltip
     // Owner, 2026-11-07T00:03Z: each Workflow's version follows its number.
     assert.match(html, /<optgroup label="2 Workflows"><option value="wf-2"[^>]*>#2 · 1\.0\.0 · Failed<\/option><option value="wf-1"[^>]*>#1 · 1\.0\.0 · Running<\/option><\/optgroup><option value="__all__">All Workflows<\/option>/);
     // Desktop keeps its meta line.
-    assert.match(html, /<span class="ps-wf-bar-text ps-wf-bar-meta"[^>]*>rev 1<\/span>/);
+    // UX C2 (ruling 2): each meta part is its own box.
+    assert.match(html, /<span class="ps-wf-bar-text ps-wf-bar-meta"[^>]*><span data-part="rev">rev 1<\/span><\/span>/);
 });
 
 // Owner, 2026-11-06T19:40Z (F7): in full screen the portal hands the tab's header a framed Exit full screen (a Workflow tool
@@ -272,7 +273,7 @@ test("on a phone the Workflow tab has no meta line: the state carries the time t
         globalThis.window = { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) };
         const tablet = renderToStaticMarkup(React.createElement(WorkflowTab, { controller: mountTab(), mobile: true }));
         assert.match(tablet, /^<section class="ps-wf-tab is-mobile"/);
-        assert.match(tablet, /<span class="ps-wf-bar-text ps-wf-bar-meta"[^>]*>rev 1<\/span>/);
+        assert.match(tablet, /<span class="ps-wf-bar-text ps-wf-bar-meta"[^>]*><span data-part="rev">rev 1<\/span><\/span>/);
     } finally {
         if (hadWindow) globalThis.window = before; else delete globalThis.window;
     }

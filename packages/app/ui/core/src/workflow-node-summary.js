@@ -6,7 +6,7 @@
  * said twice. Pure: `now` only decides whether a time shows its date.
  */
 import { shortSessionId } from "./formatting.js";
-import { compareWorkflowVisitRank, formatSeconds, workflowVisitScope, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind, workflowSenderText } from "./workflow-view.js";
+import { compareWorkflowVisitRank, formatSeconds, workflowDoneWords, workflowEndWords, workflowVisitScope, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind, workflowSenderText } from "./workflow-view.js";
 import { workflowErrorLeavesOut, workflowServerErrorWords } from "./workflow-error-words.js";
 import { workflowDecisionSummary } from "./workflow-decision.js";
 import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowUtcClock, workflowUtcTitle } from "./workflow-words.js";
@@ -211,8 +211,11 @@ export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer =
         }
     }
     const ended = execution.endedAt ? at(execution.endedAt) : null;
+    // UX C2 (ruling 5): a supplied result did not run: "Supplied · <outcome> · <why>", its reason said here only.
+    if (isRecord(execution.supplied)) return line("Supplied", text(execution.outcome) ? workflowOutcomeWord(execution.outcome) : null, text(execution.supplied.note));
     // Fix 2 (ruling 11): the terminal a failed run ended at, with no failed step of its own, says the run's failure sentence.
-    if (node.type === "terminal") return failure?.stateId === node.id ? line("Failed", failure.words, ended) : line("Reached", ended);
+    // UX C2 (ruling 6): an end state reached is "Done" ("Failed", "Canceled" by its outcome), never "Reached".
+    if (node.type === "terminal") return failure?.stateId === node.id ? line("Failed", failure.words, ended) : line(workflowEndWords(node.outcome), ended);
     // Review R5: an answered approval says its verdict, who and when, never "Done · approved".
     const answered = node.kind === "approval" && execution.resultKind !== "runtime_error"
         ? workflowApprovalAnswered(execution.approval ?? (text(execution.outcome) ? { status: execution.outcome, decision: null } : null)) : null;
@@ -225,7 +228,7 @@ export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer =
         const action = !execution.outcome && !workflowServerErrorWords(execution, "errorPreview", node.type) && execution.effectStatus ? `action ${execution.effectStatus}` : null;
         return line("Failed", action ?? reason, ended);
     }
-    return line("Done", execution.outcome ? workflowOutcomeWord(execution.outcome) : null, ended);
+    return line(workflowDoneWords(node, execution.outcome), ended);
 }
 
 /** How often the node ran, in numbers (OF-S2-2 part 2): "4 · last 4 s at 17:42:01"; "126+" when older runs are not loaded. */
@@ -233,6 +236,8 @@ export function workflowNodeRuns(node, execution, now = Date.now()) {
     const count = Number.isSafeInteger(node?.runs) ? node.runs : 0;
     if (!count) return null;
     const runs = workflowRunsText(count, Boolean(node.partial));
+    // UX C2 (ruling 5): a supplied result did not run, so it has no duration.
+    if (isRecord(execution?.supplied)) return `${runs} · did not run`;
     // A run at work: its start is in Now.
     if (execution?.status === "pending" || !execution?.enteredAt || !execution?.endedAt) return runs;
     const took = workflowNodeDuration(timeOf(execution.endedAt) - timeOf(execution.enteredAt));

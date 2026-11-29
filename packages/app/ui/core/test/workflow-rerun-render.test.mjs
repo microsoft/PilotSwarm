@@ -190,13 +190,14 @@ test("the Node panel: a supplied visit's Reason callout and origin, a reused vis
         io: workflowVisitIo(node(id), node(id).current, { numberOf, workflowNumber: 3, now: Date.parse(T(10)) }), onOpenOrigin() {} }));
     const supplied = section("provision");
     assert.match(supplied, /data-provenance="supplied"/);
-    assert.match(supplied, />✎ Supplied in #3 \(did not run\) · by Affan Dar · 09:05:00</);
-    assert.match(supplied, /data-field="supplied-reason"[^>]*><strong>Reason<\/strong>[^<]*<span>Server pg1 finished provisioning in Azure after timeout\.<\/span>/);
+    // UX C2 (ruling 5): who supplied it, as pause and resume say who; the reason is the verdict line's, not a Reason row here.
+    assert.match(supplied, />✎ Supplied in #3 · by a person · Affan Dar · 09:05:00 UTC</);
+    assert.doesNotMatch(supplied, /data-field="supplied-reason"/);
     assert.match(supplied, />Replaced #2&#x27;s visit</);
     assert.match(supplied, /data-action="open-rerun-origin"[^>]*data-session="wf-2"[^>]*>Open in #2</);
     const reused = section("validate");
     assert.match(reused, /data-provenance="reused"/);
-    assert.match(reused, />Reused from #2 · ran 09:00:00 · took 1 min</);
+    assert.match(reused, />Reused from #2 · ran 09:00:00 UTC · took 1 min</);
     assert.doesNotMatch(reused, /supplied-reason/);
     assert.doesNotMatch(section("configure"), /data-provenance/);
     const summary = renderToStaticMarkup(h(WorkflowNodeSummary, { selected: node("provision"), nodes: projection.nodes, select() {}, runId: "run-3",
@@ -271,7 +272,8 @@ test("the header names a re-run's source and a source's re-run; the failure bann
         runs: [{ runId: "run-2", mode: "live", status: "failed", revision: 3, outcome: null }],
         nodeExecutions: [done("validate", 1, "ok", { enteredAt: T(0), endedAt: T(1) })] });
     const two = tab("wf-2", { ...failed, reruns: [{ workflowId: "wf-3", runId: "run-3", mode: "supply", fromExecutionId: "nx-provision-1", status: "completed", createdAt: AT }] });
-    assert.match(two, /data-field="reruns"[^>]*>Re-run as #3</);
+    // UX C2 (ruling 7): each re-run's number is a link.
+    assert.match(two, /data-field="reruns"[^>]*>Re-run as <button type="button" class="ps-link-button" data-action="open-rerun"[^>]*>#3<\/button></);
     assert.match(two, /data-action="rerun-from-failure"[^>]*>Re-run from here…</);
     assert.doesNotMatch(two, /data-action="rerun-from-failure"[^>]*disabled=""/);
     // The owning session ended: the button is off and says why.

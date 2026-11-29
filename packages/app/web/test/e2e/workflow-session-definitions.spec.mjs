@@ -1548,6 +1548,40 @@ test.describe("UXP-TL-01: a phone (390 x 844, touch)", () => {
         await shot(page, "uxp-tl-01-run-bar-390");
         expect(errors).toEqual([]);
     });
+
+    // UX C2 (#5): the definition name and the run picker share one compact row; the chrome above the graph is 300 px or less.
+    test("UX C2 #5: a Workflow's chrome above the graph is 300 px or less on 390 x 844", async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const errors = [];
+        page.on("pageerror", collectPageErrors(errors));
+        await routeSession(page, { controls: true });
+        const startedAt = new Date(Date.now() - 65_000).toISOString();
+        await page.route(`**/api/v1/**/sessions/${W2}/events**`, (route) => route.fulfill({ json: { ok: true, result: [
+            { sessionId: W2, seq: 1, eventType: "workflow.started", createdAt: startedAt, data: { runId: `run-${W2}`, mode: "live", name: "hn-top-watch" } },
+        ] } }));
+        const main = await openTab(page);
+        await viewSwitch(main, "Workflows").click();
+        await main.getByRole("table", { name: "Workflows of hn-top-watch" }).getByRole("button", { name: "Open hn-top-watch #2", exact: true }).click();
+        const graph = main.getByRole("group", { name: "Workflow graph" });
+        await expect(graph).toBeVisible();
+        const head = main.locator('[data-wf-chrome="definition-row"]');
+        const definition = head.locator(".ps-wf-picker.is-definition, .ps-wf-picker-group.is-definition").first();
+        const run = head.locator(".ps-wf-picker.is-number");
+        const [defBox, runBox, headBox, graphBox] = await Promise.all([definition.boundingBox(), run.boundingBox(), head.boundingBox(), graph.boundingBox()]);
+        await shot(page, "ux-c2-phone-chrome-390");
+        console.log(`phone chrome above the graph: ${Math.round(graphBox.y)} px`);
+        expect(Math.abs(defBox.y + defBox.height / 2 - (runBox.y + runBox.height / 2)), "the definition and the run picker share a line").toBeLessThan(4);
+        expect(headBox.height, "one compact row").toBeLessThanOrEqual(56);
+        // Back is in that row, not a row of its own.
+        const back = head.getByRole("button", { name: "Back to Workflows", exact: true });
+        await expect(back).toBeVisible();
+        expect(Math.abs((await back.boundingBox()).y - headBox.y) < headBox.height, "Back is in the header row").toBe(true);
+        expect(graphBox.y, "the chrome above the graph").toBeLessThanOrEqual(300);
+        // The Definition view is in the run picker.
+        await main.getByRole("combobox", { name: "Workflow", exact: true }).selectOption("__definition__");
+        await expect(main).toHaveAttribute("data-view", "definition");
+        expect(errors).toEqual([]);
+    });
 });
 // Review S2UI-F3: Make a copy while a Workflow of the locked definition is the session shown opens the copy, as choosing it
 // in the picker would.
@@ -2047,3 +2081,57 @@ test("OF-S2-5-F1: the mark stays on screen right after a long title and an untit
     await shot(page, "of-s2-5-f1-rows-390");
     expect(errors).toEqual([]);
 });
+
+// UX C2 (ruling 13): Compare needs two revisions; with one, neither the Compare button nor the Revisions panel is offered.
+test("UX C2 #28: a definition with one revision offers no Compare", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeSession(page);
+    const main = await openTab(page);
+    const tabs = main.getByRole("tablist", { name: "Workflow panel" });
+    await expect(tabs.getByRole("tab", { name: "Revisions", exact: true })).toBeVisible();
+    // Compare left open on the definition with three revisions does not follow to the one with one.
+    await main.getByRole("button", { name: "Compare", exact: true }).click();
+    await main.getByRole("combobox", { name: "Definition", exact: true }).selectOption({ label: "alpha" });
+    await expect(main).toHaveAttribute("data-definition", "alpha");
+    await expect(main.getByRole("button", { name: "Compare", exact: true })).toHaveCount(0);
+    await expect(tabs.getByRole("tab", { name: "Revisions", exact: true })).toHaveCount(0);
+    await expect(main.getByText("One revision so far.")).toHaveCount(0);
+    expect(errors).toEqual([]);
+});
+
+// UX C2 (ruling 14): the Stop dialog's radio rows are the targets: at least 24 px on a desktop, 44 px on a phone.
+for (const [label, viewport, least, touch] of [["desktop", { width: 1440, height: 900 }, 24, false], ["phone", { width: 390, height: 844 }, 44, true]]) {
+    test.describe(`UX C2 #31 (${label})`, () => {
+        test.use({ hasTouch: touch, isMobile: touch });
+        test(`UX C2 #31: the Stop dialog's radio rows are ${least} px targets, the whole row`, async ({ page }) => {
+            await page.setViewportSize(viewport);
+            const errors = [];
+            page.on("pageerror", collectPageErrors(errors));
+            await routeSession(page, { controls: true });
+            await page.route(`**/api/v1/**/sessions/${W2}/events**`, (route) => route.fulfill({ json: { ok: true, result: [
+                { sessionId: W2, seq: 1, eventType: "workflow.started", createdAt: iso(-60_000), data: { runId: `run-${W2}`, mode: "live", name: "hn-top-watch" } },
+            ] } }));
+            const main = await openTab(page);
+            await viewSwitch(main, "Workflows").click();
+            await main.getByRole("table", { name: "Workflows of hn-top-watch" }).getByRole("button", { name: "Open hn-top-watch #2", exact: true }).click();
+            await main.locator(".ps-wf-bar.is-run").getByRole("button", { name: "Stop…", exact: true }).click();
+            const dialog = page.getByRole("dialog");
+            const rows = dialog.locator(".ps-wf-choice");
+            await expect(rows).toHaveCount(2);
+            for (const row of await rows.all()) {
+                const box = await row.boundingBox();
+                expect(box.height, `${label} row height`).toBeGreaterThanOrEqual(least - 0.01);
+                const radio = await row.locator('input[type="radio"]').boundingBox();
+                expect(radio.width, "the radio itself is not 13 px").toBeGreaterThanOrEqual(16 - 0.01);
+            }
+            // A tap or click at the row's far end chooses it.
+            const cancel = rows.filter({ hasText: "Cancel now" });
+            const box = await cancel.boundingBox();
+            await page.mouse.click(box.x + box.width - 4, box.y + box.height / 2);
+            await expect(cancel.locator('input[type="radio"]')).toBeChecked();
+            expect(errors).toEqual([]);
+        });
+    });
+}

@@ -66,7 +66,8 @@ test("the visit shown follows the timeline: the replayed visit on its node, else
     // Poll's first visit, at its own moment: running then; its input, and its output as it was recorded later, said so.
     const one = shown(0);
     assert.equal(one.id, "nx-poll-1");
-    assert.equal(one.header, "Visit 1 of 1 · entered 15:00:00 · running");
+    // UX C2 (ruling 10): the header's times are UTC, said once after the last.
+    assert.equal(one.header, "Visit 1 of 1 · entered 15:00:00 UTC · running");
     assert.deepEqual(one.input, { text: "{\n  \"n\": 1\n}", truncated: false });
     assert.equal(one.output.kind, "output");
     assert.equal(one.output.text, "{\n  \"seen\": 1\n}");
@@ -74,14 +75,14 @@ test("the visit shown follows the timeline: the replayed visit on its node, else
     // Step on: pause's moment; poll (another node) shows its latest visit by then, which had ended.
     const later = shown(1);
     assert.equal(later.id, "nx-poll-1");
-    assert.equal(later.header, "Visit 1 of 1 · entered 15:00:00 · ended 15:00:10");
+    assert.equal(later.header, "Visit 1 of 1 · entered 15:00:00 · ended 15:00:10 UTC");
     assert.equal(later.output.recordedAfter, null);
     // Pause, the replayed node: its own visit.
     assert.equal(shown(1, "pause").id, "nx-pause-1");
     assert.equal(shown(1, "pause").output.text, "null", "a recorded JSON null is shown as null (R3)");
     // Step on: poll's second visit, its own input and output, never the first visit's.
     const two = shown(2);
-    assert.equal(two.header, "Visit 2 of 2 · entered 15:00:40 · running");
+    assert.equal(two.header, "Visit 2 of 2 · entered 15:00:40 UTC · running");
     assert.equal(two.input.text, "{\n  \"n\": 2\n}");
     assert.equal(two.output.text, "{\n  \"seen\": 2\n}");
     assert.equal(two.output.recordedAfter, "Recorded 2026-11-07 15:00:50 UTC, after this point");
@@ -89,7 +90,7 @@ test("the visit shown follows the timeline: the replayed visit on its node, else
     assert.equal(shown(1).input.text, "{\n  \"n\": 1\n}");
     // Live: the current visit, ended, with nothing recorded after the moment shown.
     const now = shown(null);
-    assert.equal(now.header, "Visit 2 of 2 · entered 15:00:40 · ended 15:00:50");
+    assert.equal(now.header, "Visit 2 of 2 · entered 15:00:40 · ended 15:00:50 UTC");
     assert.equal(now.output.recordedAfter, null);
     // A node not reached by the moment shown has no visit.
     assert.equal(shown(0, "done"), null);
@@ -148,7 +149,7 @@ test("live, a visit still running shows its input and no result yet; the latest 
     const projection = projectWorkflow({ readModel: running });
     const poll = projection.nodes.find(node => node.id === "poll");
     const io = workflowVisitIo(poll, workflowDetailsVisit(poll), { now: NOW });
-    assert.equal(io.header, "Visit 2 of 2 · entered 15:00:40 · running");
+    assert.equal(io.header, "Visit 2 of 2 · entered 15:00:40 UTC · running");
     assert.equal(io.input.truncated, true);
     assert.deepEqual([io.output.kind, io.output.text], ["pending", WORKFLOW_VISIT_WORDS.running]);
     const reads = [];

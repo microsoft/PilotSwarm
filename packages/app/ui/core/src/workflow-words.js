@@ -117,9 +117,10 @@ export function workflowVisitBadge(runs, partial = false) {
 }
 
 /** Review 18:45Z: an Ask's answer in its own words, as its Now line and state say it. */
-const ASK_ANSWER_WORDS = Object.freeze({ responded: "✓ answered", declined: "✕ declined", timed_out: "✕ limit" });
+// UX C2 (ruling 6): an answered Ask reads as every finished visit does, "Done · answered".
+const ASK_ANSWER_WORDS = Object.freeze({ responded: "Done · answered", declined: "✕ declined", timed_out: "✕ limit" });
 
-/** An Ask's answer: "Waiting · answer" while it waits (`pending`); "✓ answered", "✕ declined" or "✕ limit" when done; else null. */
+/** An Ask's answer: "Waiting · answer" while it waits (`pending`); "Done · answered", "✕ declined" or "✕ limit" when done; else null. */
 export function workflowAskAnswerWords(outcome, pending = false) {
     if (pending) return "Waiting · answer";
     return typeof outcome === "string" && Object.hasOwn(ASK_ANSWER_WORDS, outcome) ? ASK_ANSWER_WORDS[outcome] : null;
@@ -168,25 +169,29 @@ export function workflowItemsFraction(ok, total) {
 const msOf = value => (value instanceof Date ? value.getTime() : typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN);
 
 /**
- * A time as every Workflow screen shows it (D-W7): the local clock ("08:31:05") on the day it is, the local date and
- * clock on another day ("2026-11-06 08:31:05"), with no zone name (workflowTimeTitle, its tooltip, has it). Null when it
- * cannot be read.
+ * A time in a stacked list (UX C2, ruling 10: every time is UTC; a list says "UTC" once, in its heading or label): the UTC
+ * clock ("08:31:05") on the same UTC day as `now`, else the UTC date and clock ("2026-11-06 08:31:05"). Null when it cannot
+ * be read.
  */
 export function workflowShortTime(value, now = Date.now()) {
     const ms = msOf(value);
     if (!Number.isFinite(ms)) return null;
-    const sameDay = new Date(now).toDateString() === new Date(ms).toDateString();
-    const full = formatLocalTime(ms, { clock: sameDay });
-    return full ? full.replace(/\s+\S+$/, "") : null;
+    const full = new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+    return full.slice(0, 10) === new Date(now).toISOString().slice(0, 10) ? full.slice(11) : full;
 }
 
 /** The one form a Workflow screen shows a time in (workflowShortTime). */
 export const workflowTime = workflowShortTime;
 
-/** A time's tooltip: the local date, clock and zone ("2026-11-07 08:31:05 PST"). Null when it cannot be read. */
+/** A single time on its own (a header, a verdict, the Live control): workflowShortTime with its zone ("08:31:05 UTC"). */
+export function workflowUtcTime(value, now = Date.now()) {
+    const time = workflowShortTime(value, now);
+    return time ? `${time} UTC` : null;
+}
+
+/** A time's tooltip: the UTC date and clock ("2026-11-07 08:31:05 UTC", workflowUtcTitle). Null when it cannot be read. */
 export function workflowTimeTitle(value) {
-    const ms = msOf(value);
-    return Number.isFinite(ms) ? formatLocalTime(ms) : null;
+    return workflowUtcTitle(value);
 }
 
 /**

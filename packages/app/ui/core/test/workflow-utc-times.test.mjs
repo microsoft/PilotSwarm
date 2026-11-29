@@ -17,8 +17,8 @@ test("a non-UTC viewer across a date boundary reads the UTC clock and the UTC da
     assert.equal(new Date(late).getDate(), 28, "the test runs where it is still 28 Nov");
     assert.equal(workflowUtcClock(late), "05:37 UTC");
     assert.equal(workflowUtcTitle(late), "2026-11-29 05:37:25 UTC");
-    // The local form would say 21:37: the run screens never use it for a run's start.
-    assert.match(workflowShortTime(late, Date.parse(late)), /21:37/);
+    // UX C2 (ruling 10): a list's time is UTC too (21:37 local is never shown).
+    assert.equal(workflowShortTime(late, Date.parse(late)), "05:37:25");
 });
 
 test("a node's status line says HH:MM UTC and its tooltip the full UTC times", () => {

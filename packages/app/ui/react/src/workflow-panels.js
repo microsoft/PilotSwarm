@@ -9,6 +9,7 @@ import {
 import { workflowRunPickerModel } from "../../core/src/workflow-run-picker.js";
 import { workflowNodeSummary, workflowRouteTaken } from "../../core/src/workflow-node-summary.js";
 import { workflowDecisionSummary } from "../../core/src/workflow-decision.js";
+import { workflowErrorDetailView } from "../../core/src/workflow-error-words.js";
 import { workflowOutcomeWord, workflowShortTime, workflowTimeTitle } from "../../core/src/workflow-words.js";
 import { WORKFLOW_BASE_INSTRUCTIONS_CHANGED, WORKFLOW_BASE_INSTRUCTIONS_OWNER_ONLY, workflowCharsWords } from "../../core/src/workflow-agent-log.js";
 import { workflowTabButtonTip, workflowVersionCompareSides } from "../../core/src/workflow-owner.js";
@@ -173,7 +174,12 @@ export function WorkflowFailureDetails({ failure, runId = null, executionValues 
     if (!failure?.details || (failure.details === failure.words && !failure.leavesOut)) return null;
     const canRead = Boolean(failure.leavesOut && failure.executionId && runId && onReadWholeValue);
     const whole = canRead ? workflowWholeValue(workflowExecutionValue(executionValues, runId, failure.executionId)) : null;
-    return h("details", { className: "ps-wf-failure-details" }, h("summary", null, "Details"), h("pre", null, failure.details),
+    // UX C2 (ruling 9b): a readable line first, then stderr (at most 20 lines); the error as it arrived only under Raw.
+    const view = workflowErrorDetailView(failure.details);
+    return h("details", { className: "ps-wf-failure-details" }, h("summary", null, "Details"),
+        view?.line ? h("p", { className: "ps-wf-failure-detail-line", "data-field": "failure-detail-line" }, view.line) : null,
+        view?.stderr ? h("pre", { "data-field": "failure-stderr" }, view.stderr) : null,
+        h("details", { className: "ps-wf-failure-raw", "data-field": "failure-raw" }, h("summary", null, "Raw"), h("pre", null, failure.details)),
         canRead ? h("button", { type: "button", className: "ps-mini-button", "data-action": "whole-error", "data-execution": failure.executionId,
             disabled: whole?.kind === "loading", onClick: () => onReadWholeValue(failure.executionId) },
         whole && whole.kind !== "loading" ? "Show all again" : "Show all") : null,
@@ -604,7 +610,8 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
     // actions, Next, then the facts and the visit's Input ▸ and Output ▸, closed. A sentence that only repeats the head
     // ("Waits 20 s.", "Ends the Workflow: failed.") is left out, as are "Type Decision" and the message type the head names.
     const kind = selected.kind ?? selected.type;
-    const stub = kind === "wait" || (kind === "terminal" && /^Ends the Workflow: /.test(summary.what || ""));
+    // UX C2 (ruling 12): a send's "Sends a Note@1 message to the parent session." restates its head ("Send · Note@1") too.
+    const stub = kind === "wait" || kind === "send" || (kind === "terminal" && /^Ends the Workflow: /.test(summary.what || ""));
     const what = summary.what && (selected.about?.description || !stub) ? summary.what : null;
     const actions = [
         rerunState ? h("button", { key: "rerun", type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-node",

@@ -62,9 +62,10 @@ test("a terminal-only failure says its sentence on the terminal Node, never \"Re
     const execution = node.executions.at(-1);
     assert.equal(workflowNodeNow(node, execution, Date.parse(at("10:05:00")), { failure }), `Failed · ${SENTENCE} · 10:00 UTC`);
     assert.equal(workflowNodeSummary(node, { execution, failure, now: Date.parse(at("10:05:00")) }).now, `Failed · ${SENTENCE} · 10:00 UTC`);
-    // Without the run's failure (a succeeded run, or another terminal): Reached.
-    assert.equal(workflowNodeNow(node, execution, Date.parse(at("10:05:00"))), "Reached · 10:00 UTC");
-    assert.equal(workflowNodeNow(node, execution, Date.parse(at("10:05:00")), { failure: { ...failure, stateId: "done" } }), "Reached · 10:00 UTC");
+    // Without the run's failure (a succeeded run, or another terminal): UX C2 (ruling 6) an end state says its outcome's
+    // word ("Done"; this failed end, "Failed"), never "Reached".
+    assert.equal(workflowNodeNow(node, execution, Date.parse(at("10:05:00"))), "Failed · 10:00 UTC");
+    assert.equal(workflowNodeNow(node, execution, Date.parse(at("10:05:00")), { failure: { ...failure, stateId: "done" } }), "Failed · 10:00 UTC");
     const html = renderToStaticMarkup(React.createElement(WorkflowNodeSummary, {
         selected: node, nodes: [node], select() {}, runId: model.run.runId, failure,
     }));

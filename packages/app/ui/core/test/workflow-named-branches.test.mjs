@@ -220,8 +220,8 @@ test("the card, the box, a blocked join, why a visit was canceled and the replay
     ] }) });
     const frames = workflowReplayFrames(timed.allExecutions);
     assert.deepEqual(frames.map(frame => [frame.stateId, frame.branchIndex, frame.branchName]), [["views", null, null], ["careful_work", 1, "careful"]]);
-    assert.equal(workflowReplayLabel(frames[1]), "01:00:01 · careful_work visit 1 · branch careful");
-    assert.equal(workflowReplayLabel({ ...frames[1], branchName: null }), "01:00:01 · careful_work visit 1 · item 2");
+    assert.equal(workflowReplayLabel(frames[1]), "01:00:01 UTC · careful_work visit 1 · branch careful");
+    assert.equal(workflowReplayLabel({ ...frames[1], branchName: null }), "01:00:01 UTC · careful_work visit 1 · item 2");
     // The Log names the branches a cut canceled (the event names them for named branches only).
     assert.equal(workflowEventText("workflow.branches_cancelled", { reason: "join", branches: ["careful"] }).text, "⊘ Canceled branch careful · the join had enough");
     assert.equal(workflowEventText("workflow.branches_cancelled", { reason: "timeout", branches: ["quick", "careful"] }).text,
