@@ -143,6 +143,29 @@ test("fix 2 R7: the state chip and the clock end on one run-scoped observation, 
     assert.equal(workflowElapsedText(workflowSessionClock(child("completed", at(800)), caught, replay, later).took), "7:22");
 });
 
+test("fix 3 R2: history before the read: the chip and the clock read the run's own end, never Running beside a stopped clock", () => {
+    const at = seconds => new Date(Date.UTC(2026, 10, 28, 19, 20, 0) + seconds * 1000).toISOString();
+    const later = Date.parse(at(60));
+    // The session row still says running, and no read model has arrived yet (what WorkflowRunView and the lists pass).
+    const row = { sessionId: "wf-1", parentSessionId: "owner", sessionKind: "workflow", status: "running", updatedAt: at(1),
+        workflowRun: { status: "running" }, title: "Workflow: flow" };
+    const view = {};
+    const history = [
+        { eventType: "workflow.started", createdAt: at(0), data: { runId: "run-1", mode: "live", name: "flow" } },
+        { eventType: "workflow.failed", createdAt: at(3), data: { runId: "run-1", stateId: "poll", outcome: null,
+            error: JSON.stringify({ code: "timed_out", message: "poll timed out." }) } },
+    ];
+    const chip = workflowStateOf(row, view, history);
+    const clock = workflowSessionClock(row, view, history, later);
+    assert.equal(chip.key, "failed");
+    assert.equal(workflowElapsedText(clock.took), "0:03");
+    // History that names no live run it started (another run's end, a test's start): neither the chip nor the clock use it.
+    for (const other of [[history[1]], [{ ...history[0], data: { ...history[0].data, mode: "test" } }, history[1]]]) {
+        assert.equal(workflowStateOf(row, view, other).key, "running");
+        assert.equal(workflowSessionClock(row, view, other, later).took, null);
+    }
+});
+
 test("each icon button of the Workflow tab has its explanation, for a tooltip that reads 'name — explanation'", () => {
     assert.equal(workflowTabButtonTip("pause"), "no new node starts; started nodes finish");
     assert.equal(workflowTabButtonTip("start", { number: 8 }), "start Workflow #8 from this definition");

@@ -572,13 +572,13 @@ export function workflowNodeDetailsVisit(node, { runId, selection, branch, repla
  */
 export function WorkflowNodeSummary({ selected, nodes, select, openSession = null, runId = null, executionValues = null, onReadWholeValue = null,
     branchIndex = null, onBranch = null, onLog = null, sections = null, replay = null, visits = null, selection = null, sessionName = null, rerun = null, hideNow = false, mayAnswer = false,
-    terminalState = null, failure = null }) {
+    terminalState = null, terminalOutcome = null, failure = null }) {
     const branch = workflowBranchChoice(selected.branches, branchIndex);
     const current = branch ? branch.execution : selected.current ?? null;
     const visit = workflowNodeDetailsVisit(selected, { runId, selection, branch, replay });
     // Review 2026-11-28 (R2): the route the visit shown took, from evidence only; ▶ in Next and "took" in the verdict.
     const taken = visit ? workflowRouteTaken(selected, visit, visits ?? selected.executions,
-        { atMs: replay?.frame?.atMs ?? null, terminalState }) : null;
+        { atMs: replay?.frame?.atMs ?? null, terminalState, terminalOutcome }) : null;
     // Review UI-3: a chosen item shows its own result (its latest ended visit in that item), never another item's.
     const summary = workflowNodeSummary(selected, { execution: current, taken, mayAnswer, failure, ...(branch ? { ended: branch.ended ?? null } : {}) });
     const fact = (label, value, extra = {}) => value ? h("div", { className: "ps-wf-fact", key: label, ...extra, title: extra.title ?? undefined },

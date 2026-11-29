@@ -1784,7 +1784,7 @@ function detailLines(selection, width, decisionCapability = null) {
     if (status?.detail && !projection.flow?.ending && status.phase !== "unverified") add(`! ${status.detail}`, "yellow");
     // Review UI-D10: a failed Workflow's failure first, in the portal's plain words (workflowFailure), wrapped.
     const shownRun = projection.runReadModel?.run ?? null;
-    const failure = shownRun && shownRun.mode !== "test" ? workflowRunFailure(shownRun, projection.events) : null;
+    const failure = shownRun && shownRun.mode !== "test" ? workflowRunFailure(shownRun, projection.events, { graph: projection.runReadModel?.graph }) : null;
     if (failure) for (const text of wrapped(failure.headline, Math.max(20, width))) add(text, "red");
     // Why the shown run ended (owner decision q14), wrapped: it is read whole.
     if (projection.flow?.ending) for (const text of wrapped(projection.flow.ending.text, Math.max(20, width))) add(text, "yellow");
@@ -1812,7 +1812,7 @@ function detailLines(selection, width, decisionCapability = null) {
     const shownDecisionVisit = workflowShownExecution(node, projection.flow?.runId ?? null, projection.selectedExecution).execution;
     // Review R2: the route the visit shown took, from evidence only (workflowRouteTaken, as the Portal): ▶ in Next, "took".
     const taken = shownDecisionVisit ? workflowRouteTaken(node, shownDecisionVisit, projection.flow?.allExecutions ?? node.executions,
-        { terminalState: projection.flow?.status?.terminalState ?? null }) : null;
+        { terminalState: projection.flow?.status?.terminalState ?? null, terminalOutcome: projection.flow?.status?.businessOutcome ?? null }) : null;
     // Fix 2 (R6): a Decision's verdict for the chosen visit is its outcome; no generic Outcome row says it again.
     const decision = node.kind === "decision" ? workflowDecisionSummary(node, shownDecisionVisit, { taken }) : null;
     if (!decision || decision.outcome === "Not run") {

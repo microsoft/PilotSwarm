@@ -886,7 +886,8 @@ function WorkflowList({ controller, definition, byId, views, onOpen, onStart, on
                     const model = workflowChildModel(view);
                     const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
                     const times = workflowSessionClock(session, view, histories?.get?.(row.sessionId)?.events);
-                    const reason = state?.key === "failed" ? workflowRunFailure(model?.run ?? null, histories?.get?.(row.sessionId)?.events, { runId: live?.runId ?? null })?.headline ?? null : null;
+                    const reason = state?.key === "failed" ? workflowRunFailure(model?.run ?? null, histories?.get?.(row.sessionId)?.events,
+                        { runId: live?.runId ?? null, graph: model?.graph })?.headline ?? null : null;
                     // Review UI-16: a real row with cells; its action is a named button in its first cell (a click anywhere on
                     // the row does the same).
                     return h("div", { key: row.sessionId, role: "row", className: "ps-wf-list-row is-action", "data-session-id": row.sessionId,
@@ -1091,8 +1092,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const revisionWords = savedRevision !== null ? `rev ${savedRevision}` : revision !== null ? `rev ${revision}` : null;
     // Fix 2 (ruling 11): the run's one failure sentence (its read, else its own end event), shared by the banner, the Node
     // and both lists.
-    const failure = React.useMemo(() => state?.key === "failed" ? workflowRunFailure(readModel?.run ?? null, events, { runId }) : null,
-        [state?.key, readModel?.run, events, runId]);
+    const failure = React.useMemo(() => state?.key === "failed" ? workflowRunFailure(readModel?.run ?? null, events, { runId, graph: readModel?.graph }) : null,
+        [state?.key, readModel?.run, readModel?.graph, events, runId]);
     const [stopping, setStopping] = React.useState(false);
     // r3 (390 px): a phone shows the failure on one line beside Details; a tap on it shows all of it.
     const [failureOpen, setFailureOpen] = React.useState(false);
@@ -1158,6 +1159,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     // Its words in full, for the header's tooltip: the start with its date and zone, and how long it ran.
     const headerTitle = [revisionWords, times.started !== null ? `started ${runClockTitle(times.started)}` : null,
         took ? `ran ${took}` : null].filter(Boolean).join(" · ");
+    const meta = joinMeta([revisionWords, rerunLink, rerunsChip ? h("span", { key: "reruns", "data-field": "reruns" }, rerunsChip) : null, started, took]);
     return h("div", { className: "ps-wf-body", "data-session-id": sessionId },
         h("div", { className: "ps-wf-bar is-run", "data-wf-chrome": "run-row" },
             back,
@@ -1176,8 +1178,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 : h("span", { className: "ps-wf-bar-status", "data-wf-chrome": "status" },
                     pickerInHeader ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
                     h(StateChip, { state }),
-                    h("span", { className: "ps-wf-bar-text ps-wf-bar-meta", "data-wf-chrome": "meta", title: headerTitle || undefined },
-                        ...joinMeta([revisionWords, rerunLink, rerunsChip ? h("span", { key: "reruns", "data-field": "reruns" }, rerunsChip) : null, started, took]))),
+                    // Fix 3 (ruling 5): " · " between the state and its meta, as between the meta's own parts.
+                    meta.length ? h("span", { className: "ps-wf-bar-sep", "aria-hidden": "true" }, "·") : null,
+                    h("span", { className: "ps-wf-bar-text ps-wf-bar-meta", "data-wf-chrome": "meta", title: headerTitle || undefined }, ...meta)),
             phone && rerunsChip ? h("span", { className: "ps-wf-bar-meta", "data-field": "reruns" }, rerunsChip) : null,
             child?.spawnedBy ? h("button", { type: "button", className: "ps-mini-button", "data-field": "spawned-by",
                 "data-session": child.spawnedBy.workflowId,
@@ -1218,6 +1221,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             panel === "node" ? h(RunNodePanel, { controller, child: replayed ? { ...child, nodes } : child, selected, replayFrame: replayed ? frame : null,
                 // Review R2: the run's end as the moment shown has it (a replay before the end has none).
                 terminalState: (replayed ?? projection)?.status?.terminalState ?? null,
+                terminalOutcome: (replayed ?? projection)?.status?.businessOutcome ?? null,
                 failure: (replayed ?? projection)?.status?.terminalState ? failure : null,
                 liveBranchIndex: branchIndex, onLiveBranch: index => setBranchPick({ key: branchKey, index }),
                 visits, rerun: nodeRerun, onLog: () => { setLogScope("node"); setTab({ runPanel: "log" }); } }) : null,
@@ -1484,7 +1488,7 @@ export function useWorkflowRevisionYaml(controller, sessionId, view, model, want
  * else the node's latest visit by then; `visits` (the timeline's, as recorded) give an output recorded after that moment.
  */
 export function RunNodePanel({ controller, child, selected, onLog = null, replayFrame = null, visits = null, rerun = null,
-    liveBranchIndex = null, onLiveBranch = null, terminalState = null, failure = null }) {
+    liveBranchIndex = null, onLiveBranch = null, terminalState = null, terminalOutcome = null, failure = null }) {
     const { sessionId, view, projection } = child;
     const sessionName = React.useCallback(id => {
         if (typeof child.sessionName === "function") return child.sessionName(id);
@@ -1529,6 +1533,7 @@ export function RunNodePanel({ controller, child, selected, onLog = null, replay
             // Phase 3 I7: Re-run from here… for the visit shown.
             rerun,
             terminalState,
+            terminalOutcome,
             failure,
             onBranch: index => {
                 if (replayFrame) setReplayPick({ key: replayKey, index });
