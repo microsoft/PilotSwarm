@@ -177,17 +177,33 @@ function StateDisclosure({ chip, name, details = [], lineage = [] }) {
         return () => document.removeEventListener("pointerdown", dismiss, true);
     }, [open]);
     const close = () => { setOpen(false); button.current?.focus(); };
+    // Review F4: the details never run past the tab: their height is the room left under the row, and they scroll.
+    const pop = React.useRef(null);
+    React.useLayoutEffect(() => {
+        if (!open || typeof window === "undefined") return undefined;
+        const fit = () => {
+            const box = pop.current, tab = box?.closest(".ps-wf-tab");
+            if (!box || !tab) return;
+            const bottom = Math.min(tab.getBoundingClientRect().bottom, window.visualViewport?.height ?? window.innerHeight);
+            box.style.maxHeight = `${Math.max(88, Math.floor(bottom - box.getBoundingClientRect().top - 8))}px`;
+        };
+        fit();
+        window.addEventListener("resize", fit);
+        return () => window.removeEventListener("resize", fit);
+    }, [open]);
     return h("span", { ref: wrap, className: "ps-wf-state-wrap",
         onKeyDown: event => { if (open && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); } } },
         h("button", { ref: button, type: "button", className: "ps-wf-state-button", "aria-label": name, title: details.join(" · ") || undefined,
             "aria-expanded": open, "aria-controls": id,
             "data-action": "state-details", onClick: () => setOpen(current => !current) }, chip),
-        h("div", { id, className: "ps-wf-state-pop", role: "group", "aria-label": "Workflow state", hidden: !open || undefined },
-            details.map((line, index) => h("p", { key: index, className: index ? "ps-wf-muted" : "ps-wf-state-pop-head" }, line)),
+        // Review F4: the state's word, then the lineage, then the longer words (a failure's reason, the start, the revision).
+        h("div", { ref: pop, id, className: "ps-wf-state-pop", role: "group", "aria-label": "Workflow state", hidden: !open || undefined },
+            details.length ? h("p", { className: "ps-wf-state-pop-head" }, details[0]) : null,
             lineage.map(item => item.onOpen
                 ? h("button", { key: item.key, type: "button", className: `ps-mini-button ps-wf-rerun-chip${item.supplied ? " is-supplied" : ""}`, ...item.data,
                     title: item.title ?? undefined, disabled: item.disabled || undefined, onClick: () => { close(); item.onOpen(); } }, item.text)
-                : h("span", { key: item.key, className: "ps-wf-rerun-chip", ...item.data }, item.text))));
+                : h("span", { key: item.key, className: "ps-wf-rerun-chip", ...item.data }, item.text)),
+            details.slice(1).map((line, index) => h("p", { key: index, className: "ps-wf-muted" }, line))));
 }
 
 /**
@@ -350,7 +366,7 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
         h("header", { className: `ps-wf-tab-head${compact ? " is-compact" : ""}` },
             compact && workflow && view === "workflows" ? h(WorkflowToolButton, { label: "Back to Workflows", glyph: "back", "data-action": "back-to-workflows",
                 title: workflowTabButtonTip("back"), tipAbove: true, onClick: () => openWorkflow(null) }) : null,
-            h(DefinitionPicker, { definitions, chosen: definition, versions, chosenVersion, byId, views,
+            h(DefinitionPicker, { definitions, chosen: definition, versions, chosenVersion, byId, views, compact,
                 onChoose: value => setTab(workflowPickerChoicePatch(value, { definitions, definition, versions, byId, views })) }),
             compact && workflow && view === "workflows"
                 ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, phone, compact: true }) : null,
@@ -394,7 +410,7 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
  * No count of Workflows beside the definition (owner, 2026-11-06T13:43Z): the Workflow picker says how many. The chosen
  * definition's versions are `versions`; another definition's are worked out here from the same rows.
  */
-function DefinitionPicker({ definitions, chosen, versions, chosenVersion, byId, views, onChoose }) {
+function DefinitionPicker({ definitions, chosen, versions, chosenVersion, byId, views, onChoose, compact = false }) {
     const id = `wf-def-${React.useId().replace(/:/g, "")}`;
     const options = [];
     for (const definition of definitions) {
@@ -412,9 +428,11 @@ function DefinitionPicker({ definitions, chosen, versions, chosenVersion, byId, 
         }
     }
     const value = options.find(option => option.chosen)?.value ?? chosen.name;
+    // Review F7: a phone's compact header titles it as the session's own Definition picker: "Definition — <the option>".
+    const label = options.find(option => option.value === value)?.label ?? chosen.name;
     return h("span", { className: "ps-wf-picker" },
         h("label", { htmlFor: id, className: "ps-sr-only" }, "Workflow definition"),
-        h("select", { id, className: "ps-workflow-input ps-wf-picker-select", value,
+        h("select", { id, className: "ps-workflow-input ps-wf-picker-select", value, title: compact ? `Definition — ${label}` : undefined,
             onChange: event => onChoose(event.target.value) },
             options.map(option => h("option", { key: option.value, value: option.value }, option.label))));
 }
@@ -533,7 +551,7 @@ export function BottomPanel({ controller, panels, panel, onPanel, mobile, childr
  */
 export function PanesButton({ open = false, onOpen, panes = "Node, Log and Variables", buttonRef = null, controls = null }) {
     return h("button", { ref: buttonRef, type: "button", className: "ps-mini-button ps-wf-panes", "data-action": "panes", "aria-label": "Panes",
-        "aria-expanded": open, "aria-controls": controls ?? undefined, title: `Panes — ${panes}`, onClick: onOpen },
+        "aria-expanded": open, "aria-controls": open && controls ? controls : undefined, title: `Panes — ${panes}`, onClick: onOpen },
     h("span", { className: "ps-wf-panes-glyph", "aria-hidden": "true" }, WORKFLOW_TOOL_GLYPHS.panes()),
     h("span", { className: "ps-wf-panes-word", "aria-hidden": "true" }, "Panes"));
 }
@@ -588,6 +606,17 @@ function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extr
             if (!closedByBack && window.history.state?.psWorkflowSheet) window.history.back();
         };
     }, [mobile, Boolean(panel)]);
+    // Review F5: on a phone the open sheet covers the graph and the timeline; they leave the Tab order (inert) while it is open.
+    const sheetOpen = mobile && Boolean(panel);
+    React.useLayoutEffect(() => {
+        const sheet = sheetRef.current;
+        if (!sheetOpen || !sheet?.parentElement) return undefined;
+        const covered = [...sheet.parentElement.children].filter(element => element !== sheet && element.matches(".ps-wf-main, .ps-wf-replay"));
+        const focused = typeof document !== "undefined" ? document.activeElement : null;
+        for (const element of covered) element.inert = true;
+        if (focused && covered.some(element => element.contains(focused))) sheet.querySelector('[role="tab"][aria-selected="true"]')?.focus();
+        return () => { for (const element of covered) element.inert = false; };
+    }, [sheetOpen]);
     const opened = React.useRef(false);
     React.useLayoutEffect(() => {
         if (!panes) return;
@@ -1188,6 +1217,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const [rerunFrom, setRerunFrom] = React.useState(null);
     const numberOf = rerun?.numberOf ?? null;
     const rerunnable = rerun && readModel?.run && readModel.run.mode !== "test" ? rerun : null;
+    // Review D1: a phone's compact header draws the Re-run split from the first paint; its menu waits for the run's read, so
+    // the slot (and what a tap there does) never changes under the finger when the read arrives.
+    const splitPending = compact && rerun && !readModel?.run && !rerunnable;
     const rerunState = (visit = null, node = null) => {
         const state = workflowRerunButtonState({ runStatus: readModel?.run?.status ?? null, viewerAllowed: readModel?.personCommands?.viewer?.allowed !== false,
             ownerStatus: rerun?.ownerStatus ?? null, deleted: readModel?.deleted === true, visit, node });
@@ -1286,7 +1318,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                     disabled: !(stop?.enabled || cancel?.enabled),
                     title: stop?.enabled || cancel?.enabled ? workflowTabButtonTip("stop") : (stop?.title ?? cancel?.title ?? null),
                     onClick: () => setStopping(true) }) : null,
-                rerunnable ? h(RunAgainSplit, { key: sessionId, start: extraActions, startItem: compact ? runAgain : null, visit: menuVisit, state: menuState,
+                rerunnable || splitPending ? h(RunAgainSplit, { key: sessionId, start: extraActions, startItem: compact ? runAgain : null, visit: menuVisit,
+                    state: rerunnable ? menuState : { enabled: false, title: "Reading this Workflow…" },
                     onRerun: openRerun,
                     action: menuFailure ? "run-again-rerun-failure" : "run-again-rerun",
                     label: menuVisit ? `Re-run from ${frame?.stateId ?? menuNode.id} · visit ${menuVisit.ordinal}…`
