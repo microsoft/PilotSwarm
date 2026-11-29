@@ -5,19 +5,30 @@
 **Upgrade: stop every worker, the portal and the MCP server, deploy, then start
 them. Do not roll the workers.** Additive CMS migration 0104 (the re-run
 columns of `workflow_runs`, `workflow_node_executions` and `workflow_inbox`)
-runs when the first new worker starts; keep it in place on rollback. Session
-orchestration stays 1.0.86, the Workflow controller stays 1.3.0 and spawn
-effects stay at workflow-effect 1.2.0. Why stop: a child Workflow's
-`WorkflowEnded@1` notice to its parent now has a new form (`runId`, and outputs
-up to 195,584 bytes). An old worker that replays a new-style `WorkflowEnded@1`
-notice fails with `OPERATION_CONFLICT`, because the stored notice differs from
-the one it builds; the parent still has the message. An older worker also
-cannot run a re-run. **Rollback:** let every active re-run finish or cancel it,
-and drain child end notices: let running child Workflows finish and keep the
-new workers up until every ended child has told its parent (no child end
-notice pending or retrying). Then stop every worker, deploy the older release,
-and start them. See "Upgrading to whole child Workflow results" and "Upgrading
-to Workflow re-run from a step" in
+runs when the first new worker starts; keep it in place on rollback. No
+replayed code changed: session orchestration stays 1.0.86, the Workflow
+controller stays 1.3.0 and the workflow-effect versions stay at 1.0.0 to 1.2.0,
+with the same code as 0.8.19, so a worker replays existing histories as before.
+0104 only adds nullable columns and checks that accept rows with no re-run
+data, so it is not the reason to stop either. The stop is for workers of two
+versions that run Workflow activities at the same time:
+
+- A child Workflow's `WorkflowEnded@1` notice to its parent now has a new form
+  (`runId`, and outputs up to 195,584 bytes). A 0.8.20 worker accepts a retry
+  of a notice in either form. A 0.8.19 worker that retries a notice that a
+  0.8.20 worker already stored fails with `OPERATION_CONFLICT`, because the
+  stored notice differs from the one it builds. The parent has the message, but
+  a parent that waits in a `receive` may not wake.
+- Only 0.8.20 activities know a re-run's reused visits. A 0.8.19 worker that
+  takes a step of a re-run fails it, and a 0.8.20 portal or MCP server can
+  start a re-run while 0.8.19 workers still run.
+
+**Rollback:** let every active re-run finish or cancel it, and drain child end
+notices: let running child Workflows finish and keep the new workers up until
+every ended child has told its parent (no child end notice pending or
+retrying). Then stop every worker, deploy the older release, and start them.
+See "Upgrading to whole child Workflow results" and "Upgrading to Workflow
+re-run from a step" in
 [`docs/developer/deploy/aks.md`](docs/developer/deploy/aks.md).
 
 - **Workflow re-run:** Choose a different outcome for a completed decision
