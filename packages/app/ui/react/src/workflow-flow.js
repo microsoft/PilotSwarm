@@ -6,6 +6,7 @@ import "@xyflow/react/dist/base.css";
 import { WorkflowEdgeShape, WorkflowGroupBox, WorkflowJoinBar, WorkflowStepCard } from "./workflow-graph.js";
 import { workflowGraphEdgeKey, workflowGraphPlaces, workflowPlaceKey } from "../../core/src/workflow-graph-layout.js";
 import { WorkflowToolButton } from "./workflow-tool-button.js";
+import { useMediaQuery } from "./use-media-query.js";
 
 const h = React.createElement;
 
@@ -24,7 +25,9 @@ const h = React.createElement;
  *
  * Controls (bottom left): Zoom in, Zoom out, Fit to screen, Move the graph (the hand) and, once a box has moved, Reset
  * layout. With the hand on (the default) dragging the background moves the graph and pinching or the wheel zooms it;
- * with it off the graph stays still and the wheel and a finger scroll the page.
+ * with it off the graph stays still and the wheel and a finger scroll the page. On a phone (owner, 2026-11-29) they are a
+ * strip at the bottom right: Reset layout once a box moved, Fit and the definition's notes; a touch screen pinches and drags,
+ * so it shows no zoom or hand buttons.
  *
  * The view is fitted from the boxes' own bounds (getViewportForBounds + setViewport), not by React Flow's fitView,
  * which waits for every step to be measured: our steps are given with their sizes, and a run's progress hands React
@@ -60,6 +63,9 @@ const FIT_PADDING = 0.06;
 /** UXP-TL-02: on a phone, the room kept between a fitted graph and its controls, and the least height left to fit it in. */
 const FIT_CONTROLS_GAP_PX = 4;
 const FIT_MIN_CLEAR_HEIGHT_PX = 120;
+const FIT_MIN_CLEAR_WIDTH_PX = 160;
+const COARSE_POINTER_QUERY = "(pointer: coarse)";
+const PHONE_PRO_OPTIONS = Object.freeze({ hideAttribution: true });
 const FIT_DURATION_MS = 200;
 const ZOOM_DURATION_MS = 150;
 /** A press on a step that moves less than this is a click; a longer one drags the box (f-03). */
@@ -102,6 +108,15 @@ export function workflowFitViewport(bounds, area) {
 export function workflowFitArea(area, reserve) {
     const height = area.height - Math.max(0, reserve) - FIT_CONTROLS_GAP_PX;
     return Number.isFinite(reserve) && reserve > 0 && height >= FIT_MIN_CLEAR_HEIGHT_PX ? { width: area.width, height } : area;
+}
+
+/**
+ * Phone (owner, 2026-11-29): the controls are a strip at the area's right edge (`reserve` pixels from the area's right to
+ * the strip's left, and a small gap), so the graph is fitted to its left. An area too narrow to give it up keeps its width. Pure.
+ */
+export function workflowFitAreaBeside(area, reserve) {
+    const width = area.width - Math.max(0, reserve) - FIT_CONTROLS_GAP_PX;
+    return Number.isFinite(reserve) && reserve > 0 && width >= FIT_MIN_CLEAR_WIDTH_PX ? { width, height: area.height } : area;
 }
 
 /** A remembered view React Flow can start from: finite x and y, and a zoom it allows. */
@@ -210,16 +225,19 @@ const panZoomReady = state => Boolean(state.panZoom);
  * changed (F8): until MODE_REFIT_MS after it, the area's new size fits the view again unless it was touched. `phone`
  * (UXP-TL-02): every fit leaves the controls' strip at the bottom of the area (`host`, the flow's element) clear.
  */
-function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, onReset, refit = 0, onInteract = null, phone = false, host = null }) {
+function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, onReset, refit = 0, onInteract = null, phone = false, host = null,
+    notes = null }) {
     const flow = useReactFlow();
     const ready = useStore(panZoomReady);
     const panel = React.useRef(null);
+    // Phone (owner, 2026-11-29): a finger pinches to zoom and drags to move, so a touch screen shows no zoom or hand buttons.
+    const touch = useMediaQuery(COARSE_POINTER_QUERY) && phone;
     const fit = React.useCallback(options => {
         if (!area) return;
         touched.current = false;
         let shown = area;
         if (phone && host?.current && panel.current) {
-            shown = workflowFitArea(area, host.current.getBoundingClientRect().bottom - panel.current.getBoundingClientRect().top);
+            shown = workflowFitAreaBeside(area, host.current.getBoundingClientRect().right - panel.current.getBoundingClientRect().left);
         }
         flow.setViewport(workflowFitViewport(bounds, shown), options);
     }, [flow, bounds, area, touched, phone, host]);
@@ -243,15 +261,33 @@ function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, o
         if (by > 0) flow.zoomIn({ duration: ZOOM_DURATION_MS });
         else flow.zoomOut({ duration: ZOOM_DURATION_MS });
     };
+    const fitButton = h(WorkflowToolButton, { label: "Fit to screen", glyph: "fit", onClick: () => { onInteract?.(); fit({ duration: FIT_DURATION_MS }); } });
+    const resetButton = onReset ? h(WorkflowToolButton, { label: "Reset layout", glyph: "reset", title: "Put every node back in its automatic place.", onClick: onReset })
+        : null;
+    if (phone) {
+        // Phone (owner, 2026-11-29): one slim strip at the bottom-right edge: Reset layout (once a box moved), Fit and the
+        // definition's notes (ⓘ); with a mouse, zoom and the hand too.
+        return h(Panel, { ref: panel, position: "bottom-right", className: "ps-workflow-graph-controls is-strip", role: "group", "aria-label": "Graph view" },
+            resetButton,
+            touch ? null : h(WorkflowToolButton, { label: "Zoom in", glyph: "zoom-in", onClick: () => zoom(1) }),
+            touch ? null : h(WorkflowToolButton, { label: "Zoom out", glyph: "zoom-out", onClick: () => zoom(-1) }),
+            touch ? null : h(WorkflowToolButton, { label: "Move the graph", glyph: "hand", "aria-pressed": hand,
+                title: hand ? "Drag the background to move the graph; pinch or scroll to zoom. Turn it off to keep the graph still."
+                    : "The graph stays still. Turn it on to move it by dragging and to zoom by pinching or scrolling.",
+                onClick: () => onHand(!hand) }),
+            fitButton,
+            notes ? h(WorkflowToolButton, { label: "Definition notes", glyph: "info", "aria-expanded": notes.open, "aria-controls": notes.open ? notes.id : undefined,
+                onClick: notes.onToggle }) : null);
+    }
     return h(Panel, { ref: panel, position: "bottom-left", className: "ps-workflow-graph-controls", role: "group", "aria-label": "Graph view" },
         h(WorkflowToolButton, { label: "Zoom in", glyph: "zoom-in", onClick: () => zoom(1) }),
         h(WorkflowToolButton, { label: "Zoom out", glyph: "zoom-out", onClick: () => zoom(-1) }),
-        h(WorkflowToolButton, { label: "Fit to screen", glyph: "fit", onClick: () => { onInteract?.(); fit({ duration: FIT_DURATION_MS }); } }),
+        fitButton,
         h(WorkflowToolButton, { label: "Move the graph", glyph: "hand", "aria-pressed": hand,
             title: hand ? "Drag the background to move the graph; pinch or scroll to zoom. Turn it off to keep the graph still."
                 : "The graph stays still. Turn it on to move it by dragging and to zoom by pinching or scrolling.",
             onClick: () => onHand(!hand) }),
-        onReset ? h(WorkflowToolButton, { label: "Reset layout", glyph: "reset", title: "Put every node back in its automatic place.", onClick: onReset }) : null);
+        resetButton);
 }
 
 /**
@@ -262,7 +298,7 @@ function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, o
  * its controls (UXP-TL-02).
  */
 export function WorkflowFlow({ layout, nodes, selected, select, viewport = null, onViewport = null, places = null, onPlaces = null, mode = "normal",
-    lit = null, phone = false }) {
+    lit = null, phone = false, notes = null }) {
     const [hand, setHand] = React.useState(true);
     const hostRef = React.useRef(null);
     const [start] = React.useState(() => workflowViewportOf(viewport));
@@ -441,9 +477,11 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
         // F8: with it, whether it is still the fitted view and the display mode it was taken in.
         onMoveEnd: (_event, view) => { onViewport?.({ x: view.x, y: view.y, zoom: view.zoom, fitted: !touched.current, mode: modeNow.current }); },
         defaultMarkerColor: null,
+        // Phone (owner, 2026-11-29): no "React Flow" label in the graph's corner.
+        ...(phone ? { proOptions: PHONE_PRO_OPTIONS } : {}),
         className: `ps-workflow-flow${hand ? " is-hand" : " is-still"}`,
     },
     h(Background, { variant: BackgroundVariant.Dots, gap: 18, size: 1 }),
     h(GraphView, { bounds, area, fitted, touched, modeChanged, hand, onHand: setHand, onReset: moved.size ? reset : null, refit, onInteract, phone,
-        host: hostRef }));
+        host: hostRef, notes }));
 }

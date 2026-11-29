@@ -83,7 +83,9 @@ for (const phone of [false, true]) {
 
     test(`${device}: a direct run has a return path to this definition's runs in its owning session`, () => {
         const controller = harness({ direct: true, tab: { workflowId: WORKFLOW } });
-        assert.match(render(controller, phone), /data-action="back-to-workflows"[^>]*>Back to Workflows<\/button>/);
+        // A phone's compact header has it as its first button (‹), named "Back to Workflows" (owner, 2026-11-29).
+        assert.match(render(controller, phone), phone ? /<header class="ps-wf-tab-head is-pickers is-compact"><span class="ps-workflow-tool-wrap"><button [^>]*aria-label="Back to Workflows"[^>]*data-action="back-to-workflows"/
+            : /data-action="back-to-workflows"[^>]*>Back to Workflows<\/button>/);
         const choice = sessionDefinitionChoice(DEFINITION, { workflowShown: true, view: "workflows" });
         controller.dispatch({ type: "ui/workflowTab", ownerId: OWNER, patch: choice.patch });
         assert.equal(choice.selectOwner, true);

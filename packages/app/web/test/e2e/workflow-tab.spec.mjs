@@ -3629,7 +3629,12 @@ for (const [name, size, touch] of [["a phone (390 x 844, touch)", { width: 390, 
             };
             // The first fit, then Fit to screen after the person zoomed in.
             await expect.poll(clear, { timeout: 5_000 }).toBe(true);
-            await main.getByRole("button", { name: "Zoom in", exact: true }).click();
+            // A touch phone has no Zoom in (owner, 2026-11-29: it pinches); the wheel zooms the same view.
+            if (touch) {
+                const area = await graph.boundingBox();
+                await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+                await page.mouse.wheel(0, -400);
+            } else await main.getByRole("button", { name: "Zoom in", exact: true }).click();
             await main.getByRole("button", { name: "Fit to screen", exact: true }).click();
             await expect.poll(clear, { timeout: 5_000 }).toBe(true);
             await shot(page, `uxp-tl-02-fit-${size.width}`);

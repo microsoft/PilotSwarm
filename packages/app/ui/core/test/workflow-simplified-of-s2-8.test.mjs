@@ -5,6 +5,8 @@
  *   Definition -> combo box and then Rev -> combo box and then the ... toggle buttons"; the owner info is "the dimmed
  *   info below". 23:19Z: Start at the end of the same row; a phone wraps to two lines (Definition, then Rev, the icons and
  *   Start…); the Workflow picker gets a visible "Workflow" label too.
+ * - 2026-11-29: a phone has the compact header instead (row one: Definition, Rev, the icons, full screen; row two: YAML,
+ *   Compare, Start… and Panes); the labels are read, not shown.
  * The mounted cases (one line at 1440 px, two at 390 px, focus kept across views) are the browser specs "OF-S2-8".
  *
  * Run: node --test ui/core/test/workflow-simplified-of-s2-8.test.mjs
@@ -149,20 +151,31 @@ test("the Workflows view: Definition with its label and the view icons; no Rev, 
     assert.ok(!html.includes('data-field="revision-info"'));
 });
 
-test("a phone: the Definition view's row wraps to two lines, Definition with full screen first, then Rev, the icons and Start…", () => {
+// Owner 2026-11-29: a phone's compact header replaces the two wrapped lines: row one has the pickers, the icons and full
+// screen; row two (the Definition view's own bar) has YAML, Compare, Start… and Panes.
+test("a phone: the Definition view's compact header: Definition, Rev, the icons and full screen; then YAML, Compare, Start… and Panes", () => {
     const html = render({ view: "definition", sessionDefinitionId: "def-hn" }, undefined, { phone: true });
     const head = header(html);
-    assert.match(head, /^<header class="ps-wf-tab-head is-pickers is-two-lines">/);
-    const order = ["Definition</label>", 'aria-label="Maximize canvas"', 'class="ps-wf-head-rest"', "Rev</label>", 'data-action="start"'].map(needle => head.indexOf(needle));
+    assert.match(head, /^<header class="ps-wf-tab-head is-pickers is-compact">/);
+    const order = ["Definition</label>", 'class="ps-wf-head-rest"', "Rev</label>", 'aria-label="Definition or Workflows"', 'aria-label="Maximize canvas"']
+        .map(needle => head.indexOf(needle));
     assert.ok(order.every(index => index > 0), JSON.stringify(order));
     assert.deepEqual([...order].sort((a, b) => a - b), order);
-    // The Workflows view stays one line on a phone (Definition, the icons, full screen).
+    for (const needle of ['aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"']) assert.ok(!head.includes(needle), needle);
+    const after = html.slice(html.indexOf("</header>"));
+    const bar = after.slice(after.indexOf('<div class="ps-wf-bar is-def-actions">'));
+    assert.ok(bar.startsWith('<div class="ps-wf-bar is-def-actions">'));
+    const actions = ['aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"', 'aria-label="Panes"'].map(needle => bar.indexOf(needle));
+    assert.ok(actions.every(index => index > 0), JSON.stringify(actions));
+    assert.deepEqual([...actions].sort((a, b) => a - b), actions);
+    // The Workflows view: Definition, the icons, full screen, one row.
     const list = header(render({ view: "workflows", sessionDefinitionId: "def-hn" }, undefined, { phone: true }));
-    assert.match(list, /^<header class="ps-wf-tab-head is-pickers">/);
+    assert.match(list, /^<header class="ps-wf-tab-head is-pickers is-compact">/);
     assert.ok(list.indexOf('aria-label="Definition or Workflows"') < list.indexOf('aria-label="Maximize canvas"'));
-    // The CSS: the rest takes the second line on a phone; the old phone row for the revision picker is gone.
+    // The CSS: one row that does not wrap, the pickers' words read but not shown; the old phone row for the revision picker is gone.
     const css = fs.readFileSync(new URL("../../../web/src/index.css", import.meta.url), "utf8");
-    assert.match(css, /\.ps-wf-tab\.is-phone \.ps-wf-tab-head\.is-two-lines > \.ps-wf-head-rest \{ flex: 1 1 100%;/);
+    assert.match(css, /\.ps-wf-tab\.is-compact \.ps-wf-tab-head\.is-compact \{ flex-wrap: nowrap;/);
+    assert.match(css, /\.ps-wf-tab\.is-compact \.ps-wf-tab-head \.ps-wf-picker-label \{\n\s*position: absolute;/);
     assert.ok(!css.includes(".ps-wf-bar.is-revisions"));
 });
 

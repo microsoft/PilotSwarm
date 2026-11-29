@@ -13706,6 +13706,59 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-tab.is-phone .ps-wf-panel select.ps-workflow-input { min-height: 44px; }
 .ps-wf-tab.is-phone .ps-wf-tab-modes .ps-canvas-max-btn { min-width: 44px; height: 44px; }
 .ps-wf-tab.is-phone .ps-workflow-graph-controls .ps-mini-button.ps-workflow-tool-button { min-width: 44px; min-height: 44px; }
+/* The phone's compact header (owner, 2026-11-29), maximized or not. Row one: ‹ (in a Workflow), the Definition picker (it
+   gives way, with an ellipsis), the Workflow ("#2/2") or Rev picker, the view icons, maximize. Row two is the view's own
+   bar: a Workflow's state with its time, its actions at the right end and Panes last; the Definition view's YAML, Compare,
+   Start…, Delete… and Panes. The pickers' words ("Definition", "Workflow", "Rev") are their names and tooltips, not shown.
+   No row of panel tabs: Panes opens the sheet. Under about 380 px the state shows its shape and time (its word is read,
+   not shown) and Panes its icon. */
+.ps-wf-tab.is-compact { container: wf-compact / inline-size; }
+.ps-wf-tab.is-compact .ps-wf-tab-head.is-compact { flex-wrap: nowrap; gap: 4px; padding: 4px 6px; }
+.ps-wf-tab.is-compact .ps-wf-tab-head .ps-wf-picker-label {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.ps-wf-tab.is-compact .ps-wf-tab-head > .ps-wf-picker-group:not(.is-definition) { flex: none; }
+.ps-wf-tab.is-compact .ps-wf-picker-group.is-definition > .ps-wf-picker.is-faced.is-definition { min-width: 44px; }
+.ps-wf-tab.is-compact .ps-wf-tab-head .ps-wf-picker-face { padding-inline: 8px; gap: 4px; }
+.ps-wf-tab.is-compact .ps-wf-head-rest { flex: none; gap: 4px; }
+.ps-wf-tab.is-compact .ps-wf-tab-head .ps-wf-switch { gap: 0; }
+.ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact,
+.ps-wf-tab.is-compact .ps-wf-bar.is-def-actions { flex-wrap: nowrap; gap: 4px; padding: 2px 6px; min-height: 48px; box-sizing: border-box; }
+.ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact > .ps-wf-state { flex: 0 1 auto; min-width: 0; max-width: none; }
+.ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact > .ps-wf-rerun-chip,
+.ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact > [data-field="spawned-by"] {
+  flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact > .ps-wf-bar-actions { flex: none; gap: 4px; margin-left: auto; }
+.ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-head-actions { flex: none; gap: 4px; }
+.ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-panes { margin-left: auto; }
+.ps-wf-state.has-glyph { gap: 3px; padding-inline: 6px; }
+.ps-wf-state.has-glyph > .ps-wf-state-glyph { flex: none; }
+.ps-wf-state.has-glyph > .ps-wf-state-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-wf-state.has-glyph > .ps-wf-state-time { flex: none; white-space: pre; font-variant-numeric: tabular-nums; }
+.ps-wf-panes { display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none; box-sizing: border-box; min-width: 44px; min-height: 44px; }
+.ps-wf-panes[aria-expanded="true"] { color: var(--ps-accent); border-color: var(--ps-accent); }
+.ps-wf-panes-glyph { display: inline-flex; line-height: 1; }
+/* The state's word comes before Panes' word: on a 390 px phone Panes shows its icon (its name and tooltip say "Panes"). */
+@container wf-compact (max-width: 429.98px) {
+  .ps-wf-panes-word { display: none; }
+}
+/* Under about 380 px (the inset pane of a 390 px phone is 374 px) the state shows its shape and time; the word is its name
+   and tooltip. */
+@container wf-compact (max-width: 379.98px) {
+  .ps-wf-bar.is-compact .ps-wf-state.has-glyph > .ps-wf-state-label {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+  .ps-wf-tab-head.is-compact .ps-wf-picker-face { padding-inline: 6px; }
+}
+@container wf-compact (max-width: 339.98px) {
+  .ps-wf-tab.is-compact .ps-wf-tab-head.is-compact { gap: 3px; padding-inline: 4px; }
+}
+/* Phone (owner, 2026-11-29): in Live the Live (Latest) button says it, so the words beside the slider show only in history. */
+.ps-wf-tab.is-phone .ps-wf-replay[data-mode="live"] > .ps-wf-replay-label { display: none; }
+/* Phone: the graph's controls are one slim strip at its bottom-right edge, and the definition's notes open beside it. */
+.ps-workflow-graph-controls.is-strip { flex-direction: column; gap: 2px; padding: 2px; }
+.ps-workflow-definition-notes.is-popover { top: auto; left: auto; right: 72px; bottom: 15px; max-width: min(320px, calc(100% - 84px)); max-height: 50%; }
 /* UX2D-F4: a Workflow dialog is portalled out of the tab, so its phone sizes are its own: every button (Start, Cancel,
    Delete, Keep it, Stop, Keep running), its Close and a link such as Add are 44 px targets. Final review FUI-F1: on a
    phone held sideways too. */
