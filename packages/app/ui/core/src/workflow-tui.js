@@ -10,7 +10,8 @@ import {
 } from "./workflow-view.js";
 import { workflowRunPickerModel } from "./workflow-run-picker.js";
 import { workflowFirstSentence, workflowIsRunFailureVisit, workflowNodeNext, workflowNodeRuns, workflowNodeWhatShown, workflowRouteTaken } from "./workflow-node-summary.js";
-import { workflowVisitProvenance } from "./workflow-rerun.js";
+import { workflowRerunNumbers, workflowVisitProvenance } from "./workflow-rerun.js";
+import { sessionDefinitionOfWorkflow, sessionDefinitionsModel } from "./workflow-session-definitions.js";
 import { workflowDecisionDefinition } from "./workflow-decision.js";
 import { WORKFLOW_VISIT_WORDS, workflowSendOutput, workflowSendReceiptPreview, workflowVisitValueText, workflowWholeInput } from "./workflow-visit-io.js";
 import {
@@ -135,8 +136,11 @@ function valueText(value) {
  * What the portal's workflow pane shows for one session, from the state the controller loaded: its definition, node
  * views (the projection), status and read problems. Pure; never throws.
  */
-export function workflowSessionProjection({ session = null, events = EMPTY_EVENTS, view = {}, sessionsById = null } = {}) {
+export function workflowSessionProjection({ session = null, events = EMPTY_EVENTS, view = {}, sessionsById = null, definitions = null } = {}) {
     const safeView = view && typeof view === "object" ? view : {};
+    // UX C2 fix 2 (C): the Workflows' numbers, from its owner's definitions when they are loaded (the portal's numbering).
+    const owned = Array.isArray(definitions) ? sessionDefinitionOfWorkflow(sessionDefinitionsModel(definitions), session?.sessionId) : null;
+    const numbering = owned?.workflow ? { numberOf: workflowRerunNumbers(owned.definition), workflowNumber: owned.workflow.number } : null;
     const list = Array.isArray(events) ? events : EMPTY_EVENTS;
     const { readModel, readModelAfterSeq, workflowModel, error, selectedRunId } = workflowReadModelView(safeView);
     // Review 19:27Z: the TUI has no tooltips, so a session is named by its title (as loaded here), never by its id.
@@ -180,7 +184,7 @@ export function workflowSessionProjection({ session = null, events = EMPTY_EVENT
     const testResponder = flow ? workflowTestResponder(readModel, runCommand) : null;
     return {
         definition, nodes, flow, status, runPicker, sessionName, runControls, runCommand: flow ? runCommand : null, runNotice, runVariables,
-        runReadModel: flow ? readModel ?? null : null,
+        runReadModel: flow ? readModel ?? null : null, numbering,
         draftEditor, draftBuffer, draftEdit, publication, testControls, testResponder, definitionModel: flow ? readModel ?? workflowModel ?? null : null,
         // The execution whose own result a person chose ({ runId, stateId, executionId }; it applies only to that run and state).
         selectedExecution: isPlainRecord(safeView.selectedExecution) ? safeView.selectedExecution : null,
@@ -329,6 +333,7 @@ export function workflowViewProjectionFor(state, sessionId) {
         events: history?.events || EMPTY_EVENTS,
         view: state?.ui?.workflowViews?.[sessionId] || {},
         sessionsById: state?.sessions?.byId ?? null,
+        definitions: state?.ui?.sessionDefinitions?.[session?.parentSessionId]?.items ?? null,
     });
 }
 
@@ -1626,8 +1631,10 @@ function executionResultLines(node, projection, { failure = null } = {}) {
                 color: "red", indent: "  " });
         }
     } else if (sent) {
-        // UX C2 (ruling 9a; fix 1 D): a send's Output is what it sent, the Portal's (workflowSendOutput), never its envelope.
-        lines.push({ text: `${WORKFLOW_VISIT_WORDS.output}: ${shownText(sent.text)}`, color: "white", indent: "  " });
+        // UX C2 (ruling 9a; fixes 1 and 2 D): a send's Output is what it sent, the Portal's JSON (workflowSendOutput) line by
+        // line, its strings as they are; never its envelope.
+        lines.push({ text: `${WORKFLOW_VISIT_WORDS.output}:`, color: "white", indent: "  " },
+            ...sent.text.split("\n").map(text => ({ text, color: "white", indent: "    ", clip: true })));
     } else if (result.kind === "output") {
         // Review R6: a Decision's verdict is the details' one line; it is not said again here.
         if (!decision) lines.push({ text: `${WORKFLOW_VISIT_WORDS.output}: ${shownText(workflowSendReceiptPreview(result.value, node))}`,
@@ -1819,7 +1826,7 @@ function detailLines(selection, width, decisionCapability = null) {
     // its own status.
     const terminalFailed = Boolean(failure) && node.type === "terminal" && failure.stateId === selected.id && projection.flow?.status?.terminalState === selected.id;
     const failedVisit = Boolean(failure) && node.type !== "terminal" && workflowIsRunFailureVisit(node, shownDecisionVisit, failure);
-    const supplied = shownDecisionVisit?.supplied && typeof shownDecisionVisit.supplied === "object" ? workflowVisitProvenance(shownDecisionVisit) : null;
+    const supplied = shownDecisionVisit?.supplied && typeof shownDecisionVisit.supplied === "object" ? workflowVisitProvenance(shownDecisionVisit, projection.numbering ?? {}) : null;
     const statusText = terminalFailed || failedVisit ? ["Failed", failure.words].filter(Boolean).join(" · ")
         : shownPick.chosen && shownDecisionVisit ? workflowVisitStateLabel(node, shownDecisionVisit, projection.flow?.status) ?? selected.stateLabel
         : selected.stateLabel;
@@ -1965,7 +1972,8 @@ function detailLines(selection, width, decisionCapability = null) {
     }
     // One visit's own result: the visit chosen with [ ] for exactly this run and state, else the latest.
     for (const line of executionResultLines(node, projection, { failure })) {
-        for (const text of wrapped(line.text, Math.max(20, width), line.indent)) add(text, line.color);
+        if (line.clip) add(`${line.indent}${line.text}`, line.color);
+        else for (const text of wrapped(line.text, Math.max(20, width), line.indent)) add(text, line.color);
     }
     if (node.type === "terminal" && projection.flow?.status?.terminalState === selected.id) {
         const runValue = projection.flow.error ?? projection.flow.output;

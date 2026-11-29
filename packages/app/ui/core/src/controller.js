@@ -1,7 +1,7 @@
 import { applyNativeTaskSnapshot } from "./native-tasks.js";
 import { normalizeWorkflowDecisionCapability } from "./workflow-decision.js";
 import { workflowDefinition, workflowReadModelView, workflowExecutionValueKey, workflowKvApplied, workflowKvRevisionKey, workflowOlderStart, workflowRunHistory, workflowRunRows, workflowShownExecution } from "./workflow-view.js";
-import { workflowVisitValueText } from "./workflow-visit-io.js";
+import { workflowIsSendNode, workflowVisitValueText } from "./workflow-visit-io.js";
 import {
     normalizeWorkflowInputPolicy, selectWorkflowInputCheck, selectWorkflowInputNote, WORKFLOW_INPUT_CHECKING_TEXT, selectWorkflowViewModal, selectWorkflowViewSelection, workflowViewChildSessionId, workflowInputPolicyApplies,
     workflowViewDefaultNode, workflowViewNodes, workflowViewPanelWidth, workflowViewProjectionFor, workflowViewRunControlFor,
@@ -10704,6 +10704,9 @@ export class PilotSwarmUiController {
         if (sessionId !== state.sessions.activeSessionId) this.workflowPaneWatch = this.watchWorkflow(sessionId);
         // A definition already in the loaded history is applied at once; the read model arrives later.
         this.ensureWorkflowDefinition(sessionId).catch(() => {});
+        // UX C2 fix 2 (C): its owner's definitions number its Workflows, as the portal's ("Supplied in #3").
+        const ownerId = this.getState().sessions.byId[sessionId]?.parentSessionId;
+        if (ownerId) this.ensureSessionWorkflowDefinitions(ownerId).catch(() => {});
         const projection = workflowViewProjectionFor(this.getState(), sessionId);
         const selectedNodeId = target.nodeStateId ?? workflowViewDefaultNode(projection, workflowViewNodes(projection));
         this.dispatch({
@@ -10903,13 +10906,21 @@ export class PilotSwarmUiController {
                 : "This node has no visit whose value can be read" });
             return;
         }
-        if (execution.status === "pending" && workflowVisitValueText(execution.inputPreview)?.truncated !== true) {
+        const inputCut = workflowVisitValueText(execution.inputPreview)?.truncated === true;
+        if (execution.status === "pending" && !inputCut) {
             this.dispatch({ type: "ui/status", text: "This visit has not ended; it has no value yet" });
             return;
         }
-        this.dispatch({ type: "ui/status", text: `Reading the whole value of visit ${Number.isSafeInteger(execution.ordinal) ? execution.ordinal : "—"}…` });
+        // UX C2 fix 2 (D): a send's Output is what it sent, shown whole; its recorded value is the receipt, never shown. f
+        // reads only its input, when that was cut short.
+        const sent = workflowIsSendNode(node) && execution.status !== "pending" && execution.resultKind !== "runtime_error";
+        if (sent && !inputCut) {
+            this.dispatch({ type: "ui/status", text: "This send's input and Output are shown whole; there is nothing more to read" });
+            return;
+        }
+        this.dispatch({ type: "ui/status", text: `Reading the whole ${sent ? "input" : "value"} of visit ${Number.isSafeInteger(execution.ordinal) ? execution.ordinal : "—"}…` });
         const read = await this.loadWorkflowExecutionValue(selection.modal.sessionId, { runId, executionId: execution.id });
-        this.dispatch({ type: "ui/status", text: read.ok ? "Read the whole value; it is in the details (PgUp/PgDn scroll)"
+        this.dispatch({ type: "ui/status", text: read.ok ? `Read the whole ${sent ? "input" : "value"}; it is in the details (PgUp/PgDn scroll)`
             : read.reason === "pending" ? "That value is being read" : "The whole value could not be read; the details say why" });
     }
 

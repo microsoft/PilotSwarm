@@ -194,12 +194,13 @@ export function workflowNodeNowTitle(node, execution) {
 
 /**
  * UX C2 (ruling 19): whether `execution` is the visit that failed the run (`failure`, workflowRunFailure's), so its verdict
- * is the run's failure sentence: a failed visit of the failed step, the very visit when the failure names one. Pure.
+ * is the run's failure sentence: only the visit the run's error names as its cause (`causeExecutionId`); a failure that
+ * names none (an execution limit before the next visit) stays the run's own. Pure.
  */
 export function workflowIsRunFailureVisit(node, execution, failure) {
     if (!isRecord(failure) || !text(failure.words) || !isRecord(execution) || execution.resultKind !== "runtime_error") return false;
-    if (failure.stateId !== node?.id) return false;
-    return !text(failure.executionId) || failure.executionId === execution.id || failure.executionId === execution.nodeExecutionId;
+    const cause = text(failure.causeExecutionId);
+    return failure.stateId === node?.id && Boolean(cause) && (cause === execution.id || cause === execution.nodeExecutionId);
 }
 
 /**

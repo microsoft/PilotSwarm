@@ -43,7 +43,7 @@ import {
 import { WorkflowGraph } from "./workflow-graph.js";
 import { workflowLifecycleAtOf } from "../../core/src/workflow-lifecycle.js";
 import {
-    workflowPanelHasFailureRerun, workflowRerunButtonState, workflowRerunCanStart, workflowRerunChip, workflowRerunChipTitle, workflowRerunDraft, workflowRerunDraftChange, workflowRerunDraftOutput,
+    workflowRerunButtonState, workflowRerunCanStart, workflowRerunChip, workflowRerunChipTitle, workflowRerunDraft, workflowRerunDraftChange, workflowRerunDraftOutput,
     workflowRerunLogRows, workflowRerunRerunLinks, workflowRerunSelectionKey, workflowRerunSheet, workflowRerunStartRequest, workflowRerunSupplyFields,
     workflowRerunTimeline,
 } from "../../core/src/workflow-rerun.js";
@@ -1146,12 +1146,6 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const has = operation => controls.find(control => control.operation === operation) ?? null;
     const pause = has("pause"), resume = has("resume"), stop = has("stop"), cancel = has("cancel");
     const panel = WORKFLOW_RUN_PANELS.includes(tab.runPanel) ? tab.runPanel : null;
-    // UX C2 (ruling 4; fix 1 B): the banner drops its Re-run from here… only while the Node panel (live) shows the very visit
-    // that failed the run and offers its enabled Re-run, the same target the server picks for the banner (rerun.ts: the
-    // failed visit itself; a terminal-only failure names none, so its banner keeps its button).
-    const panelHasFailedVisit = panel === "node" && !frame && Boolean(nodeRerun) && selected?.id === menuNode?.id
-        && workflowPanelHasFailureRerun({ failure, nodeId: menuNode?.id ?? null, visit: menuVisit, state: menuState });
-    const bannerRerun = failureRerun && !panelHasFailedVisit ? failureRerun : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
     const select = (id, { open = false } = {}) => {
@@ -1224,9 +1218,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                     onClick: () => setFailureOpen(open => !open) }, failure.headline) : failure.headline),
             h(WorkflowFailureDetails, { failure, runId, executionValues: view.executionValues ?? null,
                 onReadWholeValue: executionId => { controller.loadWorkflowExecutionValue(sessionId, { runId, executionId }).catch(() => {}); } }),
-            bannerRerun ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-failure",
+            failureRerun ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-failure",
                 disabled: !failureRerun.enabled, title: failureRerun.title, onClick: () => openRerun(null, null) }, "Re-run from here…") : null,
-            bannerRerun && !failureRerun.enabled && failureRerun.title ? h("span", { className: "ps-wf-muted ps-wf-why", "data-field": "rerun-why" }, failureRerun.title) : null) : null,
+            failureRerun && !failureRerun.enabled && failureRerun.title ? h("span", { className: "ps-wf-muted ps-wf-why", "data-field": "rerun-why" }, failureRerun.title) : null) : null,
         readError ? h("p", { className: "ps-wf-line is-error", role: "alert" }, `This Workflow could not be read: ${readError} `,
             h("button", { type: "button", className: "ps-mini-button", onClick: () => controller.ensureWorkflowReadModel(sessionId, { force: true }) }, "Retry")) : null,
         notice ? h(WorkflowRunCommandNotice, { controller, sessionId, notice }) : null,

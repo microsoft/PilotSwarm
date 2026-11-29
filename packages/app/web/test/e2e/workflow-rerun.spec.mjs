@@ -137,7 +137,7 @@ test.describe("phone decision graph", () => {
  * `rerunDone`: #3 is there from the start. `holdStart`: a promise each Start's answer waits for. `planFault`: a function of a
  * plan read's query giving what its answer waits for (`wait`, a promise) and whether it then fails with 502 (`fail`).
  */
-async function routeRerun(page, { rerunDone = false, decision = false, rerunOrigin = null, terminalOnly = false } = {}) {
+async function routeRerun(page, { rerunDone = false, decision = false, rerunOrigin = null } = {}) {
     const revision = (number, actor) => ({ definitionId: "def-pc", revision: number, valid: true, semver: `1.${number - 1}.0`, yamlSha256: `y${number}`,
         irSha256: `ir${number}`, basedOn: number > 1 ? number - 1 : null, actor, imported: false, createdAt: iso(-800_000 + number * 60_000), errorCount: 0 });
     const state = {
@@ -181,17 +181,7 @@ async function routeRerun(page, { rerunDone = false, decision = false, rerunOrig
         [W1]: () => ({ ...base(W1), runs: [{ runId: `run-${W1}`, mode: "live", status: "completed", revision: 3, outcome: "succeeded" }],
             run: { runId: `run-${W1}`, mode: "live", status: "completed", outcome: "succeeded", terminalState: "done", output: null, error: null,
                 kvRevision: 1, kv: "{}", inputs: {}, nodeExecutions: [], inbox: [], outbox: [] } }),
-        // UX C2 fix 1 (B): a terminal-only failure: provision routed "failed" to the failed end; the run has no error of its own.
-        [W2]: () => terminalOnly ? ({ ...base(W2), runs: [{ runId: `run-${W2}`, mode: "live", status: "failed", revision: 3, outcome: "failed" }],
-            run: { runId: `run-${W2}`, mode: "live", status: "failed", outcome: "failed", terminalState: "failed", output: null, error: null,
-                kvRevision: 1, kv: "{}", inputs: { server: "pg1" },
-                nodeExecutions: [
-                    row("validate", 1, { enteredAt: at(1, t2), endedAt: at(2, t2), outputPreview: '{"ok":true}' }),
-                    row("plan", 1, { predecessorId: "nx-validate-1", enteredAt: at(3, t2), endedAt: at(5, t2), outputPreview: '{"sku":"D4s"}' }),
-                    row("provision", 1, { predecessorId: "nx-plan-1", enteredAt: at(6, t2), endedAt: at(9, t2), outcome: "failed" }),
-                    row("failed", 1, { predecessorId: "nx-provision-1", arrivalRoute: "failed", enteredAt: at(10, t2), endedAt: at(10, t2), outcome: "failed" }),
-                ],
-                inbox: [], outbox: [] } }) : ({ ...base(W2), runs: [{ runId: `run-${W2}`, mode: "live", status: "failed", revision: 3, outcome: null }],
+        [W2]: () => ({ ...base(W2), runs: [{ runId: `run-${W2}`, mode: "live", status: "failed", revision: 3, outcome: null }],
             run: { runId: `run-${W2}`, mode: "live", status: "failed", outcome: null, terminalState: "provision", output: null,
                 error: JSON.stringify({ code: "timed_out", message: "State 'provision' timed out after 300 s and has no route for it.",
                     details: { nodeExecutionId: "nx-provision-1" } }),
@@ -1188,35 +1178,6 @@ test.describe("UX C2", () => {
         expect(head.weight).toBeLessThan(verdict.weight);
         expect(head.size).toBeLessThan(verdict.size);
         expect(head.size).toBeGreaterThanOrEqual(11);
-        expect(errors).toEqual([]);
-    });
-
-    test("ruling 4: with the failed step's Node panel open, only the panel offers Re-run from here…", async ({ page }) => {
-        await page.setViewportSize(DESKTOP);
-        const errors = watchErrors(page);
-        await routeRerun(page);
-        const main = await openWorkflow(page, 2);
-        const banner = main.locator('[data-action="rerun-from-failure"]');
-        await expect(banner).toBeVisible();
-        const panel = await inspect(main, "provision", false);
-        await expect(panel.locator('[data-action="rerun-from-node"]')).toBeVisible();
-        await expect(banner).toHaveCount(0);
-        await expect(main.locator(".ps-wf-failure")).toBeVisible();
-        // Another node's panel: the banner keeps its button.
-        await inspect(main, "plan", false);
-        await expect(banner).toBeVisible();
-        expect(errors).toEqual([]);
-    });
-
-    test("fix 1 B: a terminal-only failure's banner keeps its Re-run from here… with the end's Node panel open", async ({ page }) => {
-        await page.setViewportSize(DESKTOP);
-        const errors = watchErrors(page);
-        await routeRerun(page, { terminalOnly: true });
-        const main = await openWorkflow(page, 2);
-        const banner = main.locator('[data-action="rerun-from-failure"]');
-        await expect(banner).toBeVisible();
-        await inspect(main, "failed", false);
-        await expect(banner, "the panel's visit is not the one the banner's plan re-runs").toBeVisible();
         expect(errors).toEqual([]);
     });
 

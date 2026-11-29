@@ -59,18 +59,6 @@ function keptModes(visit, node) {
 }
 
 /**
- * UX C2 (ruling 4; fix 1 B): whether a Node panel's Re-run from here… stands for the failure banner's, so the banner drops
- * its own: the panel shows the very visit that failed the run (`failure.executionId`, workflowRunFailure's) of `nodeId`, and
- * its button (`state`, workflowRerunButtonState's) is enabled. The server's no-visit plan re-runs exactly that visit
- * (rerun.ts); a terminal-only failure names no visit (its plan picks another), so its banner keeps its button. Pure.
- */
-export function workflowPanelHasFailureRerun({ failure = null, nodeId = null, visit = null, state = null } = {}) {
-    if (!isRecord(failure) || !text(failure.executionId) || !text(nodeId) || failure.stateId !== nodeId) return false;
-    if (!isRecord(visit) || state?.enabled !== true) return false;
-    return visit.id === failure.executionId || visit.nodeExecutionId === failure.executionId;
-}
-
-/**
  * Whether "Re-run from here…" may open, and its tooltip: { enabled, reason, title, mode }. `runStatus` is the source run's
  * status, `viewerAllowed` whether the reader may start Workflows (personCommands.viewer.allowed), `ownerStatus` the owning
  * session's status, `deleted` a swept Workflow; `visit` and `node` the step it re-runs from (none: the server picks it, as
