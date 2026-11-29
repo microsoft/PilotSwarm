@@ -39,6 +39,16 @@ export function errorToResult(err: unknown): ToolResult {
             candidates: Array.isArray((err as any)?.candidates) ? (err as any).candidates : [],
         });
     }
+    if ((err as any)?.code === "ORCHESTRATION_VERSION_RETIRED") {
+        const details = (err as any)?.details && typeof (err as any).details === "object"
+            ? (err as any).details
+            : undefined;
+        return errorResult(message, {
+            code: "ORCHESTRATION_VERSION_RETIRED",
+            status: 409,
+            ...(details ? { details } : {}),
+        });
+    }
     // Match the text only when the error has no numeric status. A 404 or
     // 500 whose message says "forbidden" is not a 403.
     const forbidden = status === 403

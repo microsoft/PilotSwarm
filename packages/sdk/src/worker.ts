@@ -16,6 +16,7 @@ import { registerActivities } from "./session-proxy.js";
 import {
     DURABLE_SESSION_ORCHESTRATION_NAME,
     DURABLE_SESSION_ORCHESTRATION_REGISTRY,
+    DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS,
 } from "./orchestration-registry.js";
 import { PgSessionCatalog, resolveEffectiveSpawnOwner } from "./cms.js";
 import { createAgentDiscoveryTool } from "./agent-discovery.js";
@@ -1037,6 +1038,18 @@ export class PilotSwarmWorker {
             this.config.testOptions?.intakeAdmissionRetryDelaysMs ? { intakeAdmissionRetryDelaysMs: this.config.testOptions.intakeAdmissionRetryDelaysMs } : undefined,
         );
 
+        // Fast-fail sentinels for retired orchestration versions (1.0.26..1.0.81).
+        // Registered BEFORE active versions so Duroxide receives versions in
+        // strictly increasing semver order, and kept out of
+        // DURABLE_SESSION_ORCHESTRATION_REGISTRY so worker capabilities
+        // advertise only active supported versions.
+        for (const sentinel of DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS) {
+            this.runtime.registerOrchestrationVersioned(
+                DURABLE_SESSION_ORCHESTRATION_NAME,
+                sentinel.version,
+                sentinel.handler,
+            );
+        }
         for (const registration of DURABLE_SESSION_ORCHESTRATION_REGISTRY) {
             this.runtime.registerOrchestrationVersioned(
                 DURABLE_SESSION_ORCHESTRATION_NAME,

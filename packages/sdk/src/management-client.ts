@@ -13,6 +13,10 @@
 
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import {
+    isRetiredSessionOrchestrationVersion,
+    retiredSessionOrchestrationError,
+} from "./orchestration-version.js";
+import {
     RESPONSE_LATEST_KEY,
     commandResponseKey,
     stopTurnQueueName,
@@ -1936,9 +1940,12 @@ export class PilotSwarmManagementClient {
             throw systemSessionProtectedError("delete");
         }
         const deleteReason = reason ?? "Deleted by management client";
+        const orchVersion = await this._readOrchestrationVersion(`session-${sessionId}`);
+        const isRetiredOrchestration = isRetiredSessionOrchestrationVersion(orchVersion);
 
         if (
-            session.status === "pending"
+            isRetiredOrchestration
+            || session.status === "pending"
             || session.orchestrationStatus === "Unknown"
             || session.orchestrationStatus == null
             || session.status === "completed"
@@ -3658,6 +3665,7 @@ export class PilotSwarmManagementClient {
                 { code: "REGENERATE_UNSUPPORTED" },
             );
         }
+        await this._assertOrchestrationVersionSupported(`session-${sessionId}`, sessionId, "regenerateSession");
         const store = this._requireProviders();
         if (!this._modelProviders) throw new Error("Provider type catalog is unavailable");
         const actor = session.owner ? await store.lookupUserId(session.owner) : null;
@@ -3797,6 +3805,7 @@ export class PilotSwarmManagementClient {
         }
         // A person's steer into a workflow agent state's subtree is refused; a parent agent's (agent-stamped) passes.
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "steer", opts?.caller?.sender);
+        await this._assertOrchestrationVersionSupported(`session-${sessionId}`, sessionId, "steerSessionTurn");
         // The flag gates new steers only. The catalog checks it under the
         // session row lock after its request-id retry lookup, so a retry of
         // an already recorded request id still gets its first answer (or
@@ -3851,6 +3860,7 @@ export class PilotSwarmManagementClient {
         if (target?.sessionKind === "workflow") {
             return { outcome: "no_active_turn", detail: "a Workflow session has no turn; stop or cancel its Workflow instead" };
         }
+        await this._assertOrchestrationVersionSupported(`session-${sessionId}`, sessionId, "stopSessionTurn");
         const added = await this._turnControlAdd(sessionId, "stop", reason, requestId, opts?.caller);
         if ("refused" in added) {
             if (added.refused === "legacy_turn") {
@@ -5292,6 +5302,11 @@ export class PilotSwarmManagementClient {
         }
         // A workflow agent state's subtree takes no human prompts (R13); an agent-stamped message passes.
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "prompt", options?.sender);
+        const orchId = `session-${sessionId}`;
+        // Boundary 3: check retired version BEFORE terminal-state checks so a
+        // session already failed by a retired sentinel still returns the
+        // actionable ORCHESTRATION_VERSION_RETIRED error.
+        await this._assertOrchestrationVersionSupported(orchId, sessionId, "sendMessage");
         if (session.status === "failed" || session.status === "cancelled") {
             throw new Error(
                 `Session ${sessionId.slice(0, 8)} is a terminal orchestration and cannot accept new messages.`,
@@ -5308,7 +5323,6 @@ export class PilotSwarmManagementClient {
                 `Session ${sessionId.slice(0, 8)} is a completed terminal orchestration and cannot accept new messages.`,
             );
         }
-        const orchId = `session-${sessionId}`;
         await this._assertOrchestrationLive(orchId, sessionId, "sendMessage");
         await this._catalog!.updateSession(sessionId, {
             state: "running",
@@ -5347,6 +5361,32 @@ export class PilotSwarmManagementClient {
      * caller sees an actionable error and can retry through the start-aware
      * path (`PilotSwarmSession.send` → `_ensureOrchestrationAndSend`).
      */
+    private async _readOrchestrationVersion(orchId: string): Promise<string | null> {
+        if (!this._duroxideClient || typeof this._duroxideClient.getInstanceInfo !== "function") {
+            return null;
+        }
+        try {
+            const info = await this._duroxideClient.getInstanceInfo(orchId);
+            const version = typeof info?.orchestrationVersion === "string"
+                ? info.orchestrationVersion.trim()
+                : "";
+            return version || null;
+        } catch {
+            return null;
+        }
+    }
+
+    private async _assertOrchestrationVersionSupported(
+        orchId: string,
+        sessionId: string,
+        operation: string,
+    ): Promise<void> {
+        const version = await this._readOrchestrationVersion(orchId);
+        if (isRetiredSessionOrchestrationVersion(version)) {
+            throw retiredSessionOrchestrationError(version!, { sessionId, operation });
+        }
+    }
+
     private async _assertOrchestrationLive(
         orchId: string,
         sessionId: string,
@@ -5375,6 +5415,7 @@ export class PilotSwarmManagementClient {
                 `Use PilotSwarmSession.send (which starts the orchestration on the first turn) instead of the management enqueue path.`,
             ), { orchestrationNotStarted: true });
         }
+        await this._assertOrchestrationVersionSupported(orchId, sessionId, operation);
     }
 
     /**

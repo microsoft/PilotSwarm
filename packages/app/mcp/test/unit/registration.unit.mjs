@@ -255,6 +255,22 @@ async function main() {
         }
     }
 
+    // 6b. Retired orchestration refusals keep their machine-readable code, status 409, and details in MCP.
+    {
+        const { errorToResult } = await import("../../dist/src/util/respond.js");
+        const { retiredSessionOrchestrationError } = await import("pilotswarm-sdk");
+        const err = retiredSessionOrchestrationError("1.0.64", { sessionId: SYSTEM_ID, operation: "sendMessage" });
+        const result = errorToResult(err);
+        const payload = JSON.parse(result.content[0].text);
+        record("mcp errorToResult preserves ORCHESTRATION_VERSION_RETIRED",
+            result.isError === true
+            && payload.code === "ORCHESTRATION_VERSION_RETIRED"
+            && payload.status === 409
+            && payload.details?.version === "1.0.64"
+            && payload.details?.archiveBranch === "waldemort/archive-tui-and-legacy-orchestrations"
+            && payload.details?.buildGuide === "docs/developer/legacy-orchestration-build.md");
+    }
+
     // 7. Task 4: Direct-mode createDirectArtifactStore falls back to filesystem and fails fast on broken blob config.
     {
         const { createDirectArtifactStore } = await import("../../dist/src/context.js");

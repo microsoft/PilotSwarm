@@ -6,8 +6,12 @@ import {
 } from "./types.js";
 import { DURABLE_SESSION_ORCHESTRATION_NAME, DURABLE_SESSION_ORCHESTRATION_REGISTRY } from "./orchestration-registry.js";
 // From the leaf module, not the registry's re-export: the registry sits on an import cycle
-// (registry -> orchestration_1_0_47 -> session-proxy -> client -> registry).
-import { DURABLE_SESSION_LATEST_VERSION } from "./orchestration-version.js";
+// (registry -> orchestration_1_0_82 -> session-proxy -> client -> registry).
+import {
+    DURABLE_SESSION_LATEST_VERSION,
+    isRetiredSessionOrchestrationVersion,
+    retiredSessionOrchestrationError,
+} from "./orchestration-version.js";
 import type {
     PilotSwarmClientOptions,
     ManagedSessionConfig,
@@ -1014,6 +1018,18 @@ export class PilotSwarmClient {
         // so the children it spawns come out non-system and cannot resolve the
         // admin-stored System GitHub Copilot key (the parent still resolves it
         // via its own row, which is why only the sub-agents fail).
+        // Boundary 2: fail fast before any CMS mutation or enqueue if this
+        // session's existing Duroxide instance runs a retired orchestration
+        // version (1.0.26..1.0.81). Fails open only on NotFound / transient
+        // read errors so brand-new starts are unaffected.
+        const existingVersion = await this._readOrchestrationVersion(orchestrationId);
+        if (isRetiredSessionOrchestrationVersion(existingVersion)) {
+            throw retiredSessionOrchestrationError(existingVersion!, {
+                sessionId,
+                operation: "send",
+            });
+        }
+
         if (cmsRow?.isSystem) this.systemSessions.add(sessionId);
         if (
             (cmsRow?.state === "completed" || cmsRow?.state === "cancelled")
@@ -1168,11 +1184,33 @@ export class PilotSwarmClient {
     }
 
     /**
+     * Best-effort lookup of an existing Duroxide instance's orchestrationVersion.
+     * Returns null when the instance does not exist yet or on transient read errors.
+     */
+    private async _readOrchestrationVersion(orchestrationId: string): Promise<string | null> {
+        if (!this.duroxideClient || typeof this.duroxideClient.getInstanceInfo !== "function") {
+            return null;
+        }
+        try {
+            const info = await this.duroxideClient.getInstanceInfo(orchestrationId);
+            const version = typeof info?.orchestrationVersion === "string"
+                ? info.orchestrationVersion.trim()
+                : "";
+            return version || null;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
      * @internal Test-only: start this client's new sessions at a registered older version instead of the latest, as a
      * session of an earlier release runs (an upgrade test: a 1.0.82 session that continues as new into 1.0.83). Products never
      * call it: new sessions start at the latest version. A started session keeps its version until its continue-as-new.
      */
     _startSessionsAt(version: string): void {
+        if (isRetiredSessionOrchestrationVersion(version)) {
+            throw retiredSessionOrchestrationError(version, { operation: "startSession" });
+        }
         if (!DURABLE_SESSION_ORCHESTRATION_REGISTRY.some(registration => registration.version === version)) {
             throw new Error(`New sessions start at a registered version (the latest is ${DURABLE_SESSION_LATEST_VERSION}); not at ${version}.`);
         }

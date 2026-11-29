@@ -698,10 +698,6 @@ function stripMissingSessionStatePrefix(message?: string): string {
     return normalized.slice(index + SESSION_STATE_MISSING_PREFIX.length).trim();
 }
 
-function isMissingDehydrateSnapshotErrorMessage(message?: string): boolean {
-    return /Session state directory not ready during dehydrate/i.test(String(message || ""));
-}
-
 function buildUnrecoverableSessionLossMessage(sessionId: string, detail: string): string {
     return `${SESSION_STATE_MISSING_PREFIX} unrecoverable live Copilot session loss for ${sessionId}. ` +
         `The runtime attempted to resume or rehydrate the session, but recovery failed. ` +
@@ -885,40 +881,6 @@ function observeToolCompletion(event: { eventType: string; data: unknown }): voi
     } catch {}
 }
 
-async function tryReadSnapshotSizeBytes(sessionStore: SessionStateStore | null | undefined, sessionId: string): Promise<number | undefined> {
-    if (!sessionStore) return undefined;
-
-    try {
-        const store = sessionStore as any;
-        if (typeof store.getSnapshotSizeBytes === "function") {
-            const sizeBytes = finiteMetricNumber(await store.getSnapshotSizeBytes(sessionId));
-            if (sizeBytes != null) return sizeBytes;
-        }
-
-        if (typeof store.metaPath === "function") {
-            const metadataPath = store.metaPath(sessionId);
-            if (metadataPath && fs.existsSync(metadataPath)) {
-                const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
-                const sizeBytes = finiteMetricNumber(metadata?.sizeBytes);
-                if (sizeBytes != null) return sizeBytes;
-            }
-        }
-    } catch {}
-
-    try {
-        const store = sessionStore as any;
-        if (typeof store.tarPath === "function") {
-            const tarPath = store.tarPath(sessionId);
-            if (tarPath && fs.existsSync(tarPath)) {
-                const sizeBytes = finiteMetricNumber(fs.statSync(tarPath).size);
-                if (sizeBytes != null) return sizeBytes;
-            }
-        }
-    } catch {}
-
-    return undefined;
-}
-
 // ─── SessionProxy ────────────────────────────────────────────────
 // The orchestration's view of a specific ManagedSession.
 // Each method maps 1:1 to an activity dispatched to the session's worker node.
@@ -1050,27 +1012,9 @@ export function createSessionProxy(
                 ...(legacyToolNames ? { legacyToolNames: true } : {}),
             }, affinityKey));
         },
-        dehydrate(reason: string, eventData?: Record<string, unknown>) {
-            return ctx.scheduleActivityOnSession(
-                "dehydrateSession",
-                {
-                    sessionId,
-                    reason,
-                    ...(eventData && Object.keys(eventData).length > 0 ? { eventData } : {}),
-                },
-                affinityKey,
-            );
-        },
         hydrate() {
             return ctx.scheduleActivityOnSession(
                 "hydrateSession",
-                { sessionId },
-                affinityKey,
-            );
-        },
-        needsHydration() {
-            return ctx.scheduleActivityOnSession(
-                "needsHydrationSession",
                 { sessionId },
                 affinityKey,
             );
@@ -1097,13 +1041,6 @@ export function createSessionProxy(
                 { sessionId, ...args },
                 affinityKey,
             ));
-        },
-        checkpoint() {
-            return ctx.scheduleActivityOnSession(
-                "checkpointSession",
-                { sessionId },
-                affinityKey,
-            );
         },
         /**
          * Stop-turn fast-path interrupt: lands on the worker owning the warm
@@ -6129,187 +6066,12 @@ export function registerActivities(
         return result;
     });
 
-    // ── LEGACY LIFECYCLE ACTIVITIES (compat surface, not dead code) ──
-    //
-    // dehydrateSession / hydrateSession / needsHydrationSession /
-    // checkpointSession are scheduled ONLY by frozen orchestration versions
-    // (≤ 1.0.56: their processPrompt probes needsHydrationSession before
-    // every turn, their wait policy dehydrates, their warm continue-as-new
-    // checkpoints) and by 1.0.57's one-shot normalization of a legacy CAN
-    // input (hydrateSession when input.needsHydration=true). The lifecycle
-    // protocol itself never schedules any of them — hydrate/commit live
-    // inside the runTurn activity (P5).
-    //
-    // Retirement condition: when the ≤1.0.56 handlers are dropped from
-    // DURABLE_SESSION_ORCHESTRATION_REGISTRY, delete these registrations
-    // (and the session-proxy methods that schedule them) in the same
-    // change. Until then they must stay byte-compatible.
-
-    // ── dehydrateSession ────────────────────────────────────
-    runtime.registerActivity("dehydrateSession", async (
-        activityCtx: any,
-        input: { sessionId: string; reason?: string; eventData?: Record<string, unknown> },
-    ): Promise<{ lossyHandoff?: Record<string, unknown> } | void> => {
-        const reason = input.reason ?? "unknown";
-        const eventData = normalizeEventData(input.eventData);
-        const trace = activityTrace(activityCtx, "dehydrateSession");
-        const finishDehydrationMetrics = runtimeMetrics().startLifecycle("dehydration");
-        let dehydrationResult: "completed" | "error" | "lossy_handoff" | "checkpoint_fallback" | "unpublished" = "error";
-        let checkpointFallback = false;
-        const dehydrationSpan = otelTrace.getTracer("pilotswarm-lifecycle").startSpan("session.dehydration", {
-            attributes: {
-                "pilotswarm.session_id": input.sessionId,
-                "pilotswarm.dehydration_reason": reason,
-                "pilotswarm.worker_node_id": workerNodeId,
-            },
-        });
-        trace(`session=${input.sessionId} start reason=${reason}`);
-
-        let dehydrateOutcome: { unpublished: string } | void;
-        try {
-            try {
-                dehydrateOutcome = await sessionManager.dehydrate(input.sessionId, reason, {
-                    trace,
-                    onCheckpointFallback: () => { checkpointFallback = true; },
-                });
-            } catch (err: any) {
-                const message = err?.message || String(err);
-                if (isMissingDehydrateSnapshotErrorMessage(message)) {
-                    const sessionStoreAttemptCount = Number(err?.sessionStoreAttemptCount) || undefined;
-                    const lossyHandoffData = {
-                        ...(eventData ?? {}),
-                        reason,
-                        cause: "missing_local_session_state_during_dehydrate",
-                        message:
-                            `Worker lost local Copilot session state before dehydrate completed for ${input.sessionId}. ` +
-                            "The next turn will recreate a fresh Copilot session and continue with possible data loss.",
-                        detail:
-                            "Local session files were unavailable during dehydrate, so the latest live Copilot state " +
-                            "could not be durably archived.",
-                        error: message,
-                        recoveryMode: "fresh_session_replay",
-                        nextStep: "recreate_copilot_session_on_next_turn",
-                        ...(sessionStoreAttemptCount ? { sessionStoreAttemptCount } : {}),
-                        ...(typeof err?.sessionStoreError === "string" ? { sessionStoreError: err.sessionStoreError } : {}),
-                    };
-                    trace(`session=${input.sessionId} lossy handoff reason=${reason} error=${message}`);
-                    dehydrationResult = "lossy_handoff";
-                    dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "lossy_handoff");
-                    dehydrationSpan.setAttribute("pilotswarm.lossy_handoff", true);
-                    dehydrationSpan.setStatus({ code: SpanStatusCode.ERROR, message });
-                    await recordLossyHandoffEvent(
-                        catalog,
-                        input.sessionId,
-                        workerNodeId,
-                        lossyHandoffData,
-                        (failureMessage) => activityCtx.traceInfo(`[dehydrateSession] ${failureMessage}`),
-                    );
-                    return { lossyHandoff: lossyHandoffData };
-                }
-                trace(`session=${input.sessionId} failed reason=${reason} error=${message}`);
-                dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "error");
-                dehydrationSpan.recordException(err);
-                dehydrationSpan.setStatus({ code: SpanStatusCode.ERROR, message });
-                if (catalog) {
-                    const sessionStoreAttemptCount = Number(err?.sessionStoreAttemptCount) || undefined;
-                    await catalog.recordEvents(input.sessionId, [{
-                        eventType: "session.error",
-                        data: {
-                            ...(eventData ?? {}),
-                            reason,
-                            message,
-                            ...(sessionStoreAttemptCount ? { sessionStoreAttemptCount } : {}),
-                            ...(typeof err?.sessionStoreError === "string" ? { sessionStoreError: err.sessionStoreError } : {}),
-                        },
-                    }], workerNodeId).catch((catalogErr: any) => {
-                        activityCtx.traceInfo(`[dehydrateSession] CMS failure event write failed: ${catalogErr}`);
-                    });
-                    await catalog.updateSession(input.sessionId, {
-                        lastError: message,
-                        lastActiveAt: new Date(),
-                    }).catch((catalogErr: any) => {
-                        activityCtx.traceInfo(`[dehydrateSession] CMS lastError update failed: ${catalogErr}`);
-                    });
-                }
-                throw err;
-            }
-
-            // Review M1 (#376): the local files held an uncommitted turn and were not published. The store keeps its
-            // last commit, and the next turn resumes from it, as after the lost turn itself; nothing was dehydrated.
-            const unpublished = dehydrateOutcome?.unpublished;
-            if (unpublished) {
-                trace(`session=${input.sessionId} unpublished reason=${reason} cause=${unpublished}`);
-                dehydrationResult = "unpublished";
-                dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "unpublished");
-                if (catalog) {
-                    await cmsRetryBestEffort(
-                        `dehydrateSession.recordEvent snapshot-unpublished session=${input.sessionId}`,
-                        () => catalog!.recordEvents(input.sessionId, [{
-                            eventType: "session.snapshot_unpublished",
-                            data: {
-                                ...(eventData ?? {}),
-                                reason: unpublished,
-                                dehydrateReason: reason,
-                                modelMemoryCommitted: false,
-                                message: "Dehydrate did not publish the local session files: they hold a turn that never "
-                                    + "committed. The store keeps its last committed snapshot; the next turn resumes from it.",
-                            },
-                        }], workerNodeId),
-                        (msg) => activityCtx.traceInfo(msg),
-                    );
-                }
-                return;
-            }
-
-            trace(`session=${input.sessionId} complete reason=${reason}`);
-            dehydrationResult = checkpointFallback ? "checkpoint_fallback" : "completed";
-
-            dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "completed");
-            if (catalog) {
-                const snapshotSizeBytes = await tryReadSnapshotSizeBytes(sessionStore, input.sessionId);
-                if (snapshotSizeBytes != null) {
-                    dehydrationSpan.setAttribute("pilotswarm.snapshot_size_bytes", snapshotSizeBytes);
-                }
-                await catalog.upsertSessionMetricSummary(input.sessionId, {
-                    ...(snapshotSizeBytes != null ? { snapshotSizeBytes } : {}),
-                    dehydrationCountIncrement: 1,
-                    lastDehydratedAt: true,
-                }).catch((err: any) => {
-                    activityCtx.traceInfo(`[dehydrateSession] CMS summary update failed: ${err}`);
-                });
-                await catalog.recordEvents(input.sessionId, [{
-                    eventType: "session.dehydrated",
-                    data: {
-                        reason,
-                        ...(eventData ?? {}),
-                    },
-                }], workerNodeId).catch((err: any) => {
-                    activityCtx.traceInfo(`[dehydrateSession] CMS success event write failed: ${err}`);
-                });
-            }
-        } finally {
-            finishDehydrationMetrics(dehydrationResult);
-            dehydrationSpan.end();
-        }
-    });
-
-    runtime.registerActivity("needsHydrationSession", async (
-        activityCtx: any,
-        input: { sessionId: string },
-    ): Promise<boolean> => {
-        const trace = activityTrace(activityCtx, "needsHydrationSession");
-        trace(`session=${input.sessionId} start`);
-        try {
-            const result = await sessionManager.needsHydration(input.sessionId, { trace });
-            trace(`session=${input.sessionId} result=${result}`);
-            return result;
-        } catch (error: unknown) {
-            trace(`session=${input.sessionId} failed error=${errorMessage(error)}`);
-            throw error;
-        }
-    });
-
     // ── hydrateSession ──────────────────────────────────────
+    // Still referenced by retained 1.0.82..1.0.86 turn.ts when a carried
+    // continue-as-new input arrives with `needsHydration: true`.
+    // Legacy <=1.0.57-only activities (`dehydrateSession`,
+    // `needsHydrationSession`, `checkpointSession`) were retired alongside
+    // orchestration_1_0_26..81; see docs/developer/legacy-orchestration-build.md.
     runtime.registerActivity("hydrateSession", async (
         activityCtx: any,
         input: { sessionId: string },
@@ -6460,32 +6222,6 @@ export function registerActivities(
             );
         }
         return result;
-    });
-
-    // ── checkpointSession ───────────────────────────────────
-    runtime.registerActivity("checkpointSession", async (
-        activityCtx: any,
-        input: { sessionId: string },
-    ): Promise<void> => {
-        const checkpointOutcome = await sessionManager.checkpoint(input.sessionId);
-        // Review M1 (#376): files holding an uncommitted turn were not checkpointed; nothing new is in the store.
-        if (checkpointOutcome?.unpublished) {
-            activityCtx.traceInfo?.(`[checkpointSession] session=${input.sessionId} not checkpointed (${checkpointOutcome.unpublished})`);
-            return;
-        }
-        if (catalog) {
-            const snapshotSizeBytes = await tryReadSnapshotSizeBytes(sessionStore, input.sessionId);
-            // Best-effort: metric summary is observability only. The blob has
-            // already been written by sessionManager.checkpoint above.
-            await cmsRetryBestEffort(
-                `checkpointSession.upsertSummary session=${input.sessionId}`,
-                () => catalog!.upsertSessionMetricSummary(input.sessionId, {
-                    ...(snapshotSizeBytes != null ? { snapshotSizeBytes } : {}),
-                    lastCheckpointAt: true,
-                }),
-                (msg) => activityCtx.traceInfo(msg),
-            );
-        }
     });
 
     // ── listModels ──────────────────────────────────────────
