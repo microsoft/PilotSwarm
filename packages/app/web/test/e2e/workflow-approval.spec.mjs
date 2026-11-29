@@ -4,6 +4,9 @@
 import { test, expect } from "@playwright/test";
 import { startStubServer } from "./stub-server.mjs";
 
+// UX C2 (ruling 21; owner decision local-time-20261104): times read in the reader's zone; this spec pins Los Angeles.
+test.use({ timezoneId: "America/Los_Angeles" });
+
 const OWNER_ID = "11111110-2222-3333-4444-555555555551";
 const WORKFLOW_ID = "77777777-2222-3333-4444-555555555556";
 const CHAT_MODEL = "shared-chat:gpt-chat";
@@ -103,8 +106,8 @@ for (const phone of [false, true]) {
         const bar = details.getByRole("group", { name: "Answer" });
         const approve = bar.getByRole("button", { name: "Approve", exact: true });
         const reject = bar.getByRole("button", { name: "Reject", exact: true });
-        await expect(due).toHaveText("Waiting for you · due 05:37 UTC · You or the session can answer");
-        await expect(due).toHaveAttribute("title", "2026-11-29 05:37:25 UTC");
+        await expect(due).toHaveText("Waiting for you · due 21:37 PST · You or the session can answer");
+        await expect(due).toHaveAttribute("title", "2026-11-28 21:37:25 PST");
         // Reading order (the bar is sticky, so its box is where it is pinned, not where it reads).
         const handles = await Promise.all([question, due, reason, bar].map(item => item.elementHandle()));
         expect(await page.evaluate(list => list.every((el, at) => at === 0
@@ -145,8 +148,8 @@ for (const phone of [false, true]) {
         expect(commands[0].command).toMatchObject({ operation: "approval_respond", approval_id: "nx-consent-1", decision: "rejected", reason: "Region 7 is not ready" });
         // Review R4 (fix 2): until the read catches up, the canonical answered line from the receipt, said once in the view.
         const answeredLine = details.locator("[data-field=approval-answered]");
-        await expect(answeredLine).toHaveText("Rejected by a person · Viewer · 19:33 UTC · Region 7 is not ready");
-        await expect(answeredLine).toHaveAttribute("title", "2026-11-28 19:33:23 UTC");
+        await expect(answeredLine).toHaveText("Rejected by a person · Viewer · 11:33 PST · Region 7 is not ready");
+        await expect(answeredLine).toHaveAttribute("title", "2026-11-28 11:33:23 PST");
         await expect(bar).toHaveCount(0);
         await expect(page.getByText(/answer accepted/i)).toHaveCount(0);
         await expect(page.locator("[role=status]").filter({ hasText: /Rejected|accepted/i })).toHaveCount(0);
@@ -179,7 +182,7 @@ test("the pending approval Reason uses the Workflow input colors in dark mode", 
 
 test("a viewer who cannot answer sees no answer controls and a neutral due line", async ({ page }) => {
     const { details } = await openApproval(page, model({ mayAnswer: false }));
-    await expect(details.locator("[data-field=approval-due]")).toHaveText("Waiting for an answer · due 05:37 UTC");
+    await expect(details.locator("[data-field=approval-due]")).toHaveText("Waiting for an answer · due 21:37 PST");
     await expect(details.getByRole("group", { name: "Answer" })).toHaveCount(0);
     await expect(details.getByRole("button", { name: /^(Approve|Reject)$/ })).toHaveCount(0);
     await expect(details.getByRole("textbox", { name: "Reason (optional)" })).toHaveCount(0);

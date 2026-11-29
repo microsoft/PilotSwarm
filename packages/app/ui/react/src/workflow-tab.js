@@ -13,7 +13,7 @@ import {
     workflowDrawableInput, workflowInputsShape, workflowRunInputs, workflowStartAnotherShape,
     workflowApprovalView,
 } from "../../core/src/workflow-commands.js";
-import { workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowShortTime, workflowStartModels, workflowTimeTitle, workflowUtcClock, workflowUtcTime, workflowUtcTitle,
+import { workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowShortTime, workflowStartModels, workflowTimeTitle, workflowClock, workflowZoneName, workflowZoneTime,
 } from "../../core/src/workflow-words.js";
 import {
     normalizeWorkflowDecisionCapability, reconcileWorkflowDecisionOverrideSelection,
@@ -119,27 +119,27 @@ function useDefinitionProjection(child) {
     }, [view.definition, workflowModel]);
 }
 
-/** A time in a list (workflowShortTime): the UTC clock alone on the same UTC day, else the date too; the list says "UTC". */
+/** A time people read (D-W7, workflowShortTime): the clock alone when it is today, else the date too; local, no zone. */
 export function shownTime(value) {
     return workflowShortTime(value);
 }
 
-/** A time's tooltip: the UTC date and clock (workflowTimeTitle). */
+/** A time's tooltip: the local date, clock and zone (workflowTimeTitle). */
 export function shownTimeTitle(value) {
     return workflowTimeTitle(value);
 }
 
 /**
- * Review fixes, ruling 8: a Workflow's start as the run header, both lists and the picker say it, "17:37 UTC"
- * (workflowUtcClock); runClockTitle, its tooltip, has the date and seconds.
+ * A Workflow's start as the run header, both lists and the picker say it, "17:37 PST" (workflowClock); runClockTitle, its
+ * tooltip, has the date and seconds.
  */
 export function runClock(value) {
-    return workflowUtcClock(value);
+    return workflowClock(value);
 }
 
-/** A run clock's tooltip: "2026-11-28 17:37:04 UTC" (workflowUtcTitle). */
+/** A run clock's tooltip: "2026-11-28 17:37:04 PST" (workflowTimeTitle). */
 export function runClockTitle(value) {
-    return workflowUtcTitle(value);
+    return workflowTimeTitle(value);
 }
 
 /**
@@ -1176,7 +1176,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             phone && !pickerInHeader ? h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }) : null,
             // A phone's second header row: the time taken joins the state ("Running · 2:45"); its start and revision move to
             // the state's tooltip and the picker's options (owner, 2026-11-06T13:43Z: relocated, not removed).
-            // Fix 2, ruling 8: the phone's state tooltip has the start in full (date, seconds, UTC) and where a re-run started.
+            // Fix 2, ruling 8: the phone's state tooltip has the start in full (date, seconds, zone) and where a re-run started.
             phone
                 ? h(StateChip, { state, time: took,
                     title: [state.title, times.started !== null ? `Started ${runClockTitle(times.started)}` : null, revisionWords,
@@ -1184,7 +1184,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 : null,
             phone ? (rerunLink ? h("span", { className: "ps-wf-bar-meta", "data-wf-chrome": "meta" }, rerunLink) : null)
                 // Fix 2, ruling 9: a desktop's face, picker, state and meta, is one status group that never wraps, apart from the
-                // controls: "#1 ▾ Running · rev 2 · re-run from X · 17:37 UTC · 2:00:35"; only the re-run origin gives way.
+                // controls: "#1 ▾ Running · rev 2 · re-run from X · 17:37 PST · 2:00:35"; only the re-run origin gives way.
                 : h("span", { className: "ps-wf-bar-status", "data-wf-chrome": "status" },
                     pickerInHeader ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
                     h(StateChip, { state }),
@@ -1342,8 +1342,8 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
     };
     // Review 2026-11-28 (UX-A10): one name, Live, ended or not; Live shows the newest visit as "● Live 19:27:58 · signoff".
     const liveWord = "Live";
-    // UX C2 (ruling 10): the Live control's one time says its zone ("Live 23:21:47 UTC · done").
-    const liveWords = count ? `Live ${[workflowUtcTime(frames[newest].atMs), frames[newest].stateId].filter(Boolean).join(" · ")}` : "";
+    // UX C2 (ruling 21): the Live control's one time says the reader's zone ("Live 23:21:47 PST · done").
+    const liveWords = count ? `Live ${[workflowZoneTime(frames[newest].atMs), frames[newest].stateId].filter(Boolean).join(" · ")}` : "";
     const words = count === 0 ? "No steps yet"
         : live ? liveWords
             : `${workflowReplayLabel(frames[index])} · ${newest - index} newer`;
@@ -1433,7 +1433,7 @@ export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, p
             words: workflowPickerOptionLabel({ number: row.number, version: workflowChildDefinitionFacts(view).version, state,
                 started: times.started !== null ? runClock(times.started) : null,
                 revision: phone ? revision : null, origin: phone ? origin : null }),
-            // Fix 2, ruling 8: the full start (date, seconds, UTC) is each option's tooltip and the face's.
+            // Fix 2, ruling 8: the full start (date, seconds, zone) is each option's tooltip and the face's.
             title: workflowPickerTitle({ number: row.number, state, revision, origin,
                 started: times.started !== null ? runClockTitle(times.started) : null,
                 took: times.took !== null ? workflowElapsedText(times.took) : null }),
@@ -1597,7 +1597,7 @@ export function WorkflowApprovalDetails({ controller, sessionId, approval }) {
             h("p", { className: "ps-wf-approval-question", "data-field": "approval-question", style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } },
                 approval.question),
             // UX C2 (ruling 1): the verdict line is the strongest text after the title, never muted.
-            due && !sent ? h("p", { className: "ps-wf-status-line", "data-field": "approval-due", title: workflowUtcTitle(approval.deadlineAt) ?? undefined }, due) : null,
+            due && !sent ? h("p", { className: "ps-wf-status-line", "data-field": "approval-due", title: workflowTimeTitle(approval.deadlineAt) ?? undefined }, due) : null,
             canAnswer ? h("label", { className: "ps-wf-approval-reason" }, h("span", null, "Reason (optional)"),
                 h("input", { ref: reasonRef, className: "ps-workflow-input", type: "text", value: reason, maxLength: 2_000, placeholder: "Required to reject", "data-field": "approval-reason",
                     "aria-invalid": needReason || undefined, "aria-describedby": needReason ? `ps-wf-approval-need-${approval.approvalId}` : undefined,
@@ -1770,9 +1770,10 @@ export function WorkflowLog({ events, runId, runs = null, replay = null, numberO
             ? "Reading older lines…" : "This visit's line is not loaded.")
         : shown.around ? h("p", { className: "ps-wf-muted", "data-log": "around" }, "Around the visit shown. Live shows the newest.")
         : null;
-    // UX C2 (ruling 10): the Log's times are UTC, said once, in its label.
-    return h(React.Fragment, null, note, h("p", { className: "ps-wf-log-zone", "data-field": "log-zone" }, "Times UTC"),
-        h("ol", { className: "ps-wf-log", "aria-label": "Workflow log, times UTC", ref: listRef },
+    // UX C2 (ruling 21): the Log's times are the reader's, its zone said once, in its caption.
+    const zone = workflowZoneName(Date.now());
+    return h(React.Fragment, null, note, h("p", { className: "ps-wf-log-zone", "data-field": "log-zone" }, `Times ${zone}`),
+        h("ol", { className: "ps-wf-log", "aria-label": `Workflow log, times ${zone}`, ref: listRef },
         items.map((row, index) => {
             if (row.fold === "reused") {
                 return h("li", { key: `reused-${row.seq ?? index}`, className: "ps-wf-log-fold", "data-log": "reused" },

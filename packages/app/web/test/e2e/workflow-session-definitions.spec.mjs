@@ -968,8 +968,8 @@ test("OF-S2-8: at 1440 px Definition, Rev, the view icons, YAML, Compare and Sta
     }
     // The revision's face is short.
     expect(boxes.revisionFace.width).toBeLessThan(80);
-    // The dimmed line: who, when (no seconds; UX C2 ruling 10: UTC), version, newest, not valid.
-    await expect(parts.info).toHaveText(/^by the session · \d{1,2}:\d{2} UTC · version 1\.2\.0 · newest · not valid/);
+    // The dimmed line: who, when (no seconds; UX C2 ruling 21: with the reader's zone), version, newest, not valid.
+    await expect(parts.info).toHaveText(/^by the session · \d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 1\.2\.0 · newest · not valid/);
     await expect(parts.info.locator('[data-field="not-valid"]')).toBeVisible();
     expect((await parts.info.boundingBox()).y).toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
     // Real labels: a click on one focuses its picker.
@@ -980,7 +980,7 @@ test("OF-S2-8: at 1440 px Definition, Rev, the view icons, YAML, Compare and Sta
     // Revision 2: its own detail on the line, by Affan Dar, not the newest.
     await parts.revisions.selectOption("2");
     await expect(parts.revisionFace).toHaveText("2");
-    await expect(parts.info).toHaveText(/^by Affan Dar · \d{1,2}:\d{2} UTC · version 1\.1\.0(?! · newest)/);
+    await expect(parts.info).toHaveText(/^by Affan Dar · \d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 1\.1\.0(?! · newest)/);
     await shot(page, "of-s2-8-definition-row-1440");
     // The row is the tab's: the Workflows icon keeps the focus when it changes the view, and the Definition picker stays.
     await viewSwitch(main, "Workflows").focus();
@@ -1030,8 +1030,8 @@ test("OF-S2-8: at 390 px the row wraps to two lines, Definition with full screen
     await expect(notValid).toBeVisible();
     const box = await notValid.boundingBox();
     expect(box.x + box.width).toBeLessThanOrEqual(390);
-    // UX C2 (ruling 10): its one time says UTC.
-    await expect(parts.info).toHaveText(/^by the session · \d{1,2}:\d{2} UTC · version 1\.2\.0 · newest · not valid/);
+    // UX C2 (ruling 21): its one time says the reader's zone.
+    await expect(parts.info).toHaveText(/^by the session · \d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 1\.2\.0 · newest · not valid/);
     await shot(page, "of-s2-8-definition-rows-390");
     expect(errors).toEqual([]);
 });

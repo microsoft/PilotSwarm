@@ -169,44 +169,48 @@ export function workflowItemsFraction(ok, total) {
 const msOf = value => (value instanceof Date ? value.getTime() : typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN);
 
 /**
- * A time in a stacked list (UX C2, ruling 10: every time is UTC; a list says "UTC" once, in its heading or label): the UTC
- * clock ("08:31:05") on the same UTC day as `now`, else the UTC date and clock ("2026-11-06 08:31:05"). Null when it cannot
- * be read.
+ * A time as every Workflow screen shows it (D-W7), in a stacked list: the local clock ("08:31:05") on the day it is, the
+ * local date and clock on another day ("2026-11-06 08:31:05"), with no zone name (the list says it once, workflowZoneName;
+ * workflowTimeTitle, its tooltip, has it). Null when it cannot be read.
  */
 export function workflowShortTime(value, now = Date.now()) {
     const ms = msOf(value);
     if (!Number.isFinite(ms)) return null;
-    const full = new Date(ms).toISOString().slice(0, 19).replace("T", " ");
-    return full.slice(0, 10) === new Date(now).toISOString().slice(0, 10) ? full.slice(11) : full;
+    const sameDay = new Date(now).toDateString() === new Date(ms).toDateString();
+    const full = formatLocalTime(ms, { clock: sameDay });
+    return full ? full.replace(/\s+\S+$/, "") : null;
 }
 
 /** The one form a Workflow screen shows a time in (workflowShortTime). */
 export const workflowTime = workflowShortTime;
 
-/** A single time on its own (a header, a verdict, the Live control): workflowShortTime with its zone ("08:31:05 UTC"). */
-export function workflowUtcTime(value, now = Date.now()) {
-    const time = workflowShortTime(value, now);
-    return time ? `${time} UTC` : null;
+/** A time's tooltip: the local date, clock and zone ("2026-11-07 08:31:05 PST"). Null when it cannot be read. */
+export function workflowTimeTitle(value) {
+    const ms = msOf(value);
+    return Number.isFinite(ms) ? formatLocalTime(ms) : null;
 }
 
-/** A time's tooltip: the UTC date and clock ("2026-11-07 08:31:05 UTC", workflowUtcTitle). Null when it cannot be read. */
-export function workflowTimeTitle(value) {
-    return workflowUtcTitle(value);
+/** The reader's zone's short name at `value` (now by default): "PST"; a stacked list says it once ("Times PST"). */
+export function workflowZoneName(value = Date.now()) {
+    const ms = msOf(value);
+    const full = Number.isFinite(ms) ? formatLocalTime(ms, { clock: true }) : null;
+    return full ? full.split(" ").at(-1) : null;
+}
+
+/** A single time with its seconds (the Live control, a visit's header): workflowShortTime and its zone ("08:31:05 PST"). */
+export function workflowZoneTime(value, now = Date.now()) {
+    const time = workflowShortTime(value, now);
+    return time ? `${time} ${workflowZoneName(value)}` : null;
 }
 
 /**
- * Review 2026-11-28 (UX-A7): the one clock a Workflow's status lines, header and approvals say: "05:37 UTC"
- * (workflowUtcTitle, its tooltip, has the date and seconds). Null when it cannot be read.
+ * A single time in a status line, a header or an approval: the local clock and its zone, "21:37 PST" (workflowTimeTitle,
+ * its tooltip, has the date and seconds). Null when it cannot be read.
  */
-export function workflowUtcClock(value) {
+export function workflowClock(value) {
     const ms = msOf(value);
-    return Number.isFinite(ms) ? `${new Date(ms).toISOString().slice(11, 16)} UTC` : null;
-}
-
-/** A UTC clock's tooltip and an answered approval's time: "2026-11-29 05:37:25 UTC". Null when it cannot be read. */
-export function workflowUtcTitle(value) {
-    const ms = msOf(value);
-    return Number.isFinite(ms) ? `${new Date(ms).toISOString().slice(0, 19).replace("T", " ")} UTC` : null;
+    const full = Number.isFinite(ms) ? formatLocalTime(ms, { clock: true }) : null;
+    return full ? full.replace(/^(\d{2}:\d{2}):\d{2} /, "$1 ") : null;
 }
 
 /** OF-S2-7: a context tier in words. */

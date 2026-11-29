@@ -10,7 +10,7 @@ import { workflowRunPickerModel } from "../../core/src/workflow-run-picker.js";
 import { workflowIsRunFailureVisit, workflowNodeSummary, workflowRouteTaken } from "../../core/src/workflow-node-summary.js";
 import { workflowDecisionSummary } from "../../core/src/workflow-decision.js";
 import { workflowErrorDetailView } from "../../core/src/workflow-error-words.js";
-import { workflowOutcomeWord, workflowShortTime, workflowTimeTitle } from "../../core/src/workflow-words.js";
+import { workflowOutcomeWord, workflowShortTime, workflowTimeTitle, workflowZoneName } from "../../core/src/workflow-words.js";
 import { WORKFLOW_BASE_INSTRUCTIONS_CHANGED, WORKFLOW_BASE_INSTRUCTIONS_OWNER_ONLY, workflowCharsWords } from "../../core/src/workflow-agent-log.js";
 import { workflowTabButtonTip, workflowVersionCompareSides } from "../../core/src/workflow-owner.js";
 import { WorkflowToolButton } from "./workflow-tool-button.js";
@@ -527,7 +527,8 @@ function OlderAgentHistory({ older, agentSessionId, onOlderAgentHistory, olderAg
 export function WorkflowAgentLog({ log, failed = null, onMore = null, nodeId = null, readInstructions = null, onInstructions = null,
     onOlderAgentHistory = null, olderAgentHistoryLoading = null, onOlderVisits = null, openBodies = false, onOpenSession = null }) {
     return h("div", { className: "ps-wf-alog", "aria-label": nodeId ? `Log of node ${nodeId}` : "Agent node log" },
-        h("p", { className: "ps-wf-muted ps-wf-alog-note" }, log.note),
+        // UX C2 (ruling 21): the rows' times are the reader's; the zone is said once, here.
+        h("p", { className: "ps-wf-muted ps-wf-alog-note" }, `${log.note} · times ${workflowZoneName(Date.now())}`),
         log.groups.length ? null : h("p", { className: "ps-wf-muted" }, "Not reached"),
         log.groups.map(group => h("section", { key: group.visitId, className: "ps-wf-alog-visit", "data-visit": group.ordinal ?? undefined },
             h("h3", null, group.header, group.status ? h("span", { className: "ps-wf-alog-status" }, ` · ${group.status}`) : null),

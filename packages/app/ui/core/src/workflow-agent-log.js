@@ -16,15 +16,14 @@ import { compareWorkflowVisitRank, workflowEventText } from "./workflow-view.js"
 import { workflowDuration, workflowFailureDetail, workflowModelWords, workflowOutcomeWord, workflowShortTime, workflowSpawnedModels } from "./workflow-words.js";
 import { sha256Hex } from "./sha256.js";
 
-// The Log keeps its seconds clock (rows a second apart stay ordered); status lines say "HH:MM UTC" (review 2026-11-28, UX-A7).
+// The Log keeps its seconds clock (rows a second apart stay ordered); status lines say "HH:MM <zone>".
 const logClock = (value, now) => { const ms = typeof value === "number" ? value : Date.parse(value); return Number.isFinite(ms) ? workflowShortTime(ms, now) : null; };
 
 /** How many visits the Log shows before "Show older visits"; how long a text is before it folds. */
 export const WORKFLOW_AGENT_LOG_VISITS = 10;
 export const WORKFLOW_AGENT_LOG_FOLD = 600;
 /** The Log's one line about what its rows are (finding 8). */
-// UX C2 (ruling 10): the Log's times are UTC, said once here.
-export const WORKFLOW_AGENT_LOG_NOTE = "Prompt: what the agent got · Agent: what it did · times UTC";
+export const WORKFLOW_AGENT_LOG_NOTE = "Prompt: what the agent got · Agent: what it did";
 
 /** The summary the runtime records for the SDK's echo of the full system prompt (session-proxy summarizeSdkSystemPromptEchoEvent). */
 /** What a reader who is not the Workflow's owner sees in an opened Base instructions row (review SF-3). */

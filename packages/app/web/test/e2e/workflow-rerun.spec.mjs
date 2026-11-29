@@ -710,7 +710,7 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
         // is the Visits line (no duration), the reason is said once, in the verdict line, and the person is named.
         const panel = await inspect(main, "provision", phone);
         const origin = panel.locator('[data-field="visit-provenance"][data-provenance="supplied"]');
-        await expect(origin.locator(".ps-wf-provenance-head")).toHaveText(/^✎ Supplied in #3 · by a person · Affan Dar · \d{2}:\d{2}:\d{2} UTC$/);
+        await expect(origin.locator(".ps-wf-provenance-head")).toHaveText(/^✎ Supplied in #3 · by a person · Affan Dar · \d{2}:\d{2}:\d{2} [A-Z][A-Za-z0-9+:-]*$/);
         await expect(origin.locator('[data-field="supplied-reason"]')).toHaveCount(0);
         await expect(panel.locator('[data-fact="now"]')).toHaveText(`Supplied · provisioned · ${WHY}`);
         await expect(panel.locator('[data-fact="runs"] strong')).toHaveText("1 · did not run");
@@ -777,15 +777,16 @@ async function openFailureSheet(page) {
         retry: failed.locator('[data-action="rerun-retry"]') };
 }
 
-// Fix 2, rulings 8 and 9: the run header across UTC midnight in a browser whose zone is not UTC (Los Angeles: 18:30 the day
-// before). A desktop's face is one status group on one line, apart from the controls, even in a narrow pane; a phone's is
-// compact ("#3", "Completed · 2:00:35") and its full words (the start with its UTC date, the rev, where it re-ran from) are
-// the state's tooltip and the picker's face and option tooltips.
+// Fix 2, rulings 8 and 9; UX C2 ruling 21: the run header across UTC midnight in a browser in Los Angeles reads the local
+// time and zone (18:30 PST the day before; owner decision local-time-20261104). A desktop's face is one status group on one
+// line, apart from the controls, even in a narrow pane; a phone's is compact ("#3", "Completed · 2:00:35") and its full words
+// (the start with its local date and zone, the rev, where it re-ran from) are the state's tooltip and the picker's face and
+// option tooltips.
 test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
     test.use({ timezoneId: "America/Los_Angeles" });
     const STARTED = "2026-11-29T02:30:05.000Z";
     const ENDED = "2026-11-29T04:30:40.000Z";
-    const FULL = "started 2026-11-29 02:30:05 UTC";
+    const FULL = "started 2026-11-28 18:30:05 PST";
     const midnight = async (page, options = {}) => {
         await routeRerun(page, { rerunDone: true, ...options });
         await page.route(`**/api/v1/**/sessions/${W3}/events**`, (route) => route.fulfill({ json: { ok: true, result: [
@@ -801,7 +802,7 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
     });
 
     for (const width of [1280, 720]) {
-        test(`desktop at ${width} px: one status group, its text and tooltips in UTC, the controls apart`, async ({ page }) => {
+        test(`desktop at ${width} px: one status group, its text and tooltips in the local zone, the controls apart`, async ({ page }) => {
             await page.setViewportSize({ width, height: 800 });
             const errors = watchErrors(page);
             await midnight(page);
@@ -810,12 +811,12 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
             const status = bar.locator('[data-wf-chrome="status"]');
             await expect(status.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#3");
             await expect(status.locator(".ps-wf-state")).toHaveText("Completed");
-            await expect(status.locator('[data-wf-chrome="meta"]')).toHaveText("rev 3 · re-run · supplied provision · 02:30 UTC · 2:00:35");
+            await expect(status.locator('[data-wf-chrome="meta"]')).toHaveText("rev 3 · re-run · supplied provision · 18:30 PST · 2:00:35");
             await expect(status.locator('[data-wf-chrome="meta"]')).toHaveAttribute("title", `rev 3 · ${FULL} · ran 2:00:35`);
             const select = status.getByRole("combobox", { name: "Workflow", exact: true });
             await expect(select).toHaveAttribute("title", `#3 · Completed · rev 3 · re-run · supplied provision · ${FULL} · ran 2:00:35`);
             await expect(select.locator(`option[value="${W3}"]`)).toHaveAttribute("title", `#3 · Completed · rev 3 · re-run · supplied provision · ${FULL} · ran 2:00:35`);
-            await expect(select.locator(`option[value="${W3}"]`)).toHaveText(/^#3 · 1\.2\.0 · Completed · 02:30 UTC$/);
+            await expect(select.locator(`option[value="${W3}"]`)).toHaveText(/^#3 · 1\.2\.0 · Completed · 18:30 PST$/);
             // One line: the group's parts share a row, nothing in it wraps, and it stays clear of the controls.
             const box = await status.boundingBox();
             const parts = [status.locator(".ps-wf-picker.is-number"), status.locator(".ps-wf-state"), status.locator('[data-wf-chrome="meta"]')];
@@ -848,7 +849,7 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
         const main = await openWorkflow(page, 3);
         const status = main.locator('.ps-wf-bar.is-run [data-wf-chrome="status"]');
         const meta = status.locator('[data-wf-chrome="meta"]');
-        await expect(meta).toHaveText(`rev 3 · re-run from ${origin} · 02:30 UTC · 2:00:35`);
+        await expect(meta).toHaveText(`rev 3 · re-run from ${origin} · 18:30 PST · 2:00:35`);
         await expect(status.locator(".ps-wf-bar-sep")).toHaveText("·");
         const geometry = await status.evaluate((group) => {
             const box = (element) => element.getBoundingClientRect();
@@ -871,7 +872,7 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
                 chipRight: chip.right, sepLeft: sep ? box(sep).left : null, sepRight: sep ? box(sep).right : null, metaLeft: box(metaEl).left,
                 metaRight: box(metaEl).right, metaHeight: box(metaEl).height, line,
                 ellipsis: getComputedStyle(link).textOverflow, cut: link.scrollWidth > link.clientWidth + 1,
-                start: text(/02:30 UTC/), took: text(/2:00:35/), linkMid: box(link).top + box(link).height / 2,
+                start: text(/18:30 PST/), took: text(/2:00:35/), linkMid: box(link).top + box(link).height / 2,
             };
         });
         expect(geometry.sepLeft, "a separator between the state and its meta").not.toBeNull();
@@ -904,12 +905,12 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
             await expect(face.locator(".ps-wf-picker-face")).toHaveText("#3");
             const chip = main.locator(".ps-wf-bar.is-run .ps-wf-state");
             await expect(chip).toHaveText("Completed · 2:00:35");
-            await expect(chip).toHaveAttribute("title", /Started 2026-11-29 02:30:05 UTC · rev 3 · re-run · supplied provision$/);
+            await expect(chip).toHaveAttribute("title", /Started 2026-11-28 18:30:05 PST · rev 3 · re-run · supplied provision$/);
             await expect(main.locator('.ps-wf-bar.is-run [data-wf-chrome="meta"]')).toHaveText("re-run");
             const select = main.getByRole("combobox", { name: "Workflow", exact: true });
             await expect(select).toHaveAttribute("title", `#3 · Completed · rev 3 · re-run · supplied provision · ${FULL} · ran 2:00:35`);
             const option = select.locator(`option[value="${W3}"]`);
-            await expect(option).toHaveText("#3 · 1.2.0 · Completed · 02:30 UTC · rev 3 · re-run · supplied provision");
+            await expect(option).toHaveText("#3 · 1.2.0 · Completed · 18:30 PST · rev 3 · re-run · supplied provision");
             await expect(option).toHaveAttribute("title", `#3 · Completed · rev 3 · re-run · supplied provision · ${FULL} · ran 2:00:35`);
             const chipSize = await oneLine(chip);
             expect(chipSize.wraps, "the chip is not cut").toBe(false);
@@ -1214,7 +1215,7 @@ test.describe("UX C2", () => {
                 return { rect: range.getBoundingClientRect(), cut: node.nodeType === 1 && node.scrollWidth > node.clientWidth + 1 };
             };
             const controls = group.closest(".ps-wf-bar").querySelector('[data-wf-chrome="controls"]');
-            return { meta: box(meta), took: rectOf(/^(run )?\d+:\d{2}$/), started: rectOf(/^\d{2}:\d{2} UTC$/), origin: rectOf(/^re-run/), reruns: rectOf(/^Re-run as/),
+            return { meta: box(meta), took: rectOf(/^(run )?\d+:\d{2}$/), started: rectOf(/^\d{2}:\d{2} [A-Z][A-Za-z0-9+:-]*$/), origin: rectOf(/^re-run/), reruns: rectOf(/^Re-run as/),
                 chip: box(group.querySelector(".ps-wf-state")), controls: box(controls) };
         }, short);
         const apart = (a, b) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;

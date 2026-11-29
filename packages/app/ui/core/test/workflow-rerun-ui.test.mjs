@@ -456,7 +456,8 @@ test("the graph and the Node panel tell a reused visit from a supplied one, neve
         ["supplied", "Supplied (provisioned)", "✎"]);
     assert.equal(node("configure").card.provenance, undefined);
     const supplied = workflowVisitIo(node("provision"), node("provision").current, { numberOf, workflowNumber: 3, now: Date.parse(T(10)) });
-    // UX C2 (rulings 5 and 10): who, as pause and resume say who; "did not run" is the Visits line's; the time says UTC.
+    // UX C2 (rulings 5 and 21): who, as pause and resume say who; "did not run" is the Visits line's; the time says the reader's
+    // zone (this file runs in UTC).
     assert.deepEqual(supplied.provenance, { kind: "supplied", head: "✎ Supplied in #3 · by a person · Affan Dar · 09:05:00 UTC",
         reason: "Server pg1 finished provisioning in Azure after timeout.", origin: "Replaced #2's visit", workflowId: "wf-2", executionId: "nx-provision-src",
         open: "Open in #2", gone: false });

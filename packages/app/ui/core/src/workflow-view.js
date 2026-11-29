@@ -14,7 +14,7 @@
 import { formatLocalTime } from "./formatting.js";
 import { workflowDecisionInferenceEvidence, workflowDecisionModel, workflowDecisionOutputSummary } from "./workflow-decision.js";
 import { WORKFLOW_RUN_STATE_WORDS, workflowAgentModel, workflowSpawnedModels, workflowErrorRouteWords, workflowAskAnswerWords, workflowReasonShown,
-    workflowDuration, workflowFailureDetail, workflowNodeCardWords, workflowOutcomeWord, workflowRunStateWord, workflowShortTime, workflowTimeTitle, workflowUtcTime, workflowVisitBadge,
+    workflowDuration, workflowFailureDetail, workflowNodeCardWords, workflowOutcomeWord, workflowRunStateWord, workflowShortTime, workflowTimeTitle, workflowZoneTime, workflowVisitBadge,
 } from "./workflow-words.js";
 import { workflowRerunCardWords, workflowVisitProvenance } from "./workflow-rerun.js";
 
@@ -2123,10 +2123,11 @@ export function workflowActorText(actor) {
 }
 
 /**
- * An event's or a deadline's time as people read it: "YYYY-MM-DD HH:MM:SS UTC" (UX C2, ruling 10: every Workflow time
- * is UTC; it replaces owner decision local-time-20261104); null for no time. `timeZone` (an IANA name) names another zone.
+ * An event's or a deadline's time as people read it (owner decision local-time-20261104): "YYYY-MM-DD HH:MM:SS <zone>"
+ * in the reader's own time zone, the browser's (the terminal machine's in the TUI), with the zone's short name
+ * (formatLocalTime); null for no time. `timeZone` (an IANA name) fixes the zone, for tests. Stored data stays ISO UTC.
  */
-export function workflowEventTime(value, timeZone = "UTC") {
+export function workflowEventTime(value, timeZone = undefined) {
     return formatLocalTime(value, { timeZone });
 }
 
@@ -2496,8 +2497,8 @@ export function workflowLastMoment(executions) {
  */
 export function workflowReplayLabel(frame) {
     if (!frame) return "";
-    // UX C2 (ruling 10): the timeline's one time says its zone.
-    const at = workflowUtcTime(frame.atMs);
+    // UX C2 (ruling 21): the timeline's one time says the reader's zone.
+    const at = workflowZoneTime(frame.atMs);
     const visit = frame.ordinal !== null ? `${frame.stateId} visit ${frame.ordinal}` : frame.stateId;
     const branch = typeof frame.branchName === "string" && frame.branchName ? `branch ${frame.branchName}`
         : frame.branchIndex !== null ? `item ${frame.branchIndex + 1}` : null;

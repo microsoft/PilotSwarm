@@ -19,7 +19,7 @@ import { workflowLifecycleAtOf } from "../../core/src/workflow-lifecycle.js";
 import { workflowRerunNumbers } from "../../core/src/workflow-rerun.js";
 import { WorkflowToolButton } from "./workflow-tool-button.js";
 import { PHONE_MEDIA_QUERY, useMediaQuery } from "./use-media-query.js";
-import { WORKFLOW_RUN_STATE_WORDS, workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowStartModels, workflowUtcTime } from "../../core/src/workflow-words.js";
+import { WORKFLOW_RUN_STATE_WORDS, workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowStartModels, workflowZoneTime } from "../../core/src/workflow-words.js";
 import {
     BottomPanel, DecisionAvailabilityNotice, Dialog, FacedPicker, LIST_READ_LIMIT, NodeFacts, StartDialog, StateChip, WorkflowNumberPicker, WorkflowRunView, WorkflowStage, revisionLine, runClock, runClockTitle, shownTime, shownTimeTitle,
     workflowGraphMode,
@@ -376,8 +376,8 @@ function SessionRevisionPicker({ definition, revision, onChoose }) {
 function SessionRevisionInfo({ definition, revision, lastTest = null, locked = false, update = null, mayChange = false, packageBusy = null, onCopy, onUseNewer,
     remove = null }) {
     const created = definition.revisions.find(item => item.revision === revision)?.createdAt ?? null;
-    // UX C2 (ruling 10): the header line's one time says its zone.
-    const parts = sessionRevisionInfoWords(definition, revision, { time: created ? workflowUtcTime(created) : null, timeTitle: created ? shownTimeTitle(created) : null });
+    // UX C2 (ruling 21): the header line's one time says the reader's zone.
+    const parts = sessionRevisionInfoWords(definition, revision, { time: created ? workflowZoneTime(created) : null, timeTitle: created ? shownTimeTitle(created) : null });
     const items = [];
     const dot = () => items.push(h("span", { key: `dot${items.length}`, className: "ps-wf-info-dot", "aria-hidden": "true" }, " · "));
     for (const part of parts) {

@@ -3304,8 +3304,8 @@ const liveCaption = async (page, seconds, stateId) => {
             .formatToParts(new Date(ms)).map(part => [part.type, part.value]));
         return `${parts.hour}:${parts.minute}:${parts.second}`;
     }, Date.parse(replayAt(seconds)));
-    // UX C2 (ruling 10): the Live control's one time says UTC.
-    return new RegExp(`^Live (\\d{4}-\\d{2}-\\d{2} )?${clock} UTC · ${stateId}$`);
+    // UX C2 (ruling 21): the Live control's one time says the reader's zone.
+    return new RegExp(`^Live (\\d{4}-\\d{2}-\\d{2} )?${clock} [A-Z][A-Za-z0-9+:-]* · ${stateId}$`);
 };
 /** How the graph lights a step or an edge: [data-lit, data-lit-age, data-current] (null where absent). */
 const litOf = async (locator) => [await locator.getAttribute("data-lit"), await locator.getAttribute("data-lit-age"), await locator.getAttribute("data-current")];
@@ -6143,9 +6143,9 @@ test("agent node: the Node panel says what it does and the Log shows its session
     await expect(details.locator('[data-route="timed_out"]')).toHaveText("✕ limit → pause");
     await expect(details).not.toContainText("runtime error route");
     // OF-S2-2 part 2: states in one word, counts as numbers, no sentence where a value goes. Review 2026-11-28 (UX-A7):
-    // one time format, HH:MM UTC (the full date in a tooltip), so the zone is now said.
+    // one time format, HH:MM and the reader's zone (the full date in a tooltip), so the zone is now said.
     await expect(details.locator('[data-fact="runs"]')).toHaveText(/^Visits\s*2\+?$/);
-    await expect(details.locator('[data-fact="now"]')).toContainText(/since \d{2}:\d{2} UTC/);
+    await expect(details.locator('[data-fact="now"]')).toContainText(/since \d{2}:\d{2} [A-Z][A-Za-z0-9+:-]*/);
     for (const gone of ["Agent working", "Ran 2 times", "loaded history", "If its time limit", "If it fails", "What the agent is told",
         "Last result", "Continues the same session", "See all"]) {
         await expect(details, gone).not.toContainText(gone);
@@ -6168,8 +6168,8 @@ test("agent node: the Node panel says what it does and the Log shows its session
     await expect(first.locator('[data-kind="result"]')).toContainText("produced · {\"fact\":\"PostgreSQL keeps old row versions (MVCC).\"}");
     await expect(first.locator('[data-kind="workflow"]').first()).toContainText("● fact started");
     await expect(visits.nth(0).locator('[data-kind="agent"]')).toContainText("Looking for a fact I have not given yet.");
-    // UX C2 (ruling 10): the Log says its times are UTC once.
-    await expect(log.locator(".ps-wf-alog-note")).toHaveText("Prompt: what the agent got · Agent: what it did · times UTC");
+    // UX C2 (ruling 21): the Log says its rows' zone once.
+    await expect(log.locator(".ps-wf-alog-note")).toHaveText(/^Prompt: what the agent got · Agent: what it did · times [A-Z][A-Za-z0-9+:-]*$/);
     // The base instructions (finding 8): a folded row before the prompt; opened, it reads the whole text kept on the Workflow.
     const baseRow = first.locator(".ps-wf-alog-base");
     await expect(baseRow.locator("summary")).toHaveText("48k chars");

@@ -9,16 +9,16 @@ import { shortSessionId } from "./formatting.js";
 import { compareWorkflowVisitRank, formatSeconds, workflowDoneWords, workflowEndWords, workflowVisitScope, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind, workflowSenderText } from "./workflow-view.js";
 import { workflowErrorLeavesOut, workflowServerErrorWords } from "./workflow-error-words.js";
 import { workflowDecisionSummary } from "./workflow-decision.js";
-import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowUtcClock, workflowUtcTitle } from "./workflow-words.js";
+import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowClock, workflowTimeTitle } from "./workflow-words.js";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = value => (typeof value === "string" && value.trim() ? value.trim() : null);
 const timeOf = value => (typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN);
 
-/** A time as a node's status line says it (review 2026-11-28, UX-A7): "05:37 UTC" (workflowUtcClock). */
+/** A time as a node's status line says it: the reader's clock and zone, "21:37 PST" (workflowClock). */
 export function workflowNodeClock(value, now = Date.now()) {
     const ms = timeOf(value);
-    return Number.isFinite(ms) ? workflowUtcClock(ms) : null;
+    return Number.isFinite(ms) ? workflowClock(ms) : null;
 }
 
 /**
@@ -26,7 +26,7 @@ export function workflowNodeClock(value, now = Date.now()) {
  * anyone else (or a replay) reads a neutral line.
  */
 export function workflowApprovalWaiting(deadline, { mayAnswer = false } = {}) {
-    const due = deadline ? workflowUtcClock(deadline) : null;
+    const due = deadline ? workflowClock(deadline) : null;
     return mayAnswer ? line("Waiting for you", due ? `due ${due}` : null, "You or the session can answer")
         : line("Waiting for an answer", due ? `due ${due}` : null);
 }
@@ -42,8 +42,8 @@ export function workflowApprovalBy(actor) {
 }
 
 /**
- * Review R5: an ended approval, in one line: { verdict: "Approved", rest: "by a person · Ada · 19:33 UTC", title, reason }.
- * Null while it waits. Its time's full UTC is the title.
+ * Review R5: an ended approval, in one line: { verdict: "Approved", rest: "by a person · Ada · 19:33 PST", title, reason }.
+ * Null while it waits. Its full time is the title.
  */
 export function workflowApprovalAnswered(approval) {
     if (!isRecord(approval) || !text(approval.status) || approval.status === "pending") return null;
@@ -51,8 +51,8 @@ export function workflowApprovalAnswered(approval) {
         ?? approval.status.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
     const decision = isRecord(approval.decision) ? approval.decision : null;
     const at = decision?.decidedAt ?? null;
-    return { verdict, rest: line(workflowApprovalBy(decision?.decidedBy), at ? workflowUtcClock(at) : null),
-        title: at ? workflowUtcTitle(at) : null, reason: text(decision?.reason) };
+    return { verdict, rest: line(workflowApprovalBy(decision?.decidedBy), at ? workflowClock(at) : null),
+        title: at ? workflowTimeTitle(at) : null, reason: text(decision?.reason) };
 }
 
 /** A duration (workflowDuration): "820 ms", "4 s", "2 min 5 s", "1 h 3 min". */
@@ -162,16 +162,15 @@ function lastEnded(node, execution, ended = undefined) {
     return done.reduce((best, item) => (!best || compareWorkflowVisitRank(item, best) > 0 ? item : best), null);
 }
 
-/** Words joined as a Workflow value is: "Running · since 17:40 UTC · due 17:41 UTC" (an empty part is left out). */
+/** Words joined as a Workflow value is: "Running · since 17:40 PST · due 17:41 PST" (an empty part is left out). */
 const line = (...parts) => parts.filter(Boolean).join(" · ");
 
 /**
- * Review fixes, ruling 8: the status line's tooltip, its times in full UTC ("since 2026-11-28 17:40:04 UTC · due …"), or
- * null when it says no time.
+ * The status line's tooltip, its times in full ("since 2026-11-28 17:40:04 PST · due …"), or null when it says no time.
  */
 export function workflowNodeNowTitle(node, execution) {
     if (!execution || node?.notReached) return null;
-    const full = value => (value ? workflowUtcTitle(value) : null);
+    const full = value => (value ? workflowTimeTitle(value) : null);
     if (execution.status === "pending") {
         const due = execution.deadline ?? (node?.kind === "approval" ? execution.approval?.deadlineAt ?? null : null);
         return line(execution.enteredAt ? `since ${full(execution.enteredAt)}` : null, due ? `${node?.kind === "wait" ? "until" : "due"} ${full(due)}` : null) || null;
@@ -192,7 +191,7 @@ export function workflowIsRunFailureVisit(node, execution, failure) {
 
 /**
  * Where the node is now, in one line (OF-S2-2 part 2): its state in one word, then its one fact and its times: "Running ·
- * since 17:40 UTC · due 17:41 UTC", "Done · produced · 17:40:04", "Failed · time limit · 17:40:04". A failure's words are
+ * since 17:40 PST · due 17:41 PST", "Done · produced · 17:40:04", "Failed · time limit · 17:40:04". A failure's words are
  * the result's (workflowNodeResult), never said twice.
  */
 export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer = false, failure = null } = {}) {

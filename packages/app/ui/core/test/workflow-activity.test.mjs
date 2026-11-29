@@ -250,6 +250,7 @@ test("the TUI says why the run and the visit shown ended, lists that visit's act
     assert.ok(text.includes("Why it ended: Canceled at once: No longer needed · by Release session · 2026-11-03 08:06:00"), lines.join("\n"));
     assert.ok(!text.includes("parent-1"), "never the session's id");
     assert.ok(lines.includes("Why it ended: The Workflow was canceled while it ran."), lines.join("\n"));
-    assert.ok(lines.includes("Activity of this visit · newest first:"), lines.join("\n"));
+    // UX C2 (ruling 21): the rows' zone is said once, in the heading (this test runs in UTC).
+    assert.ok(lines.includes("Activity of this visit · newest first · times UTC:"), lines.join("\n"));
     assert.ok(lines.includes("2026-11-03 08:05:00 · ⊘ poll canceled: The workflow run was cancelled."), lines.join("\n"));
 });

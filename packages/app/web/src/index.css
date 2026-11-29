@@ -14627,7 +14627,7 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-verdict { font-weight: 600; }
 .ps-wf-verdict { margin: 0; overflow-wrap: anywhere; }
 .ps-wf-tab .ps-wf-visit-head { color: var(--ps-muted); font-weight: 400; font-size: var(--ps-wf-text-xs); }
-/* UX C2 (ruling 10): the Log says its zone once, on one small line. */
+/* UX C2 (ruling 21): the Log says the reader's zone once, on one small line. */
 .ps-wf-log-zone { margin: 0; color: var(--ps-muted); font-size: var(--ps-wf-text-xs); text-align: right; }
 .ps-wf-node-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .ps-wf-io { margin: 0; }
@@ -14649,7 +14649,7 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-approval-reason > input { flex: 1 1 auto; min-width: 0; }
 .ps-wf-approval-context > summary { display: flex; align-items: baseline; gap: 8px; min-width: 0; cursor: pointer; }
 .ps-wf-approval-context[open] > summary .ps-wf-io-digest { display: none; }
-/* Ruling 9: the run bar's face is one line ("#1 ▾ Running · rev 2 · re-run from X · 17:37 UTC · 2:00:35"): the meta cuts
+/* Ruling 9: the run bar's face is one line ("#1 ▾ Running · rev 2 · re-run from X · 17:37 PST · 2:00:35"): the meta cuts
    with an ellipsis (its tooltip has it all); the controls, if the pane is narrow, move below it. */
 .ps-wf-bar-meta { display: inline-block; min-width: 0; color: var(--ps-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ps-wf-bar.is-run > .ps-wf-bar-meta { flex: 1 1 8em; overflow-wrap: normal; }

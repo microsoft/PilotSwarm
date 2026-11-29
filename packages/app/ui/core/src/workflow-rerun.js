@@ -6,7 +6,7 @@
  * here for JSON syntax, size and depth only (R2-S4): Start's own 422 says what does not match the schema. Pure.
  */
 import { randomUuid } from "./random-id.js";
-import { workflowDuration, workflowOutcomeWord, workflowUtcTime } from "./workflow-words.js";
+import { workflowDuration, workflowOutcomeWord, workflowZoneTime } from "./workflow-words.js";
 import { formatLocalTime } from "./formatting.js";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -334,9 +334,9 @@ export function workflowRerunNumbers(definition) {
     return id => byId.get(id) ?? null;
 }
 
-/** A UTC date ("2026-11-27"), for OQ1's note. */
+/** A local date ("2026-11-27"), for OQ1's note. */
 const dateOf = value => {
-    const full = formatLocalTime(value, { timeZone: "UTC" });
+    const full = formatLocalTime(value);
     return full ? full.split(" ")[0] : null;
 };
 
@@ -473,7 +473,7 @@ export function workflowVisitProvenance(visit, { numberOf = null, workflowNumber
         const origin = isRecord(supplied.from) ? supplied.from : {};
         const from = numbered(numberOf, origin.workflowId);
         const by = actorWords(supplied.by);
-        const at = text(supplied.at) ? workflowUtcTime(supplied.at, now) : null;
+        const at = text(supplied.at) ? workflowZoneTime(supplied.at, now) : null;
         const gone = origin.originGone === true;
         // UX C2 (ruling 5): "Supplied in #5 · by a person · Ada"; "did not run" is the Visits line's, the reason the verdict's.
         return { kind: "supplied", head: [`✎ Supplied in ${here}`, by, at].filter(Boolean).join(" · "),
@@ -485,7 +485,7 @@ export function workflowVisitProvenance(visit, { numberOf = null, workflowNumber
         const from = numbered(numberOf, reused.workflowId);
         const entered = Date.parse(visit.enteredAt ?? "");
         const ended = Date.parse(visit.endedAt ?? visit.completedAt ?? "");
-        const ran = Number.isFinite(entered) ? `ran ${workflowUtcTime(entered, now)}` : null;
+        const ran = Number.isFinite(entered) ? `ran ${workflowZoneTime(entered, now)}` : null;
         const took = Number.isFinite(entered) && Number.isFinite(ended) && ended >= entered ? `took ${workflowDuration(ended - entered)}` : null;
         const gone = reused.originGone === true;
         return { kind: "reused", head: [`Reused from ${from ?? "an earlier Workflow"}`, ran, took].filter(Boolean).join(" · "), reason: null, origin: null,

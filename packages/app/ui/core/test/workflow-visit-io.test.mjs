@@ -66,7 +66,7 @@ test("the visit shown follows the timeline: the replayed visit on its node, else
     // Poll's first visit, at its own moment: running then; its input, and its output as it was recorded later, said so.
     const one = shown(0);
     assert.equal(one.id, "nx-poll-1");
-    // UX C2 (ruling 10): the header's times are UTC, said once after the last.
+    // UX C2 (ruling 21): the header's times are the reader's, the zone said once after the last (this file runs in UTC).
     assert.equal(one.header, "Visit 1 of 1 · entered 15:00:00 UTC · running");
     assert.deepEqual(one.input, { text: "{\n  \"n\": 1\n}", truncated: false });
     assert.equal(one.output.kind, "output");

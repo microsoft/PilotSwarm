@@ -1228,7 +1228,7 @@ export function workflowPickerOptionLabel({ number, version = null, state = null
 
 /**
  * Fix 2, rulings 8 and 9: a Workflow's words in full, for the picker's face and option tooltips (and a phone's state):
- * "#1 · Running · rev 2 · re-run from X · started 2026-11-28 17:37:05 UTC · ran 2:00:35". `started`: already formatted.
+ * "#1 · Running · rev 2 · re-run from X · started 2026-11-28 17:37:05 PST · ran 2:00:35". `started`: already formatted.
  */
 export function workflowPickerTitle({ number, state = null, revision = null, origin = null, started = null, took = null }) {
     return [Number.isSafeInteger(number) ? `#${number}` : null, text(state), Number.isSafeInteger(revision) ? `rev ${revision}` : null,

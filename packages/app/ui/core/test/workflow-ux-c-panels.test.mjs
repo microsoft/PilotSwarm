@@ -15,13 +15,12 @@ import { workflowVisitIo } from "../src/workflow-visit-io.js";
 import { workflowRerunSheet, workflowVisitProvenance } from "../src/workflow-rerun.js";
 import * as errorWords from "../src/workflow-error-words.js";
 import { workflowShortTime, workflowTimeTitle } from "../src/workflow-words.js";
-import { WORKFLOW_AGENT_LOG_NOTE } from "../src/workflow-agent-log.js";
 import { ReplayBar, WorkflowLog, workflowApprovalDigest } from "../../react/src/workflow-tab.js";
 import { WorkflowFailureDetails, WorkflowNodeSummary } from "../../react/src/workflow-panels.js";
 import { WorkflowVisitSection } from "../../react/src/workflow-visit-io.js";
 import { done, readModel, states } from "./workflow-fixtures.mjs";
 
-// Not UTC on purpose: every Workflow time is UTC whatever the reader's zone (ruling 10).
+// Not UTC on purpose: every Workflow time is in the reader's own zone (ruling 21, owner decision local-time-20261104).
 process.env.TZ = "America/Los_Angeles";
 const h = React.createElement;
 const AT = "2026-11-28T23:28:38.000Z";
@@ -37,26 +36,26 @@ test("ruling 5: a supplied result did not run: no duration, its reason once in t
     assert.equal(workflowNodeRuns(node, supplied, NOW), "1 · did not run");
     assert.equal(workflowNodeNow(node, supplied, NOW), "Supplied · provisioned · Checked in Azure.");
     const provenance = workflowVisitProvenance(supplied, { numberOf: id => ({ "wf-5": 5, "wf-6": 6 })[id] ?? null, workflowNumber: 6, now: NOW });
-    assert.equal(provenance.head, "✎ Supplied in #6 · by a person · Ada (dev) · 23:28:38 UTC");
+    assert.equal(provenance.head, "✎ Supplied in #6 · by a person · Ada (dev) · 15:28:38 PST");
     const io = workflowVisitIo(node, supplied, { numberOf: () => 5, workflowNumber: 6, now: NOW });
     const html = renderToStaticMarkup(h(WorkflowVisitSection, { io }));
     assert.doesNotMatch(html, /data-field="supplied-reason"/);
     assert.doesNotMatch(html, /Checked in Azure/);
     // A visit that ran keeps its duration.
-    assert.match(workflowNodeRuns(node, visit({ outcome: "provisioned" }), NOW), /^1 · last 7 min 45 s at 23:28 UTC$/);
+    assert.match(workflowNodeRuns(node, visit({ outcome: "provisioned" }), NOW), /^1 · last 7 min 45 s at 15:28 PST$/);
 });
 
 test("ruling 6: one status pattern, Done · <route>, on the Node panel and the graph and TUI state", () => {
     const two = script(["provisioned", "failed"], { provisioned: "configure", failed: "failed" });
     const one = script(["ok"], { ok: "next", failure: "failed" });
-    assert.equal(workflowNodeNow(two, visit({ outcome: "provisioned" }), NOW), "Done · provisioned · 23:36 UTC");
-    assert.equal(workflowNodeNow(one, visit(), NOW), "Done · 23:36 UTC");
+    assert.equal(workflowNodeNow(two, visit({ outcome: "provisioned" }), NOW), "Done · provisioned · 15:36 PST");
+    assert.equal(workflowNodeNow(one, visit(), NOW), "Done · 15:36 PST");
     const agent = { id: "draft", kind: "agent", type: "agent", outcomes: ["done", "blocked"], next: { done: "a", blocked: "b" }, runs: 1 };
-    assert.equal(workflowNodeNow(agent, visit({ outcome: "done" }), NOW), "Done · 23:36 UTC");
+    assert.equal(workflowNodeNow(agent, visit({ outcome: "done" }), NOW), "Done · 15:36 PST");
     const ask = { id: "ask", kind: "request", type: "messaging", mode: "request", outcomes: ["responded", "declined"], next: { responded: "a" }, runs: 1 };
-    assert.equal(workflowNodeNow(ask, visit({ outcome: "responded" }), NOW), "Done · answered · 23:36 UTC");
+    assert.equal(workflowNodeNow(ask, visit({ outcome: "responded" }), NOW), "Done · answered · 15:36 PST");
     const end = { id: "done", kind: "terminal", type: "terminal", outcome: "succeeded", runs: 1 };
-    assert.equal(workflowNodeNow(end, visit({ outcome: null }), NOW), "Done · 23:36 UTC");
+    assert.equal(workflowNodeNow(end, visit({ outcome: null }), NOW), "Done · 15:36 PST");
     // Failed keeps its word.
     assert.match(workflowNodeNow(two, visit({ resultKind: "runtime_error", outcome: "timed_out" }), NOW), /^Failed · limit/);
     // The graph and the TUI say the same: the shared state label.
@@ -109,23 +108,23 @@ test("ruling 9b: a failure's Details: a readable line, stderr in at most 20 line
     assert.doesNotMatch(html.slice(0, raw), /&quot;code&quot;/);
 });
 
-test("ruling 10: every time is UTC: stacked rows bare, said once in the list's label; single times say UTC", () => {
-    // 23:28:38 UTC is 15:28:38 in Los Angeles.
-    assert.equal(workflowShortTime(AT, NOW), "23:28:38");
-    assert.equal(workflowShortTime(AT, Date.parse("2026-11-30T00:00:00Z")), "2026-11-28 23:28:38");
-    assert.equal(workflowTimeTitle(AT), "2026-11-28 23:28:38 UTC");
+test("ruling 21: every time is the reader's: single times say the zone, stacked rows are bare and their list says it once", () => {
+    // 23:28:38 UTC is 15:28:38 PST in Los Angeles.
+    assert.equal(workflowShortTime(AT, NOW), "15:28:38");
+    assert.equal(workflowShortTime(AT, Date.parse("2026-11-30T20:00:00Z")), "2026-11-28 15:28:38");
+    assert.equal(workflowTimeTitle(AT), "2026-11-28 15:28:38 PST");
     const node = script(["ok"], { ok: "next" });
-    assert.equal(workflowVisitIo(node, visit(), { now: NOW }).header, "Visit 1 of 1 · entered 23:28:38 · ended 23:36:23 UTC");
-    assert.equal(workflowVisitIo(node, visit({ status: "pending", endedAt: null }), { now: NOW }).header, "Visit 1 of 1 · entered 23:28:38 UTC · running");
+    assert.equal(workflowVisitIo(node, visit(), { now: NOW }).header, "Visit 1 of 1 · entered 15:28:38 · ended 15:36:23 PST");
+    assert.equal(workflowVisitIo(node, visit({ status: "pending", endedAt: null }), { now: NOW }).header, "Visit 1 of 1 · entered 15:28:38 PST · running");
     const projection = projectWorkflow({ readModel: readModel({ nodeExecutions: [done("poll", 1, "changed", { enteredAt: AT, completedAt: LATER })] }) });
     const frames = workflowReplayFrames(projection.allExecutions);
     const bar = renderToStaticMarkup(h(ReplayBar, { frames, index: null, playing: false, ended: true, startMs: frames[0].atMs, onGo() {}, onPlay() {}, onPause() {} }));
-    assert.match(bar, /Live (2026-11-28 )?23:28:38 UTC · poll/);
+    assert.match(bar, /Live (2026-11-28 )?15:28:38 PST · poll/);
     const log = renderToStaticMarkup(h(WorkflowLog, { events: [{ seq: 1, eventType: "workflow.started", createdAt: AT, data: { runId: "run-1", name: "watch-flow" } }], runId: "run-1" }));
-    assert.match(log, /data-field="log-zone"[^>]*>Times UTC</);
-    assert.doesNotMatch(log, /<time[^>]*>[^<]*UTC/, "each row's time is bare; its tooltip has the full UTC time");
-    assert.match(log, /<time title="2026-11-28 23:28:38 UTC">/);
-    assert.match(WORKFLOW_AGENT_LOG_NOTE, /times UTC$/);
+    assert.match(log, /data-field="log-zone"[^>]*>Times P[SD]T</);
+    assert.doesNotMatch(log, /<time[^>]*>[^<]*P[SD]T/, "each row's time is bare; its tooltip has the full local time");
+    assert.match(log, /<time title="2026-11-28 15:28:38 PST">/);
+    assert.doesNotMatch(renderToStaticMarkup(h(WorkflowLog, { events: [], runId: "run-1" })) + bar + log, /UTC/);
 });
 
 test("ruling 11: the approval Context digest is key: value, never raw JSON", () => {
@@ -146,7 +145,7 @@ test("ruling 19: a failed script's Node verdict is the banner's sentence, said o
     const failure = workflowRunFailure(read.run, [], { graph: read.graph });
     assert.equal(failure.headline, `poll failed: ${SENTENCE}`);
     const node = projection.nodes.find(item => item.id === "poll");
-    assert.equal(workflowNodeNow(node, node.current, NOW, { failure }), `Failed · ${SENTENCE} · 23:36 UTC`);
+    assert.equal(workflowNodeNow(node, node.current, NOW, { failure }), `Failed · ${SENTENCE} · 15:36 PST`);
     const html = renderToStaticMarkup(h(WorkflowNodeSummary, { selected: node, nodes: projection.nodes, select() {}, runId: projection.runId,
         visits: projection.allExecutions, failure }));
     assert.match(html, new RegExp(`data-fact="now"[^>]*>Failed · ${SENTENCE.replace(/[.]/g, "\\.")} · `));

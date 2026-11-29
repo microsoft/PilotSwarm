@@ -1,6 +1,6 @@
 import { workflowNodeSessionTitle, workflowRunFailure } from "./workflow-owner.js";
 import { WORKFLOW_STATE_MARKS, workflowFailureDetail, workflowItemsFraction, workflowOutcomeWord, workflowRunStateWord, workflowRunsText,
-    workflowSessionModel } from "./workflow-words.js";
+    workflowSessionModel, workflowZoneName } from "./workflow-words.js";
 import {
     layoutWorkflowGraph, workflowReadModelView, compactWorkflowExecutions, formatSeconds, projectWorkflow, workflowAgentBindingRows,
     workflowAgentSessionMode, workflowAgentTools, workflowAgentTask, workflowExecutionResult, workflowExecutionValue,
@@ -1960,7 +1960,8 @@ function detailLines(selection, width, decisionCapability = null) {
     const activity = shownVisit?.id && projection.flow?.bound
         ? workflowActivity(projection.events, { runId: projection.flow.runId, nodeExecutionId: shownVisit.id, limit: ACTIVITY_ROWS }) : [];
     if (activity.length) {
-        add("Activity of this visit · newest first:", "cyan");
+        // UX C2 (ruling 21): the rows' times are the terminal machine's; the zone is said once, in the heading.
+        add(`Activity of this visit · newest first · times ${workflowZoneName(Date.now())}:`, "cyan");
         for (const row of activity) {
             add(`  ${row.at ? `${row.at} · ` : ""}${row.what}${row.who ? ` · by ${row.who}` : ""}`, row.level === "error" ? "red" : row.level === "warning" ? "yellow" : "white");
         }
