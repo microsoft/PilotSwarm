@@ -980,11 +980,13 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const onOlder = projection && !projection.historyComplete && typeof controller.loadOlderWorkflowHistory === "function"
         ? () => controller.loadOlderWorkflowHistory(sessionId, { restart: Boolean(projection.historyStale) }).catch(() => {}) : null;
     // UXP-TL-04: a Step back from the oldest visit loaded while older ones exist loads them first, then shows the one before:
-    // page after page older than the oldest page read (continueOlder), until one began before it, or none is left.
+    // page after page older than the oldest page read (continueOlder), until one began before it, or none is left. Stale
+    // history is read again from its start first, as Load older visits does (a narrow timeline shows no Load older visits).
     const [stepBackFrom, setStepBackFrom] = React.useState(null);
-    const loadBefore = React.useCallback(async (beforeMs) => {
+    const loadBefore = React.useCallback(async (beforeMs, stale = false) => {
         for (let page = 0; page < TIMELINE_OLDER_PAGES_MAX; page += 1) {
-            const result = await controller.loadOlderWorkflowHistory(sessionId, { continueOlder: true }).catch(() => null);
+            const result = await controller.loadOlderWorkflowHistory(sessionId, stale && page === 0 ? { restart: true } : { continueOlder: true })
+                .catch(() => null);
             const rows = controller.getState().ui.workflowViews?.[sessionId]?.olderHistory?.sections?.executions?.items;
             if (Array.isArray(rows) && rows.some(row => Date.parse(row?.enteredAt ?? "") < beforeMs)) return;
             if (!result?.ok || !result.rows) return;
@@ -1005,7 +1007,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             setPlaying(false);
             setStepBackFrom(null);
             if (index < 0) {
-                if (onOlder && frames.length) { setStepBackFrom(frames[0].nodeExecutionId); loadBefore(frames[0].atMs); }
+                if (onOlder && frames.length) { setStepBackFrom(frames[0].nodeExecutionId); loadBefore(frames[0].atMs, Boolean(projection?.historyStale)); }
                 return;
             }
             goTo(index);
