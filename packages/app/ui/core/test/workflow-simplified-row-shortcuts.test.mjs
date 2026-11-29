@@ -1,7 +1,7 @@
 /**
  * Workflow Simplified, review UI-1: the session list's lifecycle actions target what it shows selected. A Workflow row
  * selected under its session keeps the session in the middle and is the highlighted row; the shortcuts c (cancel), d (done)
- * and D (delete), in the portal and in the terminal UI, then act on that Workflow, as its Terminate button does, and
+ * and D (delete) in the portal act on that Workflow, as its Terminate button does, and
  * never on the session that owns it (whose cancel or delete would reach its other Workflows too). With the session's own row
  * selected, they act on the session as before.
  *
@@ -84,7 +84,7 @@ test("the portal sends c, d and D to the controller commands", () => {
     }
 });
 
-// Review UI-D1: the terminal UI draws no Terminate picker, so its c and d on a highlighted Workflow open the confirm dialog
+// Review UI-D1: confirm-dialog-only mode (terminal: true) opens the confirm dialog for c and d on a highlighted Workflow
 // it draws and handles (Enter or y sends, Esc or n closes): d stops the Workflow (started nodes finish), c cancels it now,
 // each bound to that Workflow's id and its live run only.
 function terminalHarness({ status = "running", updateWorkflow = null } = {}) {
@@ -112,7 +112,7 @@ for (const [key, command, operation, label] of [
     ["d", UI_COMMANDS.DONE_SESSION, "stop", "Let running nodes finish"],
     ["c", UI_COMMANDS.CANCEL_SESSION, "cancel", "Cancel now"],
 ]) {
-    test(`terminal UI: ${key} on a highlighted Workflow confirms in the terminal, then sends ${operation} for its live run only`, async () => {
+    test(`confirm-dialog mode: ${key} on a highlighted Workflow confirms, then sends ${operation} for its live run only`, async () => {
         const { controller, store, calls } = terminalHarness();
         await controller.handleCommand(command);
         const modal = store.getState().ui.modal;
@@ -133,7 +133,7 @@ for (const [key, command, operation, label] of [
     ["d", UI_COMMANDS.DONE_SESSION, "stop", "Stop"],
     ["c", UI_COMMANDS.CANCEL_SESSION, "cancel", "Cancel"],
 ]) {
-    test(`terminal UI: ${key} refused (403) says the server's reason; a lost answer says so, and sending again keeps the operation id`, async () => {
+    test(`confirm-dialog mode: ${key} refused (403) says the server's reason; a lost answer says so, and sending again keeps the operation id`, async () => {
         const refused = terminalHarness({ updateWorkflow: async () => {
             throw Object.assign(new Error("You may not command this workflow"), { status: 403, code: "WORKFLOW_COMMAND_FORBIDDEN" });
         } });

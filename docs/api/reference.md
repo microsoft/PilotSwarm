@@ -9,7 +9,7 @@ Most callers should use a higher-level client rather than raw HTTP:
 
 - **SDK (Node):** `new PilotSwarmClient({ apiUrl })` / `new PilotSwarmManagementClient({ apiUrl })`
 - **Browser / isomorphic:** [`pilotswarm-sdk/api`](../../packages/sdk/api/README.md)
-- **portal:** `npx pilotswarm remote --api-url <url>`
+- **CLI (auth & agent packages):** `npx pilotswarm auth login --api-url <url>` / `npx pilotswarm agents list --api-url <url>`
 
 To read and write the **Facts** and **Graph** surfaces (below) from an SDK app as
 `FactStore` / `GraphStore` instances rather than raw HTTP, see the

@@ -29,7 +29,7 @@ test("pilotswarm --help, -h, and bare invocation print usage pointing to pilotsw
         assert.match(res.stdout, /pilotswarm agents/);
         assert.match(res.stdout, /pilotswarm-web/);
         assert.match(res.stdout, /pilotswarm-mcp/);
-        assert.doesNotMatch(res.stdout, /terminal ui/i);
+        assert.doesNotMatch(res.stdout, /interactive terminal/i);
     }
 });
 

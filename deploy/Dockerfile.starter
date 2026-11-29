@@ -9,7 +9,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     g++ \
     make \
-    openssh-server \
     postgresql \
     postgresql-client \
     python3 \
@@ -36,12 +35,12 @@ RUN npm run build --workspace=packages/sdk \
     && npm run build:web --workspace=packages/app \
     && useradd --create-home --shell /bin/bash pilotswarm \
     && passwd -d pilotswarm \
-    && mkdir -p /data /run/pilotswarm /run/sshd /app/config \
+    && mkdir -p /data /run/pilotswarm /app/config \
     && cp /app/deploy/config/model_providers.local-docker.json /app/config/model_providers.local-docker.json \
     && chmod +x /app/deploy/bin/*.sh \
     && chown -R pilotswarm:pilotswarm /home/pilotswarm /data /run/pilotswarm /app/packages/app/host /app/packages/app/cli
 
-EXPOSE 3001 2222
+EXPOSE 3001
 VOLUME ["/data"]
 
 ENTRYPOINT ["/app/deploy/bin/start-starter.sh"]

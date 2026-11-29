@@ -1,4 +1,4 @@
-// Workflows are always on (owner 2026-11-08T08:03Z): the portal's and the terminal UI's shared model shows them with no
+// Workflows are always on (owner 2026-11-08T08:03Z): the portal's shared model shows them with no
 // opt-in. There is no switch in the state, a stale `ui/workflowsEnabled` action changes nothing, Workflow rows are kept,
 // the side pane shows its Workflow tab, the terminal's w opens the Workflow view and its help names the Workflow keys,
 // and the attention refresh reads a running Workflow.

@@ -26,10 +26,7 @@ Key files:
 Run the portal version:
 
 ```bash
-npx pilotswarm local \
-   --env .env \
-   --plugin ./examples/devops-command-center/plugin \
-   --worker ./examples/devops-command-center/worker-module.js
+./scripts/portal-start.sh --plugin ./examples/devops-command-center/plugin
 ```
 
 Run the SDK/programmatic version:
@@ -168,7 +165,7 @@ const response = await session.sendAndWait(input, 300_000);
 
 ## portal (`packages/app/host/`)
 
-A full-featured terminal UI for managing multiple concurrent durable sessions, with real-time log visualization and a sequence diagram view.
+A browser portal for managing multiple concurrent durable sessions, with real-time log visualization and a sequence diagram view.
 
 ### Running
 
@@ -221,7 +218,7 @@ npm run portal:start
 
 ### Keyboard Shortcuts
 
-See [Keybindings](../../user-guide/keybindings.md) for the up-to-date portal reference. The shortcut list in this file is intentionally brief because the portal evolves faster than this examples overview.
+See the [Browser Portal Guide](../../user-guide/portal.md) for the up-to-date portal reference.
 
 ### Log View Modes
 

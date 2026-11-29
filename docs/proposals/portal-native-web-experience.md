@@ -503,7 +503,7 @@ The sidebar is more than a flat list — it's a structured, interactive tree:
 
 ---
 
-## Comparison: Terminal UI vs Native Web
+## Comparison: console client vs Native Web
 
 | Aspect | portal | Native Web |
 |--------|--------------|------------|

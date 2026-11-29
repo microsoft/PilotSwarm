@@ -2,7 +2,7 @@
 
 This page explains who can see and act on a session, how to share your work
 with teammates, and the rules PilotSwarm enforces. It applies to both the
-terminal UI and the browser portal — they share one runtime and one set of
+browser portal, CLI, and MCP server — they share one runtime and one set of
 rules.
 
 > **When these rules are active.** Ownership enforcement is a per-deployment
@@ -219,7 +219,7 @@ another, and watch access change.
 
 ---
 
-**See also:** [Browser portal](./portal.md) · [Terminal UI](./portal.md) ·
+**See also:** [Browser portal](./portal.md) ·
 [Local MCP setup & dev auth](./mcp-local-setup.md) ·
 [Web API reference](../api/reference.md). The full design rationale lives in
 [docs/proposals/user-admin-security-model.md](../proposals/user-admin-security-model.md).

@@ -5,7 +5,7 @@ surface of a [PilotSwarm](https://github.com/microsoft/PilotSwarm) deployment:
 
 | Bin | What it is |
 |---|---|
-| `pilotswarm` | Terminal UI. `pilotswarm remote --api-url <portal-url>` attaches to any deployment (auto Entra sign-in); `pilotswarm local` runs an embedded dev stack. `pilotswarm-cli` is an alias. |
+| `pilotswarm` | Headless CLI (`pilotswarm auth login\|status\|logout`, `pilotswarm agents ...`). `pilotswarm-cli` is an alias. |
 | `pilotswarm-web` | The portal server: hosts the browser UI **and** the deployment's Web API (`/api/v1` + `/api/v1/ws`) — the single integration surface every client rides. |
 | `pilotswarm-mcp` | MCP server exposing PilotSwarm sessions/facts/models to Claude Code, Claude Desktop, Copilot CLI, VS Code, Cursor, or any MCP client. |
 
@@ -285,8 +285,8 @@ Full tool catalog, resources, and every flag:
 way to try PilotSwarm or develop a plugin:
 
 ```bash
-pilotswarm local            # bare `pilotswarm` does the same
-pilotswarm local -p ./plugin -n 4
+PORTAL_MODE=local pilotswarm-web
+PLUGIN_DIRS=./plugin WORKERS=4 PORTAL_MODE=local pilotswarm-web
 ```
 
 **Host a portal** — serves the browser UI and the Web API that every client

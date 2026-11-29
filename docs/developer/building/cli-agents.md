@@ -119,18 +119,18 @@ export default {
 };
 ```
 
-## Step 5: Run the CLI app
+## Step 5: Run the layered app
 
-### Local mode
+### Local mode (embedded workers)
 
 ```bash
-npx pilotswarm local --env .env --plugin ./plugin --worker ./worker-tools.js
+PLUGIN_DIRS=./plugin PORTAL_MODE=local npx pilotswarm-web
 ```
 
-### Remote mode
+### Remote mode (external workers)
 
 ```bash
-npx pilotswarm remote --env .env.remote --store "$DATABASE_URL"
+PLUGIN_DIRS=./plugin PORTAL_MODE=remote npx pilotswarm-web
 ```
 
 In remote mode, make sure the remote workers were deployed with the same plugin files and worker tool code.
@@ -169,6 +169,6 @@ See [Agent Contracts](../reference/agent-contracts.md) for the authoritative ver
 
 ## What To Read Next
 
-- [Building CLI Apps](./cli-apps.md)
+- [Building Portal & CLI Apps](./cli-apps.md)
 - [Building Agents For SDK Apps](./sdk-agents.md)
-- [Keybindings](../../user-guide/keybindings.md)
+- [Browser Portal Guide](../../user-guide/portal.md)

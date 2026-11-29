@@ -7,7 +7,7 @@ import {
 } from "../../../app/ui/core/src/formatting.js";
 import { assertEqual } from "../helpers/assertions.js";
 
-describe("terminal UI null guards", () => {
+describe("shared UI null guards", () => {
     it("coerces nullable ids and markup text safely", () => {
         assertEqual(shortSessionId(null), "", "shortSessionId should not throw on null ids");
         assertEqual(shortSessionId("session-12345678-1234"), "session-", "shortSessionId should preserve current truncation semantics");

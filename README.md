@@ -230,10 +230,10 @@ Common entry points:
 - [Building Packages](./docs/building-agent-packages.md) — author uploadable skills, tools, MCP integrations, and agent workflows; zero-agent packages are valid; written to be handed straight to a coding assistant
 - [Building SDK Apps](./docs/developer/building/sdk-apps.md) — app developers using `PilotSwarmClient` and `PilotSwarmWorker`
 - [Building Agents For SDK Apps](./docs/developer/building/sdk-agents.md) — the clearest path for authoring `default.agent.md`, named agents, skills, and tools
-- [Building CLI Apps](./docs/developer/building/cli-apps.md) — plugin- and worker-module-driven apps on the PilotSwarm app host
-- [Building Agents For CLI Apps](./docs/developer/building/cli-agents.md) — the CLI-focused agent-authoring guide
+- [Building Portal & CLI Apps](./docs/developer/building/cli-apps.md) — plugin- and worker-extension-driven apps on the shipped portal and CLI
+- [Building Agents For Layered Apps](./docs/developer/building/cli-agents.md) — agent-authoring guide for layered apps
 - [Example Applications](./docs/developer/building/examples.md) — includes the DevOps Command Center sample for layered apps
-- [Web API Reference](docs/api/reference.md) — the versioned HTTP + WebSocket API (`/api/v1`) behind SDK web mode, `pilotswarm remote --api-url`, and the browser portal
+- [Web API Reference](docs/api/reference.md) — the versioned HTTP + WebSocket API (`/api/v1`) behind SDK web mode, the CLI (`pilotswarm auth` / `pilotswarm agents`), MCP, and the browser portal
 - [Configuration](./docs/developer/reference/configuration.md) — environment variables, blob storage, worker/client options
 - [Deploying to AKS](./docs/developer/deploy/aks.md) — Kubernetes deployment, scaling, and rolling updates
 - [Architecture](./docs/architecture/system.md) — internal design and runtime flow

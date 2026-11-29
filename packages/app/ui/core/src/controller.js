@@ -1954,7 +1954,7 @@ export class PilotSwarmUiController {
     constructor({ store, transport, terminal = false }) {
         this.store = store;
         this.transport = transport;
-        /** Hosted by the terminal UI, which draws no Terminate picker: its row shortcuts use the confirm dialog (review UI-D1). */
+        /** Legacy option for confirm-dialog-only workflow row shortcuts (review UI-D1). */
         this.terminalHost = terminal === true;
         this.catalogTimer = null;
         this.activeSessionUnsub = null;
@@ -2441,8 +2441,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * host Ctrl+V: read an image off the OS clipboard (the transport shells to
-     * the platform clipboard tool — terminals never deliver image bytes),
+     * Read an image off the OS clipboard when supported by the transport,
      * upload it as a session artifact, and stage it on the next message.
      */
     async pasteImageFromClipboard() {
@@ -10679,19 +10678,13 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * Workflow sessions: open the read-only workflow view (host; design 02
-     * "portal: graph, observed state, read-only child sessions"; T115) for
-     * the active session: its states in graph order, the selected state's
-     * details and an agent state's child sessions (workflow-host.js). It asks
-     * for the same reads the portal's workflow pane makes
-     * (ensureWorkflowDefinition, which also reads the read model) and
-     * sends nothing; another kind of session gets a status line instead.
+     * Open the read-only workflow view modal for the active session
+     * (states in graph order, selected state details, and agent child
+     * sessions via workflow-projection.js).
      */
     openWorkflowViewModal() {
         const state = this.getState();
-        // Workflow Simplified (18): the terminal UI keeps the session and opens a Workflow pane for it, as the portal's Workflow
-        // tab does: the Workflow the session's tab would show (a selected Workflow row of this session, an agent node session's own
-        // Workflow with that node selected), else the session's newest Workflow. A workflow that is active itself opens itself.
+        // Keep the session active and open a Workflow pane for it, matching the portal's Workflow tab target.
         const target = workflowPaneTarget(state);
         if (!target) {
             this.dispatch({ type: "ui/status", text: state.sessions.activeSessionId ? "This session has no Workflows yet" : "No session is selected" });
@@ -10725,15 +10718,6 @@ export class PilotSwarmUiController {
         if (!selection || selection.nodes.length === 0) return;
         const next = Math.max(0, Math.min(selection.selectedIndex + delta, selection.nodes.length - 1));
         this.dispatch({ type: "ui/modal", modal: { ...selection.modal, selectedNodeId: selection.nodes[next].id, occurrenceIndex: 0, detailsScroll: 0 } });
-    }
-
-    /**
-     * The workflow view: scroll the selected state's details by `pages`
-     * pages (PgUp/PgDn), within what the details panel can show at the
-     * terminal size the state records (its last line is the last shown).
-     */
-    scrollWorkflowViewDetails(_pages) {
-        // Legacy terminal modal scrolling removed with the terminal UI.
     }
 
     /** The workflow view: choose another occurrence of the selected agent state (Tab, Shift-Tab), cycling. */
@@ -12086,7 +12070,7 @@ export class PilotSwarmUiController {
     /**
      * Workflow Simplified, review UI-1: the Workflow row the session list's actions target. A Workflow row selected under
      * its session keeps the session active (the session stays in the middle) and is highlighted; the Terminate button, and the
-     * shortcuts c, d and D in the portal and the terminal UI, then act on that Workflow, never on its session. Null when no
+     * shortcuts c, d and D in the portal, then act on that Workflow, never on its session. Null when no
      * Workflow row is highlighted, or in select mode (its selection is the target).
      */
     highlightedWorkflowRow(state = this.getState()) {
@@ -12108,8 +12092,7 @@ export class PilotSwarmUiController {
         if (action === "delete") {
             await this.terminateWorkflowRow(workflowId, "delete", workflowRowTitle(state.sessions.byId, state.sessions.byId[workflowId], state.ui.workflowViews));
         } else if (this.terminalHost) {
-            // The terminal UI has no Terminate picker: d stops the Workflow (started nodes finish), c cancels it now, each
-            // through the confirm dialog the terminal draws (review UI-D1).
+            // Confirm-only mode (no Terminate picker): d stops the Workflow (started nodes finish), c cancels it now.
             this.confirmWorkflowRowRun(workflowId, action === "done" ? "stop" : "cancel");
         } else {
             await this.openTerminatePickerModal();
@@ -12118,9 +12101,8 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * Review UI-D1: the terminal UI's c (cancel now) or d (stop: started nodes finish) on a highlighted Workflow row: the
-     * confirm dialog (Enter or y sends, Esc or n closes), bound to that Workflow's id and its live run, as the portal's
-     * Stop dialog sends it. An ended Workflow, or one not read yet, says so on the status line.
+     * Confirm-dialog fallback for c (cancel now) or d (stop: started nodes finish) on a highlighted Workflow row,
+     * bound to that Workflow's id and its live run. An ended Workflow, or one not read yet, says so on the status line.
      */
     confirmWorkflowRowRun(workflowId, operation) {
         const state = this.getState();
@@ -14932,8 +14914,8 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * Give up every unresolved Stop/Steer of the session (the host's Alt+T;
-     * the portal dismisses each notice). Steer text is kept, never dropped.
+     * Clear every unresolved Stop/Steer notice of the session.
+     * Steer text is kept, never dropped.
      */
     giveUpTurnControl(sessionId = this.getState().sessions.activeSessionId) {
         if (!sessionId) return false;
@@ -15924,12 +15906,6 @@ export class PilotSwarmUiController {
                 return;
             case UI_COMMANDS.WORKFLOW_VIEW_NEXT_RUN:
                 this.moveWorkflowViewRun(1);
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_DETAILS_UP:
-                this.scrollWorkflowViewDetails(-1);
-                return;
-            case UI_COMMANDS.WORKFLOW_VIEW_DETAILS_DOWN:
-                this.scrollWorkflowViewDetails(1);
                 return;
             case UI_COMMANDS.WORKFLOW_VIEW_PAUSE_RUN:
                 await this.sendWorkflowViewRunControl("pause");

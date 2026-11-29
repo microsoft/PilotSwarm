@@ -12,7 +12,7 @@ Ship a new `packages/mcp-server` package (`pilotswarm-mcp-server`) that exposes 
 
 ## Motivation
 
-The portal is powerful but requires a terminal, SSH, or port-forward to the cluster. Many workflows — checking session status, sending a message, browsing events, renaming sessions, picking models — are lightweight management operations that don't need a full terminal UI.
+The portal is powerful but requires a terminal, SSH, or port-forward to the cluster. Many workflows — checking session status, sending a message, browsing events, renaming sessions, picking models — are lightweight management operations that don't need a full console client.
 
 An MCP server makes the same operations available to any MCP-capable host: GitHub Copilot in VS Code, GitHub CLI (`gh copilot`), Claude Desktop, or custom agents. The user gets PilotSwarm fleet management inside their existing AI assistant.
 

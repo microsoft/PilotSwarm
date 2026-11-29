@@ -648,7 +648,7 @@ supports named agents.
 
 The portal process also hosts the versioned Web API — HTTP `/api/v1` and
 WebSocket `/api/v1/ws` — used by the SDK's web mode, the
-`pilotswarm-sdk/api` package, and `pilotswarm remote --api-url` (see
+`pilotswarm-sdk/api` package, and the CLI (`pilotswarm auth` / `pilotswarm agents`, see
 [`docs/api/reference.md`](../../api/reference.md)). This requires **no new
 ingress rules**: the existing portal ingress (path `/` prefix, 3600s
 WebSocket timeouts) already covers `/api/v1` and `/api/v1/ws`, and the
@@ -870,7 +870,7 @@ embedding, and internal testing only); don't use it for client apps.
 Or use the portal in remote mode — the only value you need is the portal URL:
 
 ```bash
-npx pilotswarm remote --api-url https://<portal-url>
+npx pilotswarm auth login --api-url https://<portal-url>
 ```
 
 Auth is discovered from the deployment: a no-auth portal starts
@@ -887,7 +887,7 @@ npx pilotswarm auth logout --api-url https://<portal-url>
 No `DATABASE_URL` and no `kubectl` needed — logs stream over the API.
 (`PILOTSWARM_API_URL`, e.g. in `.env.remote`, works instead of the flag.)
 
-> **Operator note.** `pilotswarm remote --store "$DATABASE_URL"` still
+> **Operator note.** `pilotswarm agents --store "$DATABASE_URL"` still
 > works for direct database access, but it is for operators/internal use.
 > `--api-url` and `--store` together are an error.
 
@@ -1174,7 +1174,7 @@ Point the portal at that deployment's portal URL — logs stream over the API,
 so no `kubectl` access or namespace/label flags are needed:
 
 ```bash
-npx pilotswarm remote --api-url https://<alpha-portal-url>
+npx pilotswarm auth login --api-url https://<alpha-portal-url>
 ```
 
 If the deployment runs Entra auth, the portal walks you through a

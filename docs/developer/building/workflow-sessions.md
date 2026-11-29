@@ -365,7 +365,7 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   **Load older** (that session's older page); **Load older visits** reads the
   run's older history. A later visit of a continued agent session names the visit whose base
   instructions it carries instead of repeating them.
-- **Removed** from the Workflow tab, the session list and the terminal UI:
+- **Removed** from the Workflow tab and the session list:
   the Notices bell and the Publish review (and the draft and publish words of
   the YAML editors). Each notice moved to where it applies (the revision line,
   one line over the graph, the Workflow state, the Log) or went away. The
@@ -376,7 +376,7 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   its time ("Running · 2:45"): the Workflow picker shortens first, and when
   the row still cannot hold them, the run's buttons move to a line of their
   own. Fitting the graph keeps it clear of its zoom controls at the bottom.
-- **Terminal UI:** the same model. `w` opens the Workflow pane for the session
+- **Shared controller:** the same projection model underpins the portal Workflow tab
   (its selected Workflow, an agent session's own Workflow at that node, else
   its newest Workflow); Esc goes back to the session. In the session list, `c`,
   `d` and `D` act on the highlighted Workflow row (`c` and `d` open its
@@ -627,7 +627,7 @@ lists them; a connection without them keeps the stage 1 grouping above):
     and events move on with a long run; **Step back** from the oldest visit
     seen loads the older ones first, then shows the one before.
   - On a phone the timeline is one row of 44 px targets ("Older" for **Load
-    older visits**). The terminal UI draws no graph, so it has no timeline and
+    older visits**).
     no lit transitions; its run views are unchanged.
 
 **An agent's test of a revision, on request (stage 2.2).** Testing is
@@ -699,7 +699,7 @@ whether the caller may change it); a person's changes are
 `saveSessionWorkflowDefinition`, `startSessionWorkflowDefinition` and
 `deleteSessionWorkflowDefinition` (see the [API reference](../../api/reference.md)).
 
-**Known limits:** the terminal UI still groups a session's Workflows by name, as
+**Known limits:** legacy views group a session's Workflows by name, as
 in stage 1, and has no revision picker, save or Compare. A person (via Web API,
 portal, or MCP `workflow_definition` `start`) starts a Workflow of a
 session's definition with no captured session tool grant: literal `callTool`
@@ -1709,7 +1709,7 @@ Design for this: keep the coordinator alive and idle (the model and pattern 1), 
 ### Workflows are always on, with the full engine
 
 Workflows need no setting (owner decisions, 2026-11-08): every worker, the
-portal, the MCP server and the terminal UI have them, with the full engine.
+portal and the MCP server have them, with the full engine.
 Every worker serves session orchestration 1.0.83 (the latest version) and
 the Workflow controller (1.1.0 for new runs, and 1.0.0 for runs started at
 it), so every Workflow can use agent, parallel and
@@ -1733,7 +1733,7 @@ and a person can send workflow commands.
   `workflow-testing` only with test mode. `load_skill` serves them to every
   session. The skills index lists them where Workflows are on in the session (a
   Base V1 session's index, and Base V2's), and not while they are off.
-- The portal and the terminal UI always show the Workflow button, tab, pane,
+- The portal always shows the Workflow button, tab, pane,
   `w` key and Workflow rows.
 - MCP always registers `read_workflow`, `list_creatable_workflows`,
   `create_session_for_workflow`, and `read_workflow_skill`, projects
@@ -1816,7 +1816,7 @@ and its tests stay. One deployment flag shows it again:
 
 | Setting | Effect |
 |---|---|
-| `PILOTSWARM_WORKFLOW_TEST_MODE=on` (exactly `on`; off by default) | The `update_workflow` operations `test`, `test_respond` and `test_advance` are declared to agents and taken from them; a person's workflow commands (Web API, MCP) take them and the bootstrap lists them, so the portal and the terminal UI show test controls and test runs. The base guidance mentions the test notice. |
+| `PILOTSWARM_WORKFLOW_TEST_MODE=on` (exactly `on`; off by default) | The `update_workflow` operations `test`, `test_respond` and `test_advance` are declared to agents and taken from them; a person's workflow commands (Web API, MCP) take them and the bootstrap lists them, so the portal show test controls and test runs. The base guidance mentions the test notice. |
 
 Off, agents are not declared the test operations, and an agent's tool answers
 one exactly as an operation that does not exist (the unknown operation's
@@ -1824,7 +1824,7 @@ refusal, with no word of testing); so does a person's command (Web API, MCP).
 "Absent" means an unknown operation, not an unknown route: there is no test
 route, so `POST /api/v1/sessions/{id}/workflow/commands` with a test operation
 answers `400 WORKFLOW_COMMAND_INVALID`, exactly as any unknown operation does
-(an unknown route would be 404). The portal and the terminal UI show no test
+(an unknown route would be 404). the portal show no test
 control or test run: a workflow read says `testMode: true` only while the flag
 is on, and the screens show test runs only on that word. Stored test
 runs are kept but not shown: the workflow read (SDK, Web API, MCP) does not

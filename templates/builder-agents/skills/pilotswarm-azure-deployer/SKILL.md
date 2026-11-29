@@ -101,7 +101,7 @@ Also call out the Azure resources the user must provision:
   callers. `DATABASE_URL` / blob / `HORIZON_*` secrets go ONLY to worker and
   portal pods.
 - Client connect story to document in rollout notes: portal
-  `pilotswarm remote --api-url <url>`; SDK `new PilotSwarmClient({ apiUrl })`;
+  `pilotswarm auth login --api-url <url>`; SDK `new PilotSwarmClient({ apiUrl })`;
   MCP `pilotswarm-mcp --api-url <url>`; Entra deployments sign in
   interactively or via `PILOTSWARM_API_TOKEN`.
 - Post-rollout validation: `GET /api/v1/health` returns

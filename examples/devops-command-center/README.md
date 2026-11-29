@@ -71,22 +71,13 @@ dashboards do not eagerly refresh. The native direct transport stays on durable 
 [live-plane architecture](../../docs/architecture/live-plane.md) for limits
 and reconnect behavior.
 
-From the repo root:
+From the repo root, start the browser portal with the DevOps Command Center plugin:
 
 ```bash
-npx pilotswarm local \
-  --env .env \
-  --plugin ./examples/devops-command-center/plugin \
-  --worker ./examples/devops-command-center/worker-module.js
+./scripts/portal-start.sh --plugin ./examples/devops-command-center/plugin
 ```
 
-Or use the helper script:
-
-```bash
-./scripts/run-devops-cli-sample.sh
-```
-
-The portal title and startup splash are loaded automatically from the plugin metadata.
+The portal title and startup splash are loaded automatically from `plugin.json.portal.branding`.
 
 After first startup, open **Admin Console → Model Providers** and create a
 shared or personal provider instance, then set the user/cluster/system defaults
@@ -98,20 +89,16 @@ compatibility before adding the model's optional `toolCatalog` capability.
 Dispatch is off by default and is not enabled by a router name. It keeps tools
 callable but does not reduce schema tokens. See [Tool Catalog Overflow](../../docs/developer/reference/configuration.md#tool-catalog-overflow-toolcatalog).
 
-This launches the full portal with:
-- Agent picker showing Investigator, Deployer, Reporter, and Builder when you press `n`
-- `Shift+N` opening the model picker first, then the same agent picker
+This launches the browser portal with:
+- Agent picker showing Investigator, Deployer, Reporter, and Builder
 - Watchdog + Janitor running as system agents in the sidebar
 - Sequence diagram showing sub-agent spawning
-- Session rename with `t`, cancel with `c`, done with `d`, delete with `D`
-- Vertical session-list resizing with `{` and `}`
-- Theme switching with `Shift+T`, persisted to `~/.config/pilotswarm/config.json`
-- Storage-backed Files inspector on `m`, including `u` upload, `a` download, `f` filter, `v` fullscreen preview, and `o` open-local-copy when supported
+- Session rename, terminate, theme switching, and storage-backed Files inspector
 - Prompt reference autocomplete:
   - `@query` + `Tab` inserts the selected artifact as an `artifact://sessionId/file` reference
   - `@@query` + `Tab` inserts a durable `session://sessionId` reference you can keep in notes or reuse in SDK prompts
 
-Because this sample uses an allowlist session policy, generic sessions are blocked. `n` will offer only the named DevOps agents instead of a generic-session choice.
+Because this sample uses an allowlist session policy, generic sessions are blocked and the New Session picker offers only the named DevOps agents.
 
 Named-agent titles keep their agent prefix when renamed. For example, renaming an Investigator session to `CPU Spike Investigation` becomes `Investigator: CPU Spike Investigation`.
 
@@ -255,7 +242,7 @@ token accounting remain available to admins. See the
 | Prompt reference workflow | portal `@` / `@@` autocomplete inserts durable artifact/session references that can also be reused from SDK prompts |
 | `ask_user` | Deployer asks for human approval before deploying |
 | Title prefixing | Named-agent sessions keep their prefix, e.g. "Investigator: CPU Spike Analysis" |
-| portal layering | Sample plugin branding, named-agent session picker, and worker-module tools all run on the shipped terminal UI host |
+| Portal layering | Sample plugin branding, named-agent session picker, and worker-module tools run on the shipped portal host |
 | Management client | Rename sessions, cancel, delete |
 
 ### Monitoring several sessions

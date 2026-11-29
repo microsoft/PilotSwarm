@@ -91,7 +91,7 @@ npm run build:web --workspace=pilotswarm >/tmp/portal-build.log 2>&1
 if [[ -n "$PLUGIN_DIR" ]]; then
   export PLUGIN_DIRS="$(cd "$PLUGIN_DIR" && pwd)"
 fi
-PORTAL_ENV_FILE="$ENV_FILE" PORTAL_PORTAL_RUN_MODE="$PORTAL_RUN_MODE" node --env-file="$ENV_FILE" packages/app/web/server.js > /tmp/portal-server.log 2>&1 &
+PORTAL_ENV_FILE="$ENV_FILE" PORTAL_MODE="$PORTAL_RUN_MODE" node --env-file="$ENV_FILE" packages/app/web/server.js > /tmp/portal-server.log 2>&1 &
 SERVER_PID=$!
 echo "$SERVER_PID" > "$PIDFILE"
 

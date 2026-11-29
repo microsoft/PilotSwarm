@@ -6,7 +6,7 @@
 
 You have a codebase. It has bugs you haven't found yet, tests that should exist but don't, and code quality issues hiding in corners nobody's looked at in months. What if you could throw a team of AI agents at it — a coordinator that breaks down the work, specialists that each tackle a different concern — and watch them all run in parallel from your terminal?
 
-That's what PilotSwarm does. It's a durable execution runtime for AI agents, and its CLI gives you a terminal UI where you can launch, monitor, and interact with entire swarms of agents without writing a single line of application code. You define your agents as markdown files, organize them into a plugin, and point the CLI at it.
+That's what PilotSwarm does. It's a durable execution runtime for AI agents, and its browser portal lets you launch, monitor, and interact with entire swarms of agents without writing a single line of application code. You define your agents as markdown files, organize them into a plugin, and point the CLI at it.
 
 In this post, we'll build a **test swarm plugin** from scratch: a coordinator agent that spawns three specialists — a code analyzer, a test runner, and a code reviewer — all working in parallel on your project. By the end, you'll have a reusable plugin you can point at any repository.
 
@@ -357,7 +357,7 @@ The CLI manages workers for you, but understanding the configuration helps when 
 | Log level | — (env only) | `LOG_LEVEL` | `info` | Trace verbosity (`error`, `warn`, `info`, `debug`) |
 | System prompt | `--system` | `SYSTEM_MESSAGE` | from plugin default | Base system message (path or inline) |
 
-In **local mode**, these configure the embedded workers. In **remote mode** (`npx pilotswarm remote`), the portal is a lightweight client — workers run separately and are configured via their own environment:
+In **local mode** (`PORTAL_MODE=local`), these configure the embedded workers. In **remote mode** (`PORTAL_MODE=remote`), the portal is a lightweight client — workers run separately and are configured via their own environment:
 
 ```bash
 # Remote worker environment (.env on the worker machine)

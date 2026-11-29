@@ -45,7 +45,7 @@ It should also ship PilotSwarm's built-in runtime assets:
 
 ### `pilotswarm-cli`
 
-The terminal UI package.
+The console client package.
 
 It should:
 

@@ -1,6 +1,5 @@
 import path from "node:path";
 import os from "node:os";
-import { createRequire } from "node:module";
 import { PilotSwarmWorker, horizonConfigFromEnv, loadExtensionModules, parseExtensionModules } from "pilotswarm-sdk";
 import { getPluginDirsFromEnv } from "./plugin-config.js";
 
@@ -13,13 +12,6 @@ export async function startEmbeddedWorkers({ count, store, testOptions }) {
     if (!count || count <= 0) return workers;
 
     const pluginDirs = getPluginDirsFromEnv();
-
-    let workerModuleConfig = {};
-    if (process.env._HOST_WORKER_MODULE) {
-        const imported = await import(process.env._HOST_WORKER_MODULE);
-        workerModuleConfig = imported.default || imported;
-    }
-
     const sessionStateDir = process.env.SESSION_STATE_DIR || path.join(os.homedir(), ".copilot", "session-state");
     const originalConsole = {
         log: console.log,
@@ -38,7 +30,6 @@ export async function startEmbeddedWorkers({ count, store, testOptions }) {
                 logLevel: process.env.LOG_LEVEL || "error",
                 sessionStateDir,
                 workerNodeId: `local-${index}`,
-                systemMessage: workerModuleConfig.systemMessage || process.env._HOST_SYSTEM_MESSAGE || undefined,
                 pluginDirs,
                 // Bicep-deploy MI flow (set in worker-env ConfigMap by the
                 // overlay .env). Unset for legacy `scripts/deploy-aks.sh`,
@@ -63,12 +54,6 @@ export async function startEmbeddedWorkers({ count, store, testOptions }) {
                 ...(testOptions ? { testOptions } : {}),
             });
 
-            const workerTools = typeof workerModuleConfig.createTools === "function"
-                ? await workerModuleConfig.createTools({ workerNodeId: `local-${index}`, workerIndex: index })
-                : workerModuleConfig.tools;
-            if (workerTools?.length) {
-                worker.registerTools(workerTools);
-            }
             // Same extension hook as the headless worker (examples/worker.js).
             await loadExtensionModules(worker, parseExtensionModules(process.env.PILOTSWARM_EXTENSION_MODULES));
 

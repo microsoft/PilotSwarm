@@ -1,6 +1,6 @@
 // Workflow Simplified, spec 16 (E1, O2): test mode is hidden unless the deployment turns it on. The server says so in its
 // read (`testMode: true`, review UI-5) and lists a test operation in personCommands only while it is on; otherwise the
-// portal and the terminal UI show no test run in a run picker, no test controls and no test calls.
+// portal shows no test run in a run picker, no test controls and no test calls.
 //
 // Run: node --test packages/app/ui/core/test/workflow-simplified-test-mode.test.mjs
 import test from "node:test";
@@ -49,7 +49,7 @@ test("the run picker leaves test runs out with tests: false, and lists them by d
     assert.ok(only.notes.some(note => note.text === "Not started yet."));
 });
 
-test("the terminal UI's projection lists test runs only while the server's test mode is on", () => {
+test("workflowSessionProjection lists test runs only while the server's test mode is on", () => {
     const session = { sessionId: "wf", sessionKind: "workflow", status: "running" };
     const project = model => workflowSessionProjection({ session, view: { readModel: model, readModelRunId: null } });
     const off = project({ ...withCommands([...EVERY, "stop"]), testMode: undefined });

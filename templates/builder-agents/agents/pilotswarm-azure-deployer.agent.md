@@ -45,7 +45,7 @@ performs all datastore operations on callers' behalf. Wire deployments so:
 
 - `DATABASE_URL`, blob and `HORIZON_*` secrets are delivered ONLY to worker
   and portal pods — never to client machines or client-side config
-- users attach with just the portal URL: portal via `pilotswarm remote
+- users attach with just the portal URL: CLI via `pilotswarm auth login
   --api-url <url>`, SDK apps via `new PilotSwarmClient({ apiUrl })`, MCP via
   `pilotswarm-mcp --api-url <url>`
 - portal auth (none | entra) gates the entire API; on Entra deployments the

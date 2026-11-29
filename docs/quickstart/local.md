@@ -109,8 +109,9 @@ Import from `pilotswarm-sdk`:
 import { PilotSwarmClient, PilotSwarmWorker } from "pilotswarm-sdk";
 ```
 
-Inside this repo, the recommended terminal UI path is
-[`run.sh`](../../run.sh) or
+Inside this repo, start the local browser portal with
+`npm run portal:start` (or `scripts/local-pilotswarm.sh up`). For headless
+Web API auth and agent-package commands, use
 [`packages/app/cli/bin/cli.js`](../../packages/app/cli/bin/cli.js).
 
 ---
@@ -288,36 +289,33 @@ public repos, a shared folder, and each person's own folder). It needs
 `DATABASE_URL` and `GITHUB_TOKEN` in `.env`. After a code change, run
 `scripts/local-pilotswarm.sh restart`. The script's header lists the rest.
 
-### portal (embedded workers, local PG)
+### Browser portal (embedded workers, local PG)
 
 ```bash
-./run.sh local --db
-# or
-node packages/app/cli/bin/cli.js local --env .env
+npm run portal:start
 ```
 
-### portal (embedded workers, remote PG)
+### Browser portal (remote PG or remote AKS workers)
 
 ```bash
-./run.sh local
-# or
-node packages/app/cli/bin/cli.js local --env .env.remote
+./scripts/portal-start.sh local --remote-db   # embedded workers, .env.remote
+./scripts/portal-start.sh remote              # client-only portal, AKS workers
 ```
 
-### portal (connect to a deployed runtime)
+### Headless CLI (connect to a deployed runtime)
 
 If someone has already deployed PilotSwarm for you (see
 [Deploying to AKS](../developer/deploy/aks.md)), you only need one value — the
-portal URL. Logs stream over the Web API; no `DATABASE_URL` or `kubectl`
-required:
+portal URL. No `DATABASE_URL` or `kubectl` required:
 
 ```bash
-node packages/app/cli/bin/cli.js remote --api-url https://portal.example.com
+node packages/app/cli/bin/cli.js auth login --api-url https://portal.example.com
+node packages/app/cli/bin/cli.js agents list --api-url https://portal.example.com
 ```
 
-Auth is discovered from the deployment: no-auth deployments start
-immediately, and Entra-protected deployments open your browser for an interactive sign-in in
-the terminal (tokens are cached at `~/.config/pilotswarm/auth/`). You can
+Auth is discovered from the deployment: no-auth deployments work
+immediately, and Entra-protected deployments open your browser for an interactive sign-in
+(tokens are cached at `~/.config/pilotswarm/auth/`). You can
 also sign in ahead of time:
 
 ```bash
@@ -325,7 +323,7 @@ node packages/app/cli/bin/cli.js auth login --api-url https://portal.example.com
 ```
 
 `PILOTSWARM_API_URL` in the environment (or in `.env.remote`) works instead
-of the flag. Direct database access (`pilotswarm remote --store "$DATABASE_URL"`)
+of the flag. Direct break-glass database access (`pilotswarm agents --store "$DATABASE_URL"`)
 still exists, but it's for operators/internal use. See the
 [Web API reference](../api/reference.md) for the underlying API.
 
@@ -358,7 +356,7 @@ dedicated guide:
 
 It covers Azure Blob Storage setup, AKS cluster + ACR provisioning, the
 worker deployment manifest, connecting the portal to the deployment
-(`pilotswarm remote --api-url <portal-url>` — the portal URL is the only
+(`pilotswarm auth login --api-url <portal-url>` — the portal URL is the only
 value users need), sharing one cluster across multiple teams, scaling,
 rolling updates, and troubleshooting.
 
@@ -443,7 +441,7 @@ SYSTEM_MESSAGE="You are a helpful assistant."  # or path to .md file
 PLUGIN_DIRS=./plugin                    # skills, agents, MCP config
 
 # ─── Optional: Remote access (portal → deployed portal) ─────────────
-PILOTSWARM_API_URL=https://portal.example.com   # same as `pilotswarm remote --api-url`
+PILOTSWARM_API_URL=https://portal.example.com   # same as `--api-url` on CLI commands
 
 # ─── Optional: AKS / K8s (direct --store remote mode only) ───────
 K8S_NAMESPACE=copilot-runtime               # for kubectl log streaming

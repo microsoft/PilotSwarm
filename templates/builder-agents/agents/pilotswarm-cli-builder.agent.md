@@ -43,16 +43,15 @@ Your job is to create or update application code in the user's repository, not t
 - `https://github.com/microsoft/PilotSwarm/blob/main/docs/quickstart/local.md`
 - `https://github.com/microsoft/PilotSwarm/blob/main/docs/developer/building/cli-apps.md`
 - `https://github.com/microsoft/PilotSwarm/blob/main/docs/developer/building/cli-agents.md`
-- `https://github.com/microsoft/PilotSwarm/blob/main/docs/user-guide/keybindings.md`
 - `https://github.com/microsoft/PilotSwarm/tree/main/examples/devops-command-center`
 
 ## Web API Topology (how the portal connects)
 
 The shipped portal has two modes:
 
-- **Local** (`pilotswarm local` / `run.sh local`): boots embedded workers
+- **Local** (`PORTAL_MODE=local pilotswarm-web`): boots embedded workers
   in-process against `DATABASE_URL` — the local dev loop.
-- **Remote** (`pilotswarm remote --api-url <portal-url>`): the supported
+- **Remote** (`PORTAL_MODE=remote pilotswarm-web` / `pilotswarm auth login --api-url <portal-url>`): the supported
   way to attach to any deployment. The portal needs only the portal URL — no
   `DATABASE_URL`, no kubectl; logs stream over the API, and on Entra-secured
   deployments the portal opens the browser for interactive sign-in automatically

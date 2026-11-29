@@ -760,7 +760,7 @@ export function workflowTestRunsShown(model) {
 
 /**
  * Whether the server lists a test operation for this workflow (its test mode is on and the workflow takes tests from
- * people): only then does the terminal UI take its test keys (t, a, +); otherwise they do nothing (spec 16). Never throws.
+ * people). Never throws.
  */
 export function workflowTestModeListed(model) {
     const operations = isRecord(model) && isRecord(model.personCommands) && Array.isArray(model.personCommands.operations)

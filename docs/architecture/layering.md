@@ -138,7 +138,7 @@ seam.
 
 | Surface | Supported mode | Internal/dev mode | Direct-only leftovers |
 |---|---|---|---|
-| portal | `pilotswarm remote --api-url <url>` (auto-login) | `pilotswarm` local (boots in-process stack for development) | — |
+| CLI (`pilotswarm`) | `pilotswarm auth login --api-url <url>` / `pilotswarm agents ...` | `pilotswarm agents --store <url>` (break-glass) | — |
 | Portal UI | browser → same-origin `/api/v1` | — | — |
 | MCP server | `pilotswarm-mcp --api-url <url>` | `--store $DATABASE_URL` (co-located/trusted, tests) | `dump_session`, `send_command` (raw command plumbing) |
 | SDK client/mgmt | `{ apiUrl }` | `{ store }` (tests) | raw command channels, session dumps, some usage stats |

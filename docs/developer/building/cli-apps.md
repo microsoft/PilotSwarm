@@ -1,16 +1,15 @@
-# Building CLI Apps
+# Building Portal & CLI Apps
 
-This guide is for people building on the shipped PilotSwarm CLI/portal.
+This guide is for people building layered apps on top of the shipped
+`pilotswarm` application package (the browser portal + Web API server,
+headless CLI, and MCP server).
 
-If you want one concrete layered-app reference while reading this guide, use the DevOps sample in [examples/devops-command-center](../../../examples/devops-command-center).
+If you want one concrete layered-app reference while reading this guide, use
+the DevOps sample in
+[examples/devops-command-center](../../../examples/devops-command-center).
 
-If you want reusable Copilot custom agents that help scaffold this kind of app in another repository, see [Builder Agent Templates](./builder-agents.md).
-
-The current CLI story is simple:
-
-- you use the existing portal binary
-- you provide a plugin directory
-- optionally, you provide a worker module with custom tools
+If you want reusable Copilot custom agents that help scaffold this kind of app
+in another repository, see [Builder Agent Templates](./builder-agents.md).
 
 Download and verify the three matching public release assets using the
 [package installation guide](../../quickstart/packages.md), then install them:
@@ -24,142 +23,44 @@ npm install --save-exact ./dist-tarballs/pilotswarm-sdk-X.Y.Z.tgz \
 The SDK supplies runtime imports such as `defineTool`. Microsoft distributes
 these packages as GitHub Release assets, not registry publications.
 
-This is different from the older `portal-apps.md` AppAdapter concept. Today, the supported path is plugin- and worker-module-driven.
+## What The Application Package Ships
 
-## What The CLI Package Is
+The `pilotswarm` package ships three binaries:
 
-The `pilotswarm` package ships the terminal UI with two modes:
-
-- `local` — embeds workers in the same process as the portal
-- `remote` — runs only the client/portal and connects to a deployment's Web API (already-running workers)
-
-The binary names are:
-
-- `pilotswarm`
-- `pilotswarm` (the application package; `pilotswarm-cli` remains as a bin alias)
+- `pilotswarm-web` — browser portal and versioned Web API server (`/api/v1` +
+  `/api/v1/ws`), running with embedded workers (`PORTAL_MODE=local`) or
+  client-only against remote Kubernetes workers (`PORTAL_MODE=remote`)
+- `pilotswarm` (alias `pilotswarm-cli`) — headless CLI for Web API sign-in
+  (`pilotswarm auth login|status|logout`) and agent-package management
+  (`pilotswarm agents ...`)
+- `pilotswarm-mcp` — stdio MCP server connecting AI coding assistants to any
+  deployment's Web API
 
 ## When To Use This Path
 
-Choose the CLI/portal path when:
+Choose the layered portal/plugin path when:
 
-- you want a ready-made multi-session terminal UI
-- you are happy with the built-in layout and interaction model
-- you mainly want to customize prompts, skills, tools, and plugins
+- you want the built-in browser portal, Web API, and MCP server
+- you mainly want to customize branding, agents, skills, tools, and plugins
 
 Choose the SDK path when:
 
-- you want a different UI or service API
-- you need app-specific behavior outside the shipped portal
+- you want a custom UI or service API
 - you want to embed PilotSwarm into another product
 
-## The Two Extension Hooks
+## Extension Hooks
 
-### 1. Plugin directory
+### 1. Plugin directory (`PLUGIN_DIRS`)
 
-The plugin directory supplies:
+A plugin directory supplies:
 
-- `plugin.json`
+- `plugin.json` — portal branding (`portal.branding.title`,
+  `portal.branding.pageTitle`, `portal.branding.splashFile`, `logoFile`,
+  `faviconFile`), UI loading copy, docs links, and auth settings
 - `agents/*.agent.md`
 - `skills/*/SKILL.md`
+- `session-policy.json`
 - `.mcp.json`
-
-`plugin.json` is not just metadata anymore. The CLI reads it for portal branding:
-
-- `palette.title` → terminal/tab title and root system-session title
-- `palette.splash` or `palette.splashFile` → startup splash and root system-session splash
-
-Pass it with:
-
-```bash
-npx pilotswarm --plugin ./plugin
-```
-
-### 2. Worker module
-
-The worker module supplies local worker-side code such as custom tools.
-
-Pass it with:
-
-```bash
-npx pilotswarm --plugin ./plugin --worker ./worker-tools.js
-```
-
-The module is loaded in local mode and can export:
-
-- `tools`
-- `systemMessage`
-- `skillDirectories`
-- `customAgents`
-- `mcpServers` — inline configs apply to every session (legacy); plugin `.mcp.json` servers form a catalog that agents opt into via frontmatter (see the plugins guide, §6)
-
-The most common use is exporting `tools`.
-
-## Programmatic portal Hosts
-
-An application launcher can also call the public `startServer` export from
-`pilotswarm`. This runs the same full-screen, process-owning portal; normal quit
-stops the controller and exits the process. It is not a concurrent-host or
-embedded-widget API.
-
-Use the optional `logFile` string when the application needs its own diagnostic
-destination:
-
-```js
-import os from "node:os";
-import path from "node:path";
-import { startServer } from "pilotswarm";
-
-await startServer({
-    mode: "remote",
-    apiUrl: "https://portal.example.com",
-    logFile: path.join(os.homedir(), ".my-app", "logs", "palette.log"),
-});
-```
-
-The same option works with an existing local/direct-mode configuration:
-`startServer({ ...config, logFile: applicationLogPath })`.
-
-- Absolute and relative native filesystem paths work on Windows and Unix.
-  Relative paths are resolved against the startup working directory. Missing
-  parent directories are created.
-- The selected file is **truncated at every startup**, then receives
-  `console.log`, `console.warn`, `console.error`, `process.stderr.write`,
-  `process.emitWarning`, and native duroxide tracing. Give separate application
-  processes distinct paths; starting one then does not truncate the other's
-  log.
-- An explicit value must be a non-empty string. Invalid/unusable paths and
-  tracing-initialization errors reject startup, without falling back to the
-  shared default. Post-startup writes retain the host's existing best-effort
-  behavior. Console/stderr/warning hooks are restored on quit or a startup
-  failure after redirection.
-- Omit `logFile` (or use `undefined`) to retain the existing best-effort
-  `/tmp/duroxide-portal.log` behavior, including startup truncation.
-
-Initialize the portal before another component installs process-global duroxide
-tracing. This option only selects host diagnostics: it does not change remote
-worker log streaming, user configuration, authentication caches, or artifact
-export paths. It is a programmatic host option, not a new CLI flag or
-environment variable.
-
-## Recommended App Layout
-
-```text
-my-cli-app/
-├── .env
-├── plugin/
-│   ├── plugin.json
-│   ├── agents/
-│   │   ├── default.agent.md
-│   │   └── reviewer.agent.md
-│   ├── skills/
-│   │   └── code-review/
-│   │       └── SKILL.md
-│   └── .mcp.json
-└── worker-tools.js
-```
-
-For a fuller example with layered agents, skills, session policy, portal branding, and mock tools, see [examples/devops-command-center](../../../examples/devops-command-center).
-The repo-root launcher for that sample is [scripts/run-devops-cli-sample.sh](../../../scripts/run-devops-cli-sample.sh).
 
 Minimal `plugin.json` example:
 
@@ -169,13 +70,20 @@ Minimal `plugin.json` example:
   "description": "DevOps Command Center",
   "version": "1.0.0",
   "portal": {
-    "title": "DevOps Command Center",
-    "splashFile": "./splash.txt"
+    "branding": {
+      "title": "DevOps Command Center",
+      "pageTitle": "DevOps Command Center Portal",
+      "splashFile": "./splash.txt"
+    }
   }
 }
 ```
 
-## Minimal Worker Module
+### 2. Worker extension modules (`PILOTSWARM_EXTENSION_MODULES`)
+
+Custom tools and worker hooks are registered by exporting a module and passing
+its path in `PILOTSWARM_EXTENSION_MODULES` (or wiring it directly into a
+`PilotSwarmWorker` process):
 
 ```js
 import { defineTool } from "pilotswarm-sdk";
@@ -198,96 +106,44 @@ export default {
 
 ## Running Locally
 
-```bash
-npx pilotswarm local --env .env --plugin ./plugin --worker ./worker-tools.js
-```
-
-In local mode:
-
-- the portal starts the client
-- the portal starts embedded workers
-- your plugin directory and worker module are loaded in the same process
-
-This is the easiest way to build and test a CLI app.
-
-## Running Against Remote Workers
-
-Remote mode connects the portal to a deployment over its Web API (see the [API reference](../../api/reference.md)). The only value you need is the portal URL:
+From a repo checkout, launch the portal with your plugin directory:
 
 ```bash
-npx pilotswarm remote --api-url https://portal.example.com
+./scripts/portal-start.sh --plugin ./plugin
 ```
 
-You can also set `PILOTSWARM_API_URL` instead of passing the flag, including via `--env .env.remote`.
+Or run the installed binary directly:
 
-Compared to the old database-connected remote mode:
+```bash
+PLUGIN_DIRS=./plugin PORTAL_MODE=local pilotswarm-web
+```
 
-- no `DATABASE_URL` or database credentials
-- no `kubectl` — logs stream over the API
-- auth is discovered from the deployment: no-auth deployments start immediately; Entra deployments open your browser for an interactive sign-in (authorization code + PKCE), with a token cache at `~/.config/pilotswarm/auth/`. Use `--device-code` for headless hosts where the tenant allows it
+In `PORTAL_MODE=local`, the portal starts embedded workers in the same process.
+In `PORTAL_MODE=remote`, the portal is client-only and connects to external
+workers (for example on AKS) that must carry the same plugin files and tool
+code.
 
-You can manage sign-in explicitly with the auth subcommands:
+## Authenticating & Managing Packages With The CLI
+
+The headless CLI talks to any deployment over its Web API (see the
+[API reference](../../api/reference.md)):
 
 ```bash
 npx pilotswarm auth login --api-url https://portal.example.com
 npx pilotswarm auth status --api-url https://portal.example.com
 npx pilotswarm auth logout --api-url https://portal.example.com
+npx pilotswarm agents list --api-url https://portal.example.com
 ```
 
-Deployments that use the `dev` auth provider need no browser sign-in: set
-`PILOTSWARM_DEV_USER` to a persona from the deployment's roster, for example
-`alice`. `auth login` and `auth status` reject personas outside the roster.
-`auth logout` does not change the persona; unset `PILOTSWARM_DEV_USER` instead.
-
-For operators and internal use, the direct store-connected variant still works:
-
-```bash
-npx pilotswarm remote --env .env.remote --store "$DATABASE_URL"
-```
-
-The K8s log-tail flags (`-c`, `--namespace`, `--label`) only apply in this direct mode. Passing `--api-url` and `--store` together is an error.
-
-In remote mode:
-
-- the portal is client-only
-- your local `--plugin` and `--worker` do not magically change the remote workers
-- the remote worker image or process must already include the same plugins and tool code
-
-This is the most important CLI caveat.
-
-## What You Can And Cannot Customize Today
-
-### Easy
-
-- prompts
-- agents
-- skills
-- MCP config
-- local worker-side tools
-- model and app-level default prompt overlays
-
-### Harder / contributor-level
-
-- layout
-- panes
-- rendering rules
-- observer lifecycle
-- session-list behavior
-- prompt editor behavior and keybindings
-
-For those, you are working on PilotSwarm itself. See [Working On PilotSwarm](../contributing/working-on-pilotswarm.md).
-
-## portal Contracts Worth Knowing
-
-- The CLI always prefers the root `pilotswarm` system session as the initially selected session when it exists.
-- `?` opens the keybinding modal in navigation modes.
-- In prompt mode, `Esc` returns focus to navigation mode.
-- The prompt editor supports multiline input: `Option+Enter` inserts a newline instead of submitting.
-- If you change keybindings in the portal implementation, update the startup help hint, the help modal, and any contextual status hints together.
+You can also set `PILOTSWARM_API_URL` instead of passing `--api-url`.
+Entra-protected deployments open your browser for interactive sign-in
+(authorization code + PKCE) and cache tokens at `~/.config/pilotswarm/auth/`;
+use `--device-code` on headless hosts where the tenant permits it.
+Deployments using the `dev` auth provider need no browser sign-in: set
+`PILOTSWARM_DEV_USER` to a persona from the deployment's roster.
 
 ## What To Read Next
 
-- [Building Agents For CLI Apps](./cli-agents.md)
-- [Keybindings](../../user-guide/keybindings.md)
+- [Building Agents For Layered Apps](./cli-agents.md)
 - [Examples](./examples.md)
 - [Getting Started](../../quickstart/local.md)

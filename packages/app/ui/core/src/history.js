@@ -1951,9 +1951,9 @@ export function getNextHistoryEventLimit(currentLimit = DEFAULT_HISTORY_EVENT_LI
 /**
  * The canvas event's chat item, shared verbatim by the bulk loader and the
  * live append path — a reload must not change the transcript. `text` carries
- * the bare artifact URI because the host's press-a picker extracts
- * `artifact://` links from message text; the rendered line builds its own
- * runs and never shows this string.
+ * the bare artifact URI so link-extracting helpers can inspect `artifact://`
+ * links from message text; the rendered line builds its own runs and never
+ * shows this string.
  */
 function buildCanvasChatItem(event) {
     const sessionId = event.sessionId || null;
@@ -2021,13 +2021,9 @@ export function buildHistoryModel(events = [], options = {}) {
             continue;
         }
         if (event.eventType === "session.canvas_updated") {
-            // A flagged chat item, not a plain message: the PORTAL chat skips
-            // it entirely (the canvas pane updating is the signal there),
-            // while the host — which cannot render the canvas — shows it as an
-            // ordinary artifact link. Shared data, host-chosen affordance,
-            // same precedent as the download hint. `text` carries the bare
-            // artifact URI for the host's press-a picker, which extracts
-            // `artifact://` links from message text.
+            // A flagged chat item, not a plain message: the portal chat skips
+            // it (the canvas pane updating is the signal there), while
+            // text-only consumers can read the bare artifact URI from `text`.
             chat.push(buildCanvasChatItem(event));
             const activityItem = formatActivity(event);
             if (activityItem) activity.push(activityItem);

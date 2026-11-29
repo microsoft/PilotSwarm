@@ -58,7 +58,7 @@ bytes under an existing version or substitute a sibling source checkout.
 Use the installed binaries without triggering registry downloads:
 
 ```bash
-./node_modules/.bin/pilotswarm remote --api-url https://portal.example.com
+./node_modules/.bin/pilotswarm auth login --api-url https://portal.example.com
 ./node_modules/.bin/pilotswarm-mcp --api-url https://portal.example.com
 ```
 

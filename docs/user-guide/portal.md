@@ -1,7 +1,7 @@
 # PilotSwarm User Guide — Browser Portal
 
 This guide walks through the browser portal scenario by scenario. Same
-sessions, same runtime as the [terminal UI](./portal.md) — different surface.
+sessions and durable workflows in your browser.
 
 The portal lives at `http://localhost:3001` by default. You can switch
 between the portal and the portal at any time; they don't conflict.

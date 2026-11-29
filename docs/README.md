@@ -14,9 +14,8 @@ Running in minutes.
 Driving sessions as an end user — scenario-based, from "say hello" to
 multi-hour multi-agent workflows.
 
-- [Terminal UI track](./user-guide/portal.md) · [Browser portal track](./user-guide/portal.md)
-- [Keybindings](./user-guide/keybindings.md) — portal controls and slash commands
-- [Workflows](./user-guide/workflows.md) — hand a fixed procedure to the server and watch it as a graph: the portal walkthrough, the SDK, HTTP API, MCP server and terminal, and the agent tools
+- [Browser portal guide](./user-guide/portal.md) — sessions, chat, inspector tabs, canvas, sharing, and admin console
+- [Workflows](./user-guide/workflows.md) — hand a fixed procedure to the server and watch it as a graph: the portal walkthrough, the SDK, HTTP API, MCP server, and the agent tools
 - [Working in folders and repos](./user-guide/workspaces.md) — session workspaces: repo clones, your own folder, the shared folder
 
 ## 3. [Architecture](./architecture/README.md)

@@ -42,7 +42,7 @@ Your job is to create or update application code in the user's repository, not t
 The portal server is not just the browser UI host — it **hosts the deployment's
 Web API** (HTTP `/api/v1` + WebSocket `/api/v1/ws`), which is the single
 integration surface for every client: the browser portal itself, the portal in
-remote mode (`pilotswarm remote --api-url`), SDK apps
+CLI (`pilotswarm auth` / `pilotswarm agents`), SDK apps
 (`new PilotSwarmClient({ apiUrl })`), the MCP server (`pilotswarm-mcp
 --api-url`), and any custom UX built on the zero-dependency
 `pilotswarm-sdk/api` package. Consequences for portal work:

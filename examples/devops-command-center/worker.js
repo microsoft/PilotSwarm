@@ -2,7 +2,7 @@
  * DevOps Command Center — Legacy worker-module alias.
  *
  * Usage:
- *   npx pilotswarm local --env ../../.env --plugin ./plugin --worker ./worker.js
+ *   PILOTSWARM_EXTENSION_MODULES=./worker.js PLUGIN_DIRS=./plugin pilotswarm-web
  */
 import { createDevopsTools } from "./tools.js";
 

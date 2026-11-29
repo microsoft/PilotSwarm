@@ -24,7 +24,6 @@ Focused designs:
   tools, interactive contracts, reusable canvas apps, gating and caps
 - [Facts store](./facts.md) — the memory subsystem's design spec
 - [Session creation policy](./session-creation-policy.md) — who may create what
-- [portal architecture](./portal.md) — the shared terminal/browser UI stack
 - [Component interactions](./component-interactions.md) — message-flow diagrams
 - [Internals](./internals/README.md) — CMS schema and SessionManager, for
   contributors working in those files

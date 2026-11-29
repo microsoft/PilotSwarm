@@ -17,7 +17,7 @@ This page has three parts:
   5. [Share it with others](#5-share-it-with-others)
 - **[Part 2: Other ways to work with Workflows](#part-2-other-ways-to-work-with-workflows)**,
   for developers and operators: the SDK, the HTTP API, the MCP server, the
-  terminal UI and the deployment settings.
+  and the deployment settings.
 - **[Part 3: Reference for agents](#part-3-reference-for-agents)**, for agents
   that write and run Workflows for a person: the tools, the order of calls,
   the rules that matter and the mistakes to avoid.
@@ -559,14 +559,14 @@ an MCP client and from the terminal. Two facts hold everywhere:
   owning session; a person answers that session in words, and the session's
   agent replies to the Workflow. No surface answers a request directly.
 
-| | Portal | SDK and HTTP API | MCP server | Terminal UI |
-|---|---|---|---|---|
-| Write and save a definition | Ask the session, or edit the YAML | Ask the session, or `saveSessionWorkflowDefinition` | `read_workflow_skill` + `workflow_definition` (`validate`, `save`), or ask the session | Ask the session, or `e` |
-| Start it | **Start…** | Ask the session, or `startSessionWorkflowDefinition` | `list_creatable_workflows` + `create_session_for_workflow`, or `workflow_definition` `start` | `S` |
-| Watch it | Graph, Log, timeline | `readWorkflow`, `getSessionEvents` | `read_workflow` | `w` |
-| Pause, resume, stop, cancel, variables | Header buttons, **Variables** | `updateWorkflow` | `update_workflow` | `p` `r` `s` `c`, `v` `V` |
-| Send typed input to a `receive` step | — | `sendWorkflowInput` (`POST /api/v1/sessions/:sessionId/workflow/inputs`) | `send_workflow_input` | — |
-| Answer its request | Answer the session | Send the session a prompt | `send_and_wait` to the session | Answer the session |
+| | Portal | SDK and HTTP API | MCP server |
+|---|---|---|---|
+| Write and save a definition | Ask the session, or edit the YAML | Ask the session, or `saveSessionWorkflowDefinition` | `read_workflow_skill` + `workflow_definition` (`validate`, `save`), or ask the session |
+| Start it | **Start…** | Ask the session, or `startSessionWorkflowDefinition` | `list_creatable_workflows` + `create_session_for_workflow`, or `workflow_definition` `start` |
+| Watch it | Graph, Log, timeline | `readWorkflow`, `getSessionEvents` | `read_workflow` |
+| Pause, resume, stop, cancel, variables | Header buttons, **Variables** | `updateWorkflow` | `update_workflow` |
+| Send typed input to a `receive` step | — | `sendWorkflowInput` (`POST /api/v1/sessions/:sessionId/workflow/inputs`) | `send_workflow_input` |
+| Answer its request | Answer the session | Send the session a prompt | `send_and_wait` to the session |
 
 ## 2.1 The SDK
 
@@ -755,21 +755,7 @@ To write and run your own Workflow directly from an MCP client:
 5. Poll `read_workflow { session_id: "<workflowId>" }` for progress and output, and control runs with `update_workflow`. To answer a Workflow `request` step, message `owner_session_id` with `send_and_wait`.
 6. To go on from a step of an ended Workflow, read `read_workflow_skill { name: "workflow-rerun" }`, preview with `read_workflow { session_id, rerun_plan: {} }`, then call `workflow_definition { operation: "start", owner_session_id, rerun_from: { workflow_id }, key }` without `inputs` or `workspace`. Over MCP a re-run never reuses an answered approval (`403 RERUN_APPROVAL_REUSED`).
 
-## 2.4 The terminal UI
-
-The terminal UI has the same model without the graph:
-
-- In a session, `w` opens the Workflow pane, and `Esc` returns to the session.
-- In the Workflow pane: `S` opens the Start form; `p`, `r`, `s` and `c`
-  pause, resume, stop and cancel the run shown; `v` and `V` change its
-  variables; `e` edits the YAML; `C` compares two revisions.
-- In the session list, on a Workflow's row: `d` stops it (started steps
-  finish), `c` cancels it now, and `D` deletes it. Each asks first.
-
-The terminal has no timeline and no **Run again…**; ask the session in words
-instead.
-
-## 2.5 Deployment settings
+## 2.4 Deployment settings
 
 Workflows are part of every deployment; there is no switch to turn them off.
 Operators can change these:

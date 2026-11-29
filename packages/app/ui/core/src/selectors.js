@@ -586,8 +586,7 @@ export const OWNER_BADGE_HUES = 12;
 export function ownerBadgeHue(key) {
     const text = String(key || "").trim().toLowerCase();
     if (!text) return 0;
-    // FNV-1a: tiny, dependency-free, and stable across processes — a hash that
-    // changed between the portal would defeat the whole purpose.
+    // FNV-1a: tiny, dependency-free, and stable across processes and reloads.
     let hash = 0x811c9dc5;
     for (let i = 0; i < text.length; i += 1) {
         hash ^= text.charCodeAt(i);

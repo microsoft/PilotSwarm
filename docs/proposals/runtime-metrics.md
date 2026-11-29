@@ -267,7 +267,7 @@ Recommended observability stance:
      ▼
 ┌─────────────────────────────────────────────────────────────┐
 │ portal Local Mode                                              │
-│ - terminal UI                                               │
+│ - console client                                               │
 │ - management surface                                        │
 │ - 4 local workers                                           │
 │ - OTel MeterProvider + OTLP exporter                        │

@@ -124,7 +124,7 @@ cp -R templates/builder-agents/skills/* .github/skills/
 ## Topology Baseline (all templates assume this)
 
 Every deployment exposes one integration surface: the portal's Web API
-(`/api/v1` + `/api/v1/ws`). Clients — portal (`pilotswarm remote --api-url`),
+(`/api/v1` + `/api/v1/ws`). Clients — browser portal, CLI (`pilotswarm auth` / `pilotswarm agents`),
 SDK apps (`new PilotSwarmClient({ apiUrl })`), the MCP server
 (`pilotswarm-mcp --api-url`), and custom UXes on `pilotswarm-sdk/api` —
 hold only the portal URL (plus an Entra token where auth is enabled). Only
