@@ -1,23 +1,45 @@
 # Changelog
 
-## Unreleased
+## 0.8.20 — 2026-11-29
+
+**Upgrade: stop every worker, the portal and the MCP server, deploy, then start
+them. Do not roll the workers.** Additive CMS migration 0104 (the re-run
+columns of `workflow_runs`, `workflow_node_executions` and `workflow_inbox`)
+runs when the first new worker starts; keep it in place on rollback. No
+replayed code changed: session orchestration stays 1.0.86, the Workflow
+controller stays 1.3.0 and the workflow-effect versions stay at 1.0.0 to 1.2.0,
+with the same code as 0.8.19, so a worker replays existing histories as before.
+0104 only adds nullable columns and checks that accept rows with no re-run
+data, so it is not the reason to stop either. The stop is for workers of two
+versions that run Workflow activities at the same time:
+
+- A child Workflow's `WorkflowEnded@1` notice to its parent now has a new form
+  (`runId`, and outputs up to 195,584 bytes). A 0.8.20 worker accepts a retry
+  of a notice in either form. A 0.8.19 worker that retries a notice that a
+  0.8.20 worker already stored fails with `OPERATION_CONFLICT`, because the
+  stored notice differs from the one it builds. The parent has the message, but
+  a parent that waits in a `receive` may not wake.
+- Only 0.8.20 activities know a re-run's reused visits. A 0.8.19 worker that
+  takes a step of a re-run fails it, and a 0.8.20 portal or MCP server can
+  start a re-run while 0.8.19 workers still run.
+
+**Rollback:** let every active re-run finish or cancel it, and drain child end
+notices: let running child Workflows finish and keep the new workers up until
+every ended child has told its parent (no child end notice pending or
+retrying). Then stop every worker, deploy the older release, and start them.
+See "Upgrading to whole child Workflow results" and "Upgrading to Workflow
+re-run from a step" in
+[`docs/developer/deploy/aks.md`](docs/developer/deploy/aks.md).
 
 - **Workflow re-run:** Choose a different outcome for a completed decision
   step and give a reason. The re-run follows that route without calling the
   Decision model again.
-
-**Upgrade: stop every worker, deploy, then start them. Do not roll the
-workers.** No CMS migration, and no session orchestration or Workflow
-controller version change. Why: a child Workflow's `WorkflowEnded@1` notice to
-its parent now has a new form (`runId`, and outputs up to 195,584 bytes). An
-old worker that replays a new-style `WorkflowEnded@1` notice fails with
-`OPERATION_CONFLICT`, because the stored notice differs from the one it
-builds; the parent still has the message. **Rollback:** drain child end
-notices first. Let running child Workflows finish and keep the new workers up
-until every ended child has told its parent (no child end notice pending or
-retrying), then stop every worker, deploy the older release, and start them.
-See "Upgrading to whole child Workflow results" in
-[`docs/developer/deploy/aks.md`](docs/developer/deploy/aks.md).
+- **Workflow re-run options in the Portal:** a **Re-run options** arrow next
+  to **Run again…** offers the visit shown in timeline history, then the
+  selected node's visit, or the failure when no node is selected. On a desktop,
+  **Re-run from here…**, **Live** or **Latest** and **Load older visits** sit
+  in a row above the timeline's transport, so **Step back** stays under the
+  pointer. A phone keeps one compact row and has no timeline re-run button.
 
 **Behaviour change for existing Workflow parents.** Child outputs from about
 16 KiB to 195,584 bytes, which `0.8.19` left out of `WorkflowEnded@1`
@@ -77,6 +99,24 @@ that parent is live, is not a Workflow, and has the same effective owner; an
 ended parent is skipped. A worker lost between the admission commit and the
 enqueue sends none; a parent not started yet gets no deferred notice. The approval stays readable and
 answerable without it.
+
+### Workflows: the same reads on every surface; people are not identified
+
+- Workflow overviews include ISO UTC `createdAt` and `finishedAt` (`null`
+  until the run ends) on `runs[]` and `run`. Definition list and detail
+  responses, and the Workflow overview, include `number`, the Portal's 1-based
+  position among the definition's started Workflows (`null` for drafts).
+- Agent execution rows include `agentModel` (`{ model, reasoningEffort,
+  contextTier, source }`) when a spawn recorded it. Variable history reads
+  include `kv.change` (actor and timestamp) for the revision.
+- Approval owners, approval answers, Workflow event actors, new answers in
+  `${states.<approval>.output.decidedBy}` and answer receipts show a person as
+  `{ by: "a person", name? }`, never a sign-in provider or subject. Typed-input
+  events and inbox reads use `sender` instead of a person's
+  `senderSessionId`. Reads also mask legacy approval identities and person
+  sender IDs carried in variables, run inputs, outbox and event previews, and
+  re-run recaps. The server still checks approval ownership against the
+  private record; typed-input delivery and matching do not change.
 
 ### Workflows: re-run from a step
 
@@ -268,6 +308,16 @@ Stop ends its turn unsaved), and a recovery that starts a fresh conversation
   instead of rendering the raw `[canvas-action] {...}` JSON as chat text.
   Cross-sender merged turns (whether flagged with `mergedMessages` or carrying
   unattributed `[FROM:]` headers) stay unsplit.
+- The chat keeps its place, on a phone and a desktop, when you open and close
+  an artifact preview, the phone's maximized chat, Files, Diagnostics, the
+  canvas or the Workflow tab.
+- A Workflow's live Log shows new entries, failures included, without a
+  reopen: the SDK's `subscribeSessionEvents(sessionId, handler)` subscribes to
+  a session's durable events without resuming its conversation, and
+  subscribers of one session share one event poll.
+- A recorded JSON `null` output shows as `null` in the Portal.
+- A session summary title no longer names the title prompt itself ("Session
+  Title Generation"): the summarizer gets the transcript in a delimited block.
 
 ### Decision cleanups
 
