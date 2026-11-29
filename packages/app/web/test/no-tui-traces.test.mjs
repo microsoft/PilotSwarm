@@ -9,6 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../../..");
 
 const SELF_PATH = "packages/app/web/test/no-tui-traces.test.mjs";
+const ARCHIVE_BRANCH_REF = /waldemort\\?\/archive-tui-and-legacy-orchestrations/g;
 
 function isExemptPath(relPath) {
     if (relPath === SELF_PATH) return true;
@@ -64,7 +65,8 @@ test("repository has zero TUI token traces outside exempted historical files", (
         const text = buf.toString("utf8");
         const lines = text.split(/\r?\n/);
         for (let idx = 0; idx < lines.length; idx++) {
-            if (forbiddenCI.test(lines[idx]) || forbiddenCS.test(lines[idx])) {
+            const sanitized = lines[idx].replace(ARCHIVE_BRANCH_REF, "");
+            if (forbiddenCI.test(sanitized) || forbiddenCS.test(sanitized)) {
                 hits.push(`${relPath}:${idx + 1}: ${lines[idx].trim().slice(0, 140)}`);
                 if (hits.length >= 100) break;
             }
