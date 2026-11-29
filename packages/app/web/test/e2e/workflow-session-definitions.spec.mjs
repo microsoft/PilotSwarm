@@ -1522,7 +1522,9 @@ test.describe("UXP-TL-01: a phone (390 x 844, touch)", () => {
         // The inset pane (374 px, under about 380) shows the shape and the time; the word is read and in the tooltip, never cut.
         await expect(chip.locator(".ps-wf-state-label")).toHaveCSS("position", "absolute");
         await expect(chip.locator(".ps-wf-state-glyph")).toBeVisible();
-        await expect(chip).toHaveAttribute("title", /^Running/);
+        // The state is a button named and titled by the whole state (review F6).
+        await expect(bar.locator(".ps-wf-state-button")).toHaveAttribute("aria-label", /^Running · 2:03:\d{2}$/);
+        await expect(bar.locator(".ps-wf-state-button")).toHaveAttribute("title", /^Running/);
         const cut = (locator) => locator.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
         for (const part of [chip, chip.locator(".ps-wf-state-time")]) {
             const size = await cut(part);

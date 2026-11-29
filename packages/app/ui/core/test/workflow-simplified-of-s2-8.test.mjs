@@ -20,6 +20,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { appReducer, createInitialState } from "../src/index.js";
 import { sessionDefinitionsModel, sessionRevisionFace, sessionRevisionInfoWords } from "../src/workflow-session-definitions.js";
 import { SessionWorkflowTab } from "../../react/src/workflow-session-tab.js";
+import { workflowStateGlyph } from "../../react/src/workflow-tab.js";
 
 const OWNER = "owner-1";
 const T0 = "2026-11-07T09:00:00.000Z";
@@ -221,4 +222,17 @@ test("the Workflow picker says Workflow in words beside it", () => {
     const source = fs.readFileSync(new URL("../../react/src/workflow-tab.js", import.meta.url), "utf8");
     assert.match(source, /h\(FacedPicker, \{ id, label: "Workflow", kind: "is-number"/);
     assert.match(source, /h\("label", \{ htmlFor: id, className: "ps-wf-picker-label"/);
+});
+
+// Review F6 (2026-11-29): the phone's compact chip shows a shape per state, so no two states share one and colour is never
+// the only cue: Canceling and Canceled differ, and so do Completed and Completed · blocked (or any other outcome).
+test("workflowStateGlyph: a distinct shape for every state a chip shows", () => {
+    const states = [{ key: "running" }, { key: "waiting" }, { key: "pausing" }, { key: "paused" }, { key: "canceling" }, { key: "canceled" },
+        { key: "completed" }, { key: "completed", outcome: "succeeded" }, { key: "completed", outcome: "blocked" }, { key: "failed" }, { key: "not-certain" }];
+    const glyphs = states.map(workflowStateGlyph);
+    assert.equal(glyphs[6], glyphs[7], "Completed with the succeeded outcome is Completed");
+    const distinct = [glyphs[0], glyphs[1], glyphs[2], glyphs[3], glyphs[4], glyphs[5], glyphs[6], glyphs[8], glyphs[9], glyphs[10]];
+    assert.equal(new Set(distinct).size, distinct.length, JSON.stringify(glyphs));
+    assert.notEqual(workflowStateGlyph({ key: "canceling" }), workflowStateGlyph({ key: "canceled" }));
+    assert.notEqual(workflowStateGlyph({ key: "completed" }), workflowStateGlyph({ key: "completed", outcome: "blocked" }));
 });
