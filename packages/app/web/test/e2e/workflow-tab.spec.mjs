@@ -3764,6 +3764,84 @@ test("UXP-TL-04: Step back on a long running run moves the thumb left every time
     expect(errors).toEqual([]);
 });
 
+// UXP-TL-04, stale older history (review minor on 8fa71ef24): a narrow timeline shows no Load older visits, so Step back is
+// the only way to older visits there. An older page read while one of its visits was still pending, which the run has
+// finished since, is stale. A Step back from the oldest visit loaded then reads older history again from the read model's
+// cursor first, as Load older visits does, and pages older from there; the visit before the oldest loaded is shown.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "UXP-TL-04 stale" (from packages/app/web, after build).
+test.describe("UXP-TL-04 stale: a phone (390 x 844, touch)", () => {
+    test.use({ hasTouch: true, isMobile: true });
+    test("UXP-TL-04 stale: Step back from the oldest visit loaded reads stale older history again, then the page before it", async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const errors = [];
+        page.on("pageerror", collectPageErrors(errors));
+        const BASE = Date.parse("2026-11-09T05:00:00.000Z");
+        const at = ms => new Date(BASE + ms).toISOString();
+        const visits = Array.from({ length: 12 }, (_, i) => ({ id: `nx-${i % 2 ? "pause" : "poll"}-${Math.floor(i / 2) + 1}`,
+            stateId: i % 2 ? "pause" : "poll", ordinal: Math.floor(i / 2) + 1, ms: 1_000 + i * 2_000 }));
+        // The newest older page's newest visit was still pending when it was first read; it has finished since.
+        const changed = visits[7].id;
+        let first = true;
+        const row = visit => ({ nodeExecutionId: visit.id, stateId: visit.stateId, ordinal: visit.ordinal, state: "completed",
+            outcome: visit.stateId === "pause" ? "elapsed" : "unchanged", resultKind: "business", winner: "controller", attempts: 0, kvRevision: 1,
+            enteredAt: at(visit.ms), endedAt: at(visit.ms + 1_500) });
+        const pendingRow = visit => ({ ...row(visit), state: "pending", outcome: null, resultKind: null, endedAt: null });
+        // The read model: the newest 4 visits, the older ones behind a cursor; it lists no open visit, and that list is complete.
+        const model = { ...FIXTURE_READ_MODEL,
+            runs: [{ runId: "run-1", mode: "live", status: "running", revision: 1, outcome: null }],
+            run: { ...FIXTURE_READ_MODEL.run, status: "running", nodeExecutions: visits.slice(-4).reverse().map(row),
+                pages: { executions: { order: "newest_first", limit: 4, nextCursor: { runId: "run-1", section: "executions", before: visits[8].id },
+                    openComplete: true } } } };
+        let seqs = 0;
+        const events = [{ sessionId: WORKFLOW_ID, seq: ++seqs, eventType: "workflow.started", createdAt: at(0), data: { runId: "run-1", ...FIXTURE_EVENTS[0].data } }];
+        for (const visit of visits.slice(-4)) {
+            events.push({ sessionId: WORKFLOW_ID, seq: ++seqs, eventType: "workflow.state_started", createdAt: at(visit.ms), data: { runId: "run-1",
+                nodeExecutionId: visit.id, stateId: visit.stateId, scopeId: "root", ordinal: visit.ordinal, type: visit.stateId === "pause" ? "wait" : "script",
+                step: visit.ordinal, kvRevision: 1 } });
+            events.push({ sessionId: WORKFLOW_ID, seq: ++seqs, eventType: "workflow.state_completed", createdAt: at(visit.ms + 1_500), data: { runId: "run-1",
+                nodeExecutionId: visit.id, stateId: visit.stateId, step: visit.ordinal, outcome: visit.stateId === "pause" ? "elapsed" : "unchanged",
+                resultKind: "business" } });
+        }
+        // Every older read, by the visit its cursor reads before.
+        const reads = [];
+        await routeApi(page, { workflowEvents: events, workflowState: { title: "Workflow: watch-flow", status: "running", createdAt: BASE },
+            onReadWorkflow: (route) => {
+                const cursor = new URL(route.request().url()).searchParams.get("cursor");
+                if (!cursor) return route.fulfill({ json: { ok: true, result: model } });
+                const before = visits.findIndex(visit => visit.id === JSON.parse(cursor).before);
+                reads.push(visits[before].id);
+                const older = visits.slice(Math.max(0, before - 4), before);
+                const items = older.slice().reverse().map(visit => (visit.id === changed && first ? pendingRow(visit) : row(visit)));
+                if (older.some(visit => visit.id === changed)) first = false;
+                return route.fulfill({ json: { ok: true, result: { runId: "run-1", section: "executions", items,
+                    nextCursor: before - 4 > 0 ? { runId: "run-1", section: "executions", before: older[0].id } : null } } });
+            } });
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+        const main = workflowTab(page);
+        await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => showWorkflowPane(page));
+        const { bar, slider, button } = timelineOf(main);
+        await expect(bar).toHaveAttribute("data-mode", "live");
+        // A narrow timeline: no Load older visits.
+        await expect(button("Load older visits")).toBeHidden();
+        const stepBackUntil = async (count) => {
+            for (let press = 0; press < 8 && reads.length < count; press += 1) {
+                await button("Step back").tap();
+                await page.waitForTimeout(300);
+            }
+            expect(reads.length, `Step back read older history ${count} time(s)`).toBeGreaterThanOrEqual(count);
+        };
+        // Back past the read model's oldest visit: the first older page, with the visit that was pending then.
+        await stepBackUntil(1);
+        await expect(slider).toHaveValue(String(BASE + visits[7].ms));
+        // Back past that page's oldest visit: stale, so the first older page is read again first, then the page before it.
+        await stepBackUntil(2);
+        await expect.poll(() => reads, { timeout: 10_000 }).toEqual([visits[8].id, visits[8].id, visits[4].id]);
+        await expect(slider).toHaveValue(String(BASE + visits[3].ms));
+        await expect(bar).toHaveAttribute("data-mode", "history");
+        expect(errors).toEqual([]);
+    });
+});
+
 // Final review FUI-F1: on a phone held sideways (844 x 390, a touch screen) the Workflow tab shows maximized over the page,
 // and the Workflow's touch targets keep 44 px there too, as at 390 px: a Workflow dialog's controls (portalled out of the
 // tab), a finished Workflow's replay controls, and the drafts' Show it and Start…. Before, those rules applied only to
