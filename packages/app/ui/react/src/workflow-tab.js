@@ -47,7 +47,7 @@ import {
     workflowRerunLogRows, workflowRerunReruns, workflowRerunSelectionKey, workflowRerunSheet, workflowRerunStartRequest, workflowRerunSupplyFields,
     workflowRerunTimeline,
 } from "../../core/src/workflow-rerun.js";
-import { WorkflowToolButton } from "./workflow-tool-button.js";
+import { WORKFLOW_TOOL_GLYPHS, WorkflowToolButton } from "./workflow-tool-button.js";
 import { workflowRecordedVisit } from "../../core/src/workflow-visit-io.js";
 import { DecisionQuestionSection, NodeCodeSections } from "./workflow-code.js";
 import { workflowDecisionDefinition } from "../../core/src/workflow-decision.js";
@@ -133,13 +133,24 @@ export function shownTimeTitle(value) {
  * The tone class of a state chip. `text` replaces its label; `time` (a phone: the time taken) follows the label in a part
  * of its own that never gives way, so a narrow bar cuts the label, never the time (UX2D-F12); `title` says more on hover.
  */
-export function StateChip({ state, className = "", text = null, title = null, time = null }) {
+export function StateChip({ state, className = "", text = null, title = null, time = null, glyph = false }) {
     if (!state) return null;
-    return h("span", { className: `ps-wf-state is-${state.tone}${time ? " has-time" : ""}${className ? ` ${className}` : ""}`, "data-state": state.key,
-        title: title || state.title || undefined },
-        time ? h(React.Fragment, null, h("span", { className: "ps-wf-state-label" }, text ?? state.label), h("span", { className: "ps-wf-state-time" }, ` · ${time}`))
-            : text ?? state.label);
+    // The phone's compact header (2026-11-29): a shape per state before the words ("● Running 4:08:25"); a narrow header
+    // hides the words from sight only, so the shape and the time say the state and its name still says the word.
+    const mark = glyph ? h("span", { className: "ps-wf-state-glyph", "aria-hidden": "true" }, STATE_GLYPHS[state.key] ?? STATE_GLYPHS.notCertain) : null;
+    return h("span", { className: `ps-wf-state is-${state.tone}${time ? " has-time" : ""}${glyph ? " has-glyph" : ""}${className ? ` ${className}` : ""}`,
+        "data-state": state.key, title: title || state.title || undefined },
+        mark,
+        time ? h(React.Fragment, null, h("span", { className: "ps-wf-state-label" }, text ?? state.label),
+            h("span", { className: "ps-wf-state-time" }, glyph ? ` ${time}` : ` · ${time}`))
+            : glyph ? h("span", { className: "ps-wf-state-label" }, text ?? state.label) : text ?? state.label);
 }
+
+/** A shape per state for the compact chip, so the state never rests on its colour alone. */
+const STATE_GLYPHS = Object.freeze({
+    running: "\u25CF", waiting: "\u25CB", pausing: "\u2016", paused: "\u2016", canceling: "\u25A0", canceled: "\u25A0", stopped: "\u25A0",
+    completed: "\u2713", failed: "\u2715", notCertain: "?", "not-certain": "?",
+});
 
 /**
  * The Workflow tab (06). `modeButtons`: zen and full screen (a phone: maximize), the canvas's own, at the right end of the
@@ -456,9 +467,20 @@ const PANEL_ROOM_ABOVE = 190;
  * height is remembered per device class in the profile settings (workflowPanelHeights). With `side` (OF-S2-1: a desktop
  * in full screen or zen, workflowPanelIsSide), the same panel is a column to the right of the graph instead (SidePanel).
  */
-export function BottomPanel({ controller, panels, panel, onPanel, mobile, children, extra = null, side = false }) {
+export function BottomPanel({ controller, panels, panel, onPanel, mobile, children, extra = null, side = false, panes = false }) {
     if (side && !mobile) return h(SidePanel, { controller, panels, panel, onPanel, extra }, children);
-    return h(UnderPanel, { controller, panels, panel, onPanel, mobile, extra }, children);
+    return h(UnderPanel, { controller, panels, panel, onPanel, mobile, extra, panes }, children);
+}
+
+/**
+ * The phone's compact header (owner, 2026-11-29): one button in place of the panel's tab row. It opens the sheet at the pane
+ * shown last (Node first); the sheet's tabs switch the pane and its Back closes it. Under about 380 px only its icon shows.
+ */
+export function PanesButton({ open = false, onOpen, panes = "Node, Log and Variables" }) {
+    return h("button", { type: "button", className: "ps-mini-button ps-wf-panes", "data-action": "panes", "aria-label": "Panes",
+        "aria-expanded": open, title: `Panes — ${panes}`, onClick: onOpen },
+    h("span", { className: "ps-wf-panes-glyph", "aria-hidden": "true" }, WORKFLOW_TOOL_GLYPHS.panes()),
+    h("span", { className: "ps-wf-panes-word", "aria-hidden": "true" }, "Panes"));
 }
 
 /** The panel's tab buttons: one per panel; a second click on the shown one closes it (not on a phone, whose sheet has Back). */
@@ -469,8 +491,11 @@ function PanelTabs({ panels, panel, onPanel, mobile = false, vertical = false })
             onClick: () => onPanel(panel === id && !mobile ? null : id) }, labels[id])));
 }
 
-/** The bottom panel, as it was (normal mode, and a phone's sheet). */
-function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extra = null }) {
+/**
+ * The bottom panel, as it was (normal mode, and a phone's sheet). `panes` (the phone's compact header, 2026-11-29): closed,
+ * it shows no tab row; the header's Panes button opens the sheet, whose tabs switch the pane.
+ */
+function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extra = null, panes = false }) {
     const sheetRef = React.useRef(null);
     const device = mobile ? "phone" : "desktop";
     const stored = useControllerSelector(controller, state => state.ui.workflowPanelHeights?.[device] ?? null);
@@ -507,7 +532,7 @@ function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extr
         };
     }, [mobile, Boolean(panel)]);
     const tabs = h(PanelTabs, { panels, panel, onPanel, mobile });
-    if (!panel) return h("div", { ref: sheetRef, className: "ps-wf-panel is-closed" }, tabs, extra);
+    if (!panel) return panes ? null : h("div", { ref: sheetRef, className: "ps-wf-panel is-closed" }, tabs, extra);
     const onPointerDown = event => {
         if (event.button !== undefined && event.button !== 0) return;
         event.preventDefault();
@@ -917,7 +942,10 @@ function RunAgainSplit({ start, label, action, visit, state, onRerun }) {
 
 /** One Workflow (08): its header, controls by state, its failure first, its graph and its bottom panel. */
 export function WorkflowRunView({ controller, definition, workflow, tab, setTab, mobile, phone = false, onOpen, nodeStateId = null, displayMode = "normal",
-    sessionRevision = null, extraActions = null, rerun = null }) {
+    sessionRevision = null, extraActions = null, rerun = null, compactHead = false }) {
+    // The phone's compact header (owner, 2026-11-29): the host's header row holds the Workflow picker; this bar is its
+    // second row (the state with the time, the actions, Panes), and the panel shows no tab row.
+    const compact = phone && compactHead;
     const child = useWorkflowChild(controller, workflow.sessionId, rerun?.numberOf ?? null);
     const { sessionId, session, view, places, events, projection, readModel, workflowModel, readError } = child;
     // Live while it is shown, also when its session's chat is the active session (the companion subscription).
@@ -1107,7 +1135,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const select = (id, { open = false } = {}) => {
         controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } });
         // A tap selects; a second tap on the selected node, or a desktop click, opens its details (12).
-        if (open || !mobile || id === view.selectedNodeId) setTab({ runPanel: "node" });
+        if (open || !mobile || id === view.selectedNodeId) setTab({ runPanel: "node", runPanelLast: "node" });
     };
     const onPlaces = React.useCallback(steps => controller.dispatch({ type: "ui/workflowLayout", key: `session:${sessionId}`, steps, at: Date.now() }),
         [controller, sessionId]);
@@ -1118,14 +1146,16 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     // Its words in full, for the header's tooltip: the start with its date and zone, and how long it ran.
     const headerTitle = [revisionWords, times.started !== null ? `started ${shownTimeTitle(times.started)}` : null,
         took ? `ran ${took}` : null].filter(Boolean).join(" · ");
+    const runPanels = variables ? WORKFLOW_RUN_PANELS : WORKFLOW_RUN_PANELS.filter(id => id !== "variables");
+    const onPanel = id => setTab(id ? { runPanel: id, runPanelLast: id } : { runPanel: null });
     return h("div", { className: "ps-wf-body", "data-session-id": sessionId },
-        h("div", { className: "ps-wf-bar is-run" },
-            h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
+        h("div", { className: `ps-wf-bar is-run${compact ? " is-compact" : ""}` },
+            compact ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
             // A phone's second header row: the time taken joins the state ("Running · 2:45"); its start and revision move to
             // the state's tooltip and the picker's options (owner, 2026-11-06T13:43Z: relocated, not removed).
             phone
-                ? h(StateChip, { state, time: took,
-                    title: [state.title, started ? `Started ${started}` : null, revisionWords].filter(Boolean).join(" · ") })
+                ? h(StateChip, { state, time: took, glyph: compact,
+                    title: [state.title ?? (compact ? state.label : null), started ? `Started ${started}` : null, revisionWords].filter(Boolean).join(" · ") })
                 : h(StateChip, { state }),
             // Phase 3 I7: what this Workflow re-ran ("Re-run of #2 from finish · visit 1"), and what re-ran it ("Re-run as #3").
             rerunChip ? h("button", { type: "button", className: `ps-mini-button ps-wf-rerun-chip${rerunOf.mode === "supply" ? " is-supplied" : ""}`,
@@ -1153,7 +1183,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 rerunnable ? h(RunAgainSplit, { key: sessionId, start: extraActions, visit: menuVisit, state: menuState, onRerun: openRerun,
                     action: menuFailure ? "run-again-rerun-failure" : "run-again-rerun",
                     label: menuVisit ? `Re-run from ${frame?.stateId ?? menuNode.id} · visit ${menuVisit.ordinal}…`
-                        : menuFailure ? "Re-run from the failure…" : "Re-run from a node…" }) : extraActions)),
+                        : menuFailure ? "Re-run from the failure…" : "Re-run from a node…" }) : extraActions),
+            compact ? h(PanesButton, { open: Boolean(panel), panes: runPanels.length === 3 ? "Node, Log and Variables" : "Node and Log",
+                onOpen: () => onPanel(panel ?? (runPanels.includes(tab.runPanelLast) ? tab.runPanelLast : "node")) }) : null),
         // Failure first, in plain words; the error as it arrived is folded under it (coordinator 2026-11-06).
         failure ? h("div", { className: `ps-wf-failure${phone && failureOpen ? " is-open" : ""}` },
             // On a phone the line is a button (Enter and Space too) that shows all of it; the status still reads it whole.
@@ -1167,11 +1199,10 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         readError ? h("p", { className: "ps-wf-line is-error", role: "alert" }, `This Workflow could not be read: ${readError} `,
             h("button", { type: "button", className: "ps-mini-button", onClick: () => controller.ensureWorkflowReadModel(sessionId, { force: true }) }, "Retry")) : null,
         notice ? h(WorkflowRunCommandNotice, { controller, sessionId, notice }) : null,
-        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels: variables ? WORKFLOW_RUN_PANELS : WORKFLOW_RUN_PANELS.filter(id => id !== "variables"),
-            panel, mobile, side, onPanel: id => setTab({ runPanel: id }) },
+        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels: runPanels, panel, mobile, side, panes: compact, onPanel },
             panel === "node" ? h(RunNodePanel, { controller, child: replayed ? { ...child, nodes } : child, selected, replayFrame: replayed ? frame : null,
                 liveBranchIndex: branchIndex, onLiveBranch: index => setBranchPick({ key: branchKey, index }),
-                visits, rerun: nodeRerun, onLog: () => { setLogScope("node"); setTab({ runPanel: "log" }); } }) : null,
+                visits, rerun: nodeRerun, onLog: () => { setLogScope("node"); onPanel("log"); } }) : null,
             panel === "log" ? h(RunLogPanel, { controller, workflowSessionId: sessionId, events, runId,
                 runs: Array.isArray(readModel?.runs) ? readModel.runs : null, selected, scope: logScope, onScope: setLogScope,
                 instructionsReadable: workflowBaseInstructionsReadable(readModel), replay: logReplay, numberOf }) : null,
@@ -1337,7 +1368,7 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
  * select keeps the name "Workflow" and its value. The newest Workflows' states and starts come from their read models
  * and events, read as the Workflows list reads them (the shown one by its own view).
  */
-function WorkflowNumberPicker({ controller, definition, chosen, onOpen, phone = false }) {
+export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, phone = false, compact = false }) {
     const id = `wf-number-${React.useId().replace(/:/g, "")}`;
     const byId = useControllerSelector(controller, state => state.sessions.byId);
     const views = useControllerSelector(controller, state => state.ui.workflowViews);
@@ -1368,7 +1399,10 @@ function WorkflowNumberPicker({ controller, definition, chosen, onOpen, phone = 
         return phone && savedRevision !== null ? `${words} · Saved definition revision ${savedRevision}` : words;
     };
     // OF-S2-8 (owner, 2026-11-07T23:19Z): the picker says what it picks, "Workflow", in words beside it.
-    return h(FacedPicker, { id, label: "Workflow", kind: "is-number", face: shown ? workflowPickerFace(shown.number, count) : "—", value: chosen,
+    // The phone's compact header (owner, 2026-11-29): "#2/2"; the word "Workflow" stays its name and is in its tooltip.
+    const face = shown ? workflowPickerFace(shown.number, count) : "—";
+    return h(FacedPicker, { id, label: "Workflow", kind: "is-number", face: compact && shown ? `#${shown.number}/${count}` : face,
+        faceTitle: compact ? `Workflow ${face}` : null, value: chosen,
         onChange: event => onOpen(event.target.value === "__all__" ? null : event.target.value) },
         h("optgroup", { label: workflowPickerGroupLabel(count) },
             rows.map(row => h("option", { key: row.sessionId, value: row.sessionId }, label(row)))),
