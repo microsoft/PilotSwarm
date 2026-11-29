@@ -26,8 +26,9 @@ const h = React.createElement;
  * Controls (bottom left): Zoom in, Zoom out, Fit to screen, Move the graph (the hand) and, once a box has moved, Reset
  * layout. With the hand on (the default) dragging the background moves the graph and pinching or the wheel zooms it;
  * with it off the graph stays still and the wheel and a finger scroll the page. On a phone (owner, 2026-11-29) they are a
- * strip at the bottom right: Reset layout once a box moved, Fit and the definition's notes; a touch screen pinches and drags,
- * so it shows no zoom or hand buttons.
+ * horizontal strip at the bottom right: Reset layout once a box moved, Zoom out, Zoom in, Fit and the definition's notes;
+ * a touch screen keeps the hand on (a finger pinches and drags); with a mouse the hand's toggle stays; the fit leaves the
+ * strip's height clear.
  *
  * The view is fitted from the boxes' own bounds (getViewportForBounds + setViewport), not by React Flow's fitView,
  * which waits for every step to be measured: our steps are given with their sizes, and a run's progress hands React
@@ -63,7 +64,6 @@ const FIT_PADDING = 0.06;
 /** UXP-TL-02: on a phone, the room kept between a fitted graph and its controls, and the least height left to fit it in. */
 const FIT_CONTROLS_GAP_PX = 4;
 const FIT_MIN_CLEAR_HEIGHT_PX = 120;
-const FIT_MIN_CLEAR_WIDTH_PX = 160;
 const COARSE_POINTER_QUERY = "(pointer: coarse)";
 const PHONE_PRO_OPTIONS = Object.freeze({ hideAttribution: true });
 const FIT_DURATION_MS = 200;
@@ -108,15 +108,6 @@ export function workflowFitViewport(bounds, area) {
 export function workflowFitArea(area, reserve) {
     const height = area.height - Math.max(0, reserve) - FIT_CONTROLS_GAP_PX;
     return Number.isFinite(reserve) && reserve > 0 && height >= FIT_MIN_CLEAR_HEIGHT_PX ? { width: area.width, height } : area;
-}
-
-/**
- * Phone (owner, 2026-11-29): the controls are a strip at the area's right edge (`reserve` pixels from the area's right to
- * the strip's left, and a small gap), so the graph is fitted to its left. An area too narrow to give it up keeps its width. Pure.
- */
-export function workflowFitAreaBeside(area, reserve) {
-    const width = area.width - Math.max(0, reserve) - FIT_CONTROLS_GAP_PX;
-    return Number.isFinite(reserve) && reserve > 0 && width >= FIT_MIN_CLEAR_WIDTH_PX ? { width, height: area.height } : area;
 }
 
 /** A remembered view React Flow can start from: finite x and y, and a zoom it allows. */
@@ -230,14 +221,14 @@ function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, o
     const flow = useReactFlow();
     const ready = useStore(panZoomReady);
     const panel = React.useRef(null);
-    // Phone (owner, 2026-11-29): a finger pinches to zoom and drags to move, so a touch screen shows no zoom or hand buttons.
-    const touch = useMediaQuery(COARSE_POINTER_QUERY) && phone;
+    // A touch phone pinches and drags with the hand always on; a narrow window with a mouse keeps the hand's toggle.
+    const touch = useMediaQuery(COARSE_POINTER_QUERY);
     const fit = React.useCallback(options => {
         if (!area) return;
         touched.current = false;
         let shown = area;
         if (phone && host?.current && panel.current) {
-            shown = workflowFitAreaBeside(area, host.current.getBoundingClientRect().right - panel.current.getBoundingClientRect().left);
+            shown = workflowFitArea(area, host.current.getBoundingClientRect().bottom - panel.current.getBoundingClientRect().top);
         }
         flow.setViewport(workflowFitViewport(bounds, shown), options);
     }, [flow, bounds, area, touched, phone, host]);
@@ -265,12 +256,12 @@ function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, o
     const resetButton = onReset ? h(WorkflowToolButton, { label: "Reset layout", glyph: "reset", title: "Put every node back in its automatic place.", onClick: onReset })
         : null;
     if (phone) {
-        // Phone (owner, 2026-11-29): one slim strip at the bottom-right edge: Reset layout (once a box moved), Fit and the
-        // definition's notes (ⓘ); with a mouse, zoom and the hand too.
+        // Phone (owner, 2026-11-29): one horizontal strip at the bottom-right corner: Reset layout (once a box moved), Zoom
+        // out, Zoom in, Fit and the definition's notes (ⓘ). A finger pinches and drags too; the buttons zoom without a pinch.
         return h(Panel, { ref: panel, position: "bottom-right", className: "ps-workflow-graph-controls is-strip", role: "group", "aria-label": "Graph view" },
             resetButton,
-            touch ? null : h(WorkflowToolButton, { label: "Zoom in", glyph: "zoom-in", onClick: () => zoom(1) }),
-            touch ? null : h(WorkflowToolButton, { label: "Zoom out", glyph: "zoom-out", onClick: () => zoom(-1) }),
+            h(WorkflowToolButton, { label: "Zoom out", glyph: "zoom-out", onClick: () => zoom(-1) }),
+            h(WorkflowToolButton, { label: "Zoom in", glyph: "zoom-in", onClick: () => zoom(1) }),
             touch ? null : h(WorkflowToolButton, { label: "Move the graph", glyph: "hand", "aria-pressed": hand,
                 title: hand ? "Drag the background to move the graph; pinch or scroll to zoom. Turn it off to keep the graph still."
                     : "The graph stays still. Turn it on to move it by dragging and to zoom by pinching or scrolling.",
