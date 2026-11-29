@@ -165,7 +165,8 @@ test("UXP-GEM-03: a phone's state chip with its time cuts only the end of its la
     assert.equal(declared(".ps-wf-state.has-time > .ps-wf-state-time").flex, "none");
     // DEV at bfa03e9b (WebKit 390 px, measured): the Workflow picker's group shrank below its words, so its picker painted over
     // the chip's first 41 px. In the run bar the group keeps its width (the chip gives way); the picker is that group's.
-    assert.match(source("workflow-tab.js"), /h\("div", \{ className: "ps-wf-bar is-run" \},\n\s*h\(WorkflowNumberPicker,/);
+    // (A phone's compact header, 2026-11-29, has the picker in its first row instead: `compact`.)
+    assert.match(source("workflow-tab.js"), /h\("div", \{ className: `ps-wf-bar is-run\$\{compact \? " is-compact" : ""\}` \},\n\s*compact \? null : h\(WorkflowNumberPicker,/);
     assert.equal(declared(".ps-wf-tab.is-phone .ps-wf-bar.is-run > .ps-wf-picker-group").flex, "none");
     assert.equal(declared(".ps-wf-picker.is-faced").flex, "none");
     assert.equal(declared(".ps-wf-tab.is-phone .ps-wf-bar .ps-wf-state")["min-width"], "0");
