@@ -217,7 +217,7 @@ test("UX2D-F1: a stale save's refusal reaches the page with who saved and when, 
             savedBy: { kind: "user", provider: "dev", subject: "alice", display: "Alice Anderson" }, savedAt });
         const words = sessionDefinitionFailure(caught, { timeOf: value => (value === savedAt ? "8:19 AM" : null) });
         assert.equal(words.stale, 6, "Reload is offered");
-        assert.equal(words.message, "Revision not saved: revision 6 was saved by Alice Anderson at 8:19 AM. Reload to edit it.");
+        assert.equal(words.message, "Revision not saved: revision 6 was saved by a person · Alice Anderson at 8:19 AM. Reload to edit it.");
         assert.ok(!words.message.includes("2026-11-07T"));
     } finally {
         await close();

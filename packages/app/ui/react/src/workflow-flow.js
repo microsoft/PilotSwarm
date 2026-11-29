@@ -5,7 +5,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
 import { WorkflowEdgeShape, WorkflowGroupBox, WorkflowJoinBar, WorkflowStepCard } from "./workflow-graph.js";
-import { WORKFLOW_GRAPH_NODE_HEIGHT, workflowGraphEdgeKey, workflowGraphPlaces, workflowPlaceKey } from "../../core/src/workflow-graph-layout.js";
+import { WORKFLOW_GRAPH_NODE_HEIGHT, workflowGraphEdgeKey, workflowGraphPlaces, workflowPanIntoView, workflowPlaceKey } from "../../core/src/workflow-graph-layout.js";
 import { WorkflowToolButton } from "./workflow-tool-button.js";
 
 const h = React.createElement;
@@ -202,7 +202,7 @@ const graphZoom = state => state.transform[2];
  * changed (F8): until MODE_REFIT_MS after it, the area's new size fits the view again unless it was touched.
  */
 function GraphView({ bounds, shown, area, hostRef, fitted, fitZoom, touched, modeChanged, hand, onHand, onReset, refit = 0, onInteract = null, dock = null,
-    focus = null }) {
+    focus = null, selected = null }) {
     const flow = useReactFlow();
     const flowStore = useStoreApi();
     const ready = useStore(panZoomReady);
@@ -257,6 +257,18 @@ function GraphView({ bounds, shown, area, hostRef, fitted, fitZoom, touched, mod
         const rotated = orientation.current !== undefined && orientation.current !== area.portrait;
         orientation.current = area.portrait;
         if (!touched.current && (rotated || Date.now() - modeChanged.current < MODE_REFIT_MS)) fit();
+    }, [ready, area]);
+    // Ruling 4 (owner 2026-11-29): after the area gets shorter (the panel under it opened or grew), a selected card it hid is
+    // panned back into view, at the same zoom. Other resizes keep their rules (F8: a view the person moved stays).
+    const selectedRef = React.useRef(selected);
+    selectedRef.current = selected;
+    const lastArea = React.useRef(null);
+    React.useEffect(() => {
+        const resized = Boolean(lastArea.current && area && Math.abs(lastArea.current.width - area.width) < 1 && area.height < lastArea.current.height);
+        if (ready && area) lastArea.current = area;
+        const box = resized && fitted.current && selectedRef.current ? shown.get(selectedRef.current) : null;
+        const next = box ? workflowPanIntoView(flow.getViewport(), box, area) : null;
+        if (next) flow.setViewport(next);
     }, [ready, area]);
     // UI-6: the one hydration fit, when the person's saved places arrived after the first fit (see WorkflowFlow).
     React.useEffect(() => {
@@ -481,5 +493,5 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
     },
     h(Background, { variant: BackgroundVariant.Dots, gap: 18, size: 1 }),
     h(GraphView, { bounds, shown, area, hostRef, fitted, fitZoom, touched, modeChanged, hand, onHand: setHand, onReset: moved.size ? reset : null, refit, onInteract, dock,
-        focus }));
+        focus, selected: selectedId }));
 }

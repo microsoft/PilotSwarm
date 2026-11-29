@@ -4161,7 +4161,8 @@ test.describe("Workflow UX B", () => {
                 await row.click();
                 const sheet = main.getByRole("dialog", { name: "Node", exact: true });
                 await expect(sheet).toHaveAttribute("aria-modal", "true");
-                const back = sheet.getByRole("button", { name: "← Graph" });
+                // Ruling 5 (b44): opened from the Nodes list, Back is named for it.
+                const back = sheet.getByRole("button", { name: "← Nodes" });
                 await expect(back).toBeFocused();
                 const [backSize, controlSize] = await back.evaluate(element => {
                     const probe = document.createElement("span");
@@ -4187,7 +4188,7 @@ test.describe("Workflow UX B", () => {
                 const card = graph.getByRole("button", { name: "Inspect s7", exact: true });
                 await card.tap();
                 await expect(sheet).toBeVisible();
-                await back.click();
+                await sheet.getByRole("button", { name: "← Graph" }).click();
                 await expect(card).toBeFocused();
                 await viewSwitch(main, "Definition").click();
                 const definitionGraph = main.getByRole("group", { name: "Workflow graph" });
@@ -6792,5 +6793,139 @@ test("ruling 11: a terminal-only failure reads one sentence in the Workflows lis
     await main.getByRole("combobox", { name: "Workflow", exact: true }).selectOption("__all__");
     await expect(failedRow.locator(".ps-wf-state")).toHaveText("Failed");
     await expect(failedRow.locator(".ps-wf-list-reason")).toHaveText(SENTENCE);
+    expect(errors).toEqual([]);
+});
+
+// ------------------------------------------------------------------------------------------------------------
+// Build 4.3 UX test fixes (owner rulings 2026-11-29). Ruling 2: the Node panel's ‹ › pick a visit without moving the
+// timeline. Ruling 3: a phone's Nodes list says no outcome for an end not reached. Ruling 4: a selected
+// card the Node panel hid is panned back at the same zoom. Ruling 5: the phone sheet's Back is named for where it goes.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "ruling b44" (from packages/app/web, after build).
+// ------------------------------------------------------------------------------------------------------------
+test.describe("ruling b44 phone", () => {
+    test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+    /** A live Workflow waiting at pause: poll ran once; its ends done and failed are not reached. */
+    async function openWaiting(page) {
+        const { events, model } = replayFixture();
+        const running = { ...model, runs: [{ runId: "run-1", mode: "live", status: "running", revision: 1, outcome: null }],
+            run: { ...model.run, status: "running", outcome: null, terminalState: null,
+                nodeExecutions: [model.run.nodeExecutions[0], { ...model.run.nodeExecutions[1], state: "pending", outcome: null, endedAt: null }] } };
+        await routeApi(page, { workflowEvents: events.slice(0, 4), workflowState: { title: "Workflow: watch-flow", status: "running" },
+            onReadWorkflow: route => route.fulfill({ json: { ok: true, result: running } }) });
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+        const main = workflowTab(page);
+        const graph = main.getByRole("group", { name: "Workflow graph" });
+        await flowReady(graph);
+        return { main, graph };
+    }
+
+    test("ruling b44 3: on a live run the Nodes list says an end not reached is Not reached, with no outcome", async ({ page }) => {
+        const { graph } = await openWaiting(page);
+        await graph.getByRole("button", { name: "Nodes list" }).tap();
+        const nodes = graph.getByRole("list", { name: "Workflow nodes" });
+        const done = nodes.locator('[data-node-id="done"]');
+        await expect(done.locator(".ps-workflow-outline-state")).toHaveText("Not reached");
+        await expect(done).not.toContainText("succeeded");
+        const name = await done.getAttribute("aria-label");
+        expect(name).toContain("Not reached");
+        expect(name).not.toContain("succeeded");
+    });
+
+    test("ruling b44 5: the Node sheet's Back says ← Nodes from the Nodes list and ← Graph from the graph, and goes back there", async ({ page }) => {
+        const { main, graph } = await openWaiting(page);
+        await graph.getByRole("button", { name: "Nodes list" }).tap();
+        const nodes = graph.getByRole("list", { name: "Workflow nodes" });
+        await nodes.locator('[data-node-id="pause"]').tap();
+        const sheet = main.getByRole("dialog", { name: "Node", exact: true });
+        await expect(sheet.locator(".ps-wf-back")).toHaveText("← Nodes");
+        await sheet.locator(".ps-wf-back").tap();
+        await expect(sheet).toBeHidden();
+        await expect(nodes).toBeVisible();
+        await graph.getByRole("button", { name: "Graph view" }).tap();
+        const card = graph.getByRole("button", { name: "Inspect poll", exact: true });
+        await card.tap();
+        await card.tap();
+        await expect(sheet.locator(".ps-wf-back")).toHaveText("← Graph");
+        await sheet.locator(".ps-wf-back").tap();
+        await expect(sheet).toBeHidden();
+        await expect(graph.locator(".ps-workflow-graph-viewport")).toBeVisible();
+    });
+});
+
+test("ruling b44 2: the Node panel's ‹ › pick a loop's visit 2 of 4, its result and times, and the timeline stays Live", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { events: base, model, event, visit } = replayFixture();
+    const events = [base[0], ...visit("poll", 1, "unchanged", 0, 10, "script"), ...visit("pause", 1, "elapsed", 10, 40, "wait"),
+        ...visit("poll", 2, "unchanged", 40, 50, "script"), ...visit("pause", 2, "elapsed", 50, 80, "wait"),
+        ...visit("poll", 3, "unchanged", 80, 90, "script"), ...visit("pause", 3, "elapsed", 90, 120, "wait"),
+        ...visit("poll", 4, "changed", 120, 130, "script"), ...visit("done", 1, null, 130, 130, "terminal"),
+        event("workflow.completed", { name: "watch-flow", stateId: "done", outcome: "succeeded" }, 130)];
+    const row = (stateId, ordinal, outcome, from, to) => ({ nodeExecutionId: `nx-${stateId}-${ordinal}`, stateId, ordinal, state: "completed", outcome,
+        resultKind: "business", winner: "controller", attempts: 0, kvRevision: 1, enteredAt: replayAt(from), endedAt: replayAt(to),
+        ...(stateId === "poll" ? { inputPreview: `{"n":${ordinal}}`, outputPreview: `{"seen":${ordinal}}` } : {}) });
+    const loop = { ...model, run: { ...model.run, nodeExecutions: [
+        row("poll", 1, "unchanged", 0, 10), row("pause", 1, "elapsed", 10, 40), row("poll", 2, "unchanged", 40, 50), row("pause", 2, "elapsed", 50, 80),
+        row("poll", 3, "unchanged", 80, 90), row("pause", 3, "elapsed", 90, 120), row("poll", 4, "changed", 120, 130), row("done", 1, "succeeded", 130, 130)] } };
+    await routeApi(page, { workflowEvents: events, workflowState: { title: "Workflow: watch-flow", status: "completed" },
+        onReadWorkflow: route => route.fulfill({ json: { ok: true, result: loop } }) });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const main = workflowTab(page);
+    const { bar } = timelineOf(main);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await stepOf(main, "poll").click();
+    const node = bottomPanel(main, "node");
+    const head = node.locator('[data-field="visit-head"]');
+    const output = node.locator('[data-field="visit-output"] pre');
+    await expect(head).toHaveText(/^Visit 4 of 4 · entered .+ · ended .+$/);
+    const older = node.getByRole("button", { name: "Older visit", exact: true });
+    const newer = node.getByRole("button", { name: "Newer visit", exact: true });
+    await expect(newer).toBeDisabled();
+    const olderBox = await older.boundingBox();
+    await older.click();
+    await expect(head).toHaveText(/^Visit 3 of 4 /);
+    // The control stays where it was under the pointer.
+    expect(await older.boundingBox()).toEqual(olderBox);
+    await older.click();
+    const clock = seconds => page.evaluate(ms => new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
+        .format(new Date(ms)), Date.parse(replayAt(seconds)));
+    await expect(head).toHaveText(new RegExp(`^Visit 2 of 4 · entered (\\d{4}-\\d{2}-\\d{2} )?${await clock(40)} · ended (\\d{4}-\\d{2}-\\d{2} )?${await clock(50)} `));
+    await expect(output).toHaveText('{ "seen": 2 }');
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    // Newer, twice: visit 4, the node as it is now, again.
+    await newer.click();
+    await newer.click();
+    await expect(head).toHaveText(/^Visit 4 of 4 /);
+    await expect(newer).toBeDisabled();
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    expect(errors).toEqual([]);
+});
+
+test("ruling b44 4: opening the Node panel pans a selected card it hid back into view, at the same zoom", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { events, model } = chainFixture();
+    await routeApi(page, { workflowEvents: events, workflowState: { title: "Workflow: chain-flow", status: "running" },
+        onReadWorkflow: route => route.fulfill({ json: { ok: true, result: model } }) });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const main = workflowTab(page);
+    const graph = main.getByRole("group", { name: "Workflow graph" });
+    await flowReady(graph);
+    await graph.getByRole("button", { name: "Fit to screen" }).click();
+    const before = await settledView(graph);
+    const area = graph.locator(".react-flow");
+    const tall = (await area.boundingBox()).height;
+    const card = graph.getByRole("button", { name: "Inspect s7", exact: true });
+    await card.click();
+    await expect(bottomPanel(main, "node")).toBeVisible();
+    await expect.poll(async () => (await area.boundingBox()).height).toBeLessThan(tall - 100);
+    const after = await settledView(graph);
+    expect(after.scale).toBeCloseTo(before.scale, 4);
+    const [cardBox, areaBox] = [await card.boundingBox(), await area.boundingBox()];
+    expect(cardBox.y).toBeGreaterThanOrEqual(areaBox.y - 0.5);
+    expect(cardBox.y + cardBox.height).toBeLessThanOrEqual(areaBox.y + areaBox.height + 0.5);
     expect(errors).toEqual([]);
 });

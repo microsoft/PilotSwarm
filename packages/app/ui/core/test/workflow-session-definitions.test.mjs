@@ -85,13 +85,13 @@ test("the default definition is the live one saved most recently; a Workflow fin
 test("each revision says who saved it and when (E2-2); the shown revision is the one chosen, else the newest", () => {
     const hn = sessionDefinitionsModel(LIST)[1];
     assert.equal(sessionRevisionAuthorWords(hn.revisions[0]), "by the session");
-    assert.equal(sessionRevisionAuthorWords(hn.revisions[1]), "by Affan Dar");
+    assert.equal(sessionRevisionAuthorWords(hn.revisions[1]), "by a person · Affan Dar");
     assert.equal(sessionRevisionAuthorWords({ imported: true }), "imported");
     assert.equal(sessionRevisionAuthorWords({ actor: { kind: "system", name: "imported" } }), "imported");
     assert.equal(sessionRevisionAuthorWords({ actor: { kind: "user", provider: "p", subject: "s" } }), "by a person");
     assert.equal(sessionRevisionOptionLabel(hn.revisions[0], { time: "09:03:00 UTC", current: true }),
-        "Revision 3 · newest · by the session · 09:03:00 UTC · not valid · version 1.0.0");
-    assert.equal(sessionRevisionOptionLabel(hn.revisions[1], { time: null }), "Revision 2 · by Affan Dar · version 1.1.0");
+        "Revision 3 · newest · by the session · 09:03 UTC · not valid · version 1.0.0");
+    assert.equal(sessionRevisionOptionLabel(hn.revisions[1], { time: null }), "Revision 2 · by a person · Affan Dar · version 1.1.0");
     assert.equal(sessionShownRevision(hn, 2), 2);
     assert.equal(sessionShownRevision(hn, 9), 3, "a revision that does not exist shows the newest");
     assert.equal(sessionShownRevision(hn, null), 3);
@@ -160,7 +160,7 @@ test("a stale save says who saved the newer revision and when, in this screen's 
     assert.equal(failure.message, "Revision not saved: revision 6 was saved by the session at 9:41 AM. Reload to edit it.");
     const byPerson = sessionDefinitionFailure(Object.assign(new Error("x"), { code: "REVISION_STALE", status: 409,
         details: { currentRevision: 4, savedBy: { kind: "user", provider: "p", subject: "s", display: "Affan Dar" }, savedAt: null } }));
-    assert.equal(byPerson.message, "Revision not saved: revision 4 was saved by Affan Dar. Reload to edit it.");
+    assert.equal(byPerson.message, "Revision not saved: revision 4 was saved by a person · Affan Dar. Reload to edit it.");
     const inUse = sessionDefinitionFailure(Object.assign(new Error("hn-top-watch has a Workflow still running. Stop it first, then delete it."),
         { code: "DEFINITION_IN_USE", status: 409 }));
     assert.equal(inUse.phase, "failed");
@@ -516,12 +516,12 @@ test("S2UI-F4: an empty definitions list with Workflow children shows the stage 
 // still 422 px in 320 px, so "not valid" was cut: validity comes first, the clock has no seconds, and "newest" is left out.
 test("UX2D-F8: a phone's revision label is the number, validity, who and when; the full label is unchanged", () => {
     const person = { revision: 23, valid: true, semver: "1.22.0", actor: { kind: "user", provider: "p", subject: "s", display: "Alice Anderson" } };
-    assert.equal(sessionRevisionOptionLabel(person, { time: "08:21:05", current: true, compact: true }), "23 · Alice Anderson · 08:21");
+    assert.equal(sessionRevisionOptionLabel(person, { time: "08:21:05", current: true, compact: true }), "23 · a person · Alice Anderson · 08:21");
     assert.equal(sessionRevisionOptionLabel({ revision: 3, valid: false, semver: "1.3.0", actor: { kind: "session", sessionId: OWNER } }, { time: "22:18:01", current: true, compact: true }),
         "3 · not valid · the session · 22:18");
     assert.equal(sessionRevisionOptionLabel({ revision: 4, valid: false, semver: "1.3.0", actor: { kind: "session", sessionId: OWNER } }, { time: "2026-11-06 09:41:00", compact: true }),
         "4 · not valid · the session · 11-06 09:41");
-    assert.equal(sessionRevisionOptionLabel(person, { time: "08:21", current: true }), "Revision 23 · newest · by Alice Anderson · 08:21 · version 1.22.0");
+    assert.equal(sessionRevisionOptionLabel(person, { time: "08:21", current: true }), "Revision 23 · newest · by a person · Alice Anderson · 08:21 · version 1.22.0");
 });
 
 // UX2D-F10: the Delete dialog said "Its 3 Workflows keep the revision it ran." and "A definition with a running Workflow

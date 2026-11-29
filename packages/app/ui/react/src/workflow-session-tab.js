@@ -22,7 +22,7 @@ import { PHONE_MEDIA_QUERY, useMediaQuery } from "./use-media-query.js";
 import { WORKFLOW_RUN_STATE_WORDS, workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowStartModels, workflowZoneTime } from "../../core/src/workflow-words.js";
 import {
     BottomPanel, DecisionAvailabilityNotice, Dialog, FacedPicker, LIST_READ_LIMIT, NodeFacts, StartDialog, StateChip, WorkflowNumberPicker, WorkflowRunView, WorkflowStage, revisionLine, runClock, runClockTitle, shownTime, shownTimeTitle,
-    workflowGraphMode,
+    useSheetBack, workflowGraphMode,
 } from "./workflow-tab.js";
 
 const h = React.createElement;
@@ -254,6 +254,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
     const startModels = workflowStartModels(model?.graph?.states, { sessionModel, decision });
     const decisionBlocked = startModels.some(entry => entry.kind === "decision" && entry.available !== true);
     const [deleting, setDeleting] = React.useState(false);
+    const [back, setBackFrom] = useSheetBack();
     // Start… from the Workflows view opens the Start form here once the revision is read.
     React.useEffect(() => {
         if (!tab.definitionStart || (read?.phase !== "ready" && read?.phase !== "failed")) return;
@@ -265,9 +266,9 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
     const panel = panels.includes(tab.definitionPanel) ? tab.definitionPanel : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
-    const select = (id, { open = false } = {}) => {
+    const select = (id, { open = false, from = null } = {}) => {
         setSelectedId(id);
-        if (open || !mobile || id === selectedId) setTab({ definitionPanel: "node" });
+        if (open || !mobile || id === selectedId) { setBackFrom(from); setTab({ definitionPanel: "node" }); }
     };
     const line = revisionLine(model, { writing: ownerWorking && revision === definition.currentRevision, writer: ownerTitle });
     const nextNumber = sessionNextWorkflowNumber(definition);
@@ -322,7 +323,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
             h("button", { type: "button", className: "ps-mini-button", onClick: retry }, "Retry")) : null,
         line ? h("p", { className: `ps-wf-line ${line.calm ? "is-quiet" : "is-error"}`, role: "status", "data-drafting": line.calm ? "true" : undefined }, line.text) : null,
         h(DecisionAvailabilityNotice, { states: model?.graph?.states, decision }),
-        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, phone, side, onPanel: id => setTab({ definitionPanel: id }) },
+        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, phone, side, back, onPanel: id => setTab({ definitionPanel: id }) },
             // OF-S2-8: the node's script and samples come from the revision's YAML, for those who may read it.
             panel === "node" ? h(NodeFacts, { node: selected, yaml: read?.phase === "ready" ? access.yaml : null, pending: read?.phase !== "ready" && read?.phase !== "failed",
                 hidden: read?.phase === "failed" ? `The script could not be read: ${read.error ?? "no reason given"}`
@@ -361,11 +362,13 @@ function SessionRevisionPicker({ definition, revision, onChoose }) {
     const id = `wf-session-rev-${React.useId().replace(/:/g, "")}`;
     if (!definition.revisions.length) return h("span", { className: "ps-wf-bar-text" }, "No revisions yet.");
     const value = revision ?? definition.currentRevision;
-    const label = item => sessionRevisionOptionLabel(item, { time: item.createdAt ? shownTime(item.createdAt) : null, current: item.revision === definition.currentRevision });
+    // Ruling 6: "18:51 PST", the full time the option's tooltip, as the approval says a time.
+    const label = item => sessionRevisionOptionLabel(item, { time: item.createdAt ? workflowZoneTime(item.createdAt) : null, current: item.revision === definition.currentRevision });
     const shown = definition.revisions.find(item => item.revision === value) ?? null;
     return h(FacedPicker, { id, label: "Rev", labelTitle: "Revision", ariaLabel: "Revision", kind: "is-revision", group: "is-revision", field: "revision",
         face: sessionRevisionFace(value), faceTitle: shown ? label(shown) : null, value, onChange: event => onChoose(Number(event.target.value)) },
-        definition.revisions.map(item => h("option", { key: item.revision, value: item.revision }, label(item))));
+        definition.revisions.map(item => h("option", { key: item.revision, value: item.revision,
+            title: item.createdAt ? shownTimeTitle(item.createdAt) ?? undefined : undefined }, label(item))));
 }
 
 /**

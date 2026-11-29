@@ -32,6 +32,9 @@ const NODE_GLYPHS = {
     spawn: () => glyph(h("circle", { cx: "6", cy: "6", r: "2.5" }), h("path", { d: "M6 8.5v7a2 2 0 0 0 2 2h4" }), h("path", { d: "M16 12.5l4.5 4.5-4.5 4.5-4.5-4.5z" })),
 };
 
+/** Whether the Workflow reached an end: it is done, failed or canceled there. */
+const terminalReached = node => node.state === "done" || node.state === "failed" || node.state === "cancelled";
+
 /**
  * One node: a button named "Inspect <id>" that selects it. Owner, 2026-11-07T17:47Z (OF-S2-2: crisp): a node has two
  * rows: its type's icon and its name, with how often it ran as a badge ("↻ 126", "↻ 126+" when older visits are
@@ -47,7 +50,7 @@ export function WorkflowStepCard({ node, selected = false, onSelect, litCount = 
     const terminal = node.type === "terminal";
     const kind = node.kind;
     const Glyph = NODE_GLYPHS[kind] ?? null;
-    const reached = terminal && (node.state === "done" || node.state === "failed" || node.state === "cancelled");
+    const reached = terminal && terminalReached(node);
     const notReached = node.hasRun && node.phase === "not-reached";
     const card = node.card ?? null;
     const label = stepDescription(node);
@@ -290,7 +293,7 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
     }
     const selectRef = React.useRef(select);
     selectRef.current = select;
-    const selectFromOutline = React.useCallback(id => selectRef.current(id, { open: true }), []);
+    const selectFromOutline = React.useCallback(id => selectRef.current(id, { open: true, from: "nodes" }), []);
     React.useEffect(() => {
         if (Flow) return undefined;
         let live = true;
@@ -307,9 +310,11 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
             : h(WorkflowGraphStatic, { layout, nodes, selected, select, lit, groups, phone })),
         showOutline ? h("ul", { className: "ps-workflow-outline", "aria-label": "Workflow nodes" }, outlineNodes.map(node => {
             const shown = lit?.nodes?.get(node.id);
+            // Ruling 3: an end not reached says no outcome, as its card shows none (only a reached end's state row shows).
+            const card = node.type === "terminal" && !terminalReached(node) ? null : node.card;
             return h(WorkflowOutlineRow, { key: node.id, id: node.id, label: stepDescription(node), state: node.state, phase: node.phase,
                 stateLabel: node.stateLabel || node.state, mark: node.card?.row2 ? node.card.mark?.word ?? "none" : undefined,
-                glyph: node.card?.mark?.glyph, fact: node.card?.fact,
+                glyph: card?.mark?.glyph, fact: card?.fact,
                 current: lit?.current === node.id, litCount: shown?.count ?? 0, litAge: shown?.age ?? null,
                 provenance: node.card?.provenance, group: groups.get(node.id), selected: selected?.id === node.id, onSelect: selectFromOutline });
         })) : null,
