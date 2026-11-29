@@ -1989,7 +1989,6 @@ function detailLines(selection, width, decisionCapability = null) {
     // One visit's own result: the visit chosen with [ ] for exactly this run and state, else the latest.
     for (const line of executionResultLines(node, projection, { failure })) {
         if (line.exact) for (const text of hardWrapped(line.text, Math.max(20, width), line.indent)) add(text, line.color);
-        else if (line.clip) add(`${line.indent}${line.text}`, line.color);
         else for (const text of wrapped(line.text, Math.max(20, width), line.indent)) add(text, line.color);
     }
     if (node.type === "terminal" && projection.flow?.status?.terminalState === selected.id) {
