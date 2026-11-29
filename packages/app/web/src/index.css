@@ -13493,12 +13493,16 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-replay {
   flex: none;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
   padding: 4px 10px;
   border-top: 1px solid var(--ps-border);
 }
+/* Owner 2026-11-28: Re-run from here…, Live (Latest) and Load older visits are a row above the transport, so Step back,
+   Play and Step on stay where they are when history adds Re-run from here…. */
+.ps-wf-replay-actions,
+.ps-wf-replay-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .ps-wf-replay-range { flex: 1 1 140px; min-width: 100px; margin: 0; accent-color: var(--ps-accent); }
 .ps-wf-replay-label { color: var(--ps-muted); min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 /* UXP-TL-04: the words beside the slider have a width of their own, so the slider's length (and its thumb's place) never
@@ -13529,8 +13533,12 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-wf-replay .ps-mini-button,
   .ps-wf-replay .ps-mini-button.ps-workflow-tool-button { min-width: 44px; min-height: 44px; }
   /* Owner 2026-11-09 (the timeline, R10): one compact row on a phone; the words give way, the slider keeps 60 px. */
-  .ps-wf-replay { flex-wrap: nowrap; gap: 4px; padding: 2px 6px; }
-  .ps-wf-replay > * { flex: none; }
+  .ps-wf-replay { flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 4px; padding: 2px 6px; }
+  .ps-wf-replay-actions,
+  .ps-wf-replay-transport { display: contents; }
+  .ps-wf-replay-actions > *,
+  .ps-wf-replay-transport > * { flex: none; }
+  .ps-wf-replay-actions > * { order: 1; }
   .ps-wf-replay .ps-wf-replay-range { flex: 1 1 60px; min-width: 60px; }
   .ps-wf-replay .ps-wf-replay-label { flex: 0 1 34%; width: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
   .ps-wf-replay-older-long { display: none; }
@@ -14462,7 +14470,7 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-log-fold > details > summary { color: var(--ps-muted); cursor: pointer; }
 .ps-wf-log-fold > details > summary > time { margin-right: 8px; }
 .ps-wf-log-fold > details > .ps-wf-log { margin: 4px 0 0 1.5em; color: var(--ps-muted); }
-.ps-wf-replay > .ps-wf-replay-track { position: relative; display: flex; flex: 1 1 140px; align-items: center; min-width: 100px; }
+.ps-wf-replay-transport > .ps-wf-replay-track { position: relative; display: flex; flex: 1 1 140px; align-items: center; min-width: 100px; }
 .ps-wf-replay-track > .ps-wf-replay-range { position: relative; flex: 1 1 auto; min-width: 0; }
 .ps-wf-replay-band {
   position: absolute;
@@ -14480,5 +14488,5 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-replay-supplied { width: 10px; height: 10px; border-radius: 50%; }
 .ps-wf-replay-start { width: 2px; height: 18px; margin-left: 8px; }
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
-  .ps-wf-replay > .ps-wf-replay-track { flex: 1 1 60px; min-width: 60px; }
+  .ps-wf-replay-transport > .ps-wf-replay-track { flex: 1 1 60px; min-width: 60px; }
 }

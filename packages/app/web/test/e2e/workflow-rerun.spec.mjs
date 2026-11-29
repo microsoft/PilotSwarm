@@ -423,10 +423,20 @@ test("entry points (desktop): the failure banner, the Node panel and the timelin
     // The timeline: Live offers nothing; a visit shown in history does.
     const timeline = main.getByRole("group", { name: "Timeline" });
     await expect(timeline.locator('[data-action="rerun-from-timeline"]')).toHaveCount(0);
-    await timeline.locator('[data-action="replay-back"]').click();
+    const back = timeline.locator('[data-action="replay-back"]');
+    const backLive = await back.boundingBox();
+    await back.click();
     await expect(timeline).toHaveAttribute("data-mode", "history");
     const fromTimeline = timeline.locator('[data-action="rerun-from-timeline"]');
     await expect(fromTimeline).toBeEnabled();
+    // Owner 2026-11-28: Re-run from here… and Latest are above the transport, so Step back stays under the pointer.
+    const backHistory = await back.boundingBox();
+    expect(Math.abs(backHistory.x - backLive.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(backHistory.y - backLive.y)).toBeLessThanOrEqual(1);
+    for (const above of [fromTimeline, timeline.locator('[data-action="replay-live"]')]) {
+        const box = await above.boundingBox();
+        expect(box.y + box.height).toBeLessThanOrEqual(backHistory.y + 0.5);
+    }
     await fromTimeline.click();
     const asked = state.plans.at(-1).query;
     expect(Object.keys(VISITS)).toContain(asked.executionId);
