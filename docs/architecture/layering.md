@@ -64,24 +64,24 @@ names — a new operation is one table row plus one runtime case.
 
 ## Per-surface stacks
 
-All four surfaces converge on the same wire client; they differ only in what
-sits above it.
+All user-facing surfaces converge on the same wire client; they differ only in
+what sits above it.
 
 ```text
-   portal (remote)              Portal UI (browser)        MCP server (web mode)
-   ────────────              ───────────────────        ─────────────────────
-   Ink render                React (web-app.js)         MCP tools (stdio/http)
-       │                         │                          │
-   ui-react / ui-core        ui-react / ui-core         context: Client(apiUrl)
-   controller + state        controller + state           Mgmt(apiUrl)
-       │                         │                          WebFactStore
-   http-transport-host       browser-transport.js          WebGraphStore
-       │                         │                          │
-   HttpApiTransport          HttpApiTransport           ApiClient
-       │                         │                          │
-       └────────────────────────┴──────────────────────────┘
-                                ▼
-                     HTTP /api/v1 · WS /api/v1/ws
+   Portal UI (browser)        MCP server (web mode)      Headless CLI (`pilotswarm`)
+   ───────────────────        ─────────────────────      ───────────────────────────
+   React (web-app.js)         MCP tools (stdio/http)     auth / agents commands
+       │                          │                          │
+   ui-react / ui-core         context: Client(apiUrl)    PilotSwarmManagementClient
+   controller + state           Mgmt(apiUrl)               (apiUrl)
+       │                        WebFactStore                 │
+   browser-transport.js         WebGraphStore                │
+       │                          │                          │
+   HttpApiTransport           ApiClient                  ApiClient
+       │                          │                          │
+       └──────────────────────────┴──────────────────────────┘
+                                  ▼
+                       HTTP /api/v1 · WS /api/v1/ws
 
 
    SDK app (what you write)

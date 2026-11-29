@@ -163,22 +163,18 @@ const response = await session.sendAndWait(input, 300_000);
 
 ---
 
-## portal (`packages/app/host/`)
+## Portal (`packages/app/web/` + `packages/app/host/`)
 
 A browser portal for managing multiple concurrent durable sessions, with real-time log visualization and a sequence diagram view.
 
 ### Running
 
 ```bash
-# Local mode — 4 embedded workers + portal
+# Local mode — embedded workers + browser portal
 npm run portal:start
 
 # Remote mode — AKS workers, portal is client-only
-npm run portal:start
-
-# Or use the convenience script
-./run.sh              # local mode
-./run.sh remote       # remote mode
+npm run portal:start -- remote
 ```
 
 ### What It Demonstrates

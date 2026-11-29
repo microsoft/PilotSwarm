@@ -42,23 +42,22 @@ Files that matter most:
 - [`packages/sdk/src/management-client.ts`](../../../packages/sdk/src/management-client.ts)
 - [`packages/sdk/src/types.ts`](../../../packages/sdk/src/types.ts)
 
-### portal / CLI
+### Portal / Host / CLI
 
-Touch `packages/app/host/` when you are changing:
+Touch `packages/app/host/`, `packages/app/cli/`, `packages/app/ui/`, or `packages/app/web/` when you are changing:
 
-- layout and rendering
-- observer/poller lifecycle
-- session switching behavior
-- slash commands and input handling
-- local vs remote portal boot flow
+- browser portal layout, components, and rendering
+- observer/poller lifecycle and session switching
+- portal server host glue (`NodeSdkTransport`, `plugin-config`, embedded workers)
+- headless CLI commands (`pilotswarm auth`, `pilotswarm agents`)
 
 Files that matter most:
 
-- [`packages/app/host/src/app.js`](../../../packages/app/host/src/app.js)
-- [`packages/app/host/src/platform.js`](../../../packages/app/host/src/platform.js)
 - [`packages/app/host/src/index.js`](../../../packages/app/host/src/index.js)
+- [`packages/app/host/src/node-sdk-transport.js`](../../../packages/app/host/src/node-sdk-transport.js)
 - [`packages/app/cli/bin/cli.js`](../../../packages/app/cli/bin/cli.js)
-- [`packages/app/host/package.json`](../../../packages/app/host/package.json)
+- [`packages/app/web/server.js`](../../../packages/app/web/server.js)
+- [`packages/app/package.json`](../../../packages/app/package.json)
 
 ### Prompt / Plugin Surface
 

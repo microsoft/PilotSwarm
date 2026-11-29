@@ -2,7 +2,7 @@
 
 ## Context
 
-Replace PilotSwarm's web portal UX with [boring-ui](https://github.com/hachej/boring-ui) (Chat + Workbench framework, `@hachej/boring-*` packages). PilotSwarm's runtime stays authoritative — we do **not** adopt the Pi agent runtime; boring-ui's front adapts to PilotSwarm via a server-side adapter. The Ink portal stays on `ui-core` unchanged. Entra/MSAL auth keeps working.
+Replace PilotSwarm's web portal UX with [boring-ui](https://github.com/hachej/boring-ui) (Chat + Workbench framework, `@hachej/boring-*` packages). PilotSwarm's runtime stays authoritative — we do **not** adopt the Pi agent runtime; boring-ui's front adapts to PilotSwarm via a server-side adapter. Entra/MSAL auth keeps working.
 
 ## Key research findings that shape the design
 
@@ -117,4 +117,4 @@ All as `definePlugin` plugins in `packages/portal/src/v2/plugins/`, data via exi
 - Phase 0 exit criteria demoed live against a running PilotSwarm node (`/v2` scratch app: stream a session with tool calls, kill/reconnect, auth on).
 - Adapter contract tests (zod schema validation) + existing `npm run test:all` stays green.
 - Phase-2/3 parity checklist exercised manually on `/v2` vs `/legacy` side by side.
-- portal regression: run the Ink portal after each phase to confirm ui-core untouched.
+- UI regression: run the `ui-core` test suite after each phase to confirm shared state remains untouched.

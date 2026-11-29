@@ -79,7 +79,7 @@ The `env:VAR_NAME` syntax pulls secrets from environment variables at load time 
 Use `--model` on the CLI to override the default for a session:
 
 ```bash
-npx pilotswarm --env .env --plugin ./test-swarm-plugin --model azure-openai:gpt-4.1-mini
+PLUGIN_DIRS=./test-swarm-plugin PORTAL_MODE=local npx pilotswarm-web
 ```
 
 See [Plugin Architecture Guide](../plugins.md) for the full provider type reference.
@@ -309,7 +309,7 @@ Skills are automatically loaded by the agent runtime when the plugin is activate
 Everything is in place. Launch the swarm:
 
 ```bash
-npx pilotswarm --env .env --plugin ./test-swarm-plugin
+PLUGIN_DIRS=./test-swarm-plugin PORTAL_MODE=local npx pilotswarm-web
 ```
 
 This starts PilotSwarm in **local mode** — the default — which runs the worker (LLM execution engine) embedded in the same process as the portal. No separate infrastructure needed.
@@ -327,11 +327,10 @@ The coordinator reads your project structure, then spawns three specialist agent
 You can customize the launch with flags:
 
 ```bash
-npx pilotswarm \
-  --env .env \
-  --plugin ./test-swarm-plugin \
-  --workers 4 \
-  --model gpt-4o
+PLUGIN_DIRS=./test-swarm-plugin \
+WORKERS=4 \
+PORTAL_MODE=local \
+npx pilotswarm-web
 ```
 
 | Flag | Short | Description |
@@ -400,7 +399,8 @@ When all specialists complete, the coordinator compiles their findings into a fi
 For large-scale analysis or production use, run in **remote mode**. In this setup, the portal is a lightweight client and workers run separately — on Kubernetes, on other machines, wherever you need them:
 
 ```bash
-npx pilotswarm --env .env --plugin ./test-swarm-plugin --store postgres://your-remote-db:5432/pilotswarm
+DATABASE_URL=postgres://your-remote-db:5432/pilotswarm \
+PLUGIN_DIRS=./test-swarm-plugin PORTAL_MODE=local npx pilotswarm-web
 ```
 
 Deploy workers on Kubernetes using the provided deployment manifests. The workers connect to the same database and pick up orchestration tasks automatically. See [Deploying to AKS](../../deploy/aks.md) for the full walkthrough.

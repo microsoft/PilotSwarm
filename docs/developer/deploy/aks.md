@@ -443,8 +443,8 @@ to keep endpoint substitution; hard-code the URL to opt out.
 ### Local Development
 
 Local dev outside Azure (e.g. kind, k3d, plain Docker) is **not** part
-of the IaC path. Use the legacy local scripts (`./run.sh`,
-`scripts/deploy-aks.sh`) for those scenarios. The IaC path assumes an
+of the IaC path. Use the local scripts (`scripts/portal-start.sh`,
+`scripts/local-pilotswarm.sh`, `scripts/deploy-aks.sh`) for those scenarios. The IaC path assumes an
 Azure target.
 
 ### Querying Logs (KQL)

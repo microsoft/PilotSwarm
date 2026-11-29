@@ -1,6 +1,6 @@
 # PilotSwarm Web API Control Plane
 
-> **Status:** Implemented (2026-07-02) — see [`docs/proposals-impl/web-api-implementation.md`](../proposals-impl/web-api-implementation.md) for what shipped and the deviations: routes are generated from a shared operations table; there is no send-and-wait route; SDK web mode is the only supported public client mode (direct `{ store }` construction became internal, which goes beyond this plan); and the portal device-code prompt renders before the Ink app rather than as an Ink modal.  
+> **Status:** Implemented (2026-07-02) — see [`docs/proposals-impl/web-api-implementation.md`](../proposals-impl/web-api-implementation.md) for what shipped and the deviations: routes are generated from a shared operations table; there is no send-and-wait route; SDK web mode is the only supported public client mode (direct `{ store }` construction became internal, which goes beyond this plan); and CLI sign-in runs in the terminal before opening the browser.
 > **Date:** 2026-06-11 · **Refreshed:** 2026-06-27 (re-validated against v0.3.0)  
 > **Goal:** Give PilotSwarm a versioned Web API hosted by the portal server, keep direct SDK access as the backward-compatible default, and move the portal and the browser portal onto that API so neither needs direct PostgreSQL or Azure access. The API supports the portal's existing `none` and `entra` auth modes, and the portal gets a first-class sign-in design for both.
 
@@ -17,7 +17,7 @@ This proposal:
 - Mounts a versioned, documented Web API at `/api/v1` (HTTP) and `/api/v1/ws` (WebSocket) inside the existing portal server. The portal process is the sole API host until the contract stabilizes — same deployment, same TLS, same auth stack. Route handlers delegate to the portal's existing runtime; no orchestration behavior is reimplemented.
 - Adds an isomorphic `pilotswarm-api-client` package: a typed protocol client plus an `HttpApiTransport` that implements the same transport surface `ui-core` already consumes from `NodeSdkTransport` and `BrowserPortalTransport`.
 - Adds built-in SDK provider modes: `PilotSwarmClient` / `PilotSwarmManagementClient` accept `provider: "direct"` (default — today's `{ store }` behavior, unchanged) or `provider: "web"` (`apiUrl` + optional `getAccessToken`), the latter built on `pilotswarm-api-client`.
-- Migrates the portal: `pilotswarm remote --api-url https://…` runs the full portal over the API with **no database or storage credentials in the process**, in both no-auth and Entra ID modes. Entra sign-in uses the OAuth device-code flow with a persistent MSAL token cache.
+- Migrates CLI clients: `pilotswarm auth login --api-url https://…` authenticates over the API with **no database or storage credentials in the process**, in both no-auth and Entra ID modes. Entra sign-in uses the OAuth device-code flow with a persistent MSAL token cache.
 - Migrates the browser portal's data layer from the ad-hoc `/api/rpc` + `/portal-ws` surface onto the same `/api/v1` protocol, after which `/api/rpc` and `/portal-ws` are retired.
 - Lays the groundwork for follow-on consumers: MCP web mode and a standalone `pilotswarm-api` host reuse the same protocol client and routes later (Delivery Plan, Phase 4).
 - Authenticates with the portal's current stack: `none` for local/private deployments, Entra ID (jose JWT validation, app roles, email allowlists) for shared deployments.
@@ -96,7 +96,7 @@ The RPC dispatcher (`packages/portal/runtime.js`) routes ~55 method names to `No
 - `NodeSdkTransport` (~80 methods, 55 of which the portal RPC dispatcher consumes by name) is the direct implementation used by the portal and, via `PortalRuntime`, by the portal server.
 - `BrowserPortalTransport` (`packages/portal/src/browser-transport.js`) implements the same surface over `/api/rpc` + `/portal-ws`, constructed with `{ getAccessToken, onUnauthorized, onForbidden }`. This is the proof that the transport seam supports a remote protocol; the API client below generalizes it.
 
-**portal** (`packages/cli`): `pilotswarm local|remote`, flags `-s/--store`, `-e/--env`, `-p/--plugin`, `-w/--worker`, `-n/--workers`, `-c/--context`, `--namespace`, `--label`, `-m/--model`, `--system`. Remote mode sets `WORKERS=0` and tails logs via kubectl/K8s configuration. User identity is the synthetic `LOCAL_DEFAULT_USER_PRINCIPAL` (`{ provider: "local", subject: "default" }`). UI preferences persist to `~/.config/pilotswarm/config.json` (XDG).
+**CLI** (`packages/app/cli`): `pilotswarm auth` and `pilotswarm agents`, using `--api-url` / `PILOTSWARM_API_URL`. Remote mode sets `WORKERS=0` and tails logs via kubectl/K8s configuration. User identity is the synthetic `LOCAL_DEFAULT_USER_PRINCIPAL` (`{ provider: "local", subject: "default" }`). UI preferences persist to `~/.config/pilotswarm/config.json` (XDG).
 
 **Deployment:** the portal runs on AKS (port 3001, optional in-process TLS), via legacy `deploy/k8s/portal-deployment.yaml` or the GitOps path `deploy/providers/azure/gitops/portal/`, which composes edge (AFD/AppGw or private NGINX) and TLS (Let's Encrypt or AKV) components into three shipped overlays: `afd-letsencrypt`, `afd-akv`, and `private-akv`. The GitOps deployment probes `/api/health`. The browser portal's WebSocket traffic already rides these ingress paths (`/portal-ws`), so `/api/v1/ws` inherits the same story.
 
@@ -428,14 +428,14 @@ Once admitted, callers have the same API capabilities; the role label is recorde
 
 ```bash
 # Trusted local mode — unchanged, direct, embedded workers:
-pilotswarm local --store "$DATABASE_URL"
+PORTAL_MODE=local DATABASE_URL="$DATABASE_URL" pilotswarm-web
 
 # Remote via Web API (new; no DB/storage credentials in the process):
-pilotswarm remote --api-url https://portal.example.com
-# or: PILOTSWARM_API_URL=https://portal.example.com pilotswarm remote
+pilotswarm auth login --api-url https://portal.example.com
+# or: PILOTSWARM_API_URL=https://portal.example.com pilotswarm auth status
 
 # Remote via direct DB (today's behavior, kept during transition):
-pilotswarm remote --store "$DATABASE_URL"
+pilotswarm agents list --store "$DATABASE_URL"
 ```
 
 Rules:
@@ -451,7 +451,7 @@ Rules:
 ### Auth Bootstrap Flow
 
 ```text
-pilotswarm remote --api-url <url>
+pilotswarm auth login --api-url <url>
   |
   | GET /api/v1/auth/config            (public, no token)
   v
@@ -480,7 +480,7 @@ portal                                   msal-node                        User
  |   deviceCodeCallback({ userCode,     |                                |
  |     verificationUri, message })      |                                |
  |<-------------------------------------|                                |
- |  render full-screen Ink dialog:      |                                |
+ |  print sign-in prompt in terminal:   |                                |
  |    "Visit <verificationUri>          |                                |
  |     and enter code ABCD-EFGH"        |                                |
  |  best-effort: open URL in default    |                                |
@@ -495,7 +495,7 @@ portal                                   msal-node                        User
 
 Implementation notes:
 
-- **UX:** the device-code prompt renders *inside* the portal (Ink modal with the verification URL, the code, and a spinner), not as raw stdout — the alternate screen is already active. Cancel (Esc) aborts the pending request and exits with a clear message. On success the modal closes and the normal splash continues.
+- **UX:** the sign-in prompt prints the verification URL in the terminal and opens the browser for PKCE login (or device code when `--device-code` is passed).
 - **App registration:** the existing portal app registration gains "Allow public client flows" = Yes (device-code grant). `deploy/scripts/auth/Setup-PortalAuth.ps1` and the `pilotswarm-portal-app-reg` skill must be updated to set it. No new app registration; the shared client id keeps the token audience aligned with server validation.
 - **Headless/pre-provisioning commands:**
 
@@ -631,7 +631,7 @@ All `/api/v1` JSON responses use a predictable envelope:
 
 1. `remote --api-url` / `PILOTSWARM_API_URL` wiring; transport selection rules and flag validation as specified.
 2. CLI-side transport host: `HttpApiTransport` + local conveniences (artifact export dir, open-in-app) over API downloads.
-3. Auth: `/api/v1/auth/config` discovery; msal-node device-code module; MSAL disk cache (`~/.config/pilotswarm/auth/`); Ink sign-in modal; `pilotswarm auth login|status|logout`; 401/403/4401/4403 handling per the failure table.
+3. Auth: `/api/v1/auth/config` discovery; msal-node device-code module; MSAL disk cache (`~/.config/pilotswarm/auth/`); `pilotswarm auth login|status|logout`; 401/403/4401/4403 handling per the failure table.
 4. App registration: enable public-client flows in `Setup-PortalAuth.ps1` + the app-reg skill; document.
 5. E2E: portal controller smoke over the API in no-auth mode (real server, real Postgres); Entra path covered by unit tests with a stubbed token endpoint plus one manual checklist against a real tenant.
 
@@ -682,4 +682,4 @@ All `/api/v1` JSON responses use a predictable envelope:
 
 ## Recommendation
 
-Mount `/api/v1` + `/api/v1/ws` inside the portal over the existing runtime, ship the isomorphic `pilotswarm-api-client` with `HttpApiTransport`, and add the SDK `provider: "web"` mode as a thin wrapper — proving the contract with a no-auth E2E suite (Phase 1). Then deliver the headline product change: `pilotswarm remote --api-url` with no-auth pass-through and Entra device-code sign-in (Phase 2), followed by the browser portal's transport swap and `/api/rpc` retirement (Phase 3). Direct mode stays the default and the getting-started path throughout; standalone API packaging, MCP web mode, and provider extraction follow once the contract has real consumers.
+Mount `/api/v1` + `/api/v1/ws` inside the portal over the existing runtime, ship the isomorphic `pilotswarm-api-client` with `HttpApiTransport`, and add the SDK `provider: "web"` mode as a thin wrapper — proving the contract with a no-auth E2E suite (Phase 1). Then deliver the headline product change: API-backed CLI auth with no-auth pass-through and Entra device-code sign-in (Phase 2), followed by the browser portal's transport swap and `/api/rpc` retirement (Phase 3). Direct mode stays the default and the getting-started path throughout; standalone API packaging, MCP web mode, and provider extraction follow once the contract has real consumers.

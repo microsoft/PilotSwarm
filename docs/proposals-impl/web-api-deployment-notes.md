@@ -57,7 +57,7 @@ Target: `.github/skills/pilotswarm-aks-deploy/SKILL.md` (and its agent).
    `AZURE_SUBSCRIPTION_ID` in `.env.remote`; the deploy scripts pass it to
    every `az` call.
 5. **Operator portal over the API** (`pilotswarm-portal` skill / docs): operators can
-   now connect with `pilotswarm remote --api-url
+   now connect with `pilotswarm auth login --api-url
    https://<portal-host>` + `pilotswarm auth
    login` (entra device code) instead of `--store $DATABASE_URL`. No DB
    credentials needed. Requires the portal app registration to allow public

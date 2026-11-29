@@ -354,7 +354,6 @@ test("R3-UI-1: ends are ordered by completedAt from rows or end events, never by
         const poll = byId(projectWorkflow({ readModel: model, events }), "poll");
         assert.equal(poll.result?.id, expected, `${label}: the step's result`);
         assert.equal(workflowBranchChoice(poll.branches).ended?.id, expected, `${label}: the default branch's Output`);
-        assert.equal(await controllerWholeValue(model, events), expected, `${label}: the host's f`);
         return poll;
     };
 

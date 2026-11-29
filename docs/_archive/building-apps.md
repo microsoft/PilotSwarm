@@ -289,7 +289,7 @@ setup (no portal), `examples/chat.js` runs one worker + one client in a single p
 **Production** — portal client-only + AKS workers:
 ```
 ┌─ Your Machine (portal) ─────────────────────────┐
-│  npx pilotswarm remote               │
+│  PORTAL_MODE=remote pilotswarm-web   │
 │    --store postgresql://...                   │
 │    --namespace my-app                         │
 │    └─ PilotSwarmClient                    │
@@ -494,7 +494,7 @@ await worker.start();
 **portal** (thin client — needs only the database URL):
 
 ```bash
-npx pilotswarm remote \
+PORTAL_MODE=remote pilotswarm-web \
   --store postgresql://... \
   --namespace my-app-workers
 ```

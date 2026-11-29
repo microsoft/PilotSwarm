@@ -39,7 +39,7 @@
   web implementation backed by `pilotswarm-api-client`; the direct code path
   is untouched. Web-mode methods without an API equivalent throw
   `WEB_MODE_UNSUPPORTED` errors naming the operation.
-- **portal**: `pilotswarm remote --api-url https://…` (or `PILOTSWARM_API_URL`)
+- **CLI**: `pilotswarm auth login --api-url https://…` (or `PILOTSWARM_API_URL`)
   runs the full portal over the API with zero backend credentials. Auth is
   discovered from `GET /api/v1/auth/config`: `none` starts immediately;
   `entra` runs the msal-node **interactive browser flow** (auth code + PKCE, loopback redirect) before the portal renders — device code is a `--device-code` fallback, since corporate Conditional Access commonly blocks it,
@@ -71,8 +71,8 @@
   2 MB limit the legacy RPC had; the binary **download** route streams.
 - Facts/skills routes (MCP web mode) and the standalone `pilotswarm-api`
   host remain future work (proposal Phase 4).
-- The portal sign-in runs before the Ink app starts (opens the browser; plain
-  terminal output + best-effort browser open), not as an Ink modal. A 401
+- CLI sign-in runs in the terminal and opens the browser for interactive
+  Entra login (PKCE), caching tokens per origin. A 401
   mid-session surfaces a clear "run `pilotswarm auth login`" error.
 
 ## Known limitations of web mode

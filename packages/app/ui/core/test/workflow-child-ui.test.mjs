@@ -77,26 +77,6 @@ test("T23: graph with spawn state draws icon and words; node details list 2 chil
         events: [], session: { sessionId: "wf-child-1", status: "running" },
     });
     assert.deepEqual(childFlow.spawnedBy, { workflowId: "wf-parent", stateId: "launch_inv", visit: 1 });
-
-    // openWorkflowViewChild opens the spawned child session.
-    const parentState = {
-        sessions: { byId: { "wf-parent": { sessionId: "wf-parent", status: "running", sessionKind: "workflow" } }, activeSessionId: "wf-parent" },
-        history: { bySessionId: new Map() },
-        ui: {
-            workflowViews: { "wf-parent": { readModel: READ_MODEL, loading: false } },
-            modal: { type: "workflowView", sessionId: "wf-parent", selectedNodeId: "launch_inv", detailsScroll: 0 },
-            layout: { viewportHeight: 40 },
-        },
-    };
-    const opened = [];
-    const fakeCtrl = Object.create(PilotSwarmUiController.prototype);
-    fakeCtrl.getState = () => parentState;
-    fakeCtrl.dispatch = () => {};
-    fakeCtrl.releaseWorkflowPaneWatch = () => {};
-    fakeCtrl.setFocus = () => {};
-    fakeCtrl.loadSession = async (id) => { opened.push(id); };
-    await fakeCtrl.openWorkflowViewChild();
-    assert.deepEqual(opened, ["wf-child-1"]);
 });
 
 test("nested child Workflow selection resolves to non-workflow definition owner and focuses the child", () => {

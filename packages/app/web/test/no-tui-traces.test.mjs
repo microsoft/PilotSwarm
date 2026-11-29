@@ -49,9 +49,9 @@ test("repository has zero tracked file paths matching /tui/i", () => {
 
 test("repository has zero TUI token traces outside exempted historical files", () => {
     const files = listTrackedFiles().filter((f) => !isExemptPath(f));
-    // Case-insensitive token/word/phrase check plus case-sensitive camelCase (e.g. resolveTuiColor, startTuiApp).
-    const forbiddenCI = /(?:^|[^a-z])tui(?![a-z])|TUI_|terminal[\s-]+ui|PORTAL_TUI_MODE|startTuiApp/i;
-    const forbiddenCamel = /(?<=[a-z])Tui/;
+    // Case-insensitive token/word/phrase check plus case-sensitive camelCase (e.g. resolveTuiColor, startTuiApp) and retired Ink/CLI-mode commands.
+    const forbiddenCI = /(?:^|[^a-z])tui(?![a-z])|TUI_|terminal[\s-]+ui|PORTAL_TUI_MODE|startTuiApp|pilotswarm-tui\.sh/i;
+    const forbiddenCS = /(?<=[a-z])Tui|\bInk\b|\bpilotswarm\s+(?:local|remote)\b/;
     const hits = [];
 
     for (const relPath of files) {
@@ -64,7 +64,7 @@ test("repository has zero TUI token traces outside exempted historical files", (
         const text = buf.toString("utf8");
         const lines = text.split(/\r?\n/);
         for (let idx = 0; idx < lines.length; idx++) {
-            if (forbiddenCI.test(lines[idx]) || forbiddenCamel.test(lines[idx])) {
+            if (forbiddenCI.test(lines[idx]) || forbiddenCS.test(lines[idx])) {
                 hits.push(`${relPath}:${idx + 1}: ${lines[idx].trim().slice(0, 140)}`);
                 if (hits.length >= 100) break;
             }

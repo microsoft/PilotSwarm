@@ -21,8 +21,8 @@ A complete source-level map of the PilotSwarm codebase. Complements `architectur
 npm run build          # TypeScript → dist/
 npm test               # Integration tests (needs DB + GITHUB_TOKEN)
 npm run db:reset       # Drop duroxide + CMS schemas
-./run.sh               # Dev quick-start (local mode, remote PG)
-./run.sh remote        # AKS client mode
+npm run portal:start   # Dev quick-start (local portal with embedded workers)
+npm run portal:start -- remote   # Client-only portal against AKS workers
 ```
 
 ---
@@ -87,7 +87,7 @@ Shared UI state/render layers live in `packages/app/ui/core/` and
 | `scripts/db-reset.js` | Drop duroxide + CMS schemas |
 | `scripts/_debug_*.js` | Debug utilities (orchestrations, sessions, events) |
 | `scripts/_test_local_400.js` | Stress test: 400 concurrent local sessions |
-| `run.sh` | Dev quick-start launcher |
+| `scripts/portal-start.sh` | Dev quick-start portal launcher (`npm run portal:start`) |
 | `scripts/deploy-aks.sh` | AKS deployment (image build/push + K8s rollout + secret refresh) |
 
 ### Plugin System

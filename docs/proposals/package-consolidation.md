@@ -30,10 +30,10 @@ The five app packages are one application pretending to be five libraries:
 3. **The registry doesn't know about half of them.** `pilotswarm-mcp-server`
    was never published; `ui-core`/`ui-react` are private. Only `cli` and `web`
    have external installers — and they're versioned in lockstep anyway.
-4. **No dependency conflicts.** The CLI already runs Ink 6 + React 19 alongside
+4. **No dependency conflicts.** The app package runs React 19 alongside
    `ui-react`; the portal's Express/ws/jose and MCP's hono trees are small.
 5. **The framework-free `ui-core` seam is speculative.** Both renderers are
-   React (Ink and DOM). Keep the split as internal folders, not packages.
+   React (DOM). Keep the split as internal folders, not packages.
 6. **The bare npm name `pilotswarm` is free.** One install gives users all
    three bins, whose names don't change — nothing user-facing moves.
 

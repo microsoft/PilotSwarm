@@ -71,10 +71,11 @@ dashboards do not eagerly refresh. The native direct transport stays on durable 
 [live-plane architecture](../../docs/architecture/live-plane.md) for limits
 and reconnect behavior.
 
-From the repo root, start the browser portal with the DevOps Command Center plugin:
+From the repo root, start the browser portal with the DevOps Command Center plugin and tool extension module:
 
 ```bash
-./scripts/portal-start.sh --plugin ./examples/devops-command-center/plugin
+PILOTSWARM_EXTENSION_MODULES=./examples/devops-command-center/worker-module.js \
+  ./scripts/portal-start.sh --plugin ./examples/devops-command-center/plugin
 ```
 
 The portal title and startup splash are loaded automatically from `plugin.json.portal.branding`.

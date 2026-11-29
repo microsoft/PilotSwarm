@@ -42,7 +42,7 @@ workers (
 - **Liveness — one model for every substrate**: display-live within ~90s of a beat; rows silent > 1h are pruned (exactly 0039). Disappearance is unremarkable *by definition* — a rolled pod, a decommissioned VM, and a sleeping laptop all just stop appearing, and a returning worker re-registers idempotently under the same id. No offline states, no per-class retention, no second liveness mode. `phase` stays worker-reported (`starting`/`ready`/`draining` — `gracefulShutdown` beats `draining`, making deploys and clean shutdowns observable during their last minutes of presence).
 - **`owner_*`**: laptop workers register under their user's principal — the fleet page groups them ("Affan's laptop"), and later policy (visibility, what such workers may serve) has an anchor. Infra workers leave it NULL.
 
-Workers declare `pool`, `consumes`, and owner at registration from config/env (`PILOTSWARM_WORKER_POOL`, defaults: AKS deploy sets `aks-default`, `pilotswarm local` sets `local`, a future laptop join flow sets `laptop` + owner).
+Workers declare `pool`, `consumes`, and owner at registration from config/env (`PILOTSWARM_WORKER_POOL`, defaults: AKS deploy sets `aks-default`, `PORTAL_MODE=local` sets `local`, a future laptop join flow sets `laptop` + owner).
 
 ### `fleet_directives` — desired state, scoped fleet-wide, per pool, or per worker
 

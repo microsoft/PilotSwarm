@@ -126,78 +126,28 @@ function harness(initial, { selectedRunId = null, read = async () => initial } =
 }
 
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
-const statusOf = store => store.getState().ui.statusText;
 const chosenOf = store => store.getState().ui.workflowViews.wf.selectedExecution ?? null;
-const older = h => h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_OLDER_EXECUTION);
-const newer = h => h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_NEWER_EXECUTION);
 
-async function viewing(initial, state, options) {
-    const h = harness(initial, options);
-    await h.controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    await settle();
-    h.store.dispatch({ type: "ui/modal", modal: { ...h.store.getState().ui.modal, selectedNodeId: state } });
-    return h;
-}
-
-test("stepping through visits updates selectedExecution and status cleanly", async () => {
-    const h = await viewing(LOOP, "poll");
-    await older(h);
-    assert.equal(statusOf(h.store), "Showing visit 3");
+test("selectWorkflowExecution sets and clears selectedExecution for workflow sessions and ignores ordinary sessions", () => {
+    const h = harness(LOOP);
+    h.controller.selectWorkflowExecution("wf", { runId: RUN, stateId: "poll", executionId: "nx-poll-3" });
     assert.deepEqual(chosenOf(h.store), { runId: RUN, stateId: "poll", executionId: "nx-poll-3" });
-    await older(h);
-    assert.equal(chosenOf(h.store).executionId, "nx-poll-1");
-    await older(h);
-    assert.equal(statusOf(h.store), "No older visit loaded");
-    assert.equal(chosenOf(h.store).executionId, "nx-poll-1");
-
-    await newer(h);
-    await newer(h);
-    await newer(h);
-    assert.equal(statusOf(h.store), "Showing the latest result again");
+    h.controller.selectWorkflowExecution("wf", null);
     assert.equal(chosenOf(h.store), null);
-    await newer(h);
-    assert.equal(statusOf(h.store), "No newer visit");
 
-    // An ordinary session has no workflow view: the keys change nothing, and a choice for it is ignored.
-    h.store.dispatch({ type: "ui/modal", modal: null });
-    h.store.dispatch({ type: "sessions/selected", sessionId: "chat" });
-    const before = statusOf(h.store);
-    await older(h);
-    assert.equal(statusOf(h.store), before);
     h.controller.selectWorkflowExecution("chat", { runId: RUN, stateId: "poll", executionId: "nx-poll-3" });
     assert.equal(h.store.getState().ui.workflowViews?.chat, undefined);
 });
 
-test("whole-value read fetches the shown visit; pending visits and complete history are guarded", async () => {
+test("loadWorkflowExecutionValue reads the whole value for a visit of the shown run", async () => {
     const whole = { n: 3, text: "line" };
-    const h = await viewing(LOOP, "poll", { read: async (sessionId, options) => {
+    const h = harness(LOOP, { read: async (sessionId, options) => {
         if (options?.executionId === "nx-poll-5") return { workflowId: "wf", runId: RUN, execution: { nodeExecutionId: "nx-poll-5", result: { kind: "output", bytes: 23, whole: true, value: whole } } };
-        if (options?.executionId === "nx-poll-3") throw Object.assign(new Error("Execution nx-poll-3 is not a node execution of run run-1."), { code: "EXECUTION_NOT_FOUND", status: 404 });
         return LOOP;
     } });
-    await h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_WHOLE_VALUE);
+    await h.controller.loadWorkflowExecutionValue("wf", { runId: RUN, executionId: "nx-poll-5" });
     await settle();
     assert.deepEqual(h.calls.at(-1), ["wf", { runId: RUN, executionId: "nx-poll-5" }]);
-    assert.equal(statusOf(h.store), "Read the whole value; it is in the details (PgUp/PgDn scroll)");
-
-    await older(h);
-    await h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_WHOLE_VALUE);
-    await settle();
-    assert.equal(statusOf(h.store), "The whole value could not be read; the details say why");
-
-    // A pending visit has no value to read, and nothing is read.
-    h.store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { selectedRunId: null, readModel: LOOP, readModelRunId: null, selectedExecution: null } });
-    h.store.dispatch({ type: "ui/modal", modal: { ...h.store.getState().ui.modal, selectedNodeId: "pause" } });
-    await newer(h);
-    const calls = h.calls.length;
-    h.controller.selectWorkflowExecution("wf", { runId: RUN, stateId: "pause", executionId: "nx-pause-6" });
-    await h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_WHOLE_VALUE);
-    assert.equal(statusOf(h.store), "This visit has not ended; it has no value yet");
-    assert.equal(h.calls.length, calls);
-
-    await h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_OLDER_HISTORY);
-    assert.equal(statusOf(h.store), "Every visit is loaded");
-    assert.equal(h.calls.length, calls);
 });
 
 // Mock M15 "Accepted 9 / applied 8", "Inspect update", "Compare snapshots" (R04, R05): a visit's applied variables beside
@@ -224,11 +174,11 @@ test("two revisions of a run's variables compare key by key, and a visit's appli
 
 test("the portal's Details compares the variables the shown visit applied with the accepted ones", async () => {
     const model = readModel({ run: { kvRevision: 3 }, nodeExecutions: [done("poll", 1, "changed", { outputPreview: "{\"n\":1}" })] });
-    const h = await viewing(model, "poll", { read: async (sessionId, options) => {
+    const h = harness(model, { read: async (sessionId, options) => {
         if (options?.kvRevision) return { workflowId: "wf", runId: RUN, kv: KV[options.kvRevision] };
         return model;
     } });
-    await h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_INSPECT_VARIABLES);
+    await h.controller.compareWorkflowKvRevisions("wf", { runId: RUN, from: 1, to: 3 });
     await settle();
     assert.deepEqual(h.calls.filter(([, options]) => options?.kvRevision).map(([, options]) => options), [{ runId: RUN, kvRevision: 1 }, { runId: RUN, kvRevision: 3 }]);
     // The portal's node Details: the same two revisions, and the comparison table.
@@ -262,13 +212,8 @@ const BRANCH_ROWS = [
     done("prepare", 1, "ready", { nodeExecutionId: "nx-prepare-2b0", outputPreview: "{\"who\":\"c\"}", ...inBranch("nx-fan-2", 0) }),
 ];
 
-test("RC-7: stepping a branch step names the branch and parallel visit in status and selection", async () => {
-    const h = await viewing(readModel({ graph: BRANCH_GRAPH, nodeExecutions: BRANCH_ROWS }), "prepare");
-    // [ : the newest older visit, of branch 2 in the first parallel visit; every one says where it was.
-    await older(h);
-    assert.equal(statusOf(h.store), "Showing visit 1 · item 2 · For each visit 1");
+test("RC-7: selectWorkflowExecution stores parallelExecutionId for a branch step visit", () => {
+    const h = harness(readModel({ graph: BRANCH_GRAPH, nodeExecutions: BRANCH_ROWS }));
+    h.controller.selectWorkflowExecution("wf", { runId: RUN, stateId: "prepare", executionId: "nx-prepare-1b1", parallelExecutionId: "nx-fan-2" });
     assert.deepEqual(chosenOf(h.store), { runId: RUN, stateId: "prepare", executionId: "nx-prepare-1b1", parallelExecutionId: "nx-fan-2" });
-    await older(h);
-    assert.equal(statusOf(h.store), "Showing visit 1 · item 1 · For each visit 1");
-    assert.deepEqual(chosenOf(h.store), { runId: RUN, stateId: "prepare", executionId: "nx-prepare-1b0", parallelExecutionId: "nx-fan-2" });
 });

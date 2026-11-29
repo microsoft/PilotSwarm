@@ -71,20 +71,6 @@ test("the side pane shows its Workflow tab with no opt-in", () => {
     assert.equal(shownSidePaneTab(store.getState()), "workspace");
 });
 
-test("the terminal's w opens the Workflow view, and its help names the Workflow keys, with no opt-in", async () => {
-    const { controller, store } = harness();
-    store.dispatch({ type: "sessions/loaded", sessions: ROWS });
-    store.dispatch({ type: "sessions/selected", sessionId: "r1" });
-    await controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    assert.equal(store.getState().ui.modal?.type ?? null, "workflowView");
-    await controller.handleCommand(UI_COMMANDS.CLOSE_MODAL);
-    store.dispatch({ type: "ui/modal", modal: { type: "help" } });
-    const text = selectHelpModal(store.getState()).rows.map(row => row.map(run => run.text).join("")).join("\n");
-    assert.match(text, /Workflow pane for this session/);
-    assert.match(text, /workflow view:/);
-    assert.match(text, /new session \/ refresh/);
-});
-
 test("the attention refresh reads the running Workflow with no opt-in", async () => {
     const { controller, store, reads } = harness();
     store.dispatch({ type: "sessions/loaded", sessions: ROWS });

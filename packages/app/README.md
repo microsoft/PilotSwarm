@@ -299,7 +299,7 @@ pilotswarm-web --plugin ./plugin
 **Library surfaces** (used by the shipped UIs; importable for custom hosts):
 
 - `pilotswarm/ui-core` — framework-free UI controller/state/selectors
-- `pilotswarm/ui-react` — the shared React composition (Ink + DOM)
+- `pilotswarm/ui-react` — the shared browser React UI composition
 - `pilotswarm/host` — node-host layer (SDK transport, plugin/config resolution)
 - `pilotswarm/web` — the portal server entry (`startServer`)
 
