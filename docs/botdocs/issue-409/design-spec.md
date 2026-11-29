@@ -2,6 +2,10 @@
 
 Issue: [microsoft/PilotSwarm#409](https://github.com/microsoft/PilotSwarm/issues/409)
 
+Line references are to b79be29d1 (0.8.19). Since 0.8.20 a delete locks the
+owner session row `FOR NO KEY UPDATE` before the definition row, and the
+session's own definition tool can delete too. The argument below still holds.
+
 ## Terms
 
 - **Definition**: a session's saved Workflow Definition (table
@@ -100,7 +104,8 @@ Why this is correct:
 - The count runs under the parent session's row lock `FOR NO KEY UPDATE`
   (`session-definition-store.ts:497`; the catalog's lock for `spawn_agent`). For
   a Start by the owner session, the parent is the owner, and a delete takes the
-  owner's row `FOR SHARE` (`session-definition-store.ts:760`). The two conflict,
+  owner's row `FOR SHARE` (`session-definition-store.ts:760`; since 0.8.20
+  `FOR NO KEY UPDATE`). The two conflict,
   so the count sees the delete either fully or not at all. For a claim made by
   a Workflow's spawn state, the parent is that Workflow; a count that runs at
   the same moment as the delete may still count the claim once, which is what

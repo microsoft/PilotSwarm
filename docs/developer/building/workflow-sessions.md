@@ -557,8 +557,9 @@ lists them; a connection without them keeps the stage 1 grouping above):
 - **Delete…** asks first. It is refused while one of the definition's
   Workflows runs, in the server's words. Its revisions stay, so a finished
   Workflow keeps its copy. A Start at the same moment is either admitted
-  before the delete looks for running Workflows (so the delete sees its run)
-  or refused `DEFINITION_DELETED` with no run. A Start refused this way, or one
+  first, and the delete is then refused while that run is still active, or it
+  meets the committed delete and is refused `DEFINITION_DELETED` with no run.
+  A Start refused this way, or one
   interrupted before its admission, no longer counts against the session's 50
   running children once the definition is deleted.
 - The **Workflows** view lists each Workflow with the revision it runs. A

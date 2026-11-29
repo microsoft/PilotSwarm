@@ -1247,6 +1247,8 @@ describe("a Start and a Delete of the same definition (issue 409)", () => {
     const DELETED_WORDS = "hn-top-watch was deleted. Nothing was started.";
     /** The admission's lock on the definition (requireSessionStartLocked), the moment the Start's claim is already committed. */
     const isAdmissionLock = (sql, params, definitionId) => /session_workflow_definitions WHERE definition_id = \$1 FOR SHARE/.test(sql) && params?.[0] === definitionId;
+    /** The admission's first lock, on the owner session (requireSessionStartLocked): the claim is committed and the admission holds no lock a Delete waits for. */
+    const isAdmissionOwnerLock = (sql, params, ownerSessionId) => /SELECT state, deleted_at FROM \S+\.sessions WHERE session_id = \$1 FOR SHARE/.test(sql) && params?.[0] === ownerSessionId;
     /** The session's running children, as spawn_agent and a Start count them (child-budget.ts). */
     const budget = (h, session) => h.catalog.countBudgetChildren(session);
 
@@ -1257,7 +1259,7 @@ describe("a Start and a Delete of the same definition (issue 409)", () => {
             let deleted = null;
             let fired = false;
             h.control.hook = async ({ sql, params, query }) => {
-                if (!fired && isAdmissionLock(sql, params, id)) {
+                if (!fired && isAdmissionOwnerLock(sql, params, session)) {
                     fired = true;
                     deleted = await deleteSessionWorkflowDefinition(host, { ownerSessionId: session, definitionId: id, actor: PERSON, operationId: "delete-race" });
                 }

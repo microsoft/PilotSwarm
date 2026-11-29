@@ -103,8 +103,8 @@ model from a different family than the author's.
    interrupted Start). It is not listed as a Workflow and no longer holds a
    slot. Removing it needs a design that is safe against overlapping attempts
    of the same Start.
-2. Concurrent identical deletes: re-read the operation receipt after taking the
-   definition lock, so the second gets the first one's receipt.
+2. Concurrent identical deletes: done in 0.8.20 (a delete re-reads its
+   operation receipt after the owner session lock).
 3. Seed pinned Workflow claims in the `workflow-migration-0088` plan test, so
    the new lookup's plan is checked too.
 4. A TLA+ model of Start (claim and admission), delete and the child budget, if
