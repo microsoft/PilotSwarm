@@ -257,10 +257,17 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
         loadFlow().then(module => { if (live) setFlow(() => module.WorkflowFlow); }, () => {});
         return () => { live = false; };
     }, [Flow]);
+    // Phone (owner, 2026-11-29): the notes open from an ⓘ button in the graph's control strip, not a labelled box over the graph.
+    const [notesOpen, setNotesOpen] = React.useState(false);
+    const notesId = `wf-notes-${React.useId().replace(/:/g, "")}`;
+    const notesByButton = phone && Boolean(Flow) && Boolean(definition.notes);
     return h("div", { className: "ps-workflow-graph", role: "group", "aria-label": "Workflow graph", "data-renderer": Flow ? "flow" : "static" },
-        definition.notes ? h("details", { className: "ps-workflow-definition-notes" },
-            h("summary", null, "Definition notes"), h("div", { className: "ps-workflow-notes" }, definition.notes)) : null,
+        notesByButton
+            ? (notesOpen ? h("div", { id: notesId, className: "ps-workflow-definition-notes is-popover", role: "region", "aria-label": "Definition notes" },
+                h("div", { className: "ps-workflow-notes" }, definition.notes)) : null)
+            : definition.notes ? h("details", { className: "ps-workflow-definition-notes" },
+                h("summary", null, "Definition notes"), h("div", { className: "ps-workflow-notes" }, definition.notes)) : null,
         Flow ? h(Flow, { key: `${scope ?? ""}\u0000${key}`, layout, nodes, selected, select, viewport: remembered, onViewport: report, places, onPlaces, mode, lit,
-            phone })
+            phone, notes: notesByButton ? { open: notesOpen, id: notesId, onToggle: () => setNotesOpen(open => !open) } : null })
             : h(WorkflowGraphStatic, { layout, nodes, selected, select, lit }));
 }

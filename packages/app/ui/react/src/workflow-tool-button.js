@@ -86,6 +86,10 @@ export const WORKFLOW_TOOL_GLYPHS = Object.freeze({
     // Stage 2.4 (FU-26): the replay's steps, a bar beside a play mark.
     "step-back": () => glyph(h("path", { d: "M6 5v14" }), h("path", { d: "M18 5l-9 7 9 7z" })),
     "step-on": () => glyph(h("path", { d: "M18 5v14" }), h("path", { d: "M6 5l9 7-9 7z" })),
+    // The phone's compact header (2026-11-29): back to the Workflows list, the definition's notes, and the panes sheet.
+    back: () => glyph(h("path", { d: "M15 5l-7 7 7 7" })),
+    info: () => glyph(h("circle", { cx: "12", cy: "12", r: "9" }), h("path", { d: "M12 11v6" }), h("path", { d: "M12 7.5v.5" })),
+    panes: () => glyph(h("rect", { x: "3", y: "4", width: "18", height: "16", rx: "2" }), h("path", { d: "M3 13h18" }), h("path", { d: "M7 16.5h6" })),
     // Stage 2.1b: delete a session's definition (a bin).
     delete: () => glyph(h("path", { d: "M4 7h16" }), h("path", { d: "M9 7V4h6v3" }), h("path", { d: "M6 7l1 13h10l1-13" }), h("path", { d: "M10 11v6" }),
         h("path", { d: "M14 11v6" })),

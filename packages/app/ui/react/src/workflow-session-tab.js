@@ -21,8 +21,8 @@ import { WorkflowToolButton } from "./workflow-tool-button.js";
 import { PHONE_MEDIA_QUERY, useMediaQuery } from "./use-media-query.js";
 import { WORKFLOW_RUN_STATE_WORDS, workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowStartModels } from "../../core/src/workflow-words.js";
 import {
-    BottomPanel, DecisionAvailabilityNotice, Dialog, FacedPicker, LIST_READ_LIMIT, NodeFacts, StartDialog, StateChip, WorkflowRunView, WorkflowStage, revisionLine, shownTime, shownTimeTitle,
-    workflowGraphMode,
+    BottomPanel, DecisionAvailabilityNotice, Dialog, FacedPicker, LIST_READ_LIMIT, NodeFacts, PanesButton, StartDialog, StateChip, WorkflowNumberPicker, WorkflowRunView,
+    WorkflowStage, revisionLine, shownTime, shownTimeTitle, workflowGraphMode,
 } from "./workflow-tab.js";
 
 const h = React.createElement;
@@ -112,16 +112,20 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
     const latest = view === "definition" && !tab.view && !workflow ? sessionLatestWorkflow(definition, byId, views) : null;
     // OF-S2-8 (owner, 2026-11-07T23:18Z, confirmed 23:19Z): one row: "Definition" and its picker, then in the Definition view
     // "Rev" and its picker, the Definition | Workflows icons, the Definition view's YAML and Compare, and Start… at its end;
-    // full screen at the right. A phone wraps it to two lines rather than shrink the pickers: Definition (with full screen),
-    // then Rev, the icons and Start…. Who saved the revision, when, and the rest are on the dimmed line under it. The row is
+    // full screen at the right. A phone has the compact header (below). Who saved the revision, when, and the rest are on
+    // the dimmed line under it. The row is
     // the tab's, the same element in both views, so a picker or an icon keeps the focus when the view changes.
     const onDefinition = view === "definition";
-    const start = onDefinition ? startControlOf(definition, revision, shownRead) : null;
-    const yamlAccess = shownRead?.phase === "ready" && sessionReadAccess(shownRead.value).yaml !== null;
-    const yaml = yamlAccess && tab.sessionYaml === true;
-    const compare = tab.definitionPanel === "revisions";
+    // The phone's compact header (owner, 2026-11-29): two rows in every view. Row one: in a Workflow, the way back to the
+    // list (‹); the Definition picker; the Workflow picker ("#2/2") or the Rev picker; the view icons; maximize. Row two
+    // is the view's own: a Workflow's state, actions and Panes; the Definition view's YAML, Compare, Start…, Delete… and
+    // Panes. The list's Start… joins row one. The words "Definition", "Rev", "Workflow" stay as the pickers' names.
+    const compact = phone;
+    const runShown = view === "workflows" && Boolean(workflow);
+    const listStart = compact && view === "workflows" && !workflow && definition.workflows.length > 0
+        && !definition.deleted && Number.isSafeInteger(definition.newestValidRevision);
+    const onListStart = () => setTab({ view: "definition", sessionRevision: definition.newestValidRevision ?? null, definitionStart: true });
     const modes = modeButtons ? h("span", { className: "ps-wf-tab-modes" }, modeButtons) : null;
-    const wraps = phone && onDefinition;
     const headerDecisionModels = workflowStartModels(shownRead?.value?.graph?.states, { decision })
         .filter(entry => entry.kind === "decision");
     const decisionBlocked = headerDecisionModels.some(entry => entry.available !== true);
@@ -134,39 +138,30 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
                 "aria-pressed": view === "definition", onClick: () => setTab({ view: "definition" }) }),
             h(WorkflowToolButton, { label: "Workflows", glyph: "workflows", title: workflowTabButtonTip("workflows"), tipAbove: true,
                 "aria-pressed": view === "workflows", onClick: () => setTab({ view: "workflows" }) })),
-        onDefinition ? h("span", { className: "ps-wf-head-actions" },
-            h(WorkflowToolButton, { label: "YAML", glyph: "yaml", disabled: !yamlAccess,
-                title: yamlAccess ? workflowTabButtonTip("yaml") : "Only this session's owner or an admin can read the YAML.",
-                "aria-pressed": yaml, tipAbove: true,
-                onClick: () => setTab({ sessionYaml: !yaml }) }),
-            h(WorkflowToolButton, { label: "Compare", glyph: "compare", title: "compare any two revisions side by side", "aria-pressed": compare,
-                tipAbove: true, onClick: () => setTab({ definitionPanel: compare ? null : "revisions" }) }),
-            // Start… asks the Definition view to open the Start form (as Start… in the Workflows view does).
-            h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start",
-                disabled: !start.enabled || decisionBlocked, tipAbove: true,
-                title: decisionBlocked ? "Decision nodes are unavailable for this definition"
-                    : start.enabled ? `start Workflow #${sessionNextWorkflowNumber(definition)} from revision ${revision}` : start.title,
-                onClick: () => setTab({ definitionStart: true }) })) : null);
-    return h("section", { className: `ps-wf-tab${mobile ? " is-mobile" : ""}${phone ? " is-phone" : ""}`, "aria-label": "Workflow", "data-view": view,
-        "data-definition": definition.name, "data-definition-id": definition.definitionId, "data-revision": revision ?? undefined,
+        listStart ? h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start", tipAbove: true,
+            title: `start Workflow #${sessionNextWorkflowNumber(definition)} from revision ${definition.newestValidRevision}`, onClick: onListStart }) : null,
+        onDefinition && !compact ? h(DefinitionActions, { definition, revision, read: shownRead, decisionBlocked, tab, setTab }) : null);
+    return h("section", { className: `ps-wf-tab${mobile ? " is-mobile" : ""}${phone ? " is-phone" : ""}${compact ? " is-compact" : ""}`, "aria-label": "Workflow",
+        "data-view": view, "data-definition": definition.name, "data-definition-id": definition.definitionId, "data-revision": revision ?? undefined,
         "data-session-definitions": "true" },
-        h("header", { className: `ps-wf-tab-head is-pickers${wraps ? " is-two-lines" : ""}` },
-            h(SessionDefinitionPicker, { definitions, chosen: definition, onChoose: chooseDefinition }),
-            wraps ? modes : null,
+        h("header", { className: `ps-wf-tab-head is-pickers${compact ? " is-compact" : ""}` },
+            compact && runShown ? h(WorkflowToolButton, { label: "Back to Workflows", glyph: "back", "data-action": "back-to-workflows", tipAbove: true,
+                onClick: () => chooseDefinition(definition.definitionId, "workflows") }) : null,
+            h(SessionDefinitionPicker, { definitions, chosen: definition, onChoose: chooseDefinition, compact }),
+            compact && runShown ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, phone, compact: true }) : null,
             rest,
-            wraps ? null : modes),
+            modes),
         listLine,
         view === "definition"
             ? h(SessionDefinitionView, { key: definition.definitionId, controller, ownerId, definition, revision, tab, setTab, mobile, phone, displayMode,
                 ownerTitle: ownerSession?.title ?? null, ownerWorking: ownerSession ? workflowParentWorking(ownerSession) : false,
                 latest, onOpenLatest: openWorkflow,
                 onStarted: openWorkflow, onDeleted: () => setTab({ sessionDefinitionId: null, sessionRevision: null, definitionPanel: null }),
-                onChooseDefinition: chooseDefinition })
+                onChooseDefinition: chooseDefinition, compact })
             : workflow
                 ? h(SessionRunView, { key: workflow.sessionId, controller, ownerId, definition, workflow, tab, setTab, mobile, phone, displayMode,
-                    onOpen: openWorkflow, onBack: () => chooseDefinition(definition.definitionId, "workflows"), nodeStateId: context.nodeStateId })
-                : h(SessionWorkflowList, { controller, definition, byId, views, onOpen: openWorkflow,
-                    onStart: () => setTab({ view: "definition", sessionRevision: definition.newestValidRevision ?? null, definitionStart: true }),
+                    onOpen: openWorkflow, onBack: () => chooseDefinition(definition.definitionId, "workflows"), nodeStateId: context.nodeStateId, compact })
+                : h(SessionWorkflowList, { controller, definition, byId, views, onOpen: openWorkflow, onStart: onListStart, compact,
                     onShowRevision: number => setTab({ view: "definition", sessionRevision: number }) }));
 }
 
@@ -175,9 +170,11 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
  * says so). OF-S2-8 (owner, 2026-11-07T23:15Z, 23:18Z): labelled "Definition"; closed, it shows the name alone; no "ask
  * the session" option (the empty tab says to ask the session).
  */
-function SessionDefinitionPicker({ definitions, chosen, onChoose }) {
+function SessionDefinitionPicker({ definitions, chosen, onChoose, compact = false }) {
     const id = `wf-session-def-${React.useId().replace(/:/g, "")}`;
-    return h(FacedPicker, { id, label: "Definition", kind: "is-definition", group: "is-definition", face: chosen.name, faceTitle: sessionDefinitionOptionLabel(chosen),
+    // The phone's compact header hides the word "Definition" from sight; its tooltip says it.
+    return h(FacedPicker, { id, label: "Definition", kind: "is-definition", group: "is-definition", face: chosen.name,
+        faceTitle: compact ? `Definition — ${sessionDefinitionOptionLabel(chosen)}` : sessionDefinitionOptionLabel(chosen),
         value: chosen.definitionId, onChange: event => onChoose(event.target.value) },
         definitions.map(item => h("option", { key: item.definitionId, value: item.definitionId }, sessionDefinitionOptionLabel(item))));
 }
@@ -200,6 +197,31 @@ function useSessionRevisionRead(controller, ownerId, definitionId, revision, rol
     return { read, retry };
 }
 
+/**
+ * The Definition view's YAML, Compare and Start… for the revision shown (`read`): in the header row on a desktop, in the
+ * phone's second header row (with Delete… as `children`).
+ */
+function DefinitionActions({ definition, revision, read, decisionBlocked, tab, setTab, children = null }) {
+    const start = startControlOf(definition, revision, read);
+    const yamlAccess = read?.phase === "ready" && sessionReadAccess(read.value).yaml !== null;
+    const yaml = yamlAccess && tab.sessionYaml === true;
+    const compare = tab.definitionPanel === "revisions";
+    return h("span", { className: "ps-wf-head-actions" },
+        h(WorkflowToolButton, { label: "YAML", glyph: "yaml", disabled: !yamlAccess,
+            title: yamlAccess ? workflowTabButtonTip("yaml") : "Only this session's owner or an admin can read the YAML.",
+            "aria-pressed": yaml, tipAbove: true,
+            onClick: () => setTab({ sessionYaml: !yaml }) }),
+        h(WorkflowToolButton, { label: "Compare", glyph: "compare", title: "compare any two revisions side by side", "aria-pressed": compare,
+            tipAbove: true, onClick: () => setTab(compare ? { definitionPanel: null } : { definitionPanel: "revisions", definitionPanelLast: "revisions" }) }),
+        // Start… asks the Definition view to open the Start form (as Start… in the Workflows view does).
+        h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start",
+            disabled: !start.enabled || decisionBlocked, tipAbove: true,
+            title: decisionBlocked ? "Decision nodes are unavailable for this definition"
+                : start.enabled ? `start Workflow #${sessionNextWorkflowNumber(definition)} from revision ${revision}` : start.title,
+            onClick: () => setTab({ definitionStart: true }) }),
+        children);
+}
+
 /** Start for the revision shown, once its read says who may: { enabled, revision, title }. */
 function startControlOf(definition, revision, read) {
     if (!Number.isSafeInteger(revision)) return { enabled: false, revision: null, title: "Nothing to start yet." };
@@ -214,7 +236,7 @@ function startControlOf(definition, revision, read) {
 
 /** The Definition view of a session's definition: the revision picker, its graph or YAML, Compare, Start… and Delete…. */
 function SessionDefinitionView({ controller, ownerId, definition, revision, tab, setTab, mobile, phone = false, displayMode = "normal", ownerTitle = null, ownerWorking = false,
-    latest = null, onOpenLatest = null, onStarted, onDeleted, onChooseDefinition = null }) {
+    latest = null, onOpenLatest = null, onStarted, onDeleted, onChooseDefinition = null, compact = false }) {
     const { read, retry } = useSessionRevisionRead(controller, ownerId, definition.definitionId, revision);
     const value = read?.value ?? null;
     const model = React.useMemo(() => sessionRevisionReadModel(definition, value), [definition.definitionId, definition.name, value]);
@@ -254,9 +276,10 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
     const panel = panels.includes(tab.definitionPanel) ? tab.definitionPanel : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
+    const onPanel = id => setTab(id ? { definitionPanel: id, definitionPanelLast: id } : { definitionPanel: null });
     const select = id => {
         setSelectedId(id);
-        if (!mobile || id === selectedId) setTab({ definitionPanel: "node" });
+        if (!mobile || id === selectedId) onPanel("node");
     };
     const line = revisionLine(model, { writing: ownerWorking && revision === definition.currentRevision, writer: ownerTitle });
     const nextNumber = sessionNextWorkflowNumber(definition);
@@ -291,17 +314,23 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
     const removeButton = commands ? h(WorkflowToolButton, { label: "Delete…", glyph: "delete", "data-action": "delete", disabled: !deleteEnabled, title: deleteTitle,
         onClick: () => setDeleting(true) }) : null;
     return h("div", { className: "ps-wf-body", "data-session-revision": revision ?? undefined },
+        // The phone's compact header, its second row (owner, 2026-11-29): YAML, Compare, Start…, Delete… and Panes, in
+        // place of Delete… on the lines below and of the panel's tab row.
+        compact ? h("div", { className: "ps-wf-bar is-def-actions" },
+            h(DefinitionActions, { definition, revision, read, decisionBlocked, tab, setTab }, removeButton),
+            h(PanesButton, { open: Boolean(panel), panes: "Node and Revisions",
+                onOpen: () => onPanel(panel ?? (panels.includes(tab.definitionPanelLast) ? tab.definitionPanelLast : "node")) })) : null,
         latest ? h("div", { className: "ps-wf-line ps-wf-latest", role: "status", "data-field": "latest-workflow" },
             h("span", { className: "ps-wf-latest-text" },
                 `${latest.text} · `,
                 h("button", { type: "button", className: "ps-link-button", "data-action": "view-latest", "aria-label": `View Workflow #${latest.number}`,
                     onClick: () => onOpenLatest?.(latest.sessionId) }, "View it")),
-            removeButton ? h("span", { className: "ps-wf-info-actions" }, removeButton) : null) : null,
+            removeButton && !compact ? h("span", { className: "ps-wf-info-actions" }, removeButton) : null) : null,
         // OF-S2-8 (owner, 2026-11-07T23:18Z): the dimmed line under the pickers: who saved the revision shown, when, its version,
         // newest, not valid, a package's "from <package> <version> · locked" and Make a copy; its last test; Delete… when no latest row.
         h(SessionRevisionInfo, { definition, revision, lastTest: lastTest ? { words: lastTest, verdict: shownRevision.lastTest.verdict } : null,
             locked: Boolean(packageWords), update: packageWords?.update ?? null, mayChange, packageBusy, onCopy: copy, onUseNewer: useNewer,
-            remove: latest ? null : removeButton }),
+            remove: latest || compact ? null : removeButton }),
         packageNotice ? h("p", { className: "ps-wf-line is-error", role: "alert", "data-field": "package-notice" }, packageNotice) : null,
         // Formal L1: a copy says what it was copied from.
         copiedWords ? h("p", { className: "ps-wf-line is-quiet", role: "status", "data-field": "copied-from" }, copiedWords) : null,
@@ -311,7 +340,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
             h("button", { type: "button", className: "ps-mini-button", onClick: retry }, "Retry")) : null,
         line ? h("p", { className: `ps-wf-line ${line.calm ? "is-quiet" : "is-error"}`, role: "status", "data-drafting": line.calm ? "true" : undefined }, line.text) : null,
         h(DecisionAvailabilityNotice, { states: model?.graph?.states, decision }),
-        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, side, onPanel: id => setTab({ definitionPanel: id }) },
+        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, side, panes: compact, onPanel },
             // OF-S2-8: the node's script and samples come from the revision's YAML, for those who may read it.
             panel === "node" ? h(NodeFacts, { node: selected, yaml: read?.phase === "ready" ? access.yaml : null, pending: read?.phase !== "ready" && read?.phase !== "failed",
                 hidden: read?.phase === "failed" ? `The script could not be read: ${read.error ?? "no reason given"}`
@@ -595,7 +624,7 @@ export function listedState(runStatus) {
 }
 
 /** The Workflows view: one row per Workflow of the definition, newest first, each with the revision it runs (R1). */
-function SessionWorkflowList({ controller, definition, byId, views, onOpen, onStart, onShowRevision }) {
+function SessionWorkflowList({ controller, definition, byId, views, onOpen, onStart, onShowRevision, compact = false }) {
     const rows = [...definition.workflows].reverse();
     const histories = useControllerSelector(controller, state => state.history.bySessionId);
     const stamp = rows.map(row => `${row.sessionId}:${byId?.[row.sessionId]?.updatedAt ?? ""}`).join(",");
@@ -642,13 +671,14 @@ function SessionWorkflowList({ controller, definition, byId, views, onOpen, onSt
                         h("span", { role: "cell", className: "ps-wf-list-started" }, started ?? "—"),
                         h("span", { role: "cell", className: "ps-wf-list-took" }, times.took !== null ? workflowElapsedText(times.took) : "—"));
                 })),
-        rows.length && startable ? h("div", { className: "ps-wf-bar is-foot" },
+        // The phone's compact header has this Start… in its row (owner, 2026-11-29: no row for one button).
+        rows.length && startable && !compact ? h("div", { className: "ps-wf-bar is-foot" },
             h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start",
                 title: `start Workflow #${sessionNextWorkflowNumber(definition)} from revision ${definition.newestValidRevision}`, onClick: onStart })) : null);
 }
 
 /** One Workflow of a session's definition: the stage 1 Workflow view, with the revision it runs and Run again… (the same revision, Q10). */
-function SessionRunView({ controller, ownerId, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen, onBack, nodeStateId }) {
+function SessionRunView({ controller, ownerId, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen, onBack, nodeStateId, compact = false }) {
     const revision = workflow.revision;
     const { read } = useSessionRevisionRead(controller, ownerId, definition.definitionId, revision);
     const control = startControlOf(definition, revision, read);
@@ -675,10 +705,11 @@ function SessionRunView({ controller, ownerId, definition, workflow, tab, setTab
             : control.enabled ? `start Workflow #${nextNumber} from revision ${revision}, the revision #${workflow.number} ran` : control.title,
         onClick: () => setAgain(true) });
     return h(React.Fragment, null,
-        h("p", { className: "ps-wf-line" },
+        // The phone's compact header has the way back as its first button (‹, named "Back to Workflows").
+        compact ? null : h("p", { className: "ps-wf-line" },
             h("button", { type: "button", className: "ps-link-button", "data-action": "back-to-workflows", onClick: onBack }, "Back to Workflows")),
         h(WorkflowRunView, { controller, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen, nodeStateId, sessionRevision: revision, extraActions,
-            rerun }),
+            rerun, compactHead: compact }),
         again ? h(StartDialog, { controller, sessionId: definition.definitionId, name: definition.name, number: nextNumber,
             source: { number: workflow.number, inputs: workflowRunInputs(workflowChildModel(view)) },
             // UX2D-F9: once its revision is read, its schema is the contract (none: it takes no inputs), as Start's is.
