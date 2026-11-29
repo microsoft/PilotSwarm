@@ -312,9 +312,9 @@ Everything is in place. Launch the swarm:
 npx pilotswarm --env .env --plugin ./test-swarm-plugin
 ```
 
-This starts PilotSwarm in **local mode** — the default — which runs the worker (LLM execution engine) embedded in the same process as the TUI. No separate infrastructure needed.
+This starts PilotSwarm in **local mode** — the default — which runs the worker (LLM execution engine) embedded in the same process as the portal. No separate infrastructure needed.
 
-The TUI opens and you'll see a session list on the left with your coordinator agent ready to go. Type your prompt:
+The portal opens and you'll see a session list on the left with your coordinator agent ready to go. Type your prompt:
 
 ```text
 Analyze the codebase at ./src — find bugs, run tests, and review code quality
@@ -357,7 +357,7 @@ The CLI manages workers for you, but understanding the configuration helps when 
 | Log level | — (env only) | `LOG_LEVEL` | `info` | Trace verbosity (`error`, `warn`, `info`, `debug`) |
 | System prompt | `--system` | `SYSTEM_MESSAGE` | from plugin default | Base system message (path or inline) |
 
-In **local mode**, these configure the embedded workers. In **remote mode** (`npx pilotswarm remote`), the TUI is a lightweight client — workers run separately and are configured via their own environment:
+In **local mode**, these configure the embedded workers. In **remote mode** (`npx pilotswarm remote`), the portal is a lightweight client — workers run separately and are configured via their own environment:
 
 ```bash
 # Remote worker environment (.env on the worker machine)
@@ -370,15 +370,15 @@ LOG_LEVEL=info
 
 Blob storage (`AZURE_STORAGE_CONNECTION_STRING`) is required for remote mode — it enables session dehydration so sessions can migrate between workers. Without it, sessions are pinned to the worker that created them.
 
-## Watching It Work in the TUI
+## Watching It Work in the portal
 
-The TUI is where the magic becomes visible. Once the coordinator spawns its specialists, the session list shows each sub-agent with status icons indicating their state:
+The portal is where the magic becomes visible. Once the coordinator spawns its specialists, the session list shows each sub-agent with status icons indicating their state:
 
 - **Running** — the agent is actively executing an LLM turn or tool call
 - **Waiting** — the agent is idle, waiting for input or for a child to complete
 - **Completed** — the agent has finished its work
 
-### TUI Keybindings
+### portal Keybindings
 
 | Key | Action |
 |-----|--------|
@@ -387,7 +387,7 @@ The TUI is where the magic becomes visible. Once the coordinator spawns its spec
 | `Tab` | Cycle between panes (session list, chat, logs) |
 | `m` | Cycle through log display modes |
 | `?` | Show the keybinding help modal |
-| `Esc` → `q` | Quit the TUI |
+| `Esc` → `q` | Quit the portal |
 
 Use `j`/`k` to scroll through the session list and `Enter` to jump into any agent's conversation. You can watch the analyzer scanning files, the test runner executing your test suite, and the reviewer flagging issues — all happening in parallel. Press `Tab` to switch to the log pane for a lower-level view of tool executions and orchestration events.
 
@@ -397,7 +397,7 @@ When all specialists complete, the coordinator compiles their findings into a fi
 
 ### Remote Mode
 
-For large-scale analysis or production use, run in **remote mode**. In this setup, the TUI is a lightweight client and workers run separately — on Kubernetes, on other machines, wherever you need them:
+For large-scale analysis or production use, run in **remote mode**. In this setup, the portal is a lightweight client and workers run separately — on Kubernetes, on other machines, wherever you need them:
 
 ```bash
 npx pilotswarm --env .env --plugin ./test-swarm-plugin --store postgres://your-remote-db:5432/pilotswarm

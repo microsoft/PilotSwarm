@@ -24,6 +24,3 @@ ClientAliveInterval 30
 ClientAliveCountMax 3
 AcceptEnv TERM COLORTERM
 Subsystem sftp internal-sftp
-
-Match User pilotswarm
-    ForceCommand /app/deploy/bin/pilotswarm-tui.sh

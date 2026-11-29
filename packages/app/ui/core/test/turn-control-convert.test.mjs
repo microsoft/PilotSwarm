@@ -1,4 +1,4 @@
-// Convert queued messages to steers, or cancel them (portal and TUI share
+// Convert queued messages to steers, or cancel them (portal share
 // this controller). Steer sends a queued text as a steer that replaces the
 // queued message; the message waits as "↪ steering" until the model reads the
 // steer (then it leaves the strip) or the steer misses (queued again).
@@ -331,7 +331,7 @@ test("Steer (Ctrl+T) on a selected queued item converts it; on a selected pendin
     assert.equal(p.calls.steer.length, 0);
 });
 
-test("the TUI status line offers ctrl-t steer on a selected queued message, and on the queue with an empty prompt, only when it applies; help lists the keys", () => {
+test("the host status line offers ctrl-t steer on a selected queued message, and on the queue with an empty prompt, only when it applies; help lists the keys", () => {
     const h = harness();
     const x = h.queue();
     h.store.dispatch({ type: "ui/focus", focusRegion: "prompt" });
@@ -396,7 +396,7 @@ test("no answer, then the steer's record and a delivered outcome arrive: the con
     assert.equal(h.item(x.id), undefined);
 });
 
-test("the strip shows each message once: the flattened strip (TUI) is each block's lines and its phase and notice", async () => {
+test("the strip shows each message once: the flattened strip (host) is each block's lines and its phase and notice", async () => {
     const h = harness({ steer: { outcome: "too_many" } });
     const a = h.queue("first queued message");
     const b = h.queue("second queued message");

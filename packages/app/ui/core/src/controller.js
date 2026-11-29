@@ -3,12 +3,12 @@ import { normalizeWorkflowDecisionCapability } from "./workflow-decision.js";
 import { workflowDefinition, workflowReadModelView, workflowExecutionValueKey, workflowKvApplied, workflowKvRevisionKey, workflowOlderStart, workflowRunHistory, workflowRunRows, workflowShownExecution } from "./workflow-view.js";
 import { workflowVisitValueText } from "./workflow-visit-io.js";
 import {
-    normalizeWorkflowInputPolicy, selectWorkflowInputCheck, selectWorkflowInputNote, WORKFLOW_INPUT_CHECKING_TEXT, selectWorkflowViewModal, selectWorkflowViewSelection, workflowViewChildSessionId, workflowInputPolicyApplies,
-    workflowViewDefaultNode, workflowViewNodes, workflowViewPanelWidth, workflowViewProjectionFor, workflowViewRunControlFor,
+    normalizeWorkflowInputPolicy, selectWorkflowInputCheck, selectWorkflowInputNote, WORKFLOW_INPUT_CHECKING_TEXT, selectWorkflowViewSelection, workflowViewChildSessionId, workflowInputPolicyApplies,
+    workflowViewDefaultNode, workflowViewNodes, workflowViewProjectionFor, workflowViewRunControlFor,
     workflowViewDraftRefusal, workflowViewPublicationRefusal, workflowViewTestRefusal, workflowViewVariablesFor, WORKFLOW_PUBLICATION_KEYS,
     workflowPublicationChange, workflowPublicationConfirm, workflowPublicationDecision, workflowPublicationPin, workflowTestChange, workflowTestConfirm, workflowTestPin,
     WORKFLOW_TEST_ANSWER_KINDS, workflowViewTestAnswerRefusal, workflowViewTestClockRefusal, workflowViewExecutionStep,
-} from "./workflow-tui.js";
+} from "./workflow-projection.js";
 import {
     workflowCommandNamesRun, workflowJsonObjectDraft, workflowRunCommandAccepted, workflowRunCommandArgs, workflowRunCommandConfirm,
     workflowRunCommandFailure, workflowRunCommandNotice, workflowRunCommandWire, workflowScenarioDraft, workflowVariableBatchDraft,
@@ -511,7 +511,7 @@ const TURN_CONTROL_NOTICE_MS = 8_000;
 const FALLBACK_DISPATCH_PASS_LIMIT = 20;
 const noticeKey = (kind) => (kind === "stop" ? "stopNotice" : "steerNotice");
 /**
- * Re-check UI-RC3-2: the next edit generation of a TUI variables form (its typing, a copied variable, Keep or Load). An
+ * Re-check UI-RC3-2: the next edit generation of a host variables form (its typing, a copied variable, Keep or Load). An
  * answer closes the form only at the generation it was sent from, so a newer edit that came back to the same text is kept.
  */
 const workflowFormGeneration = (modal) => (Number.isSafeInteger(modal?.generation) ? modal.generation : 0) + 1;
@@ -1256,7 +1256,7 @@ export function workflowPickerItems(workflows = []) {
     });
 }
 
-/** @deprecated the grouped shape; kept only for the TUI's collapse tests. */
+/** @deprecated the grouped shape; kept only for the host's collapse tests. */
 export function buildGroupedAgentPickerItems(catalog = [], collapsedKeys = [], genericItem = null) {
     const collapsed = new Set(collapsedKeys);
     const items = [];
@@ -1683,7 +1683,7 @@ function movePromptCursorVertically(prompt, cursor, direction) {
 // explicitly. Exported so a surface can SHOW that control — the portal had no
 // way to trigger EXPAND_HISTORY at all, so on a busy session (tens of thousands
 // of events) scrolling up simply died with a status line telling the user to
-// press a key that only exists in the TUI.
+// press a key that only exists in the host.
 export const AUTO_HISTORY_EVENT_SOFT_CAP = 3_000;
 const INSPECTOR_BOTTOM_ANCHORED_TABS = new Set(["logs", "sequence"]);
 const FILE_PREVIEW_CHAR_LIMIT = 200_000;
@@ -2418,7 +2418,7 @@ export class PilotSwarmUiController {
     /**
      * Stage an already-uploaded raster artifact as a prompt image attachment
      * (uploaded:true entries skip re-upload at send). Returns whether staged.
-     * Shared by the TUI upload modal and clipboard paste.
+     * Shared by the host upload modal and clipboard paste.
      */
     stageUploadedImageAttachment(result, sessionId) {
         const contentType = String(result?.contentType || "").toLowerCase();
@@ -2441,7 +2441,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * TUI Ctrl+V: read an image off the OS clipboard (the transport shells to
+     * host Ctrl+V: read an image off the OS clipboard (the transport shells to
      * the platform clipboard tool — terminals never deliver image bytes),
      * upload it as a session artifact, and stage it on the next message.
      */
@@ -2499,7 +2499,7 @@ export class PilotSwarmUiController {
      * Upload staged image attachments as session artifacts and return send
      * refs. Filenames are derived from the outbox client-message id so a
      * retry overwrites the same artifact instead of duplicating it.
-     * Entries staged from an already-uploaded artifact (TUI attach-by-path,
+     * Entries staged from an already-uploaded artifact (host attach-by-path,
      * marked uploaded:true with no File) skip the upload and ref directly.
      */
     async uploadPendingImageAttachments(sessionId, images, clientMessageId) {
@@ -4998,7 +4998,7 @@ export class PilotSwarmUiController {
         ]);
     }
 
-    /** TUI keyboard selection: move through the settings-tree package rows. */
+    /** host keyboard selection: move through the settings-tree package rows. */
     async stepAdminPackageSelection(delta) {
         const pkgs = this.getState().admin?.packages;
         if (!pkgs?.list?.length) return;
@@ -7453,7 +7453,7 @@ export class PilotSwarmUiController {
      * exact `definitionHash` shown), publish_and_start (the same, with
      * `inputs` and optional `vars`) or start (the published `definitionHash`,
      * `inputs`, optional `vars`). Stop, cancel and an update that removes
-     * variables open the confirm dialog first; one opened from the TUI's
+     * variables open the confirm dialog first; one opened from the host's
      * workflow view or its variables form (modals) returns to it when it
      * closes, sent or not. One
      * command per session at a time: the view records it as `runCommand` ({
@@ -7525,7 +7525,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The TUI's workflow view: a person's run control (pause, resume, stop or
+     * The host's workflow view: a person's run control (pause, resume, stop or
      * cancel; design 04, 07, mocks M04, M16; R17, R26; INACTIVE: only a
      * deployment that takes a person's workflow commands offers any) for the
      * run the view shows, sent as the portal's run controls send it
@@ -7554,7 +7554,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The TUI's workflow view: open the variables form (v) for the run it
+     * The host's workflow view: open the variables form (v) for the run it
      * shows (R04, R05; mock M15; INACTIVE: only a run whose workflow takes a
      * person's set_vars), when the portal's variables panel would let a person
      * change them; otherwise the status line says why. The form returns to the
@@ -7812,7 +7812,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The TUI's workflow view: open the several-variables form (V) for the
+     * The host's workflow view: open the several-variables form (V) for the
      * run it shows (design 02 open KV: set_vars as one batch; R04, R05;
      * INACTIVE likewise), where the portal's variables panel would let a
      * person change them (workflowViewVariablesFor); otherwise the status
@@ -7897,7 +7897,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The TUI's workflow view: open the draft editor (e; design 04
+     * The host's workflow view: open the draft editor (e; design 04
      * replace_definition; mocks M01, M02; R03, R17, R26; INACTIVE: only a
      * draft whose YAML the read model gives a person who may change it, the
      * portal's workflowDraftEditor) on the edit the view keeps, or on the
@@ -8047,7 +8047,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The TUI's workflow view: open the publication review (P; design 04
+     * The host's workflow view: open the publication review (P; design 04
      * publish, publish_and_start, start; mocks M01, M03; R17, R18, R26, R28;
      * INACTIVE: only where the portal's publication panel offers a person a
      * command, workflowDefinitionControls) of exactly the revision and
@@ -8233,7 +8233,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The TUI's workflow view: open the test review (t; design 05 test; mocks
+     * The host's workflow view: open the test review (t; design 05 test; mocks
      * M18 to M20; R19, R20, R26, R28; INACTIVE: only where the portal's test
      * review offers a person a test, workflowTestControls) of exactly the
      * current revision and definition hash the view shows now (its pin), with
@@ -8371,7 +8371,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The TUI's workflow view: open the answer form (a; design 05
+     * The host's workflow view: open the answer form (a; design 05
      * test_respond; mock M18; R19, R20, R26; INACTIVE: only where the portal's
      * answer form lets a person answer, workflowTestResponder) bound to the
      * test run the view shows and one of its held calls that waits
@@ -8763,7 +8763,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The answer form (TUI, ctrl-p; the portal's "Send to the parent agent instead"): send the answer drafted in the form
+     * The answer form (host, ctrl-p; the portal's "Send to the parent agent instead"): send the answer drafted in the form
      * to the workflow's parent agent as a suggestion instead of answering the held call (owner decision q12; mock M18).
      * The draft is checked first, as for Enter; the form closes once the message is sent. Nothing is sent to the test run.
      */
@@ -8831,7 +8831,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The TUI's workflow view: open the virtual clock form (+; design 05
+     * The host's workflow view: open the virtual clock form (+; design 05
      * test_advance; mock M19; R08, R19, R26; INACTIVE: only where the portal's
      * clock lets a person advance it, workflowTestResponder) bound to the
      * test run the view shows; otherwise the status line says why. It returns
@@ -8922,7 +8922,7 @@ export class PilotSwarmUiController {
         }
     }
 
-    /** The TUI's workflow view: clear the notice about its last run command (nothing is sent or undone). */
+    /** The host's workflow view: clear the notice about its last run command (nothing is sent or undone). */
     dismissWorkflowViewRunCommand() {
         const selection = selectWorkflowViewSelection(this.getState());
         if (!selection) return;
@@ -9512,7 +9512,7 @@ export class PilotSwarmUiController {
     /**
      * Post-create placement follow-up. createSession's groupId only places
      * when an owner principal reaches the catalog (web mode places
-     * server-side; the local TUI passes no owner), so when a group was
+     * server-side; the local host passes no owner), so when a group was
      * requested, place explicitly — idempotent where the server already did.
      * Skipped when the create response already reports the placement.
      */
@@ -10679,10 +10679,10 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * Workflow sessions: open the read-only workflow view (TUI; design 02
-     * "Portal/TUI: graph, observed state, read-only child sessions"; T115) for
+     * Workflow sessions: open the read-only workflow view (host; design 02
+     * "portal: graph, observed state, read-only child sessions"; T115) for
      * the active session: its states in graph order, the selected state's
-     * details and an agent state's child sessions (workflow-tui.js). It asks
+     * details and an agent state's child sessions (workflow-host.js). It asks
      * for the same reads the portal's workflow pane makes
      * (ensureWorkflowDefinition, which also reads the read model) and
      * sends nothing; another kind of session gets a status line instead.
@@ -10732,17 +10732,8 @@ export class PilotSwarmUiController {
      * pages (PgUp/PgDn), within what the details panel can show at the
      * terminal size the state records (its last line is the last shown).
      */
-    scrollWorkflowViewDetails(pages) {
-        const state = this.getState();
-        const selection = selectWorkflowViewSelection(state);
-        if (!selection) return;
-        const layout = state.ui.layout || {};
-        const view = selectWorkflowViewModal(state, workflowViewPanelWidth(layout.viewportWidth), layout.viewportHeight);
-        if (!view) return;
-        const page = Math.max(1, view.detailsHeight - 3);
-        const next = Math.max(0, Math.min(view.detailsScroll + pages * page, view.detailsMaxScroll));
-        if (next === view.detailsScroll) return;
-        this.dispatch({ type: "ui/modal", modal: { ...selection.modal, detailsScroll: next } });
+    scrollWorkflowViewDetails(_pages) {
+        // Legacy terminal modal scrolling removed with the terminal UI.
     }
 
     /** The workflow view: choose another occurrence of the selected agent state (Tab, Shift-Tab), cycling. */
@@ -10783,7 +10774,7 @@ export class PilotSwarmUiController {
 
     /**
      * Choose the execution whose own result the workflow views show (the
-     * portal's History tab, the TUI's [ ]): exactly `{ runId, stateId,
+     * portal's History tab, the host's [ ]): exactly `{ runId, stateId,
      * executionId }` of the shown run, or null for the latest result again.
      * For a branch step it also keeps the parallel visit that was current
      * (`parallelExecutionId`) and the branch chosen in Details (`branchIndex`)
@@ -10805,7 +10796,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The TUI's workflow view: i compares the variables the visit the details show applied with the run's accepted ones
+     * The host's workflow view: i compares the variables the visit the details show applied with the run's accepted ones
      * (mock M15 "Inspect update", "Compare snapshots"; compareWorkflowKvRevisions), for exactly the shown run.
      */
     async inspectWorkflowViewVariables() {
@@ -10826,7 +10817,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The TUI's workflow view: compare two versions of the draft as formatted YAML (owner decision q4; the portal's
+     * The host's workflow view: compare two versions of the draft as formatted YAML (owner decision q4; the portal's
      * "Compare versions"). C (`delta` 0) opens the comparison of the version before the latest with the latest, or closes
      * it; , and . (-1, 1) compare an older or newer first version with the latest. Only a draft this person may change
      * has versions to compare (its revisions are read as the draft's YAML, loadWorkflowDefinitionRevision). Reads only.
@@ -10865,7 +10856,7 @@ export class PilotSwarmUiController {
         this.dispatch({ type: "ui/status", text: compare.failed ? compare.summary : `${compare.summary} — in the details (PgUp/PgDn scroll)` });
     }
 
-    /** The TUI's workflow view: show the own result of an older ([, `delta` 1) or newer (], -1) visit of the selected state (workflowViewExecutionStep). */
+    /** The host's workflow view: show the own result of an older ([, `delta` 1) or newer (], -1) visit of the selected state (workflowViewExecutionStep). */
     moveWorkflowViewExecution(delta) {
         const selection = selectWorkflowViewSelection(this.getState());
         if (!selection) return;
@@ -10875,7 +10866,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The TUI's workflow view: o reads the shown run's older history (loadOlderWorkflowHistory), from the read model's
+     * The host's workflow view: o reads the shown run's older history (loadOlderWorkflowHistory), from the read model's
      * cursors again when rows loaded before have changed since (staleOlder).
      */
     async loadWorkflowViewOlderHistory() {
@@ -10886,7 +10877,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * The TUI's workflow view: f reads the whole output or error of the visit whose result the details show (the one
+     * The host's workflow view: f reads the whole output or error of the visit whose result the details show (the one
      * chosen with [ ], else the latest), and its whole input, for exactly the shown run (loadWorkflowExecutionValue). A
      * visit still running has no value yet; its input is read when its line was cut short.
      */
@@ -10941,11 +10932,11 @@ export class PilotSwarmUiController {
 
     /**
      * Human input to a workflow agent state's subtree (design 03; T115, T116
-     * in the TUI): read what a person may send to `sessionId` from the
+     * in the host): read what a person may send to `sessionId` from the
      * server, once per session (its lineage never changes), and record it
-     * (ui.workflowInputPolicies), so the TUI's composer is read-only where
+     * (ui.workflowInputPolicies), so the host's composer is read-only where
      * the server refuses input. The server decides: getWorkflowInputPolicy
-     * (the TUI's direct transport) or the session access the Web API
+     * (the host's direct transport) or the session access the Web API
      * reports (its API mode). Only a session that may be in such a subtree
      * by its loaded ancestry is asked about (workflowInputPolicyApplies): a
      * root session, an ordinary agent tree and a workflow session never are.
@@ -11016,7 +11007,7 @@ export class PilotSwarmUiController {
             group: theme.group,
             page: theme.page,
             terminal: theme.terminal,
-            tui: theme.tui,
+            palette: theme.palette,
         }));
         if (themes.length === 0) {
             this.dispatch({ type: "ui/status", text: "No themes available" });
@@ -11335,7 +11326,7 @@ export class PilotSwarmUiController {
             if (wasHidden) this.expandRightColumn();
             this.dispatch({ type: "files/pane", open: true, restoresToHidden: wasHidden });
         } else if (!fullscreen || !this.mobileView) {
-            // Focus the inspector on TUI and desktop web so Esc / v / j / k
+            // Focus the inspector on host and desktop web so Esc / v / j / k
             // drive the fullscreen or inline Files preview. Skip only for a
             // phone overlay (this.mobileView present), where inspector focus
             // switches mobilePane away from chat onto the Files list.
@@ -11878,7 +11869,7 @@ export class PilotSwarmUiController {
             const upload = await this.transport.uploadArtifactFromPath(sessionId, filePath);
             const result = await this.finalizeArtifactUpload(upload, { sessionId, suppressStatus: true });
             this.dispatch({ type: "ui/modal", modal: null });
-            // TUI attach-by-path: an uploaded raster image is also staged as a
+            // host attach-by-path: an uploaded raster image is also staged as a
             // prompt attachment so the next message shows it to the model —
             // same send path as the portal's paste/drop chips.
             if (this.stageUploadedImageAttachment(result, sessionId)) {
@@ -12670,7 +12661,7 @@ export class PilotSwarmUiController {
     closeModal() {
         const modal = this.getState().ui.modal;
         if (!modal) return;
-        // A confirm opened from the TUI's workflow view, its variables forms, its draft editor, its publication review or its
+        // A confirm opened from the host's workflow view, its variables forms, its draft editor, its publication review or its
         // test review returns to it, and what it asked about was not done; the variables forms, the draft editor and the two
         // reviews return to the view (the draft's edit is kept).
         if (modal.returnModal && ["confirm", "workflowVariable", "workflowVariableBatch", "workflowDraft", "workflowPublish", "workflowTest",
@@ -12909,7 +12900,7 @@ export class PilotSwarmUiController {
         }
         if (modal.type === "confirm") {
             const previousFocus = modal.previousFocus;
-            // A confirm opened from the TUI's workflow view returns to it.
+            // A confirm opened from the host's workflow view returns to it.
             this.dispatch({ type: "ui/modal", modal: modal.returnModal ?? null });
             if (previousFocus && !modal.returnModal) this.setFocus(previousFocus);
             if (modal.action === "cancelSession") {
@@ -12964,7 +12955,7 @@ export class PilotSwarmUiController {
                     this.dispatch({ type: "ui/modal", modal: publicationReview });
                 }
                 const result = await this.sendWorkflowRunCommand(sessionId, { ...command, confirmed: true });
-                // A removal confirmed from one of the TUI's variables forms goes back to the view once accepted; the TUI also says a
+                // A removal confirmed from one of the host's variables forms goes back to the view once accepted; the host also says a
                 // refusal on the status line (the portal shows its notice beside the graph).
                 if (modal.returnModal?.type === "workflowVariable" || modal.returnModal?.type === "workflowVariableBatch") {
                     this.afterWorkflowVariableUpdate(modal.returnModal, result);
@@ -13895,7 +13886,7 @@ export class PilotSwarmUiController {
         const maxOffset = this.getPaneMaxScrollOffset(pane, state);
         // fromViewport: the offset was measured off the real DOM (scrollTop /
         // row height), which the browser has already bounded. Clamping it
-        // against the CONTROLLER's max — counted in TUI render-metric rows, a
+        // against the CONTROLLER's max — counted in host render-metric rows, a
         // different unit — teleported the pane on the first wheel tick: one
         // 100px notch re-applied as metric-max × 16px, thousands of pixels
         // away. The two row spaces must never clamp each other.
@@ -14696,8 +14687,8 @@ export class PilotSwarmUiController {
     /**
      * Merge extra inputs (distilling instructions, distill mode) into the open
      * confirm modal. The portal's regenerate confirm renders a textarea + mode
-     * select bound here; the TUI renders the same modal as a plain confirm and
-     * simply submits the defaults — graceful degradation, no TUI-side wiring.
+     * select bound here; the host renders the same modal as a plain confirm and
+     * simply submits the defaults — graceful degradation, no host-side wiring.
      */
     updateConfirmExtras(patch) {
         const modal = this.getState().ui.modal;
@@ -14941,7 +14932,7 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * Give up every unresolved Stop/Steer of the session (the TUI's Alt+T;
+     * Give up every unresolved Stop/Steer of the session (the host's Alt+T;
      * the portal dismisses each notice). Steer text is kept, never dropped.
      */
     giveUpTurnControl(sessionId = this.getState().sessions.activeSessionId) {

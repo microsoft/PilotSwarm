@@ -100,7 +100,7 @@ export function workflowRestrictionText(commands) {
 function restrictionText(commands) {
     if (!isRecord(commands.restriction)) return null;
     // The server's reason when it sends one; else one short line, the same in the portal and the terminal.
-    // Review 19:27Z: no session id where a person reads it (the TUI has no tooltip to carry it).
+    // Review 19:27Z: no session id where a person reads it (the host has no tooltip to carry it).
     return text(commands.restriction.reason) ?? "People can only pause, stop or cancel this Workflow.";
 }
 
@@ -322,7 +322,7 @@ export function workflowVariableEditBehind(base, revision) {
 }
 
 /**
- * Adversarial review R3-UI-2: whether a variables update (`input`: { expectedKvRevision, set?, delete? }, as the TUI's
+ * Adversarial review R3-UI-2: whether a variables update (`input`: { expectedKvRevision, set?, delete? }, as the host's
  * forms send it) is exactly the unconfirmed set_vars command it would retry (`command`, the view's last run command): the
  * same run, the same revision and the same set and delete, as sendWorkflowRunCommand compares them (it then reuses that
  * command's operation id). Only such a retry may go out at a revision the view has moved past; any other edit keeps the
@@ -687,7 +687,7 @@ function publicationEvidence(model, state, reviewedRevision, publishedRevision) 
 }
 
 /**
- * The publication review's evidence rows, `[label, value]`, in the same words in the portal and the TUI: each named
+ * The publication review's evidence rows, `[label, value]`, in the same words in the portal: each named
  * agent and what is pinned for it, and the tests of exactly this revision (information only: publishing requires none).
  * For a draft, `versionsNow` (the view's `agentVersions`: the agent-versions read, controller.loadWorkflowAgentVersions)
  * adds what publishing would lock now (owner decision q1): each agent's package, version and exact revision, or the

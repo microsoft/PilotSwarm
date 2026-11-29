@@ -77,12 +77,10 @@ test("with the session's own row selected, c, d and D act on the session as befo
     }
 });
 
-test("the portal and the terminal UI send c, d and D to the same controller commands", () => {
+test("the portal sends c, d and D to the controller commands", () => {
     const webApp = fs.readFileSync(new URL("../../react/src/web-app.js", import.meta.url), "utf8");
-    const tui = fs.readFileSync(new URL("../../../tui/src/app.js", import.meta.url), "utf8");
     for (const command of ["CANCEL_SESSION", "DONE_SESSION", "DELETE_SESSION"]) {
         assert.ok(webApp.includes(`controller.handleCommand(UI_COMMANDS.${command})`), `portal ${command}`);
-        assert.ok(tui.includes(`controller.handleCommand(UI_COMMANDS.${command})`), `terminal UI ${command}`);
     }
 });
 
@@ -164,7 +162,7 @@ for (const [key, command, operation, label] of [
     });
 }
 
-test("terminal UI: Esc closes the dialog without a command; an ended Workflow says so and opens nothing", async () => {
+test("terminal controller: Esc closes the dialog without a command; an ended Workflow says so and opens nothing", async () => {
     const open = terminalHarness();
     await open.controller.handleCommand(UI_COMMANDS.CANCEL_SESSION);
     await open.controller.handleCommand(UI_COMMANDS.CLOSE_MODAL);
@@ -175,15 +173,4 @@ test("terminal UI: Esc closes the dialog without a command; an ended Workflow sa
     assert.equal(ended.store.getState().ui.modal, null);
     assert.match(ended.store.getState().ui.statusText ?? "", /check-items #2 has already ended/);
     assert.deepEqual(ended.calls, []);
-});
-
-test("terminal UI: the host makes a terminal controller, draws the confirm dialog and takes Enter, y, Esc and n in it", () => {
-    const index = fs.readFileSync(new URL("../../../tui/src/index.js", import.meta.url), "utf8");
-    const app = fs.readFileSync(new URL("../../../tui/src/app.js", import.meta.url), "utf8");
-    const components = fs.readFileSync(new URL("../../react/src/components.js", import.meta.url), "utf8");
-    assert.match(index, /new PilotSwarmUiController\(\{ store, transport, terminal: true \}\)/);
-    assert.match(app, /if \(modal\.type === "confirm"\) \{\s*if \(key\.escape \|\| input === "n" \|\| input === "q"\) \{\s*controller\.handleCommand\(UI_COMMANDS\.CLOSE_MODAL\)/);
-    assert.match(app, /if \(key\.return \|\| input === "y"\) \{\s*controller\.handleCommand\(UI_COMMANDS\.MODAL_CONFIRM\)/);
-    assert.match(components, /React\.createElement\(ConfirmModalContainer, \{ controller \}\)/);
-    assert.doesNotMatch(components, /terminatePicker/, "the terminal has no Terminate picker, so it must never open one");
 });

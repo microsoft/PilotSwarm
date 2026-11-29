@@ -43,7 +43,7 @@ npm run db:reset       # Drop duroxide + CMS schemas
 | `managed-session.ts` | Single-turn LLM execution | `ManagedSession` |
 | `cms.ts` | PostgreSQL session catalog | `SessionCatalogProvider` interface, PG implementation |
 | `blob-store.ts` | Azure Blob dehydration/hydration | `SessionBlobStore` |
-| `management-client.ts` | Admin/TUI management API | `PilotSwarmManagementClient` |
+| `management-client.ts` | Admin/portal management API | `PilotSwarmManagementClient` |
 | `model-providers.ts` | Multi-provider LLM registry | `ModelProviderRegistry`, `loadModelProviders()` |
 | `agent-loader.ts` | `.agent.md` file parser | `loadAgentFiles()`, `systemAgentUUID()`, `systemChildAgentUUID()` |
 | `skills.ts` | `SKILL.md` loader | `loadSkills()` |
@@ -52,11 +52,11 @@ npm run db:reset       # Drop duroxide + CMS schemas
 | `resourcemgr-tools.ts` | Resource monitor tools | `createResourceManagerTools()` |
 | `artifact-tools.ts` | Agent artifact read/write | `createArtifactTools()` |
 
-### CLI & TUI (`packages/app/tui/`)
+### CLI & portal (`packages/app/host/`)
 
 | File | Responsibility |
 |------|---------------|
-| `bin/tui.js` | CLI entry point, argument parsing, env loading |
+| `bin/palette.js` | CLI entry point, argument parsing, env loading |
 | `src/index.js` | Terminal host bootstrap, render lifecycle, controller wiring |
 | `src/app.js` | Input handling, shortcut routing, mouse/prompt behavior |
 | `src/platform.js` | Terminal platform adapter and panel rendering |
@@ -94,7 +94,7 @@ Shared UI state/render layers live in `packages/app/ui/core/` and
 
 | Path | Purpose |
 |------|---------|
-| `<plugin>/plugin.json` | Plugin metadata (+ TUI/portal branding) |
+| `<plugin>/plugin.json` | Plugin metadata (+ portal branding) |
 | `<plugin>/.mcp.json` | MCP server configuration |
 | `<plugin>/agents/*.agent.md` | Agent definitions (YAML frontmatter + markdown) |
 | `<plugin>/skills/*/SKILL.md` | Reusable knowledge modules |
@@ -514,7 +514,7 @@ Plugins are directories loaded by `PilotSwarmWorker` on startup. Each directory 
 
 ```
 <plugin>/
-  plugin.json           # { name, description, version } + tui/portal branding
+  plugin.json           # { name, description, version } + portal branding
   .mcp.json             # MCP server configurations (top-level keys = servers)
   agents/
     default.agent.md    # App-wide base overlay
@@ -575,13 +575,13 @@ Skills are loaded via `loadSkills()` and injected into CopilotSession system mes
 
 ---
 
-## 12. TUI Architecture
+## 12. portal Architecture
 
-The TUI is a shared three-layer stack:
+The portal is a shared three-layer stack:
 
 - `packages/app/ui/core/` for state, reducers, selectors, history shaping, and view models
 - `packages/app/ui/react/` for shared React components/layout
-- `packages/app/tui/` for the terminal host
+- `packages/app/host/` for the terminal host
 
 ### Layout
 
@@ -631,9 +631,9 @@ The TUI is a shared three-layer stack:
 | **sequence** | `m` | Swimlane diagram (time + activity events) |
 | **nodemap** | `m` | Worker nodes as columns, sessions per node |
 
-### TUI Boundary Rule
+### portal Boundary Rule
 
-The TUI interacts with PilotSwarm **exclusively through the public API** (`PilotSwarmClient`, `PilotSwarmWorker`, `PilotSwarmManagementClient`). It never imports internal modules directly. The only exception is logging (duroxide trace logs).
+The portal interacts with PilotSwarm **exclusively through the public API** (`PilotSwarmClient`, `PilotSwarmWorker`, `PilotSwarmManagementClient`). It never imports internal modules directly. The only exception is logging (duroxide trace logs).
 
 ---
 
@@ -645,7 +645,7 @@ The TUI interacts with PilotSwarm **exclusively through the public API** (`Pilot
 ┌─────────────────────────────────────┐
 │         Single Node.js Process       │
 │                                      │
-│  TUI ─── Client ──┐                 │
+│  portal ─── Client ──┐                 │
 │                    ├── PostgreSQL     │
 │  Workers (4) ──────┘                 │
 │   └── SessionManager                │
@@ -657,7 +657,7 @@ The TUI interacts with PilotSwarm **exclusively through the public API** (`Pilot
 
 ```
 ┌──────────────┐     ┌────────────────────────────────┐
-│  Local TUI   │     │  AKS Cluster                    │
+│  local portal   │     │  AKS Cluster                    │
 │              │     │                                  │
 │  Client ─────┼─PG──┤  Worker Pod 1 ─── SessionMgr    │
 │  Management  │     │  Worker Pod 2 ─── SessionMgr    │
@@ -695,7 +695,7 @@ ENTRYPOINT ["node", "examples/worker.js"]
 
 ## 14. Management Client API
 
-`PilotSwarmManagementClient` provides admin operations for the TUI:
+`PilotSwarmManagementClient` provides admin operations for the portal:
 
 | Method | Purpose |
 |--------|---------|

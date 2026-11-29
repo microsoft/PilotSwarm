@@ -1,6 +1,6 @@
 # DevOps Command Center
 
-A sample PilotSwarm application that demonstrates building an agent-powered DevOps platform with incident response, deployment management, infrastructure monitoring, storage-backed artifacts, and durable handoff workflows across the shipped TUI and SDK.
+A sample PilotSwarm application that demonstrates building an agent-powered DevOps platform with incident response, deployment management, infrastructure monitoring, storage-backed artifacts, and durable handoff workflows across the shipped portal and SDK.
 
 All tools return **mock data** — no real cloud APIs are called.
 
@@ -60,7 +60,7 @@ DATABASE_URL=postgresql://postgres:postgres@localhost:5432/pilotswarm
 GITHUB_TOKEN=your-token-here
 ```
 
-## Running with the TUI
+## Running with the portal
 
 The shipped browser portal can optionally show live reasoning and answer
 previews for these agents: set `PILOTSWARM_LIVE_TURN=1` on the worker process
@@ -86,7 +86,7 @@ Or use the helper script:
 ./scripts/run-devops-cli-sample.sh
 ```
 
-The TUI title and startup splash are loaded automatically from the plugin metadata.
+The portal title and startup splash are loaded automatically from the plugin metadata.
 
 After first startup, open **Admin Console → Model Providers** and create a
 shared or personal provider instance, then set the user/cluster/system defaults
@@ -98,7 +98,7 @@ compatibility before adding the model's optional `toolCatalog` capability.
 Dispatch is off by default and is not enabled by a router name. It keeps tools
 callable but does not reduce schema tokens. See [Tool Catalog Overflow](../../docs/developer/reference/configuration.md#tool-catalog-overflow-toolcatalog).
 
-This launches the full TUI with:
+This launches the full portal with:
 - Agent picker showing Investigator, Deployer, Reporter, and Builder when you press `n`
 - `Shift+N` opening the model picker first, then the same agent picker
 - Watchdog + Janitor running as system agents in the sidebar
@@ -117,13 +117,13 @@ Named-agent titles keep their agent prefix when renamed. For example, renaming a
 
 The Files inspector in this sample is storage-backed, so uploads, downloads, and previews operate on shared session artifacts rather than a worker-local directory. That makes it useful for cross-session handoffs and SDK-driven follow-up work.
 
-Try the Builder agent in the TUI with prompts like:
+Try the Builder agent in the portal with prompts like:
 - `Start a new build from the devops-command-center repo on this worker and monitor it until complete.`
 - `Start a mock remote build for the devops-command-center repo and monitor it until complete.`
 
 The local-build path should use 40-second durable waits with `preserveWorkerAffinity: true` while the build is running. The remote-build path should use the same polling loop without affinity preservation.
 
-Try the newer artifact-centric TUI flows with prompts like:
+Try the newer artifact-centric portal flows with prompts like:
 - `Generate a detailed status report for payment-service, save it as a markdown artifact, and include the download link.`
 - `Review @payment-service-status-report and tell me the next three investigation steps.` then press `Tab`
 - `Capture a durable handoff note for this investigation, then paste @@payment-service when you want a stable session breadcrumb in the prompt.` then press `Tab`
@@ -226,7 +226,7 @@ devops-command-center/
 ├── scripts/
 │   └── cleanup-local-db.js        ← Local reset: drops schemas + cleans artifacts, session state, store
 ├── tools.js                       ← Mock tools (metrics, deploys, local builds, remote builds)
-├── worker-module.js               ← Worker module for TUI (exports tools)
+├── worker-module.js               ← Worker module for portal (exports tools)
 ├── sdk-app.js                     ← SDK example (programmatic usage)
 └── sdk-app.test.js                ← Integration tests
 ```
@@ -252,10 +252,10 @@ token accounting remain available to admins. See the
 | Durable timers | Watchdog uses `wait` tool for periodic monitoring |
 | Affinity-aware waits | Builder preserves worker affinity only for worker-local builds |
 | Storage-backed artifacts | Reporter and Investigator can exchange markdown and binaries via `write_artifact` and `read_artifact` (with `fromFile`/`toFile` for streamed byte handoff) |
-| Prompt reference workflow | TUI `@` / `@@` autocomplete inserts durable artifact/session references that can also be reused from SDK prompts |
+| Prompt reference workflow | portal `@` / `@@` autocomplete inserts durable artifact/session references that can also be reused from SDK prompts |
 | `ask_user` | Deployer asks for human approval before deploying |
 | Title prefixing | Named-agent sessions keep their prefix, e.g. "Investigator: CPU Spike Analysis" |
-| TUI layering | Sample plugin branding, named-agent session picker, and worker-module tools all run on the shipped terminal UI host |
+| portal layering | Sample plugin branding, named-agent session picker, and worker-module tools all run on the shipped terminal UI host |
 | Management client | Rename sessions, cancel, delete |
 
 ### Monitoring several sessions

@@ -725,7 +725,7 @@ My Providers contains personal credentials and My Session Default. Shared
 Providers contains shared credentials, Cluster/System defaults, and System
 Agent Overrides. They are separate pages, not one scrolling form.
 
-The portal and native TUI share controller/reducer/selector behavior. Host-only
+The portal share controller/reducer/selector behavior. Host-only
 rendering differences remain permitted.
 
 ### 14.2 Provider onboarding
@@ -1043,7 +1043,7 @@ For legacy static seed:
 - System default picker filters eligibility correctly.
 - Restart preview excludes overridden agents.
 - All three restart dispositions require confirmation.
-- Portal and native TUI selectors/controller behavior match.
+- portal selectors/controller behavior match.
 
 ### 17.13 Security/adversarial tests
 
@@ -1090,7 +1090,7 @@ Run explicit end-to-end scenarios for every deployment in section 13:
 - Full baseline provider integration suite.
 - Full enhanced-provider integration suite.
 - Portal Playwright provider/default/restart flows.
-- Native TUI admin-console selector/controller tests.
+- portal admin-console selector/controller tests.
 - Package dry-runs include updated docs and generated operation methods.
 
 ## 18. Rollout phases

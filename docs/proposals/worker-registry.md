@@ -170,7 +170,7 @@ Extends `agent-package-worker-install.test.js` rather than replacing it:
 
 - `cms_list_workers` + the compat projection: the admin fleet-adoption selector's assertions pass with only the field-path change; the 90s liveness window test (fresh vs backdated rows) moves to the shared definition and is asserted ONCE.
 - `get_system_status` worker count = live registry rows (windowed), replacing embedded-only counts — the "0 workers on AKS" wart gets a regression test.
-- ui-core: Workers surface selectors — grouping by pool, phase badges, per-domain drift flags (actual epoch ≠ effective epoch for > N beats ⇒ stuck, carrying the domain's own error from `state`), owner labels on user workers. TUI lines-builder parity asserted like the agent-packages admin suite.
+- ui-core: Workers surface selectors — grouping by pool, phase badges, per-domain drift flags (actual epoch ≠ effective epoch for > N beats ⇒ stuck, carrying the domain's own error from `state`), owner labels on user workers. portal lines-builder parity asserted like the agent-packages admin suite.
 - MCP: worker listing tool projections; `list_pools` capability aggregation (intersection = guarantee) when built.
 
 ### 5. Invariant guards (cheap, permanent)

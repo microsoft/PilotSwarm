@@ -298,7 +298,7 @@ function modelOf(node, output) {
 }
 
 /**
- * One presentation model for Portal and TUI. It accepts no provider payload, request id or usage into its output; the only
+ * One presentation model for portal. It accepts no provider payload, request id or usage into its output; the only
  * timing is the ledger's recorded provider-call latency (`latency`, words), never a value taken from the node output.
  */
 export function workflowDecisionSummary(node, execution = node?.current ?? null) {
@@ -383,7 +383,7 @@ export function workflowDecisionModel(raw) {
 // ── A Decision node's definition as written (owner 2026-11-20: "the node tab should display, like the script node, full
 // info (maybe collapsed) on the decision prompts") ─────────────────────────────────────────────────────────────────────
 
-/** The three Decision question types in words, the same in the Portal and the TUI (never the YAML's own type names). */
+/** The three Decision question types in words, the same in the portal (never the YAML's own type names). */
 export const WORKFLOW_DECISION_TYPE_LABELS = Object.freeze({ choice: "Choice", noul: "Yes or no", score: "Score" });
 
 /** A question type in words ("Yes or no"), or null for a type that is not known. */
@@ -451,7 +451,7 @@ function decisionDefinitionModel(pinned, capability) {
 }
 
 /**
- * What a Decision node asks, as its definition says it, for the Node panel and the TUI (one model; the same words in both):
+ * What a Decision node asks, as its definition says it, for the Node panel and the host (one model; the same words in both):
  * - type ("choice", "noul", "score") and typeLabel ("Choice", "Yes or no", "Score"); summary, the closed line of its
  *   section ("Decision question · Choice · 3 options");
  * - instructions, whole, as written;

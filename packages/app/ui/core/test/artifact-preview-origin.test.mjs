@@ -74,7 +74,7 @@ test("fullscreen chat-origin preview on phone keeps chat focus and restores orig
     assert.equal(mobilePane, "workspace");
 });
 
-test("fullscreen reveal on TUI/desktop (no mobileView) still focuses inspector so Esc/j/k work", async () => {
+test("fullscreen reveal on desktop (no mobileView) still focuses inspector so Esc/j/k work", async () => {
     const store = createStore(appReducer, createInitialState());
     const controller = new PilotSwarmUiController({ store, transport: {} });
     controller.ensureFilesForSession = async () => null;

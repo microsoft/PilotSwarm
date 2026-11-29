@@ -192,7 +192,7 @@ changed, at the blocking branch (R10):
 
 ## 11 · Out of scope
 
-- Showing `session.fifo_overflow` in the portal or the TUI. This is a follow-up issue.
+- Showing `session.fifo_overflow` in the portal or the portal. This is a follow-up issue.
 - Recovering prompts already dropped in live sessions. They must be sent again.
 - FIFO capacity, the child-digest window lengths, and the kickoff ordering rule from 1.0.70.
 

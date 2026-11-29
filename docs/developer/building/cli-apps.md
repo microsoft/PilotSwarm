@@ -1,6 +1,6 @@
 # Building CLI Apps
 
-This guide is for people building on the shipped PilotSwarm CLI/TUI.
+This guide is for people building on the shipped PilotSwarm CLI/portal.
 
 If you want one concrete layered-app reference while reading this guide, use the DevOps sample in [examples/devops-command-center](../../../examples/devops-command-center).
 
@@ -8,7 +8,7 @@ If you want reusable Copilot custom agents that help scaffold this kind of app i
 
 The current CLI story is simple:
 
-- you use the existing TUI binary
+- you use the existing portal binary
 - you provide a plugin directory
 - optionally, you provide a worker module with custom tools
 
@@ -24,14 +24,14 @@ npm install --save-exact ./dist-tarballs/pilotswarm-sdk-X.Y.Z.tgz \
 The SDK supplies runtime imports such as `defineTool`. Microsoft distributes
 these packages as GitHub Release assets, not registry publications.
 
-This is different from the older `tui-apps.md` AppAdapter concept. Today, the supported path is plugin- and worker-module-driven.
+This is different from the older `portal-apps.md` AppAdapter concept. Today, the supported path is plugin- and worker-module-driven.
 
 ## What The CLI Package Is
 
 The `pilotswarm` package ships the terminal UI with two modes:
 
-- `local` — embeds workers in the same process as the TUI
-- `remote` — runs only the client/TUI and connects to a deployment's Web API (already-running workers)
+- `local` — embeds workers in the same process as the portal
+- `remote` — runs only the client/portal and connects to a deployment's Web API (already-running workers)
 
 The binary names are:
 
@@ -40,7 +40,7 @@ The binary names are:
 
 ## When To Use This Path
 
-Choose the CLI/TUI path when:
+Choose the CLI/portal path when:
 
 - you want a ready-made multi-session terminal UI
 - you are happy with the built-in layout and interaction model
@@ -49,7 +49,7 @@ Choose the CLI/TUI path when:
 Choose the SDK path when:
 
 - you want a different UI or service API
-- you need app-specific behavior outside the shipped TUI
+- you need app-specific behavior outside the shipped portal
 - you want to embed PilotSwarm into another product
 
 ## The Two Extension Hooks
@@ -63,10 +63,10 @@ The plugin directory supplies:
 - `skills/*/SKILL.md`
 - `.mcp.json`
 
-`plugin.json` is not just metadata anymore. The CLI reads it for TUI branding:
+`plugin.json` is not just metadata anymore. The CLI reads it for portal branding:
 
-- `tui.title` → terminal/tab title and root system-session title
-- `tui.splash` or `tui.splashFile` → startup splash and root system-session splash
+- `palette.title` → terminal/tab title and root system-session title
+- `palette.splash` or `palette.splashFile` → startup splash and root system-session splash
 
 Pass it with:
 
@@ -94,10 +94,10 @@ The module is loaded in local mode and can export:
 
 The most common use is exporting `tools`.
 
-## Programmatic TUI Hosts
+## Programmatic portal Hosts
 
-An application launcher can also call the public `startTuiApp` export from
-`pilotswarm`. This runs the same full-screen, process-owning TUI; normal quit
+An application launcher can also call the public `startServer` export from
+`pilotswarm`. This runs the same full-screen, process-owning portal; normal quit
 stops the controller and exits the process. It is not a concurrent-host or
 embedded-widget API.
 
@@ -107,17 +107,17 @@ destination:
 ```js
 import os from "node:os";
 import path from "node:path";
-import { startTuiApp } from "pilotswarm";
+import { startServer } from "pilotswarm";
 
-await startTuiApp({
+await startServer({
     mode: "remote",
     apiUrl: "https://portal.example.com",
-    logFile: path.join(os.homedir(), ".my-app", "logs", "tui.log"),
+    logFile: path.join(os.homedir(), ".my-app", "logs", "palette.log"),
 });
 ```
 
 The same option works with an existing local/direct-mode configuration:
-`startTuiApp({ ...config, logFile: applicationLogPath })`.
+`startServer({ ...config, logFile: applicationLogPath })`.
 
 - Absolute and relative native filesystem paths work on Windows and Unix.
   Relative paths are resolved against the startup working directory. Missing
@@ -133,9 +133,9 @@ The same option works with an existing local/direct-mode configuration:
   behavior. Console/stderr/warning hooks are restored on quit or a startup
   failure after redirection.
 - Omit `logFile` (or use `undefined`) to retain the existing best-effort
-  `/tmp/duroxide-tui.log` behavior, including startup truncation.
+  `/tmp/duroxide-portal.log` behavior, including startup truncation.
 
-Initialize the TUI before another component installs process-global duroxide
+Initialize the portal before another component installs process-global duroxide
 tracing. This option only selects host diagnostics: it does not change remote
 worker log streaming, user configuration, authentication caches, or artifact
 export paths. It is a programmatic host option, not a new CLI flag or
@@ -158,7 +158,7 @@ my-cli-app/
 └── worker-tools.js
 ```
 
-For a fuller example with layered agents, skills, session policy, TUI branding, and mock tools, see [examples/devops-command-center](../../../examples/devops-command-center).
+For a fuller example with layered agents, skills, session policy, portal branding, and mock tools, see [examples/devops-command-center](../../../examples/devops-command-center).
 The repo-root launcher for that sample is [scripts/run-devops-cli-sample.sh](../../../scripts/run-devops-cli-sample.sh).
 
 Minimal `plugin.json` example:
@@ -168,9 +168,9 @@ Minimal `plugin.json` example:
   "name": "devops",
   "description": "DevOps Command Center",
   "version": "1.0.0",
-  "tui": {
+  "portal": {
     "title": "DevOps Command Center",
-    "splashFile": "./tui-splash.txt"
+    "splashFile": "./splash.txt"
   }
 }
 ```
@@ -204,15 +204,15 @@ npx pilotswarm local --env .env --plugin ./plugin --worker ./worker-tools.js
 
 In local mode:
 
-- the TUI starts the client
-- the TUI starts embedded workers
+- the portal starts the client
+- the portal starts embedded workers
 - your plugin directory and worker module are loaded in the same process
 
 This is the easiest way to build and test a CLI app.
 
 ## Running Against Remote Workers
 
-Remote mode connects the TUI to a deployment over its Web API (see the [API reference](../../api/reference.md)). The only value you need is the portal URL:
+Remote mode connects the portal to a deployment over its Web API (see the [API reference](../../api/reference.md)). The only value you need is the portal URL:
 
 ```bash
 npx pilotswarm remote --api-url https://portal.example.com
@@ -249,7 +249,7 @@ The K8s log-tail flags (`-c`, `--namespace`, `--label`) only apply in this direc
 
 In remote mode:
 
-- the TUI is client-only
+- the portal is client-only
 - your local `--plugin` and `--worker` do not magically change the remote workers
 - the remote worker image or process must already include the same plugins and tool code
 
@@ -277,13 +277,13 @@ This is the most important CLI caveat.
 
 For those, you are working on PilotSwarm itself. See [Working On PilotSwarm](../contributing/working-on-pilotswarm.md).
 
-## TUI Contracts Worth Knowing
+## portal Contracts Worth Knowing
 
 - The CLI always prefers the root `pilotswarm` system session as the initially selected session when it exists.
 - `?` opens the keybinding modal in navigation modes.
 - In prompt mode, `Esc` returns focus to navigation mode.
 - The prompt editor supports multiline input: `Option+Enter` inserts a newline instead of submitting.
-- If you change keybindings in the TUI implementation, update the startup help hint, the help modal, and any contextual status hints together.
+- If you change keybindings in the portal implementation, update the startup help hint, the help modal, and any contextual status hints together.
 
 ## What To Read Next
 

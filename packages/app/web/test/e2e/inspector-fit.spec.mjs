@@ -1,7 +1,7 @@
 // Character-cell panes must fit the pane that renders them.
 //
 // The sequence grid and the stats boxes are generated at a column count. That
-// count used to come from the legacy TUI layout model's imagined pane split,
+// count used to come from the legacy terminal layout model's imagined pane split,
 // which knows nothing about the portal's real grid — so the sequence spilled
 // past the pane edge and the stats boxes arrived sliced behind a sideways
 // scroll. The fix measures the panel's own content box and font

@@ -1,6 +1,6 @@
-# PilotSwarm TUI — Keybinding Reference
+# PilotSwarm portal — Keybinding Reference
 
-This document matches the current terminal UI behavior in [`run.sh`](../../run.sh) and [`packages/app/tui/src/app.js`](../../packages/app/tui/src/app.js).
+This document matches the current terminal UI behavior in [`run.sh`](../../run.sh) and [`packages/app/host/src/app.js`](../../packages/app/host/src/app.js).
 
 ## Global Navigation
 

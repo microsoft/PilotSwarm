@@ -146,7 +146,7 @@ test("renaming a group member invalidates, even though the group row is untouche
 });
 
 test("two callers passing different byId shapes do not share a memo entry", () => {
-    // The memo is module-level. The TUI's chat pane passes a synthetic byId
+    // The memo is module-level. The host's chat pane passes a synthetic byId
     // holding only the active session; the controller's scroll math passes the
     // real one. Every other key field can match, so without byId in the key one
     // caller's transcript was served to the other.

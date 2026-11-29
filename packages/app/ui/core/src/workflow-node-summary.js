@@ -2,7 +2,7 @@
  * The Node panel's summary (owner feedback 2026-11-06, finding 7: "There isn't much useful information in this box. I
  * don't know what I'm looking at."): what a node does in one sentence, where it is now in one line, how often it ran,
  * its last result as readable text, what an agent node's agent is told and how its session works, and where each outcome
- * goes in words. One model for the portal and the TUI; plain words, no engine words ("runtime error route"), and no fact
+ * goes in words. One model for the portal; plain words, no engine words ("runtime error route"), and no fact
  * said twice. Pure: `now` only decides whether a time shows its date.
  */
 import { shortSessionId } from "./formatting.js";

@@ -51,7 +51,7 @@ files and dev servers can be exposed accidentally.
    versions meeting every applicable advisory, including newly published ones.
 2. Regenerate the lockfile without unrelated major bumps. Run `npm ci` and the
    workspace build. Check all duplicate/nested entries, not just hoisted modules.
-3. Batch 1: run SDK API/unit tests and the app's TUI, Web API, shared UI and MCP
+3. Batch 1: run SDK API/unit tests and the app's portal, Web API, shared UI and MCP
    suites, including authentication, transport, URL/import guards and WebSocket
    behavior. Do not infer exploitability solely from an advisory's title.
 4. Batch 2: exercise telemetry registration and shutdown with local OTLP

@@ -10,7 +10,7 @@ and MCP server configs. Workers load plugin contents at startup and pass them th
 to the Copilot SDK via proven session config fields (`skillDirectories`, `customAgents`,
 `mcpServers`). Clients are thin proxies that send prompts and render events.
 
-The runtime ships a full TUI as a CLI (`pilotswarm`) — see
+The runtime ships a full portal as a CLI (`pilotswarm`) — see
 [Putting It All Together](#putting-it-all-together) for usage.
 
 ## Architecture: Plugins + Tools + Runtime
@@ -265,7 +265,7 @@ Facts use the same database as the runtime and CMS. Facts are session-scoped by 
 
 ### Deployment Topologies
 
-**Local Development** — embedded workers in TUI (default):
+**Local Development** — embedded workers in portal (default):
 ```
 ┌─ Your Machine ──────────────────────────────────┐
 │  npx pilotswarm --env .env              │
@@ -283,12 +283,12 @@ Facts use the same database as the runtime and CMS. Facts are session-scoped by 
     PostgreSQL
 ```
 
-The TUI embeds 4 worker runtimes by default (`WORKERS=4`). For the simplest possible
-setup (no TUI), `examples/chat.js` runs one worker + one client in a single process.
+The portal embeds 4 worker runtimes by default (`WORKERS=4`). For the simplest possible
+setup (no portal), `examples/chat.js` runs one worker + one client in a single process.
 
-**Production** — TUI client-only + AKS workers:
+**Production** — portal client-only + AKS workers:
 ```
-┌─ Your Machine (TUI) ─────────────────────────┐
+┌─ Your Machine (portal) ─────────────────────────┐
 │  npx pilotswarm remote               │
 │    --store postgresql://...                   │
 │    --namespace my-app                         │
@@ -311,7 +311,7 @@ setup (no TUI), `examples/chat.js` runs one worker + one client in a single proc
 ```
 
 Deploy workers via `./scripts/deploy-aks.sh` (resets DB, builds image, pushes to ACR,
-rolls out to AKS). The TUI streams worker logs via `kubectl`.
+rolls out to AKS). The portal streams worker logs via `kubectl`.
 
 ---
 
@@ -390,8 +390,8 @@ You configure it, you don't code it:
 
 ## Putting It All Together
 
-The runtime ships a full TUI client as a CLI: `pilotswarm`. You provide a plugin
-directory and optionally a worker module with custom tools — the TUI handles everything
+The runtime ships a full portal client as a CLI: `pilotswarm`. You provide a plugin
+directory and optionally a worker module with custom tools — the portal handles everything
 else (sessions, events, log streaming, chat rendering).
 
 ### The Simplest App: Plugin-Only (No Code)
@@ -417,14 +417,14 @@ npm install pilotswarm-sdk
 npx pilotswarm --env .env --plugin ./plugin
 ```
 
-The CLI embeds 4 workers, loads your plugin, and launches the TUI. Done.
+The CLI embeds 4 workers, loads your plugin, and launches the portal. Done.
 
 ### Adding Custom Tools
 
 For apps that need tool handlers (code that runs on the worker), create a worker module:
 
 ```javascript
-// tools.js — exports tools + config for the TUI to load
+// tools.js — exports tools + config for the portal to load
 import { defineTool } from "@github/copilot-sdk";
 
 const deployService = defineTool("deploy_service", {
@@ -453,10 +453,10 @@ export default {
 npx pilotswarm --env .env --plugin ./plugin --worker ./tools.js
 ```
 
-### Production: Separate Worker + Remote TUI
+### Production: Separate Worker + Remote portal
 
 For production, run the worker as its own process (or K8s deployment) and connect
-the TUI in client-only mode:
+the portal in client-only mode:
 
 ```
 my-app/
@@ -491,7 +491,7 @@ worker.registerTools([deployService, checkHealth, rollback]);
 await worker.start();
 ```
 
-**TUI** (thin client — needs only the database URL):
+**portal** (thin client — needs only the database URL):
 
 ```bash
 npx pilotswarm remote \
@@ -499,7 +499,7 @@ npx pilotswarm remote \
   --namespace my-app-workers
 ```
 
-The TUI connects to the same database, streams worker logs via `kubectl logs`,
+The portal connects to the same database, streams worker logs via `kubectl logs`,
 and renders events. No `GITHUB_TOKEN` needed on the client side.
 
 ### Dockerfile (for the worker)

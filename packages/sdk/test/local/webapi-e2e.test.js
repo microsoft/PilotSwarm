@@ -48,7 +48,7 @@ describe("web api e2e", () => {
         process.env.PILOTSWARM_FACTS_SCHEMA = env.factsSchema;
         process.env.SESSION_STATE_DIR = env.sessionStateDir;
         process.env.WORKERS = "2";
-        process.env.PORTAL_TUI_MODE = "local";
+        process.env.PORTAL_MODE = "local";
 
         const { startServer } = await import("pilotswarm/web");
         server = await startServer({ port: 0 });

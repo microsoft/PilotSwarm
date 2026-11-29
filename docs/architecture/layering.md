@@ -11,7 +11,7 @@ they are internal, not a supported integration surface.
 ```text
                         USER-FACING SURFACES  (Web API mode only)
    ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────────┐
-   │  TUI          │  │  Portal UI   │  │  MCP server  │  │  Your SDK app    │
+   │  portal          │  │  Portal UI   │  │  MCP server  │  │  Your SDK app    │
    │  `pilotswarm  │  │  (browser)   │  │  `pilotswarm │  │  PilotSwarmClient│
    │   remote`     │  │              │  │   -mcp`      │  │  ({ apiUrl })    │
    └──────┬───────┘  └──────┬───────┘  └──────┬───────┘  └────────┬─────────┘
@@ -68,7 +68,7 @@ All four surfaces converge on the same wire client; they differ only in what
 sits above it.
 
 ```text
-   TUI (remote)              Portal UI (browser)        MCP server (web mode)
+   portal (remote)              Portal UI (browser)        MCP server (web mode)
    ────────────              ───────────────────        ─────────────────────
    Ink render                React (web-app.js)         MCP tools (stdio/http)
        │                         │                          │
@@ -109,7 +109,7 @@ portal server actually constructs the direct ones. See
 | **Portal server** (`PortalRuntime` → `NodeSdkTransport` → management client → stores) | It *is* the Web API implementation | — |
 | **Workers** (`PilotSwarmWorker({ store })`) | Trusted backend: execute turns, run tools, load plugins. Never user-facing | — |
 | **Tests** (`sdk/test/local/*`, portal/router suites) | Verify both sides of the seam; the webapi E2E suite deliberately drives *only* the web side | — |
-| | | **Nothing else.** `new PilotSwarmClient({ store })`, `--store` on the MCP bin, and TUI local mode are internal/dev conveniences, not supported integrations |
+| | | **Nothing else.** `new PilotSwarmClient({ store })`, `--store` on the MCP bin, and portal local mode are internal/dev conveniences, not supported integrations |
 
 ## Auth at the seam
 
@@ -117,7 +117,7 @@ portal server actually constructs the direct ones. See
    no-auth deployment            entra deployment
    ──────────────────            ────────────────
    every caller admitted         Browser   → MSAL redirect (SPA)
-   as role "anonymous"           TUI/MCP   → interactive auth-code + PKCE
+   as role "anonymous"           portal/MCP   → interactive auth-code + PKCE
    (= privileged: no-auth                    loopback (`pilotswarm auth login`,
    means full access)                        auto-triggered by `remote --api-url`)
                                  Headless  → PILOTSWARM_API_TOKEN (SP / CI)
@@ -138,7 +138,7 @@ seam.
 
 | Surface | Supported mode | Internal/dev mode | Direct-only leftovers |
 |---|---|---|---|
-| TUI | `pilotswarm remote --api-url <url>` (auto-login) | `pilotswarm` local (boots in-process stack for development) | — |
+| portal | `pilotswarm remote --api-url <url>` (auto-login) | `pilotswarm` local (boots in-process stack for development) | — |
 | Portal UI | browser → same-origin `/api/v1` | — | — |
 | MCP server | `pilotswarm-mcp --api-url <url>` | `--store $DATABASE_URL` (co-located/trusted, tests) | `dump_session`, `send_command` (raw command plumbing) |
 | SDK client/mgmt | `{ apiUrl }` | `{ store }` (tests) | raw command channels, session dumps, some usage stats |

@@ -7,7 +7,7 @@ SDK, and the one optional provider with a real install boundary.
 
 | Package | Role | Bins | Published |
 |---|---|---|---|
-| **`pilotswarm`** (new) | The application: TUI + portal server + portal web UI + MCP server + shared UI layer | `pilotswarm`, `pilotswarm-web`, `pilotswarm-mcp` | ✅ |
+| **`pilotswarm`** (new) | The application: portal + portal server + portal web UI + MCP server + shared UI layer | `pilotswarm`, `pilotswarm-web`, `pilotswarm-mcp` | ✅ |
 | **`pilotswarm-sdk`** | Runtime (worker, orchestration, stores) **plus the wire contract** as a browser-safe subpath `pilotswarm-sdk/api` | — | ✅ |
 | **`pilotswarm-horizon-store`** | Optional enhanced-facts/graph provider (heavy deps, dynamically imported) | — | ✅ |
 
@@ -86,7 +86,7 @@ maintain.
 ```text
 packages/
   app/            → publishes "pilotswarm"        (bins: pilotswarm, pilotswarm-web, pilotswarm-mcp)
-    src/tui/        (former cli/src)
+    src/portal/        (former cli/src)
     src/web/        (former portal/, minus dead portal/src/components TSX)
     src/mcp/        (former mcp-server/src)
     src/host/       (former pilotswarm-cli/portal subpath: NodeSdkTransport, plugin/config resolution)

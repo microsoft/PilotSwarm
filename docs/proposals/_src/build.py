@@ -2,7 +2,7 @@ import re
 from pathlib import Path
 
 HERE = Path(__file__).parent
-TUI = {k: (HERE / f"tui-{k}.html").read_text() for k in ("winamp", "doom", "quake")}
+portal = {k: (HERE / f"portal-{k}.html").read_text() for k in ("winamp", "doom", "quake")}
 
 # ── Reusable fragments ────────────────────────────────────────────
 LOGO = {
@@ -203,7 +203,7 @@ for t in ("winamp", "doom", "quake"):
     out = out.replace(f"{{{{HEAD_M_{t}}}}}", HEAD_M[t])
     out = out.replace(f"{{{{BODY_D_{t}}}}}", desktop_body(t))
     out = out.replace(f"{{{{BODY_M_{t}}}}}", mobile_body(t))
-    out = out.replace(f"{{{{TUI_{t}}}}}", TUI[t])
+    out = out.replace(f"{{{{TUI_{t}}}}}", portal[t])
     for size in (48, 28, 16):
         out = out.replace(f"{{{{MARK_{t}_{size}}}}}", mark(t, size))
 

@@ -32,7 +32,7 @@ Your job is to create or update deployment assets, environment documentation, an
   source control, the real `.model_providers.json` local/gitignored, and runtime
   provider credentials/defaults provisioned through Admin or management APIs;
   env-backed catalog keys are legacy compatibility only
-- wire portal `PLUGIN_DIRS` explicitly so the browser portal can read `plugin.json.portal`, `plugin.json.tui`, agent metadata, and session policy
+- wire portal `PLUGIN_DIRS` explicitly so the browser portal can read `plugin.json.portal`, `plugin.json.portal.branding`, agent metadata, and session policy
 - treat portal authentication as an optional add-on; support the shipped Entra provider when requested without implying it is mandatory for every deployment
 - explain rollout and reset constraints clearly when orchestration changes are involved
 - use the public deployment docs and DevOps sample as the canonical reference shape
@@ -45,11 +45,11 @@ performs all datastore operations on callers' behalf. Wire deployments so:
 
 - `DATABASE_URL`, blob and `HORIZON_*` secrets are delivered ONLY to worker
   and portal pods — never to client machines or client-side config
-- users attach with just the portal URL: TUI via `pilotswarm remote
+- users attach with just the portal URL: portal via `pilotswarm remote
   --api-url <url>`, SDK apps via `new PilotSwarmClient({ apiUrl })`, MCP via
   `pilotswarm-mcp --api-url <url>`
 - portal auth (none | entra) gates the entire API; on Entra deployments the
-  TUI/MCP sign in interactively or via `PILOTSWARM_API_TOKEN`
+  portal/MCP sign in interactively or via `PILOTSWARM_API_TOKEN`
 - validate rollouts with `GET /api/v1/health` (`{ ok, started, mode,
   apiVersion }`) and `GET /api/v1/bootstrap` (models + creatable agents)
 - Reference: `https://github.com/microsoft/PilotSwarm/blob/main/docs/architecture/layering.md`
@@ -58,8 +58,8 @@ performs all datastore operations on callers' behalf. Wire deployments so:
 
 Before scaffolding, ask the user which topology they need:
 
-- **Two-Tier** (default): TUI → Control AKS. Agents run tools inline. Simpler setup, good for lightweight workloads.
-- **Three-Tier**: TUI → Control AKS → Worker AKS. Agents dispatch ephemeral work pods to a dedicated cluster. Recommended when agents run long processes (stress tests, ETL, provisioning) that must survive dehydration.
+- **Two-Tier** (default): portal → Control AKS. Agents run tools inline. Simpler setup, good for lightweight workloads.
+- **Three-Tier**: portal → Control AKS → Worker AKS. Agents dispatch ephemeral work pods to a dedicated cluster. Recommended when agents run long processes (stress tests, ETL, provisioning) that must survive dehydration.
 
 If the user picks three-tier, consult the `pilotswarm-three-tier` skill and walk them through each step in order, confirming at each checkpoint.
 
@@ -122,7 +122,7 @@ When the app includes the shipped browser portal:
 
 - package the same app plugin into the portal image that the worker uses for app prompts, agent metadata, and session policy
 - set `PLUGIN_DIRS` in the portal deployment so the web process can resolve `plugin.json.portal` and user-creatable agents
-- keep portal branding in `plugin.json.portal`, using `plugin.json.tui` only as a fallback or shared source when that is what the user wants
+- keep portal branding in `plugin.json.portal`, using `plugin.json.portal.branding` only as a fallback or shared source when that is what the user wants
 - if Entra auth is requested, treat it as an optional portal add-on:
   - `PORTAL_AUTH_PROVIDER=entra`
   - `PORTAL_AUTH_ENTRA_TENANT_ID=<tenant-id>`

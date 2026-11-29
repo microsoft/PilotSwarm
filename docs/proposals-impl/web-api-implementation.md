@@ -20,7 +20,7 @@
     raw artifact download route. `fetch`/`WebSocket` are injectable for tests.
   - `src/http-api-transport.js` — `HttpApiTransport`: the full ui-core transport
     surface over `ApiClient`. Environment conveniences (save-to-disk, open-in-app)
-    are constructor-injectable; the browser portal and the TUI supply their own.
+    are constructor-injectable; the browser portal and the portal supply their own.
 - **Portal** mounts `/api/v1` + `/api/v1/ws` beside the existing routes:
   - `packages/portal/api/router.js` builds the Express router *from the
     operations table*; every generated route delegates to the existing
@@ -39,10 +39,10 @@
   web implementation backed by `pilotswarm-api-client`; the direct code path
   is untouched. Web-mode methods without an API equivalent throw
   `WEB_MODE_UNSUPPORTED` errors naming the operation.
-- **TUI**: `pilotswarm remote --api-url https://…` (or `PILOTSWARM_API_URL`)
-  runs the full TUI over the API with zero backend credentials. Auth is
+- **portal**: `pilotswarm remote --api-url https://…` (or `PILOTSWARM_API_URL`)
+  runs the full portal over the API with zero backend credentials. Auth is
   discovered from `GET /api/v1/auth/config`: `none` starts immediately;
-  `entra` runs the msal-node **interactive browser flow** (auth code + PKCE, loopback redirect) before the TUI renders — device code is a `--device-code` fallback, since corporate Conditional Access commonly blocks it,
+  `entra` runs the msal-node **interactive browser flow** (auth code + PKCE, loopback redirect) before the portal renders — device code is a `--device-code` fallback, since corporate Conditional Access commonly blocks it,
   with a per-API-origin token cache at `~/.config/pilotswarm/auth/`.
   `pilotswarm auth login|status|logout --api-url <url>` manage the cache.
   `--store` remote mode remains for operators (internal/testing).
@@ -71,7 +71,7 @@
   2 MB limit the legacy RPC had; the binary **download** route streams.
 - Facts/skills routes (MCP web mode) and the standalone `pilotswarm-api`
   host remain future work (proposal Phase 4).
-- The TUI sign-in runs before the Ink app starts (opens the browser; plain
+- The portal sign-in runs before the Ink app starts (opens the browser; plain
   terminal output + best-effort browser open), not as an Ink modal. A 401
   mid-session surfaces a clear "run `pilotswarm auth login`" error.
 
@@ -123,5 +123,5 @@ updated to include the new `pilotswarm-api-client` workspace package and the
 portal `api/` directory. The existing ingress
 routes `/` (prefix) to portal:3001 with 3600 s WS timeouts, which covers
 `/api/v1` and `/api/v1/ws`; readiness stays `/api/health`. Verified against
-both the pilotswarm and waldemort GitOps trees (AGIC + NGINX edges). TUI
+both the pilotswarm and waldemort GitOps trees (AGIC + NGINX edges). portal
 users of a deployment need exactly one value: the portal URL.

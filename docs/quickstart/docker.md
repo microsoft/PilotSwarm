@@ -9,7 +9,7 @@ PilotSwarm can be up and running in a few minutes from a single Docker image.
 This starter image gives you:
 
 - a browser portal at `http://localhost:3001`
-- an SSH-accessible TUI at `ssh -o StrictHostKeyChecking=accept-new -p 2222 pilotswarm@localhost`
+- an SSH-accessible portal at `ssh -o StrictHostKeyChecking=accept-new -p 2222 pilotswarm@localhost`
 - two background PilotSwarm workers
 - durable session state in PostgreSQL
 - local filesystem artifacts by default, or Azure Blob storage if you wire it in
@@ -57,7 +57,7 @@ docker run -d \
 That is the simplest mode:
 
 - portal exposed at `http://localhost:3001`
-- SSH TUI exposed at port `2222`
+- SSH exposed at port `2222`
 - embedded PostgreSQL enabled automatically
 - local filestore used automatically
 
@@ -198,14 +198,14 @@ What this does:
            └─────────────────┘           └─────────────────┘
 
                     ┌──────────────────────────────┐
-                    │          SSH TUI             │
+                    │          SSH             │
                     │ localhost:2222 + accept-new  │
                     └──────────────────────────────┘
 ```
 
 The important mental model is simple:
 
-- the portal and TUI are clients
+- the portal are clients
 - the two workers do the actual orchestration work
 - PostgreSQL stores the durable session state
 - artifacts and dehydrated session files live in local storage by default, or Blob if configured
@@ -320,7 +320,7 @@ That is why PilotSwarm can keep doing useful work even when:
 - the session waits for minutes or hours
 - one worker goes away
 - you disconnect your browser
-- you reconnect later from either the portal or the SSH TUI
+- you reconnect later from either the portal or the SSH
 
 In practice, the fun thing to watch is the Sequence pane after a few timer cycles. You will see the session pause, wake, move, and resume without losing the thread.
 
@@ -391,7 +391,7 @@ docker volume rm pilotswarm-data
 
 After you are comfortable in the portal:
 
-- try the SSH TUI
+- try the SSH
 - run the same long-lived session from both surfaces
 - watch the same session tree, activity, and artifacts appear in both places
 

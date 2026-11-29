@@ -253,7 +253,7 @@ The diagrams below show both planes:
 
 #### 1. Local Source Setup
 
-This is the contributor/developer path described by `./run.sh local`: TUI local mode with 4 local workers, PostgreSQL local or remote, and repo-local session state under `.tmp/`.
+This is the contributor/developer path described by `./run.sh local`: portal local mode with 4 local workers, PostgreSQL local or remote, and repo-local session state under `.tmp/`.
 
 Recommended observability stance:
 
@@ -266,7 +266,7 @@ Recommended observability stance:
      │
      ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ TUI Local Mode                                              │
+│ portal Local Mode                                              │
 │ - terminal UI                                               │
 │ - management surface                                        │
 │ - 4 local workers                                           │
@@ -292,7 +292,7 @@ Recommended observability stance:
 Operational notes:
 
 - This mode is best for validating instrumentation correctness and per-session UI surfaces.
-- The TUI should read exact session stats from the management surface, not from PromQL.
+- The portal should read exact session stats from the management surface, not from PromQL.
 - If no local Collector is running, local dev should degrade cleanly rather than block runtime use.
 
 #### 2. Starter Docker Quickstart
@@ -302,7 +302,7 @@ The current starter appliance is a single multi-process container: portal, SSH d
 For metrics, the cleanest shape is **one extra Collector container on the same Docker network**. Keep the starter appliance focused on PilotSwarm itself rather than baking Grafana/Prometheus into the image.
 
 ```text
- Browser Portal                    SSH TUI
+ Browser Portal                    SSH
  http://localhost:3001      ssh -p 2222 pilotswarm@localhost
      │                                 │
      └──────────────┬──────────────────┘
@@ -335,7 +335,7 @@ Operational notes:
 
 - This keeps the quickstart path simple: one app container plus one observability container if you want metrics.
 - If the starter runs without the companion Collector, use `console` or `none` locally rather than pretending metrics are collected.
-- Portal and SSH TUI still consume curated management APIs, not raw metrics endpoints.
+- Portal and SSH still consume curated management APIs, not raw metrics endpoints.
 
 #### 3. AKS Production Setup
 
@@ -344,7 +344,7 @@ This is the production multi-node shape: dedicated worker pods, PostgreSQL, Azur
 ```text
               Control / Runtime Plane
 
-   Browser Portal / TUI / SDK Clients
+   Browser Portal / portal / SDK Clients
             │
             ▼
       ┌───────────────────────────────┐
@@ -396,7 +396,7 @@ This is the production multi-node shape: dedicated worker pods, PostgreSQL, Azur
 Operational notes:
 
 - This is where OTel pays off most: one instrumentation model, one Collector, backend flexibility.
-- TUI/Portal fleet rollups should come from catalog aggregate queries over per-session metric summaries.
+- portal fleet rollups should come from catalog aggregate queries over per-session metric summaries.
 - Exact per-session operational state should come from the same catalog-backed management surface.
 
 ### Implementation Plan
@@ -494,15 +494,15 @@ Operational notes:
     - **Knowledge pipeline**: active skills, intake volume, promotion rate, skill read-through heatmap, index token overhead
     - **Duroxide**: queue depth, orchestration starts/completions, failure rate
 
-### TUI / Portal Consumption
+### portal Consumption
 
-Yes — these numbers can be shown in TUI and Portal **without Grafana**.
+Yes — these numbers can be shown in portal **without Grafana**.
 
 This simplified proposal uses a single management query model:
 
 1. Workers write **per-session metric summaries** into the catalog.
 2. `PilotSwarmManagementClient` exposes both per-session views and fleet aggregates from the catalog.
-3. TUI and Portal consume those curated management APIs through the existing transport/RPC layer.
+3. portal consume those curated management APIs through the existing transport/RPC layer.
 4. OTel remains the export path for Grafana, alerting, and true time-window analysis.
 
 What should **not** happen:
@@ -519,7 +519,7 @@ Recommended public management methods:
 
 Why this is the better UI path:
 
-- TUI and Portal already consume runtime/admin data via the management transport rather than Grafana.
+- portal already consume runtime/admin data via the management transport rather than Grafana.
 - It gives local, Docker, and AKS the same management query model.
 - Fleet-level views become straightforward SQL aggregates over catalog summaries.
 - Per-session inspector views want a stable, curated payload, not backend-specific query logic.

@@ -66,7 +66,7 @@ const win95Theme = createTheme({
         brightCyan: "#006a6a",
         brightWhite: "#000000",
     },
-    tui: {
+    palette: {
         surface: "#c0c0c0",
         // Mid-grey is the Win95 shadow edge; it separates panes from the teal
         // desktop without the black hairline a modern theme would use.

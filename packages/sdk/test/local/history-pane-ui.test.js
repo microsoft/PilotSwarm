@@ -1,5 +1,5 @@
 import { describe, it } from "vitest";
-import { NodeSdkTransport } from "../../../app/tui/src/node-sdk-transport.js";
+import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { PilotSwarmUiController } from "../../../app/ui/core/src/controller.js";
 import { buildHistoryModel } from "../../../app/ui/core/src/history.js";
 import { appReducer } from "../../../app/ui/core/src/reducer.js";
@@ -11,7 +11,7 @@ import { assert, assertEqual, assertIncludes } from "../helpers/assertions.js";
 
 function resolveTuiColor(color) {
     const theme = getTheme(DEFAULT_THEME_ID);
-    return theme?.tui?.[color] || color;
+    return theme?.palette?.[color] || color;
 }
 
 function createController(transportOverrides = {}) {

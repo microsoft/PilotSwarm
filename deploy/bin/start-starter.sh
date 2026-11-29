@@ -97,7 +97,6 @@ write_env() {
     write_env_var PORT "${PORT}"
     write_env_var SSH_PORT "${SSH_PORT}"
     write_env_var DATABASE_URL "${DATABASE_URL}"
-    write_env_var PORTAL_TUI_MODE local
     write_env_var PORTAL_MODE local
     write_env_var PORTAL_AUTH_PROVIDER "${PORTAL_AUTH_PROVIDER}"
     write_env_var WORKERS 0
@@ -188,9 +187,9 @@ main() {
 
     echo "[starter] Portal: http://localhost:${PORT}"
     if [[ -n "${PILOTSWARM_SSH_PASSWORD:-}" ]]; then
-        echo "[starter] SSH TUI: ssh -p ${SSH_PORT} pilotswarm@localhost (password from PILOTSWARM_SSH_PASSWORD)"
+        echo "[starter] SSH: ssh -p ${SSH_PORT} pilotswarm@localhost (password from PILOTSWARM_SSH_PASSWORD)"
     else
-        echo "[starter] SSH TUI: ssh -p ${SSH_PORT} pilotswarm@localhost (default password: pilotswarm)"
+        echo "[starter] SSH: ssh -p ${SSH_PORT} pilotswarm@localhost (default password: pilotswarm)"
     fi
     echo "[starter] Logs: ${LOG_DIR}"
     exec /usr/bin/supervisord -n -c "${SUPERVISOR_CONF}"

@@ -762,7 +762,7 @@ export class PortalRuntime {
                 ? this.transport.getSessionCreationPolicy()
                 : null,
             // Ownership/visibility posture (security model) so clients (portal,
-            // MCP, TUI) can explain why a session isn't listed or a send was
+            // MCP) can explain why a session isn't listed or a send was
             // refused, and default the share UI correctly.
             authz: {
                 adminScope: this.authz.adminScope ?? "unrestricted",
@@ -1894,7 +1894,7 @@ export class PortalRuntime {
     _buildSender(authContext, snapshot, { isAdmin = false, origin } = {}) {
         const principal = normalizeSessionOwner(authContext);
         if (!principal) return undefined;
-        const allowedOrigins = new Set(["portal", "tui", "mcp", "api"]);
+        const allowedOrigins = new Set(["portal", "mcp", "api"]);
         return {
             kind: "user",
             provider: principal.provider,

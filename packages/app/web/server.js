@@ -24,7 +24,7 @@ const DIST_DIR = path.join(__dirname, "dist");
 const DIST_ASSETS_DIR = path.join(DIST_DIR, "assets");
 
 function getPortalMode() {
-    const explicitMode = process.env.PORTAL_TUI_MODE || process.env.PORTAL_MODE;
+    const explicitMode = process.env.PORTAL_MODE;
     if (explicitMode) return explicitMode;
     return process.env.KUBERNETES_SERVICE_HOST ? "remote" : "local";
 }

@@ -158,12 +158,12 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   error) as formatted JSON. A Decision visit's Output is its semantic result
   in words (`Uncertain · selected engineering · 75% confidence · threshold
   80% · …`), never its raw output. Live it is the node's current visit (a
-  chosen branch's, or the visit chosen with the TUI's `[` `]`); while that
+  chosen branch's, or the visit chosen with the portal's `[` `]`); while that
   visit runs, the latest earlier result is shown apart as `Result · visit 1`.
   Each node execution row of a read has `inputPreview` (500 characters, as
   `outputPreview`); a cut preview says "Start only." and **Show all** reads
   the visit's whole input and output with one execution read
-  (`execution.input` beside `execution.result`). The TUI's details show the
+  (`execution.input` beside `execution.result`). The portal's details show the
   same visit's `Input:` line beside its `Output:` line, and `f` reads a cut
   input whole.
 - **Agent sessions: `session: continue | new`** (owner 2026-11-09; I8). `continue`
@@ -483,7 +483,7 @@ from the session). The Node panel and the node's tooltip show it
 (`Model: … · chosen at start` or `· from the session`); before a visit has run,
 an inherited model reads `from the session · now …`, the session's current one.
 The agent's Log shows the model each visit's agent session used (`Model now: …` when
-only the session's current one is known), the TUI's node details have a
+only the session's current one is known), the portal's node details have a
 `Model:` line, the start receipt names the chosen models, and a person's
 Start dialog lists what each agent node will use (a person does not choose
 models there; Run again reuses its Workflow's). A session leaves the map out unless the person asks for a model or the
@@ -701,7 +701,7 @@ whether the caller may change it); a person's changes are
 
 **Known limits:** the terminal UI still groups a session's Workflows by name, as
 in stage 1, and has no revision picker, save or Compare. A person (via Web API,
-portal, TUI, or MCP `workflow_definition` `start`) starts a Workflow of a
+portal, or MCP `workflow_definition` `start`) starts a Workflow of a
 session's definition with no captured session tool grant: literal `callTool`
 requirements (other than `child_workflows`) fail at Start with
 `409 WORKFLOW_TOOLS_UNAVAILABLE`, and successful MCP starts of revisions with a
@@ -776,7 +776,7 @@ workflow, a link) instead of its cron.
   Everyone who can read the graph can read its labels and notes: do not put
   secrets there. The graph's Notes marker has a hover title; the Node panel
   shows the complete state and route notes on desktop and phone. Definition
-  notes open above the graph. The TUI details and structured tool reads also
+  notes open above the graph. The portal details and structured tool reads also
   include notes. Agents must preserve these fields when rewriting YAML unless
   asked to change them.
   Optional fields stay absent when unwritten, so old compiled hashes stay
@@ -995,7 +995,7 @@ gate on top. The write-time check stays authoritative. It is the one field every
 surface reads (agent, SDK, Web, MCP, portal), on the overview, history pages
 and a single execution alike; there is no second copy. An
 unqualified direct read never assumes consent authority. The portal shows the full proposal before its
-controls. The TUI directs the person to the portal. Test answers are simulated
+controls. The portal directs the person to the portal. Test answers are simulated
 interceptions and create no live consent audit. Consent does not grant
 permission for downstream protected operations.
 

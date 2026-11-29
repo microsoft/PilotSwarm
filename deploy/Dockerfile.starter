@@ -39,7 +39,7 @@ RUN npm run build --workspace=packages/sdk \
     && mkdir -p /data /run/pilotswarm /run/sshd /app/config \
     && cp /app/deploy/config/model_providers.local-docker.json /app/config/model_providers.local-docker.json \
     && chmod +x /app/deploy/bin/*.sh \
-    && chown -R pilotswarm:pilotswarm /home/pilotswarm /data /run/pilotswarm /app/packages/app/tui
+    && chown -R pilotswarm:pilotswarm /home/pilotswarm /data /run/pilotswarm /app/packages/app/host /app/packages/app/cli
 
 EXPOSE 3001 2222
 VOLUME ["/data"]

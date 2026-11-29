@@ -31,7 +31,7 @@ packages/
   sdk/           — runtime, orchestration, worker, session manager, CMS catalog
     api/         —   zero-dep isomorphic Web API client (pilotswarm-sdk/api)
   app/           — the "pilotswarm" application package
-    tui/         —   terminal UI host (+ pilotswarm/host node layer)
+    portal/         —   terminal UI host (+ pilotswarm/host node layer)
     web/         —   portal server (Web API host) + browser portal UI
     mcp/         —   MCP server (Web API mode)
     ui/          —   shared UI layers (pilotswarm/ui-core, pilotswarm/ui-react)

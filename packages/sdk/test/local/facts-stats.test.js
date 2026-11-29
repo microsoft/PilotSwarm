@@ -50,7 +50,7 @@ describe("Facts Stats", () => {
             await seedSession(catalog, sid, { agentId: "alpha" });
 
             // Mix of namespaces, plus one shared (must be excluded).
-            await factStore.storeFact({ key: "skills/tui/refactor", value: { x: 1 }, sessionId: sid });
+            await factStore.storeFact({ key: "skills/portal/refactor", value: { x: 1 }, sessionId: sid });
             await factStore.storeFact({ key: "skills/foo/bar",     value: { x: 2 }, sessionId: sid });
             await factStore.storeFact({ key: "asks/q1",            value: { x: 3 }, sessionId: sid });
             await factStore.storeFact({ key: "config/setting",     value: { x: 4 }, sessionId: sid });

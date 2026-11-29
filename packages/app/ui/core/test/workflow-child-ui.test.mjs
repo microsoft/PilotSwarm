@@ -15,7 +15,6 @@ import { workflowNodeSummary } from "../src/workflow-node-summary.js";
 import { selectWorkflowTabContext, workflowHighlightedSessionId, workflowSelectionTarget } from "../src/workflow-owner.js";
 import { WorkflowGraph } from "../../react/src/workflow-graph.js";
 import { WorkflowNodeSummary } from "../../react/src/workflow-panels.js";
-import { selectWorkflowViewModal } from "../src/workflow-tui.js";
 import { PilotSwarmUiController } from "../src/controller.js";
 
 const READ_MODEL = {
@@ -79,7 +78,7 @@ test("T23: graph with spawn state draws icon and words; node details list 2 chil
     });
     assert.deepEqual(childFlow.spawnedBy, { workflowId: "wf-parent", stateId: "launch_inv", visit: 1 });
 
-    // TUI Enter (confirmModal -> openWorkflowViewChild) actually opens the spawned child session, and child header shows spawnedBy.
+    // openWorkflowViewChild opens the spawned child session.
     const parentState = {
         sessions: { byId: { "wf-parent": { sessionId: "wf-parent", status: "running", sessionKind: "workflow" } }, activeSessionId: "wf-parent" },
         history: { bySessionId: new Map() },
@@ -98,18 +97,6 @@ test("T23: graph with spawn state draws icon and words; node details list 2 chil
     fakeCtrl.loadSession = async (id) => { opened.push(id); };
     await fakeCtrl.openWorkflowViewChild();
     assert.deepEqual(opened, ["wf-child-1"]);
-
-    const childReadModel = { ...READ_MODEL, workflowId: "wf-child-1", spawnedBy: { workflowId: "wf-parent", stateId: "launch_inv", visit: 1 } };
-    const childTui = selectWorkflowViewModal({
-        sessions: { byId: { "wf-child-1": { sessionId: "wf-child-1", status: "running", sessionKind: "workflow" } }, activeSessionId: "wf-child-1" },
-        history: { bySessionId: new Map() },
-        ui: {
-            workflowViews: { "wf-child-1": { readModel: childReadModel, loading: false } },
-            modal: { type: "workflowView", sessionId: "wf-child-1", selectedNodeId: "launch_inv", detailsScroll: 0 },
-            layout: { viewportHeight: 40 },
-        },
-    }, 120, 40);
-    assert.match(childTui?.title ?? "", /from launch_inv #1/);
 });
 
 test("nested child Workflow selection resolves to non-workflow definition owner and focuses the child", () => {

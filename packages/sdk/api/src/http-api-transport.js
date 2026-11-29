@@ -58,7 +58,7 @@ function unsupported(name, hint) {
 
 /**
  * The shared-UI transport surface (what `pilotswarm/ui-core` consumes) over
- * the PilotSwarm Web API. Used by the browser portal and by the TUI's API
+ * the PilotSwarm Web API. Used by the browser portal and by the host's API
  * mode; both inject their environment-specific conveniences (artifact
  * save-to-disk / browser download, open-in-app) via `options.host`.
  */

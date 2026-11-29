@@ -321,7 +321,7 @@ test("a plugin's portal.title becomes the name the strip shows", async () => {
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
     const { resolvePortalConfigFromPluginDirs } = await import(
-        "../../tui/src/plugin-config.js");
+        "../../host/src/plugin-config.js");
 
     // The shape Waldemort ships in its plugin/plugin.json.
     const dir = mkdtempSync(join(tmpdir(), "ps-branding-"));

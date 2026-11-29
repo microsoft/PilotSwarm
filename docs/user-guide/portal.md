@@ -1,10 +1,10 @@
 # PilotSwarm User Guide — Browser Portal
 
 This guide walks through the browser portal scenario by scenario. Same
-sessions, same runtime as the [terminal UI](./tui.md) — different surface.
+sessions, same runtime as the [terminal UI](./portal.md) — different surface.
 
 The portal lives at `http://localhost:3001` by default. You can switch
-between the TUI and the portal at any time; they don't conflict.
+between the portal and the portal at any time; they don't conflict.
 
 ## Prerequisites
 
@@ -563,23 +563,23 @@ conversation.
 
 ---
 
-## Scenario 9: Portal ↔ TUI — same sessions, different surface
+## Scenario 9: Portal ↔ portal — same sessions, different surface
 
 **What you're trying to do:** start work in the portal, continue in
-the TUI. Or vice versa.
+the portal. Or vice versa.
 
-**Setup:** Portal at `http://localhost:3001`, TUI via
+**Setup:** Portal at `http://localhost:3001`, portal via
 `ssh -p 2222 pilotswarm@localhost` or `./run.sh local --db`.
 
 **Steps:**
 
 1. Start a session in the portal as in Scenario 1. Send a couple of
    messages.
-2. Open the TUI.
-3. The same sessions list is in the TUI's left pane.
+2. Open the portal.
+3. The same sessions list is in the portal's left pane.
 4. Select the session you started in the portal. The chat history is
    there.
-5. Send a message from the TUI. Tab back to the portal — the message
+5. Send a message from the portal. Tab back to the portal — the message
    shows up within a poll cycle.
 6. The state badges, message states (`○`/`✓`/`✓✓`), inspector tabs,
    files all match.
@@ -599,7 +599,7 @@ the TUI. Or vice versa.
 Both surfaces talk to the same Postgres + duroxide pair. They both
 poll the catalog and the orchestration's custom-status. Either can
 drive a session, both reflect changes within a poll cycle. The
-portal supports mobile layouts and richer inline previews; the TUI is
+portal supports mobile layouts and richer inline previews; the portal is
 faster for keyboard-heavy work and runs over SSH.
 
 **Try this next:**
@@ -674,7 +674,7 @@ as your app's portal.
 | Toggle session summary | Click **Summary** / **Chat** in the top toolbar; Summary is read-only and hides the prompt box |
 | Open Admin Console | Admin / settings menu → Model Providers |
 
-Many of the TUI keys (`j`/`k` to navigate, `r` to refresh,
+Many of the portal keys (`j`/`k` to navigate, `r` to refresh,
 etc.) work inside the portal too when no input is focused.
 
 Desktop view history remembers the last ten deliberate destinations in this browser tab:

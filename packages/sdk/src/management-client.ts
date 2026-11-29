@@ -4,7 +4,7 @@
  * Provides public APIs for listing sessions, renaming, cancelling,
  * deleting, model listing, session dumps, and status watching.
  *
- * This is the management surface for TUI and admin tools.
+ * This is the management surface for the portal and admin tools.
  * It replaces direct usage of private client internals, raw duroxide
  * client handles, and raw CMS catalog handles.
  *
@@ -2773,7 +2773,7 @@ export class PilotSwarmManagementClient {
      * Phase 4 / Stage 2.3: Create a coordinating session for a package Workflow Definition `<package>/<name>`:
      * prepare (version-pinned) -> createSession -> attachSessionWorkflowPackage (delete on failure, S2SF-F3) -> kickoff send.
      *
-     * Callers that already hold a started `PilotSwarmClient` (TUI, Portal, MCP direct mode) should pass `options.client`
+     * Callers that already hold a started `PilotSwarmClient` (Portal, MCP direct mode) should pass `options.client`
      * to avoid the per-call cost of starting and initializing a temporary `PilotSwarmClient`.
      */
     async createSessionForWorkflow(ref: string, options: CreateSessionForWorkflowOptions = {}): Promise<CreatedWorkflowCoordinatingSession> {

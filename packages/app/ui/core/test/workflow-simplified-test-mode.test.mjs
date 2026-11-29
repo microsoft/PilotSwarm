@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { workflowRunPickerModel } from "../src/workflow-run-picker.js";
 import { workflowTestControls, workflowTestResponder, workflowTestRunsShown } from "../src/workflow-commands.js";
-import { workflowSessionProjection } from "../src/workflow-tui.js";
+import { workflowSessionProjection } from "../src/workflow-projection.js";
 import { readModel, subtreeCommands } from "./workflow-fixtures.mjs";
 import { workflowLogEvents } from "../src/workflow-view.js";
 import { PilotSwarmUiController } from "../src/controller.js";

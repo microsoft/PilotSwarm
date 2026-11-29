@@ -557,10 +557,10 @@ export function workflowNodeDetailsVisit(node, { runId, selection, branch, repla
  * value when the preview was cut short); for an agent node how its session works, what its agent is told (folded) and Open
  * the agent session; a parallel node's For each and branches; and Next, one line per outcome in words, each selecting the
  * node it names, then what happens when it fails. Its visits, one by one, are in the Log. From the shared model
- * (workflowNodeSummary), as the TUI says it.
+ * (workflowNodeSummary), as the host says it.
  *
  * Owner 2026-11-20: the visit shown, with its Input and Output (WorkflowVisitSection): live, the visit chosen for exactly
- * this run and node (`selection`, the view's selectedExecution, as the TUI's [ ] choose it), else the node's current visit
+ * this run and node (`selection`, the view's selectedExecution, as the host's [ ] choose it), else the node's current visit
  * (a chosen branch's); while the timeline shows a moment (`replay`: { frame, picked }, picked when a branch was chosen
  * then), the replayed visit itself on its own node, else the node's latest visit by then. `visits`: every loaded visit as
  * recorded, for the output a visit recorded after the moment shown. Its output is the node's result; only live, while
@@ -852,7 +852,7 @@ export function WorkflowNodeContent({ tab, selected, nodes, select, runOutput, r
 // `ui.workflowViews[sessionId].selectedRunId`, where null is the live run. Nothing here fetches: the controller's
 // ensureWorkflowReadModel reads the selected run, and the projection overlays only that run's own model.
 
-// The options, labels and notes are the shared run picker model (ui-core), so the portal and the TUI show the same runs.
+// The options, labels and notes are the shared run picker model (ui-core), so the portal show the same runs.
 export { workflowRunPickerModel };
 
 /** Select a run (null for the live run). Only the selection changes; the controller reads that run's model for it. */

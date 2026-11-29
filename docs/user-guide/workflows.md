@@ -1115,7 +1115,7 @@ A Workflow can ask its owner directly, without sending the question through
 an agent. Open the approval step in the graph. Read the question, full frozen
 proposal, owner and deadline, then choose **Approve** or **Reject**. Rejection
 requires a reason. The same details and controls are available on a phone.
-The TUI directs you to the portal to answer.
+The portal directs you to the portal to answer.
 
 Who gets the notice and who may answer are separate. The Workflow's
 immediate parent session may get an `approval` notice when the step opens. You

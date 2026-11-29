@@ -156,8 +156,8 @@ test("the graph's cards: ✓ Reused muted, ✎ Supplied in each theme's own colo
     for (const theme of listThemes()) {
         const colours = themeWorkflowColors(theme);
         if (!colours.supplied) { low.push(`${theme.id}: no supplied colour`); continue; }
-        const surface = full(theme.tui.surface || theme.tui.background);
-        const grounds = [mix(surface, full(theme.tui.foreground), 0.06), surface, full(theme.page?.workflowGround ?? theme.tui.background)];
+        const surface = full(theme.palette.surface || theme.palette.background);
+        const grounds = [mix(surface, full(theme.palette.foreground), 0.06), surface, full(theme.page?.workflowGround ?? theme.palette.background)];
         for (const ground of grounds) if (!(contrastRatio(colours.supplied, ground) >= 4.5)) low.push(`${theme.id}: ${colours.supplied} on ${ground}`);
     }
     assert.deepEqual(low, []);

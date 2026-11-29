@@ -256,7 +256,7 @@ Override those names with `PORTAL_AUTH_PROXY_SUBJECT_HEADER`,
 loads, so this provider has no browser-side PKCE flow or token cache.
 
 Portal branding and sign-in copy come from `plugin.json.portal`, with
-`plugin.json.tui` used as a fallback when the portal plugin metadata does not
+`plugin.json.portal.branding` used as a fallback when the portal plugin metadata does not
 provide an override. Preferred portal metadata shape is nested under
 `portal.branding`, `portal.ui`, and `portal.auth`; browser logo assets can be
 supplied with `portal.branding.logoFile` and optional
@@ -990,8 +990,8 @@ desired state rather than maintain a second long-lived configuration source.
 | `npm run dev` | Watch mode compilation |
 | `npm test` | Run test suite |
 | `npm run chat` | Interactive chat (single-process) |
-| `npm run tui` | Full TUI with embedded workers |
-| `npm run tui:remote` | TUI client-only against a remote deployment (`.env.remote` carries `PILOTSWARM_API_URL`) |
+| `npm run portal:start` | Full portal with embedded workers |
+| `npm run portal:start` | portal client-only against a remote deployment (`.env.remote` carries `PILOTSWARM_API_URL`) |
 | `npm run worker` | Headless worker process |
 | `npm run db:reset` | Reset database schemas |
 

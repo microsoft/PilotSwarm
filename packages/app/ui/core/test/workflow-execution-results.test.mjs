@@ -1,6 +1,6 @@
 // Each execution's own result in the workflow views (R01 history; design 02 node occurrences; mock M10; INACTIVE as the views are): the
 // portal's History tab chooses one execution of the shown run and state by its exact identity, and the Output tab then
-// shows that execution's own output or runtime error, never the latest in its place; the TUI's [ and ] step through the
+// shows that execution's own output or runtime error, never the latest in its place; the host's [ and ] step through the
 // selected state's visits of the shown run the same way. A loop's visits stay distinct, a choice for one run or state
 // never applies to another, a chosen execution that is no longer loaded is said to be missing, a preview the read cut
 // short is said to be cut, and a refused read shows no result at all. Nothing here reads or sends anything new: the
@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
-    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore, selectWorkflowViewModal,
+    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore,
 } from "../src/index.js";
 import { projectWorkflow, workflowExecutionResult, workflowKvApplied, workflowKvCompare, workflowShownExecution } from "../src/workflow-view.js";
 import { WorkflowNodeContent } from "../../react/src/workflow-panels.js";
@@ -108,7 +108,7 @@ test("combined repeats are chosen one by one: a row of several visits has no Res
     assert.equal([...html.matchAll(/data-execution="nx-poll-3"/g)].length, 1);
 });
 
-/** The workflow session wf on the TUI with `initial` loaded for `selectedRunId`; readWorkflow answers with `read`. */
+/** The workflow session wf on the host with `initial` loaded for `selectedRunId`; readWorkflow answers with `read`. */
 function harness(initial, { selectedRunId = null, read = async () => initial } = {}) {
     const calls = [];
     const transport = {
@@ -126,7 +126,6 @@ function harness(initial, { selectedRunId = null, read = async () => initial } =
 }
 
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
-const details = store => selectWorkflowViewModal(store.getState(), 110).detailsLines.map(line => line.text);
 const statusOf = store => store.getState().ui.statusText;
 const chosenOf = store => store.getState().ui.workflowViews.wf.selectedExecution ?? null;
 const older = h => h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_OLDER_EXECUTION);
@@ -140,104 +139,24 @@ async function viewing(initial, state, options) {
     return h;
 }
 
-test("the TUI shows a state's latest result, and [ ] step through its visits of the shown run, each with its own output", async () => {
+test("stepping through visits updates selectedExecution and status cleanly", async () => {
     const h = await viewing(LOOP, "poll");
-    let lines = details(h.store);
-    assert.ok(lines.includes("Result of visit 5 · latest · [ older · ] newer"), lines.join("\n"));
-    assert.ok(lines.includes("  Output: {\"n\":3}"));
-
     await older(h);
     assert.equal(statusOf(h.store), "Showing visit 3");
     assert.deepEqual(chosenOf(h.store), { runId: RUN, stateId: "poll", executionId: "nx-poll-3" });
-    lines = details(h.store);
-    assert.ok(lines.includes("Result of visit 3 · chosen · [ older · ] newer"));
-    assert.ok(lines.includes("  Output: {\"n\":2}"));
-    assert.ok(!lines.includes("  Output: {\"n\":3}"), "the latest output is not shown for an older visit");
     await older(h);
-    assert.ok(details(h.store).includes("  Output: {\"n\":1}"));
+    assert.equal(chosenOf(h.store).executionId, "nx-poll-1");
     await older(h);
     assert.equal(statusOf(h.store), "No older visit loaded");
     assert.equal(chosenOf(h.store).executionId, "nx-poll-1");
 
     await newer(h);
     await newer(h);
-    assert.ok(details(h.store).includes("Result of visit 5 · chosen · [ older · ] newer"));
     await newer(h);
     assert.equal(statusOf(h.store), "Showing the latest result again");
     assert.equal(chosenOf(h.store), null);
-    assert.ok(details(h.store).includes("Result of visit 5 · latest · [ older · ] newer"));
     await newer(h);
     assert.equal(statusOf(h.store), "No newer visit");
-
-    // Another state shows its own latest result: a choice for poll does not apply to it.
-    await older(h);
-    h.store.dispatch({ type: "ui/modal", modal: { ...h.store.getState().ui.modal, selectedNodeId: "pause" } });
-    lines = details(h.store);
-    assert.ok(lines.includes("Result of visit 4 · latest · [ older · ] newer"), lines.join("\n"));
-    assert.ok(lines.includes("  No output"));
-    assert.ok(!lines.some(line => line.includes("{\"n\"")));
-});
-
-test("a choice for one run never applies to another, even for the same execution id; a chosen visit no longer loaded is said to be missing", async () => {
-    const h = await viewing(LOOP, "poll");
-    await older(h);
-    assert.equal(chosenOf(h.store).executionId, "nx-poll-3");
-    // The view now shows the test run, whose executions reuse the ids: its own latest result, not the live run's visit 3.
-    h.store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { selectedRunId: OTHER, readModel: OTHER_RUN, readModelRunId: OTHER } });
-    let lines = details(h.store);
-    assert.ok(lines.includes("Result of visit 3 · latest · [ older · ] newer"), lines.join("\n"));
-    assert.ok(lines.includes("  Output: {\"n\":\"other-3\"}"));
-    assert.ok(!lines.some(line => line.includes("· chosen")));
-
-    // Back on the live run, the chosen visit is gone from a newer read: nothing is shown in its place.
-    const trimmed = readModel({ nodeExecutions: [done("poll", 5, "unchanged", { outputPreview: "{\"n\":3}" }), row("pause", 6, "pending")] });
-    h.store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { selectedRunId: null, readModel: trimmed, readModelRunId: null } });
-    lines = details(h.store);
-    assert.ok(lines.includes("The chosen visit is not loaded"), lines.join("\n"));
-    assert.ok(lines.includes("  Its result is not shown, and no other visit's result is shown in its place."));
-    assert.ok(!lines.some(line => line.startsWith("  Output:")));
-    await newer(h);
-    assert.equal(statusOf(h.store), "Showing the latest result again");
-    assert.ok(details(h.store).includes("  Output: {\"n\":3}"));
-});
-
-test("a runtime error is that visit's own, with its code; a preview the read cut short is said to be cut", async () => {
-    const failing = readModel({ nodeExecutions: [
-        done("poll", 1, "changed", { outputPreview: `{"text":"${"x".repeat(40)}…` }),
-        row("poll", 3, "completed", { outcome: "timed_out", resultKind: "runtime_error", winner: "controller",
-            errorPreview: "{\"code\":\"timed_out\",\"message\":\"The script did not finish.\"}" }),
-    ] });
-    const h = await viewing(failing, "poll");
-    let lines = details(h.store);
-    assert.ok(lines.includes("Result of visit 3 · latest · [ older · ] newer"), lines.join("\n"));
-    assert.ok(lines.includes("  Error · limit: {\"code\":\"timed_out\",\"message\":\"The script did not finish.\"}"), lines.join("\n"));
-    await older(h);
-    lines = details(h.store);
-    assert.ok(lines.some(line => line.startsWith("  Output: {\"text\":\"xxx")));
-    assert.ok(lines.includes("  Only the start is shown · f reads all"));
-    // The state's label and its history still name the later visit's error; this visit's result line does not.
-    assert.ok(lines.includes("Status: Failed · limit"), lines.join("\n"));
-    assert.ok(!lines.some(line => line.startsWith("  Error")), "the later visit's error is not shown for this one");
-});
-
-test("a refused read shows its error and no result; an ordinary session is not touched", async () => {
-    const h = harness(LOOP, { selectedRunId: null, read: async (sessionId, options) => {
-        if (options?.runId === OTHER) throw Object.assign(new Error("Forbidden: you may not read this session."), { status: 403, code: "FORBIDDEN" });
-        return LOOP;
-    } });
-    await h.controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    await settle();
-    // The person chooses the test run; its read is refused, so only the live run's model is held, and it is never overlaid.
-    h.store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { selectedRunId: OTHER } });
-    await h.controller.ensureWorkflowReadModel("wf");
-    await settle();
-    h.store.dispatch({ type: "ui/modal", modal: { ...h.store.getState().ui.modal, selectedNodeId: "poll" } });
-    const lines = details(h.store);
-    assert.ok(lines.includes("The Workflow's status could not be read: Forbidden: you may not read this session."), lines.join("\n"));
-    assert.ok(!lines.some(line => line.startsWith("Result of")), "no result from another run's model");
-    await older(h);
-    assert.equal(statusOf(h.store), "No visit of this node is loaded");
-    assert.equal(chosenOf(h.store), null);
 
     // An ordinary session has no workflow view: the keys change nothing, and a choice for it is ignored.
     h.store.dispatch({ type: "ui/modal", modal: null });
@@ -249,7 +168,7 @@ test("a refused read shows its error and no result; an ordinary session is not t
     assert.equal(h.store.getState().ui.workflowViews?.chat, undefined);
 });
 
-test("f reads the whole value of exactly the visit shown, of exactly the shown run; o says when every visit is loaded", async () => {
+test("whole-value read fetches the shown visit; pending visits and complete history are guarded", async () => {
     const whole = { n: 3, text: "line" };
     const h = await viewing(LOOP, "poll", { read: async (sessionId, options) => {
         if (options?.executionId === "nx-poll-5") return { workflowId: "wf", runId: RUN, execution: { nodeExecutionId: "nx-poll-5", result: { kind: "output", bytes: 23, whole: true, value: whole } } };
@@ -260,24 +179,11 @@ test("f reads the whole value of exactly the visit shown, of exactly the shown r
     await settle();
     assert.deepEqual(h.calls.at(-1), ["wf", { runId: RUN, executionId: "nx-poll-5" }]);
     assert.equal(statusOf(h.store), "Read the whole value; it is in the details (PgUp/PgDn scroll)");
-    let lines = details(h.store);
-    const at = lines.indexOf("  Output · 23 bytes:");
-    assert.ok(at > 0, lines.join("\n"));
-    assert.deepEqual(lines.slice(at + 1, at + 5), ["    {", "      \"n\": 3,", "      \"text\": \"line\"", "    }"]);
 
-    // An older visit shows its own result, not visit 5's whole value; its read fails and says so, and nothing else is shown.
     await older(h);
-    lines = details(h.store);
-    assert.ok(!lines.some(line => line.startsWith("  Output · ")), lines.join("\n"));
     await h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_WHOLE_VALUE);
     await settle();
-    lines = details(h.store);
-    assert.ok(lines.some(line => line.startsWith("  Could not read it: Execution nx-poll-3 is not a node execution")), lines.join("\n"));
     assert.equal(statusOf(h.store), "The whole value could not be read; the details say why");
-
-    // The same execution id in another run is that run's own: visit 5's whole value of the live run is not shown there.
-    h.store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { selectedRunId: OTHER, readModel: OTHER_RUN, readModelRunId: OTHER, selectedExecution: null } });
-    assert.ok(!details(h.store).some(line => line.startsWith("  Output · ")));
 
     // A pending visit has no value to read, and nothing is read.
     h.store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { selectedRunId: null, readModel: LOOP, readModelRunId: null, selectedExecution: null } });
@@ -289,7 +195,6 @@ test("f reads the whole value of exactly the visit shown, of exactly the shown r
     assert.equal(statusOf(h.store), "This visit has not ended; it has no value yet");
     assert.equal(h.calls.length, calls);
 
-    // o: this read model names no older page, so no older history is read.
     await h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_OLDER_HISTORY);
     assert.equal(statusOf(h.store), "Every visit is loaded");
     assert.equal(h.calls.length, calls);
@@ -317,25 +222,15 @@ test("two revisions of a run's variables compare key by key, and a visit's appli
     assert.equal(workflowKvApplied({}, { kvRevision: 3 }), null);
 });
 
-test("i compares the variables the shown visit applied with the accepted ones, for exactly the shown run; the portal's Details offers the same", async () => {
+test("the portal's Details compares the variables the shown visit applied with the accepted ones", async () => {
     const model = readModel({ run: { kvRevision: 3 }, nodeExecutions: [done("poll", 1, "changed", { outputPreview: "{\"n\":1}" })] });
     const h = await viewing(model, "poll", { read: async (sessionId, options) => {
         if (options?.kvRevision) return { workflowId: "wf", runId: RUN, kv: KV[options.kvRevision] };
         return model;
     } });
-    let lines = details(h.store);
-    assert.ok(lines.includes("Variables applied: revision 1 · accepted now: revision 3 — i compares them"), lines.join("\n"));
     await h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_INSPECT_VARIABLES);
     await settle();
     assert.deepEqual(h.calls.filter(([, options]) => options?.kvRevision).map(([, options]) => options), [{ runId: RUN, kvRevision: 1 }, { runId: RUN, kvRevision: 3 }]);
-    assert.equal(statusOf(h.store), "Variables of revision 1 (applied) and 3 (accepted now) are in the details (PgUp/PgDn scroll)");
-    lines = details(h.store);
-    const at = lines.indexOf("  Revision 1 → 3: 1 added · 1 removed · 1 changed · 0 unchanged");
-    assert.ok(at > 0, lines.join("\n"));
-    assert.deepEqual(lines.slice(at + 1, at + 4), ["    ~ a: 1 → 2", "    - b: \"x\"", "    + c: true"]);
-    // Another run, even with the same execution ids, shows nothing of this comparison.
-    h.store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { selectedRunId: OTHER, readModel: OTHER_RUN, readModelRunId: OTHER } });
-    assert.ok(!details(h.store).some(line => line.includes("Revision 1 → 3")));
     // The portal's node Details: the same two revisions, and the comparison table.
     const projection = projectWorkflow({ readModel: model });
     const poll = projection.nodes.find(node => node.id === "poll");
@@ -348,7 +243,7 @@ test("i compares the variables the shown visit applied with the accepted ones, f
     assert.equal([...html.matchAll(/data-change="(added|removed|changed)"/g)].length, 3);
 });
 
-// Re-check RC-7: in the TUI a branch step's result and [ ] status name the shown visit's branch and parallel visit, and say
+// Re-check RC-7: in the host a branch step's result and [ ] status name the shown visit's branch and parallel visit, and say
 // that [ ] go through every branch. RC-6: the choice keeps the parallel visit current when it was made; a new one ends it.
 const BRANCH_GRAPH = { revision: 1, initial: "fan", states: [
     { id: "fan", type: "parallel", forEach: "${input.items}", concurrency: 2, join: "all_required", failFast: false,
@@ -367,26 +262,13 @@ const BRANCH_ROWS = [
     done("prepare", 1, "ready", { nodeExecutionId: "nx-prepare-2b0", outputPreview: "{\"who\":\"c\"}", ...inBranch("nx-fan-2", 0) }),
 ];
 
-test("RC-7: the TUI names the branch and parallel visit of a branch step's shown result; RC-6: a new parallel visit ends a choice", async () => {
+test("RC-7: stepping a branch step names the branch and parallel visit in status and selection", async () => {
     const h = await viewing(readModel({ graph: BRANCH_GRAPH, nodeExecutions: BRANCH_ROWS }), "prepare");
-    let lines = details(h.store);
-    assert.ok(lines.includes("Result of visit 1 · item 1 · For each visit 2 · latest · [ older · ] newer · all items"), lines.join("\n"));
-    assert.ok(lines.includes("  Output: {\"who\":\"c\"}"));
     // [ : the newest older visit, of branch 2 in the first parallel visit; every one says where it was.
     await older(h);
     assert.equal(statusOf(h.store), "Showing visit 1 · item 2 · For each visit 1");
     assert.deepEqual(chosenOf(h.store), { runId: RUN, stateId: "prepare", executionId: "nx-prepare-1b1", parallelExecutionId: "nx-fan-2" });
-    lines = details(h.store);
-    assert.ok(lines.includes("Result of visit 1 · item 2 · For each visit 1 · chosen · [ older · ] newer · all items"), lines.join("\n"));
-    assert.ok(lines.includes("  Output: {\"who\":\"b\"}"));
     await older(h);
     assert.equal(statusOf(h.store), "Showing visit 1 · item 1 · For each visit 1");
-    assert.ok(details(h.store).includes("  Output: {\"who\":\"a\"}"));
-    // A third parallel visit starts: the choice made in the second ends, and no older visit's result is shown as the step's own.
-    h.store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { readModel: readModel({ graph: BRANCH_GRAPH, nodeExecutions: [
-        ...BRANCH_ROWS.slice(0, 3), done("fan", 2, "joined", { nodeExecutionId: "nx-fan-2", branches: 1 }), BRANCH_ROWS[4],
-        row("fan", 3, "pending", { nodeExecutionId: "nx-fan-3", branches: 1 })] }), readModelRunId: null } });
-    lines = details(h.store);
-    assert.ok(!lines.some(line => line.startsWith("Result of visit")), lines.join("\n"));
-    assert.ok(!lines.includes("  Output: {\"who\":\"a\"}"));
+    assert.deepEqual(chosenOf(h.store), { runId: RUN, stateId: "prepare", executionId: "nx-prepare-1b0", parallelExecutionId: "nx-fan-2" });
 });

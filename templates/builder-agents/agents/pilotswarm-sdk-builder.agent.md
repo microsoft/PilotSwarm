@@ -65,7 +65,7 @@ teach it in generated READMEs:
 - **Facts & the knowledge graph** are available to clients over the API:
   `createWebFactStore(api)` / `createWebGraphStore(api)` implement the SDK's
   `FactStore`/`GraphStore` interfaces over HTTP.
-- The **TUI** attaches with `pilotswarm remote --api-url <url>` (auto
+- The **portal** attaches with `pilotswarm remote --api-url <url>` (auto
   Entra sign-in; `pilotswarm auth login|status|logout` to manage, and
   `--device-code` for headless hosts). The **MCP server** attaches with
   `pilotswarm-mcp --api-url <url>`.

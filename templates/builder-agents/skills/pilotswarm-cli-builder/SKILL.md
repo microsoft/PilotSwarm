@@ -1,11 +1,11 @@
 ---
 name: pilotswarm-cli-builder
-description: "Use when creating or updating a plugin-driven CLI/TUI app on top of PilotSwarm. Covers plugin.json branding, agent/skill layout, worker modules, keybinding/help sync, and the DevOps sample structure."
+description: "Use when creating or updating a plugin-driven CLI/portal app on top of PilotSwarm. Covers plugin.json branding, agent/skill layout, worker modules, keybinding/help sync, and the DevOps sample structure."
 ---
 
 # PilotSwarm CLI Builder
 
-Build layered CLI/TUI apps on top of the shipped PilotSwarm interface.
+Build layered CLI/portal apps on top of the shipped PilotSwarm interface.
 
 ## Canonical References
 
@@ -38,7 +38,7 @@ my-app/
 
 ## Workflow
 
-1. Identify whether the app should use the shipped TUI rather than a custom UI.
+1. Identify whether the app should use the shipped portal rather than a custom UI.
 2. Run a guided intake before scaffolding.
 3. Create `plugin/plugin.json` when the user wants app branding.
 4. Put reusable methods in `plugin/skills`, executable actions in worker tools or MCP servers, and use `plugin/agents/*.agent.md` only for complex authored workflows or durable named entry points. Packages without agents remain valid and are progressively discoverable by Base Agent V2 sessions.
@@ -46,7 +46,7 @@ my-app/
 6. Treat `plugin/agents/default.agent.md` as the app-wide default overlay under PilotSwarm's embedded framework base. It is **not** a selectable session agent — PilotSwarm excludes it from the agent picker, the client rejects `createSession` calls with `agentId: "default"`, and the worker never adds it to `allowedAgentNames`. Do not name any other agent file `default`.
 6. Put reusable domain knowledge in `plugin/skills/*/SKILL.md`.
 7. Put runtime tool handlers in `worker-module.js`.
-8. Add `session-policy.json` if the user does not want generic sessions. The policy is enforced in both local and remote modes — the TUI reads it from the plugin directory even when there are no embedded workers. If the app should expose SDK-bundled optional agents, add them under `creation.bundledAgents`, for example `"bundledAgents": ["generic-crawler"]`; remote-mode picker metadata expands those names into creatable agents.
+8. Add `session-policy.json` if the user does not want generic sessions. The policy is enforced in both local and remote modes — the portal reads it from the plugin directory even when there are no embedded workers. If the app should expose SDK-bundled optional agents, add them under `creation.bundledAgents`, for example `"bundledAgents": ["generic-crawler"]`; remote-mode picker metadata expands those names into creatable agents.
 9. Build `.env.example` and a gitignored `.env` by copying/adapting the PilotSwarm repo's example env shape when the user wants runnable scaffolding.
 10. Build `.model_providers.example.json` and a gitignored `.model_providers.json` by copying/adapting the PilotSwarm repo's example model-catalog shape when the scaffold needs a custom model catalog.
 11. Add checked-in scripts for launch and database cleanup (both local and remote modes).
@@ -55,7 +55,7 @@ my-app/
 14. When agents need durable structured memory or shared coordination state, use PilotSwarm's built-in facts tools (`store_fact`, `read_facts`, `delete_fact`) as the primary memory layer. They are available to every agent session by default, including system agents, so do not build a separate fact table unless the app truly requires it.
 15. When agents need recurring autonomous work, use durable timers: `cron(seconds=N, reason="...")` for fixed intervals, `cron_at(minute=M, hour=H, tz="Area/City", reason="...")` for wall-clock schedules, and `cron(action="cancel")` / `cron_at(action="cancel")` to stop. Do not build wall-clock jobs by waking every N minutes to check the clock.
 16. When generated agents delegate work, teach them to set `contract.wakeOn`: `any` for chatty work, `material_change` for finite task results and watcher changes, and `completion` only for actual terminal lifecycle outcomes. A finite child's ordinary final reply leaves it alive and idle, so generated parents validate the result and close it explicitly with `complete_agent`. Parent coordination is reactive: qualifying updates wake the parent automatically, so never generate a parent `wait`/`cron` loop whose only action is `check_agents`.
-16. Agents can read their context usage (current tokens, token limit) from the session status. The TUI displays this in the status bar. Use this for agents that need to manage context window budgets or trigger compaction.
+16. Agents can read their context usage (current tokens, token limit) from the session status. The portal displays this in the status bar. Use this for agents that need to manage context window budgets or trigger compaction.
 17. If the app relies on downloadable files, document the shipped files inspector behavior: binary artifacts download intact, browser previews are download-only for non-text files, and the shared files browser supports download/delete/open flows.
 
 ## Guided Intake Questions
@@ -137,13 +137,13 @@ Do not guess these answers when the user has not provided them. Offer the standa
 - Use `exec pilotswarm ...` for local and `exec pilotswarm remote ...` for remote.
 - Make the script executable and verify the executable bit after creation.
 - Keep compatibility workarounds in the launcher or `postinstall` scripts, not scattered across README steps.
-- A programmatic launcher can use `import { startTuiApp } from "pilotswarm"`
-  with `startTuiApp({ ...config, logFile: applicationLogPath })` to give each
+- A programmatic launcher can use `import { startServer } from "pilotswarm"`
+  with `startServer({ ...config, logFile: applicationLogPath })` to give each
   application process its own diagnostic file. Custom paths create parent
   directories and truncate on startup; invalid paths or tracing setup failures
   reject, with no shared-log fallback. Omission keeps the legacy default.
   This is an API option, not a CLI flag; see the CLI guide's
-  [Programmatic TUI Hosts](https://github.com/microsoft/PilotSwarm/blob/main/docs/developer/building/cli-apps.md#programmatic-tui-hosts)
+  [Programmatic portal Hosts](https://github.com/microsoft/PilotSwarm/blob/main/docs/developer/building/cli-apps.md#programmatic-portal-hosts)
   section for configuration and process-lifecycle details.
 
 ## Validation Guidance
@@ -168,7 +168,7 @@ Do not guess these answers when the user has not provided them. Offer the standa
 
 ## `plugin.json` Guidance
 
-Use `plugin.json` for metadata and TUI branding.
+Use `plugin.json` for metadata and portal branding.
 
 Example:
 
@@ -177,9 +177,9 @@ Example:
   "name": "devops",
   "description": "DevOps Command Center",
   "version": "1.0.0",
-  "tui": {
+  "portal": {
     "title": "DevOps Command Center",
-    "splashFile": "./tui-splash.txt"
+    "splashFile": "./splash.txt"
   }
 }
 ```
@@ -189,7 +189,7 @@ Example:
 - Do not put tool implementations into agent markdown files.
 - Do not model developer-facing builder behavior as runtime system agents.
 - Keep prompts, skills, tool handlers, and branding in separate layers.
-- If you add or change TUI keybindings, update help/keybinding surfaces together.
+- If you add or change portal keybindings, update help/keybinding surfaces together.
 - Treat system-agent `initialPrompt` as bootstrap startup content, not a user-authored chat line.
 - Assume apps consume `pilotswarm` and `pilotswarm-sdk`; built-in PilotSwarm plugins are embedded in those packages, not copied into the app repo.
 - Assume PostgreSQL-backed apps can opt into the built-in facts tools with agent `tools` lists instead of re-implementing fact storage from scratch.

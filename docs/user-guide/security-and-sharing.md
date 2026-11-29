@@ -138,9 +138,9 @@ only admins can interact with or restart them. A deployment can hide them from
 users entirely (`SESSIONS_SYSTEM_VISIBILITY=admin`).
 
 System-session trees follow deployment policy, not user sharing settings, so
-this rule also applies to their sub-agents. The portal and TUI do not offer
+this rule also applies to their sub-agents. The portal do not offer
 visibility or new-grant actions for these trees. Administrators can still remove
-existing individual grants. REST, Web, MCP, TUI, and direct SDK attempts to
+existing individual grants. REST, Web, MCP, portal, and direct SDK attempts to
 change visibility or add a grant return `409 SYSTEM_SESSION_PROTECTED` after
 normal authorization. Stored individual grants are inactive while a tree is a
 system session; removing one is allowed but cannot be undone by adding it back
@@ -214,12 +214,12 @@ your own sessions, not the entire fleet.
 The [dev auth provider](./mcp-local-setup.md) lets you exercise the whole model
 on a laptop with predefined personas (an admin plus several users). Sign in as
 different personas in separate browser profiles (or `PILOTSWARM_DEV_USER=<persona>`
-for the TUI), create a private session as one user, share it read/write with
+for the portal), create a private session as one user, share it read/write with
 another, and watch access change.
 
 ---
 
-**See also:** [Browser portal](./portal.md) · [Terminal UI](./tui.md) ·
+**See also:** [Browser portal](./portal.md) · [Terminal UI](./portal.md) ·
 [Local MCP setup & dev auth](./mcp-local-setup.md) ·
 [Web API reference](../api/reference.md). The full design rationale lives in
 [docs/proposals/user-admin-security-model.md](../proposals/user-admin-security-model.md).

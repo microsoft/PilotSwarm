@@ -53,7 +53,7 @@ for (const { id, label } of ICON_THEMES) {
     test(`${label} muted text clears 4.5:1 and status marks clear 3:1`, () => {
         const theme = getTheme(id);
         for (const [what, fg, bg] of [
-            ["TUI gray", theme.tui.gray, theme.tui.background],
+            ["palette gray", theme.palette.gray, theme.palette.background],
             ["modal muted", theme.page.modalMuted, theme.page.modalBackground],
             ["terminal gray", theme.terminal.brightBlack, theme.terminal.background],
         ]) {
@@ -114,8 +114,8 @@ test("WinAMP spends the spectrum ramp on status, in order", () => {
     assert.equal(terminal.red, "#ff3b00");
     // The frame is METAL, not green. This one value is most of what keeps the
     // theme from reading as Terminal Green.
-    assert.equal(getTheme("winamp").tui.border, "#5e5e5e");
-    assert.notEqual(getTheme("winamp").tui.gray, getTheme("winamp").page.foreground);
+    assert.equal(getTheme("winamp").palette.border, "#5e5e5e");
+    assert.notEqual(getTheme("winamp").palette.gray, getTheme("winamp").page.foreground);
 });
 
 test("DOOM's keycard triad is the status palette, and the three stay distinct", () => {
@@ -150,9 +150,9 @@ test("Duroxide spends the brand oxide on chrome and never on text", () => {
     // The point of this assertion is that the border is NOT the brand oxide,
     // not that it is one specific grey — pinning the hex made a legitimate
     // contrast fix look like a regression. Assert the property that matters.
-    assert.notEqual(theme.tui.border, BRAND, "borders are chrome, not the brand hex");
-    assert.ok(contrast(theme.tui.border, theme.terminal.background) >= 2,
-        `border ${theme.tui.border} must actually divide: ${contrast(theme.tui.border, theme.terminal.background).toFixed(2)}:1`);
+    assert.notEqual(theme.palette.border, BRAND, "borders are chrome, not the brand hex");
+    assert.ok(contrast(theme.palette.border, theme.terminal.background) >= 2,
+        `border ${theme.palette.border} must actually divide: ${contrast(theme.palette.border, theme.terminal.background).toFixed(2)}:1`);
 
     // The accent — what --ps-accent is derived from — must be readable.
     assert.notEqual(theme.terminal.cyan, BRAND, "the accent is not the raw brand colour");
@@ -179,7 +179,7 @@ test("Hearth keeps Failed and Done off the page color and the accent", () => {
     assert.notEqual(theme.terminal.cyan, theme.terminal.red, "the accent is not Failed");
     assert.notEqual(theme.terminal.cyan, theme.terminal.green, "the accent is not Done");
     assert.ok(contrast(theme.terminal.cyan, theme.terminal.background) >= 4.5, "candle amber reads on the walnut");
-    assert.ok(contrast(theme.tui.border, theme.terminal.background) >= 3, "the copper frame divides");
+    assert.ok(contrast(theme.palette.border, theme.terminal.background) >= 3, "the copper frame divides");
 });
 
 test("Hearth's mark moves only by named motions, and its sound is described as data", () => {
@@ -247,5 +247,5 @@ test("Horizon Dawn carries the HorizonDB mark as data, and the pre-dawn sound wi
     assert.deepEqual(theme.sound, { id: "dawn", fadeInSeconds: 4, fadeOutSeconds: 3, cues: true });
     assert.equal(theme.icon.paths.length, 4, "cylinder body, top, chevron, peak");
     assert.ok(theme.icon.paths.every((path) => /^M[0-9 .LVAZQH-]+$/i.test(path.d)), "plain path data, no markup");
-    assert.notEqual(theme.tui.red, theme.tui.green);
+    assert.notEqual(theme.palette.red, theme.palette.green);
 });

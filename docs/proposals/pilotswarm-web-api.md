@@ -1,8 +1,8 @@
 # PilotSwarm Web API Control Plane
 
-> **Status:** Implemented (2026-07-02) — see [`docs/proposals-impl/web-api-implementation.md`](../proposals-impl/web-api-implementation.md) for what shipped and the deviations: routes are generated from a shared operations table; there is no send-and-wait route; SDK web mode is the only supported public client mode (direct `{ store }` construction became internal, which goes beyond this plan); and the TUI device-code prompt renders before the Ink app rather than as an Ink modal.  
+> **Status:** Implemented (2026-07-02) — see [`docs/proposals-impl/web-api-implementation.md`](../proposals-impl/web-api-implementation.md) for what shipped and the deviations: routes are generated from a shared operations table; there is no send-and-wait route; SDK web mode is the only supported public client mode (direct `{ store }` construction became internal, which goes beyond this plan); and the portal device-code prompt renders before the Ink app rather than as an Ink modal.  
 > **Date:** 2026-06-11 · **Refreshed:** 2026-06-27 (re-validated against v0.3.0)  
-> **Goal:** Give PilotSwarm a versioned Web API hosted by the portal server, keep direct SDK access as the backward-compatible default, and move the TUI and the browser portal onto that API so neither needs direct PostgreSQL or Azure access. The API supports the portal's existing `none` and `entra` auth modes, and the TUI gets a first-class sign-in design for both.
+> **Goal:** Give PilotSwarm a versioned Web API hosted by the portal server, keep direct SDK access as the backward-compatible default, and move the portal and the browser portal onto that API so neither needs direct PostgreSQL or Azure access. The API supports the portal's existing `none` and `entra` auth modes, and the portal gets a first-class sign-in design for both.
 
 > **Refresh note (2026-06-27):** This note predates the implementation, which has since landed on branch `feature/web-api-control-plane` — `packages/api-client/` now exists and the portal serves `/api/v1` + `/api/v1/ws` alongside the legacy surface. The "Current Architecture" section below describes the pre-implementation state and is kept for context. The only drift since the original draft is the RPC dispatch list growing by two observability methods (`getFleetRetrievalUsage`, `getFactsTombstoneStats`), now folded into the Management Surface for parity. The v0.3.0 crawler/harvester work (crawler role, bundled default-agent tier, KB advertisement) is orthogonal — it adds agents and facts surfaces but does not change the transport seam this proposal rides.
 
@@ -10,14 +10,14 @@
 
 ## Summary
 
-PilotSwarm has a clean SDK boundary, but every UI surface still needs a Node process that can reach the same PostgreSQL and Azure storage as the runtime. The portal already contains an Express/RPC/WebSocket bridge, and the shared UI already talks through a transport interface — but that server is packaged as the portal host rather than as a reusable product API, and the TUI bypasses it entirely.
+PilotSwarm has a clean SDK boundary, but every UI surface still needs a Node process that can reach the same PostgreSQL and Azure storage as the runtime. The portal already contains an Express/RPC/WebSocket bridge, and the shared UI already talks through a transport interface — but that server is packaged as the portal host rather than as a reusable product API, and the portal bypasses it entirely.
 
 This proposal:
 
 - Mounts a versioned, documented Web API at `/api/v1` (HTTP) and `/api/v1/ws` (WebSocket) inside the existing portal server. The portal process is the sole API host until the contract stabilizes — same deployment, same TLS, same auth stack. Route handlers delegate to the portal's existing runtime; no orchestration behavior is reimplemented.
 - Adds an isomorphic `pilotswarm-api-client` package: a typed protocol client plus an `HttpApiTransport` that implements the same transport surface `ui-core` already consumes from `NodeSdkTransport` and `BrowserPortalTransport`.
 - Adds built-in SDK provider modes: `PilotSwarmClient` / `PilotSwarmManagementClient` accept `provider: "direct"` (default — today's `{ store }` behavior, unchanged) or `provider: "web"` (`apiUrl` + optional `getAccessToken`), the latter built on `pilotswarm-api-client`.
-- Migrates the TUI: `pilotswarm remote --api-url https://…` runs the full TUI over the API with **no database or storage credentials in the process**, in both no-auth and Entra ID modes. Entra sign-in uses the OAuth device-code flow with a persistent MSAL token cache.
+- Migrates the portal: `pilotswarm remote --api-url https://…` runs the full portal over the API with **no database or storage credentials in the process**, in both no-auth and Entra ID modes. Entra sign-in uses the OAuth device-code flow with a persistent MSAL token cache.
 - Migrates the browser portal's data layer from the ad-hoc `/api/rpc` + `/portal-ws` surface onto the same `/api/v1` protocol, after which `/api/rpc` and `/portal-ws` are retired.
 - Lays the groundwork for follow-on consumers: MCP web mode and a standalone `pilotswarm-api` host reuse the same protocol client and routes later (Delivery Plan, Phase 4).
 - Authenticates with the portal's current stack: `none` for local/private deployments, Entra ID (jose JWT validation, app roles, email allowlists) for shared deployments.
@@ -31,14 +31,14 @@ API key issuance, external secret management, and per-route RBAC are out of scop
 Today there are four overlapping access patterns:
 
 1. SDK apps instantiate `PilotSwarmClient` and `PilotSwarmManagementClient` directly with a connection string.
-2. The native TUI uses `NodeSdkTransport` (`packages/cli/src/node-sdk-transport.js`), which owns SDK clients directly and therefore needs `DATABASE_URL` — in *both* its `local` and `remote` modes. "Remote" today means "the database is remote," not "the access is brokered."
+2. The portal uses `NodeSdkTransport` (`packages/cli/src/node-sdk-transport.js`), which owns SDK clients directly and therefore needs `DATABASE_URL` — in *both* its `local` and `remote` modes. "Remote" today means "the database is remote," not "the access is brokered."
 3. The portal serves the browser through `/api/rpc` + `/portal-ws`, but that surface is portal-shaped, unversioned, and undocumented as a product API. The portal server itself owns direct SDK/datastore access via `PortalRuntime` → `NodeSdkTransport` (which the portal imports from `pilotswarm-cli/portal` — an inverted dependency worth fixing eventually).
 4. The MCP server creates shared `PilotSwarmClient`, `PilotSwarmManagementClient`, `PgFactStore`, and model/agent catalogs from `--store`/`DATABASE_URL`, so MCP clients indirectly require backend database reachability.
 
 Consequences:
 
-- Browser and CLI clients cannot safely receive database or Azure storage connection strings, so the TUI cannot be handed to users of a shared deployment at all today.
-- Portal and TUI need a shared auth and authorization point; only the portal has one.
+- Browser and CLI clients cannot safely receive database or Azure storage connection strings, so the portal cannot be handed to users of a shared deployment at all today.
+- portal need a shared auth and authorization point; only the portal has one.
 - New integrations need a stable HTTP contract instead of importing Node SDK classes.
 
 The desired end state has two clear paths: **direct mode** for trusted local/server-side callers, and **web mode** through a trusted API host for browser, remote, shared, or credential-sensitive callers.
@@ -52,7 +52,7 @@ The desired end state has two clear paths: **direct mode** for trusted local/ser
 - Do not add API-key issuance, API-key storage, or secret-management APIs.
 - Do not introduce per-route RBAC (admitted callers share the same capabilities; the role label is recorded and displayed). The owner/admin/user capability matrix sketched in `entra-auth-gateway.md` remains future work.
 - Do not require auth in local/private deployments.
-- Do not remove direct `{ store }` construction for trusted local/server-side use, and do not change the TUI's direct `local` mode — it stays the smallest getting-started path.
+- Do not remove direct `{ store }` construction for trusted local/server-side use, and do not change the portal's direct `local` mode — it stays the smallest getting-started path.
 - Do not rename `PORTAL_AUTH_*` env vars while the API is portal-hosted.
 - Do not expose third-party provider injection. The only public SDK data-plane modes are the built-in `direct` and `web`.
 
@@ -93,10 +93,10 @@ The RPC dispatcher (`packages/portal/runtime.js`) routes ~55 method names to `No
 **Shared UI / transports:**
 
 - `ui-core`'s `PilotSwarmUiController` takes `{ store, transport }` and duck-types the transport, with capability checks (e.g. it falls back when `listSessionsPage` is absent) — `packages/ui-core/src/controller.js`.
-- `NodeSdkTransport` (~80 methods, 55 of which the portal RPC dispatcher consumes by name) is the direct implementation used by the TUI and, via `PortalRuntime`, by the portal server.
+- `NodeSdkTransport` (~80 methods, 55 of which the portal RPC dispatcher consumes by name) is the direct implementation used by the portal and, via `PortalRuntime`, by the portal server.
 - `BrowserPortalTransport` (`packages/portal/src/browser-transport.js`) implements the same surface over `/api/rpc` + `/portal-ws`, constructed with `{ getAccessToken, onUnauthorized, onForbidden }`. This is the proof that the transport seam supports a remote protocol; the API client below generalizes it.
 
-**TUI** (`packages/cli`): `pilotswarm local|remote`, flags `-s/--store`, `-e/--env`, `-p/--plugin`, `-w/--worker`, `-n/--workers`, `-c/--context`, `--namespace`, `--label`, `-m/--model`, `--system`. Remote mode sets `WORKERS=0` and tails logs via kubectl/K8s configuration. User identity is the synthetic `LOCAL_DEFAULT_USER_PRINCIPAL` (`{ provider: "local", subject: "default" }`). UI preferences persist to `~/.config/pilotswarm/config.json` (XDG).
+**portal** (`packages/cli`): `pilotswarm local|remote`, flags `-s/--store`, `-e/--env`, `-p/--plugin`, `-w/--worker`, `-n/--workers`, `-c/--context`, `--namespace`, `--label`, `-m/--model`, `--system`. Remote mode sets `WORKERS=0` and tails logs via kubectl/K8s configuration. User identity is the synthetic `LOCAL_DEFAULT_USER_PRINCIPAL` (`{ provider: "local", subject: "default" }`). UI preferences persist to `~/.config/pilotswarm/config.json` (XDG).
 
 **Deployment:** the portal runs on AKS (port 3001, optional in-process TLS), via legacy `deploy/k8s/portal-deployment.yaml` or the GitOps path `deploy/providers/azure/gitops/portal/`, which composes edge (AFD/AppGw or private NGINX) and TLS (Let's Encrypt or AKV) components into three shipped overlays: `afd-letsencrypt`, `afd-akv`, and `private-akv`. The GitOps deployment probes `/api/health`. The browser portal's WebSocket traffic already rides these ingress paths (`/portal-ws`), so `/api/v1/ws` inherits the same story.
 
@@ -140,7 +140,7 @@ PilotSwarmClient / PilotSwarmManagementClient
 UI surfaces converge on the same protocol:
 
 ```text
-Native TUI ----------------+
+portal ----------------+
   (HttpApiTransport)       |
                            +--> /api/v1 + /api/v1/ws --> Portal Server --> backend
 Browser Portal ------------+
@@ -178,7 +178,7 @@ packages/sdk/
     client-web-provider.ts           thin wrapper over pilotswarm-api-client
     management-web-provider.ts       thin wrapper over pilotswarm-api-client
 packages/cli/
-  src/http-transport-host.js         wires HttpApiTransport + auth into the TUI
+  src/http-transport-host.js         wires HttpApiTransport + auth into the portal
   src/auth/device-code.js            msal-node device-code + token cache
 ```
 
@@ -220,7 +220,7 @@ Versioned under `/api/v1`, mounted beside the existing portal routes. The prefix
 
 The existing `/api/rpc` + `/portal-ws` surface remains as a compatibility shim until the browser portal migrates, then is retired.
 
-The route surface below is complete against the current RPC dispatch list (`packages/portal/runtime.js`) plus the SDK client/management surface — i.e., everything `ui-core` needs. The dispatch list is the ground truth for what the UIs require; full parity is what lets the TUI and portal switch transports with zero feature loss. That includes recently added product surfaces that are easy to overlook: session groups, paginated session listing, child outcomes, system-session restart, execution-history export, top-event-emitter queries, and the v0.3.0 retrieval/facts observability stats (`getFleetRetrievalUsage`, `getFactsTombstoneStats`). (The deferred system-tooling methods noted under Management are SDK-only and not on the dispatch list.)
+The route surface below is complete against the current RPC dispatch list (`packages/portal/runtime.js`) plus the SDK client/management surface — i.e., everything `ui-core` needs. The dispatch list is the ground truth for what the UIs require; full parity is what lets the portal switch transports with zero feature loss. That includes recently added product surfaces that are easy to overlook: session groups, paginated session listing, child outcomes, system-session restart, execution-history export, top-event-emitter queries, and the v0.3.0 retrieval/facts observability stats (`getFleetRetrievalUsage`, `getFactsTombstoneStats`). (The deferred system-tooling methods noted under Management are SDK-only and not on the dispatch list.)
 
 ### Bootstrap, Auth, System
 
@@ -330,7 +330,7 @@ PUT    /api/v1/me/github-copilot-key
 DELETE /api/v1/me/github-copilot-key
 ```
 
-These route to the management client's user-profile methods, keyed by the authenticated principal. In no-auth mode the server applies its synthetic `none/unknown` principal (see [Auth Design](#auth-design)), so profiles and session ownership are shared by every no-auth API caller — browser and TUI alike.
+These route to the management client's user-profile methods, keyed by the authenticated principal. In no-auth mode the server applies its synthetic `none/unknown` principal (see [Auth Design](#auth-design)), so profiles and session ownership are shared by every no-auth API caller — browser and portal alike.
 
 ### Artifact Surface
 
@@ -342,7 +342,7 @@ PUT    /api/v1/sessions/:sessionId/artifacts/:filename             body = conten
 DELETE /api/v1/sessions/:sessionId/artifacts/:filename
 ```
 
-Downloads and uploads are proxied through the API host; clients never see Azure credentials or SAS URLs. Uploads enforce a size limit (`413` on exceed). Local conveniences (`saveArtifactDownload` to the exports dir, `openPathInDefaultApp`) remain client-side in the TUI transport host, layered on the download route.
+Downloads and uploads are proxied through the API host; clients never see Azure credentials or SAS URLs. Uploads enforce a size limit (`413` on exceed). Local conveniences (`saveArtifactDownload` to the exports dir, `openPathInDefaultApp`) remain client-side in the portal transport host, layered on the download route.
 
 ### Facts and Catalog Surface (ships with MCP web mode)
 
@@ -374,7 +374,7 @@ Auth at upgrade: `Authorization: Bearer` header or subprotocol list `["access_to
 
 Correctness comes from CMS event replay: WebSocket delivery is an acceleration path. Clients must catch up via `GET …/events?afterSeq=` after reconnect. SSE is deferred until an external integration asks for it.
 
-Logs are the exception to the replay rule: `subscribeLogs` is a live tail over the server's existing log source (in-cluster pod streams, `kubectl logs -f`, or a `PILOTSWARM_LOG_DIR` file tail — whichever the host resolves), normalized to `logEntry` records and ref-counted per subscriber. There is no history, query, or reconnect catch-up — lines missed while disconnected are gone from this surface. This API is an operator convenience for the UI log panes, not the observability story (metrics/traces stay on the OTel/SigNoz path). One consequence worth naming: a TUI in API mode needs no kubectl or kubeconfig — the API host, already in-cluster, does the tailing.
+Logs are the exception to the replay rule: `subscribeLogs` is a live tail over the server's existing log source (in-cluster pod streams, `kubectl logs -f`, or a `PILOTSWARM_LOG_DIR` file tail — whichever the host resolves), normalized to `logEntry` records and ref-counted per subscriber. There is no history, query, or reconnect catch-up — lines missed while disconnected are gone from this surface. This API is an operator convenience for the UI log panes, not the observability story (metrics/traces stay on the OTel/SigNoz path). One consequence worth naming: a portal in API mode needs no kubectl or kubeconfig — the API host, already in-cluster, does the tailing.
 
 ---
 
@@ -408,7 +408,7 @@ PORTAL_AUTHZ_ADMIN_GROUPS / PORTAL_AUTHZ_USER_GROUPS / PORTAL_AUTHZ_DEFAULT_ROLE
 
 A future standalone `pilotswarm-api` host can introduce `PILOTSWARM_API_AUTH_*` names with `PORTAL_AUTH_*` aliases; while the API is portal-hosted, renaming is churn without value.
 
-**Token shape contract:** all clients — browser MSAL, TUI device code, SDK callers — request scope `` `${clientId}/.default` ``, yielding v2 access tokens whose audience is the app's client id, which is exactly what the server validates. The portal and TUI share one app registration; the TUI is the same public client using the device-code grant.
+**Token shape contract:** all clients — browser MSAL, portal device code, SDK callers — request scope `` `${clientId}/.default` ``, yielding v2 access tokens whose audience is the app's client id, which is exactly what the server validates. The portal share one app registration; the portal is the same public client using the device-code grant.
 
 ### Authorization Model
 
@@ -422,7 +422,7 @@ Once admitted, callers have the same API capabilities; the role label is recorde
 
 ---
 
-## TUI Design (API Mode, No-Auth and Entra)
+## portal Design (API Mode, No-Auth and Entra)
 
 ### Mode and Transport Selection
 
@@ -455,25 +455,25 @@ pilotswarm remote --api-url <url>
   |
   | GET /api/v1/auth/config            (public, no token)
   v
-provider = "none"  ------------------> start TUI immediately; no token callback;
+provider = "none"  ------------------> start portal immediately; no token callback;
   |                                    server applies its synthetic no-auth principal
 provider = "entra"
   |
   | load MSAL cache for this API origin from disk
   | acquireTokenSilent(account, [`${clientId}/.default`])
   v
-silent success -> start TUI with getAccessToken wired to MSAL
-silent failure -> device-code sign-in (below) -> then start TUI
+silent success -> start portal with getAccessToken wired to MSAL
+silent failure -> device-code sign-in (below) -> then start portal
 ```
 
-The TUI never takes tenant/client ids from local config — it always discovers them from `/api/v1/auth/config`, so a deployment can rotate app registrations without breaking clients.
+The portal never takes tenant/client ids from local config — it always discovers them from `/api/v1/auth/config`, so a deployment can rotate app registrations without breaking clients.
 
 ### Entra Device-Code Sign-In
 
 Canonical flow: OAuth 2.0 device code via `@azure/msal-node` `PublicClientApplication` — it assumes nothing about the machine (no `az`, no browser required on the same host).
 
 ```text
-TUI                                   msal-node                        User
+portal                                   msal-node                        User
  |  acquireTokenByDeviceCode            |                                |
  |  scopes: [`${clientId}/.default`]    |                                |
  |------------------------------------->|                                |
@@ -495,7 +495,7 @@ TUI                                   msal-node                        User
 
 Implementation notes:
 
-- **UX:** the device-code prompt renders *inside* the TUI (Ink modal with the verification URL, the code, and a spinner), not as raw stdout — the alternate screen is already active. Cancel (Esc) aborts the pending request and exits with a clear message. On success the modal closes and the normal splash continues.
+- **UX:** the device-code prompt renders *inside* the portal (Ink modal with the verification URL, the code, and a spinner), not as raw stdout — the alternate screen is already active. Cancel (Esc) aborts the pending request and exits with a clear message. On success the modal closes and the normal splash continues.
 - **App registration:** the existing portal app registration gains "Allow public client flows" = Yes (device-code grant). `deploy/scripts/auth/Setup-PortalAuth.ps1` and the `pilotswarm-portal-app-reg` skill must be updated to set it. No new app registration; the shared client id keeps the token audience aligned with server validation.
 - **Headless/pre-provisioning commands:**
 
@@ -505,7 +505,7 @@ Implementation notes:
   pilotswarm auth logout --api-url <url>     # drop cached account/tokens for that origin
   ```
 
-  The TUI triggers the same login lazily, so `auth login` is optional.
+  The portal triggers the same login lazily, so `auth login` is optional.
 - **Future convenience:** reuse Azure CLI credentials when present (timing open — see Open Questions). Device code stays canonical.
 
 ### Token Cache and Refresh
@@ -531,9 +531,9 @@ Tokens are validated at WS upgrade only (matching today's server); expiry mid-co
 
 ### Identity Semantics
 
-- **No-auth API mode:** the server assigns the synthetic `none/unknown` principal, so TUI-created and browser-created sessions in a no-auth deployment share one owner. Sessions created in direct (`--store`) modes carry `local/default` instead — a TUI moving from direct-remote to API mode creates *new* sessions under the API identity while old ones keep theirs; the owner filter surfaces both. A one-time re-owning script is possible but out of scope here.
-- **Entra API mode:** sessions are owned by the signed-in principal; the TUI gains the same "my sessions" semantics the portal has. Profile settings and the per-user GitHub Copilot key ride the `/api/v1/me/*` routes.
-- The TUI never sends a client-asserted identity; the principal is always derived server-side from the request's auth context.
+- **No-auth API mode:** the server assigns the synthetic `none/unknown` principal, so portal-created and browser-created sessions in a no-auth deployment share one owner. Sessions created in direct (`--store`) modes carry `local/default` instead — a portal moving from direct-remote to API mode creates *new* sessions under the API identity while old ones keep theirs; the owner filter surfaces both. A one-time re-owning script is possible but out of scope here.
+- **Entra API mode:** sessions are owned by the signed-in principal; the portal gains the same "my sessions" semantics the portal has. Profile settings and the per-user GitHub Copilot key ride the `/api/v1/me/*` routes.
+- The portal never sends a client-asserted identity; the principal is always derived server-side from the request's auth context.
 
 ---
 
@@ -559,18 +559,18 @@ DATABASE_URL, PILOTSWARM_CMS_FACTS_DATABASE_URL,
 PILOTSWARM_DUROXIDE_SCHEMA / _CMS_SCHEMA / _FACTS_SCHEMA,
 AZURE_STORAGE_CONNECTION_STRING | PILOTSWARM_BLOB_ACCOUNT_URL + PILOTSWARM_USE_MANAGED_IDENTITY,
 PILOTSWARM_DB_AAD_USER, MODEL_PROVIDERS_PATH, PLUGIN_DIRS, WORKERS,
-PORT, TLS_CERT_PATH / TLS_KEY_PATH, PORTAL_TUI_MODE,
+PORT, TLS_CERT_PATH / TLS_KEY_PATH, PORTAL_MODE,
 PORTAL_AUTH_* / PORTAL_AUTHZ_*   (as today)
 ```
 
-Client side (TUI API mode, SDK web mode):
+Client side (portal API mode, SDK web mode):
 
 ```text
 PILOTSWARM_API_URL=https://<portal-host>
 # everything else (auth provider, tenant, client id) is discovered from /api/v1/auth/config
 ```
 
-No portal, TUI, or browser client requires PostgreSQL or Azure storage credentials in API mode.
+No portal, or browser client requires PostgreSQL or Azure storage credentials in API mode.
 
 ---
 
@@ -613,7 +613,7 @@ All `/api/v1` JSON responses use a predictable envelope:
 500 unexpected server error          503 runtime not started / backend unavailable
 ```
 
-`403` bodies include the authz engine's `reason` so clients (TUI dialog, browser banner) can show *why* admission failed. The legacy `/api/rpc` keeps its current `{ ok, result, error: string }` shape until retirement.
+`403` bodies include the authz engine's `reason` so clients (portal dialog, browser banner) can show *why* admission failed. The legacy `/api/rpc` keeps its current `{ ok, result, error: string }` shape until retirement.
 
 ---
 
@@ -627,13 +627,13 @@ All `/api/v1` JSON responses use a predictable envelope:
 4. Tests: auth unit tests (none admits without token; entra rejects missing/invalid; authz maps roles/allowlists), route handler tests (validation, owner attachment, error envelope), and a focused E2E suite (vitest) that boots the portal server in no-auth mode against Postgres and drives representative `PilotSwarmClient` + `PilotSwarmManagementClient` web-mode flows: create, send, wait via WS, read events, list/get/rename/cancel/complete/delete, groups, pagination, artifacts round-trip, profile.
 5. Document the API (route reference + auth modes) under `docs/`.
 
-### Phase 2 — TUI API mode (no-auth + Entra)
+### Phase 2 — portal API mode (no-auth + Entra)
 
 1. `remote --api-url` / `PILOTSWARM_API_URL` wiring; transport selection rules and flag validation as specified.
 2. CLI-side transport host: `HttpApiTransport` + local conveniences (artifact export dir, open-in-app) over API downloads.
 3. Auth: `/api/v1/auth/config` discovery; msal-node device-code module; MSAL disk cache (`~/.config/pilotswarm/auth/`); Ink sign-in modal; `pilotswarm auth login|status|logout`; 401/403/4401/4403 handling per the failure table.
 4. App registration: enable public-client flows in `Setup-PortalAuth.ps1` + the app-reg skill; document.
-5. E2E: TUI controller smoke over the API in no-auth mode (real server, real Postgres); Entra path covered by unit tests with a stubbed token endpoint plus one manual checklist against a real tenant.
+5. E2E: portal controller smoke over the API in no-auth mode (real server, real Postgres); Entra path covered by unit tests with a stubbed token endpoint plus one manual checklist against a real tenant.
 
 ### Phase 3 — Portal browser migration
 
@@ -665,14 +665,14 @@ All `/api/v1` JSON responses use a predictable envelope:
 - **Phase 1 hosts the API over the existing runtime** rather than extracting providers first — mounting and contract, not refactoring.
 - **SSE deferred:** WebSocket only, until an external integration asks.
 - **Env naming:** keep `PORTAL_AUTH_*` while the API is portal-hosted.
-- **TUI Entra acquisition:** device code via msal-node, same app registration with public-client flows enabled — same token audience, zero server-side changes.
-- **Management E2E scope:** reads plus the full mutation set (rename/cancel/complete/delete, groups) — the routes are thin and the TUI needs them all anyway.
+- **portal Entra acquisition:** device code via msal-node, same app registration with public-client flows enabled — same token audience, zero server-side changes.
+- **Management E2E scope:** reads plus the full mutation set (rename/cancel/complete/delete, groups) — the routes are thin and the portal needs them all anyway.
 
 ---
 
 ## Open Questions
 
-- Should the TUI offer Azure CLI credential reuse (`az` token) as a convenience in Phase 2, or strictly later?
+- Should the portal offer Azure CLI credential reuse (`az` token) as a convenience in Phase 2, or strictly later?
 - OS keychain for the MSAL cache (macOS Keychain / libsecret) — worth a small native dep, or keep `0600` files?
 - Should `send-and-wait`'s long-poll cap be configurable per deployment, or fixed at 300s?
 - When `/api/rpc` retires, do any plugins or external scripts depend on it? (Inventory needed during the Phase 3 bake.)

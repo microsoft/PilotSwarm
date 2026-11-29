@@ -186,7 +186,7 @@ MCP (`packages/app/mcp/src/tools/agent-packages.ts`):
 `grant_agent_package_editor`, `revoke_agent_package_editor`,
 `list_agent_package_editors`.
 
-CLI (`packages/app/tui/src/agents-cli.js`):
+CLI (`packages/app/cli/src/agents-cli.js`):
 `pilotswarm agents editors add|remove|list <name> [<provider>:<subject>]`.
 
 Generated web client picks all three up from the `OPERATIONS` table.

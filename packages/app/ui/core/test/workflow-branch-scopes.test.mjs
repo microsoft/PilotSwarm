@@ -13,7 +13,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { appendEventToHistory, buildHistoryModel } from "../src/history.js";
 import { PilotSwarmUiController, UI_COMMANDS, appReducer, createInitialState, createStore } from "../src/index.js";
-import { workflowSessionProjection } from "../src/workflow-tui.js";
+import { workflowSessionProjection } from "../src/workflow-projection.js";
 import { projectWorkflow, workflowBranchChoice, workflowVisitScope } from "../src/workflow-view.js";
 import { done, readModel, row } from "./workflow-fixtures.mjs";
 
@@ -298,8 +298,8 @@ test("UI-RC2-5: in partial history a branch between steps is unknown, not runnin
 
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
 
-/** The execution the TUI's f (its actual handler) reads for poll, with `model` read and `events` loaded; null when none. */
-async function tuiWholeValue(model, events) {
+/** The execution the host's f (its actual handler) reads for poll, with `model` read and `events` loaded; null when none. */
+async function controllerWholeValue(model, events) {
     const reads = [];
     const transport = {
         getSessionEventsBefore: async () => [],
@@ -327,9 +327,9 @@ async function tuiWholeValue(model, events) {
 // Adversarial review R3-UI-1 and its verification (S6-UI2): a visit's end is ordered by its completedAt, the store's
 // completion clock read after the session lock, whether its read row or its end event gives it (every end event carries
 // its row's completed_at). An event's own time is its transaction's start, which is not the completion order, and is never
-// used: an end event from before that field is ordered by the old rules. The step's result (graph and Output), the TUI's
+// used: an end event from before that field is ordered by the old rules. The step's result (graph and Output), the host's
 // whole value (f, its actual handler) and the branch picker's default agree, with or without the events.
-test("R3-UI-1: ends are ordered by completedAt from rows or end events, never by an event's own time; result, TUI f and default branch agree", async () => {
+test("R3-UI-1: ends are ordered by completedAt from rows or end events, never by an event's own time; result, host f and default branch agree", async () => {
     const T0 = Date.UTC(2026, 10, 5, 0, 0, 0);
     const iso = seconds => new Date(T0 + seconds * 1000).toISOString();
     const fan = row("fan", 1, "pending", { nodeExecutionId: "nx-fan-1", branches: 2 });
@@ -354,7 +354,7 @@ test("R3-UI-1: ends are ordered by completedAt from rows or end events, never by
         const poll = byId(projectWorkflow({ readModel: model, events }), "poll");
         assert.equal(poll.result?.id, expected, `${label}: the step's result`);
         assert.equal(workflowBranchChoice(poll.branches).ended?.id, expected, `${label}: the default branch's Output`);
-        assert.equal(await tuiWholeValue(model, events), expected, `${label}: the TUI's f`);
+        assert.equal(await controllerWholeValue(model, events), expected, `${label}: the host's f`);
         return poll;
     };
 
@@ -364,7 +364,7 @@ test("R3-UI-1: ends are ordered by completedAt from rows or end events, never by
     let poll = await agree([ended("old", 0, 3)], staleEvents, "new", "stale read with the newer end's event");
     assert.deepEqual([poll.state, poll.outcome], ["failed", "crashed"]);
     assert.equal(workflowSessionProjection({ events: staleEvents, view: { readModel: readModel({ graph, nodeExecutions: [fan, ended("old", 0, 3)] }),
-        readModelRunId: null } }).nodes.find(node => node.id === "poll").result?.id, "new", "the TUI's projection");
+        readModelRunId: null } }).nodes.find(node => node.id === "poll").result?.id, "new", "the host's projection");
     await agree([ended("old", 0, 3), ended("new", 1, 4, true)], staleEvents, "new", "its row arrives, events kept");
     await agree([ended("old", 0, 3), ended("new", 1, 4, true)], [], "new", "its row arrives, no events");
 
