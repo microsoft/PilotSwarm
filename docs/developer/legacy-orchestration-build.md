@@ -30,8 +30,7 @@ The graft script copies retired orchestration modules from the immutable archive
   <rect x="0" y="0" width="820" height="210" rx="10" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
   <rect x="24" y="34" width="210" height="140" rx="8" fill="#161b22" stroke="#79c0ff" stroke-width="1.5"/>
   <text x="129" y="64" fill="#79c0ff" font-family="ui-monospace, monospace" font-size="13" text-anchor="middle" font-weight="bold">Archive Branch</text>
-  <text x="129" y="88" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="11" text-anchor="middle">waldemort/archive-tui-</text>
-  <text x="129" y="104" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="11" text-anchor="middle">and-legacy-orchestrations</text>
+    <text x="129" y="96" fill="#e6edf3" font-family="ui-monospace, monospace" font-size="9.5" text-anchor="middle">waldemort/archive-tui-and-legacy-orchestrations</text>
   <text x="129" y="132" fill="#8b949e" font-family="ui-sans-serif, sans-serif" font-size="11" text-anchor="middle">orchestration_1_0_26..81</text>
   <text x="129" y="150" fill="#8b949e" font-family="ui-sans-serif, sans-serif" font-size="11" text-anchor="middle">legacy session-proxy blocks</text>
 
