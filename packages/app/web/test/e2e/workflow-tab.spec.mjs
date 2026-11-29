@@ -493,7 +493,7 @@ test("mobile: the Workflow pane maximizes and restores as the canvas does, has n
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     const log = main.locator('.ps-wf-panel.is-sheet[data-panel="log"]');
     await expect(log.getByRole("list", { name: "Workflow log" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Enter mobile zen", exact: true })).toHaveCount(0);
@@ -540,9 +540,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         const phone = viewport.width < 920;
         await expect(main.locator(".ps-workflow-graph")).toBeVisible();
         // L5: the bottom panel is closed by default; Node, Log and Variables open one at a time (W10). No side pane, no divider.
-        await expect(main.locator(".ps-wf-panel.is-closed")).toHaveCount(1);
+        // A phone's compact header (2026-11-29) has no closed tab row: its Panes button opens the sheet.
+        await expect(main.locator(".ps-wf-panel.is-closed")).toHaveCount(phone ? 0 : 1);
+        if (phone) await expect(main.getByRole("button", { name: "Panes", exact: true })).toBeVisible();
         await expect(page.getByRole("separator", { name: "Resize the step log" })).toHaveCount(0);
-        await panelTab(main, "Log").click();
+        await openPanelTab(main, "Log");
         const log = bottomPanel(main, "log");
         await expect(log.getByRole("list", { name: "Workflow log" })).toContainText("● Started");
         await expect(main.locator(".ps-wf-panel[data-panel]")).toHaveCount(1);
@@ -574,7 +576,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         if (!phone) await expect(page.locator(".ps-prompt-input").filter({ visible: true })).toBeVisible();
         await shot(page, `workflow-main-${viewport.width}`);
         // The Node tab opens the node the view selects by default, with no tap first.
-        await panelTab(main, "Node").click();
+        await openPanelTab(main, "Node");
         await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("collect");
         expect(errors).toEqual([]);
     });
@@ -1008,7 +1010,7 @@ test("Workflow commands: the virtual clock refuses an invalid advance locally an
     await expect(main.getByText("No Workflows yet.", { exact: true })).toBeVisible();
     await expect(clock).toHaveCount(0);
     await viewSwitch(main, "Definition").click();
-    await panelTab(main, "Test").click();
+    await openPanelTab(main, "Test");
     await expect(clock).toBeVisible();
     await expect(clock).toContainText("Script clocks are real.");
     // No run controls are offered: the model offers only test_advance (negative control for B1).
@@ -1062,14 +1064,16 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         const main = workflowTab(page);
         const phone = viewport.width < 920;
         await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
-        await expect(main.locator(".ps-wf-panel.is-closed")).toHaveCount(1);
+        // A phone's compact header (2026-11-29) has no closed tab row: its Panes button opens the sheet.
+        await expect(main.locator(".ps-wf-panel.is-closed")).toHaveCount(phone ? 0 : 1);
+        if (phone) await expect(main.getByRole("button", { name: "Panes", exact: true })).toBeVisible();
         for (const name of ["Step log", "Run activity", "Notices", "Test calls", "Publish…", "Test…"]) {
             await expect(main.getByRole("button", { name, exact: true })).toHaveCount(0);
         }
         await expect(page.locator(".ps-workflow-side-panel")).toHaveCount(0);
         await shot(page, `graph-only-${viewport.width}`);
         for (const [name, panel] of [["Node", "node"], ["Log", "log"], ["Variables", "variables"]]) {
-            await panelTab(main, name).click();
+            await openPanelTab(main, name);
             const shown = bottomPanel(main, panel);
             await expect(shown).toBeVisible();
             await expect(panelTab(main, name)).toHaveAttribute("aria-selected", "true");
@@ -1095,7 +1099,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         model = FIXTURE_TEST_CALLS_MODEL;
         await page.reload();
         await viewSwitch(workflowTab(page), "Definition").click();
-        await panelTab(workflowTab(page), "Test").click();
+        await openPanelTab(workflowTab(page), "Test");
         await expect(bottomPanel(workflowTab(page), "test").locator(".ps-workflow-test-calls")).toBeVisible();
         expect(errors).toEqual([]);
     });
@@ -1145,7 +1149,7 @@ test("Workflow commands: the workflow screen's edit boxes share one theme style 
     });
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
-    await panelTab(main, "Variables").click();
+    await openPanelTab(main, "Variables");
     // W10: Variables is a bottom panel of the Workflow tab.
     const form = page.getByRole("form", { name: "Set or remove a variable", exact: true });
     const name = form.getByRole("textbox", { name: "Name", exact: true });
@@ -1736,7 +1740,7 @@ test("r-3: the Log fills the bottom panel, a node on the graph shows the Node pa
     const graph = main.getByRole("group", { name: "Workflow graph" });
     await flowReady(graph);
 
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     const log = bottomPanel(main, "log");
     await expect(log.getByRole("list", { name: "Workflow log" })).toBeVisible();
     // L5: the graph keeps at least 150 px beside the open panel.
@@ -2463,7 +2467,7 @@ test("f-06: the graph is fitted once and keeps its view through the bottom panel
 
     // The bottom panel opens and closes (L5); the Workflow tab is hidden and shown again; the window is resized: the view
     // stays.
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     await expect(bottomPanel(main, "log")).toBeVisible();
     sameView(await settledView(graph), fitted);
     await panelTab(main, "Log").click();
@@ -2512,7 +2516,7 @@ test("f-06: the graph is fitted once and keeps its view through the bottom panel
     await expect(main.getByRole("table", { name: "Workflows of watch-flow" })).toHaveCount(0);
     await flowReady(graph);
     sameView(await settledView(graph), chosen);
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     sameView(await settledView(graph), chosen);
     await openAgent(page);
     await openSession(page, "watch-flow #1");
@@ -2712,7 +2716,7 @@ test("f-05 (test mode kept, 16): the Test review shows the Inputs sample from th
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
     await viewSwitch(main, "Definition").click();
-    await panelTab(main, "Test").click();
+    await openPanelTab(main, "Test");
     const panel = main.getByRole("region", { name: "Test review", exact: true });
     const inputs = panel.getByRole("textbox", { name: "Inputs (JSON object)", exact: true });
     await expect.poll(async () => { try { return JSON.parse(await inputs.inputValue()); } catch { return null; } }).toEqual(SAMPLE);
@@ -2762,7 +2766,7 @@ test("n-2: the Log says the session was not told when notifications are off", as
     await routeWorkflow(page, { events, readModel: () => ended, onCommand: (route, command) => accept(route, command) });
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     await expect(bottomPanel(main, "log").getByRole("list", { name: "Workflow log" })).toContainText("Parent not told: notifications are off.");
     expect(errors).toEqual([]);
 });
@@ -3149,7 +3153,7 @@ test("M-18 (UI-8): the Log shows the Workflow's own entries only, never a test r
     };
     const open = async () => {
         await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
-        await panelTab(main, "Log").click();
+        await openPanelTab(main, "Log");
     };
 
     await open();
@@ -3269,7 +3273,7 @@ test("timeline: a finished Workflow's visits by buttons, slider keys and Play; L
     await expect(main.locator(".ps-workflow-edge-flow")).toHaveCount(0);
 
     // The Log marks that visit's line; a click on pause's line shows it.
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     const log = bottomPanel(main, "log");
     const current = log.locator('li[aria-current="step"]');
     await expect(current).toHaveCount(1);
@@ -3514,7 +3518,7 @@ for (const [name, size, touch] of [["portrait", { width: 390, height: 844 }, fal
             expect(Math.max(...middles) - Math.min(...middles)).toBeLessThanOrEqual(1);
             const graph = await phone.getByRole("group", { name: "Workflow graph" }).boundingBox();
             expect(graph.height).toBeGreaterThanOrEqual(150 - 0.01);
-            await panelTab(phone, "Log").click();
+            await openPanelTab(phone, "Log");
             const line = bottomPanel(phone, "log").getByRole("button", { name: /^● poll started$/ });
             expect((await line.boundingBox()).height).toBeGreaterThanOrEqual(44);
             await shot(page, `timeline-phone-${name}`);
@@ -3629,13 +3633,12 @@ for (const [name, size, touch] of [["a phone (390 x 844, touch)", { width: 390, 
             };
             // The first fit, then Fit to screen after the person zoomed in.
             await expect.poll(clear, { timeout: 5_000 }).toBe(true);
-            // A touch phone has no Zoom in (owner, 2026-11-29: it pinches); the wheel zooms the same view.
-            if (touch) {
-                const area = await graph.boundingBox();
-                await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
-                await page.mouse.wheel(0, -400);
-            } else await main.getByRole("button", { name: "Zoom in", exact: true }).click();
+            // Review F8: Zoom in really moves the view (a touch phone's strip has it too) before Fit puts it back.
+            const fitted = await settledView(graph);
+            await main.getByRole("button", { name: "Zoom in", exact: true }).click();
+            await expect.poll(async () => (await viewOf(graph)).scale).toBeGreaterThan(fitted.scale * 1.05);
             await main.getByRole("button", { name: "Fit to screen", exact: true }).click();
+            await expect.poll(async () => Math.abs((await viewOf(graph)).scale - fitted.scale)).toBeLessThan(0.01);
             await expect.poll(clear, { timeout: 5_000 }).toBe(true);
             await shot(page, `uxp-tl-02-fit-${size.width}`);
             expect(errors).toEqual([]);
@@ -3719,7 +3722,7 @@ test("UXP-TL-04: Step back on a long running run moves the thumb left every time
     const { bar, slider, words, button } = timelineOf(main);
     await expect(bar).toHaveAttribute("data-mode", "live");
     await expect.poll(() => subscribed).toBe(true);
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     // A new visit every second, as the run goes on.
     let next = 240;
     const arrive = () => {
@@ -3985,7 +3988,7 @@ test("S2UI-F5 replay: a replayed branch visit's Node details show its own branch
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowRight");
     await expect(words).toContainText("work visit 1 · item 2");
-    await panelTab(main, "Node").click();
+    await openPanelTab(main, "Node");
     const node = bottomPanel(main, "node");
     await expect(node.locator('select[data-field="branch"]')).toHaveValue("1");
     await expect(node.locator('[data-action="open-agent-session"]')).toHaveAttribute("data-session", "owner-b-0000");
@@ -4151,7 +4154,7 @@ test("S2UI-F7 replay: an early visit of a long run gets its Log line, read from 
     const replay = main.getByRole("group", { name: "Timeline" });
     const words = replay.locator(".ps-wf-replay-label");
     await expect(replay).toBeVisible();
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     const log = bottomPanel(main, "log");
     await expect(log.locator(".ps-wf-log > li")).toHaveCount(200);
     await expect(log.locator('[data-visit="nx-poll-1"]')).toHaveCount(0);
@@ -4787,7 +4790,8 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
             expect(tip.width).toBeGreaterThanOrEqual(Math.min(160, natural) - 0.5);
         };
         const checkIcons = async (names) => {
-            const buttons = main.locator(".ps-wf-tab-head button, .ps-wf-bar button");
+            // A phone's state is a button with its words (2026-11-29, review F6): it is the state, not an icon.
+            const buttons = main.locator(".ps-wf-tab-head button, .ps-wf-bar button:not(.ps-wf-state-button):not(.ps-wf-state-pop button)");
             const seen = await buttons.evaluateAll(elements => elements.filter(element => element.offsetParent !== null)
                 .map(element => ({ name: element.getAttribute("aria-label") ?? "", text: element.innerText.trim(), tool: element.classList.contains("ps-workflow-tool-button"),
                     title: element.getAttribute("title") ?? "" })));
@@ -4818,7 +4822,8 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
                 }
             }
         };
-        await checkIcons(["Definition", "Workflows", "Pause", "Stop…"]);
+        // A phone's compact header (2026-11-29) begins with ‹, named "Back to Workflows".
+        await checkIcons([...(phone ? ["Back to Workflows"] : []), "Definition", "Workflows", "Pause", "Stop…"]);
         await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
         await expect(viewSwitch(main, "Definition")).toHaveAttribute("aria-pressed", "false");
 
@@ -4830,7 +4835,8 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
         await expect(shown.locator("optgroup")).toHaveAttribute("label", "2 Workflows");
         await expect.poll(() => shown.locator("optgroup option").allTextContents())
             .toEqual([expect.stringMatching(/^#2 · 1\.0\.0 · Failed · \d/), expect.stringMatching(/^#1 · 1\.0\.0 · Running · \d/)]);
-        await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#1 of 2");
+        // A phone's compact header (2026-11-29) reads "#1/2"; its tooltip keeps the words.
+        await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText(phone ? "#1/2" : "#1 of 2");
 
         if (phone) {
             // Coordinator 14:30Z: the right-most icon, Stop…, long-pressed: one tooltip, inside the viewport, not narrowed;
@@ -4848,13 +4854,12 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
             await pill.dispatchEvent("pointerdown", { pointerType: "touch" });
             await pill.dispatchEvent("pointerup", { pointerType: "touch" });
             await expect(page.getByRole("tooltip")).toHaveCount(0);
-            // Two rows above the graph; the meta line is relocated: the time taken joins the state, its start and revision
-            // are in the state's tooltip. UXP-TL-01 (owner, 2026-11-09): at 390 px the state keeps its words and its time
-            // whole, so Pause and Stop… take a line of their own under it: one 44 px row more (and the 4 px between).
-            expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(150 + 48);
+            // The compact header (owner, 2026-11-29): two rows above the graph; the meta line is relocated: the time taken
+            // joins the state (a shape, the word, the time), and the state's button says it all (its name, its title, a tap).
+            expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(2 * 56);
             await expect(bar.locator(".ps-wf-bar-text")).toHaveCount(0);
-            await expect(bar.locator(".ps-wf-state")).toHaveText(/^Running · \d+:\d{2}(:\d{2})?$/);
-            await expect(bar.locator(".ps-wf-state")).toHaveAttribute("title", /^Started \d.* · revision 1$/);
+            await expect(bar.locator(".ps-wf-state")).toHaveText(/^\u25CFRunning \d+:\d{2}(:\d{2})?$/);
+            await expect(bar.locator(".ps-wf-state-button")).toHaveAttribute("title", /^Running · Started \d.* · revision 1$/);
             // Review UI2-F5: a phone's Workflow picker options also say each run's revision (the title is not touch-readable).
             await expect.poll(() => shown.locator("optgroup option").allTextContents())
                 .toEqual([expect.stringMatching(/ · revision \d+$/), expect.stringMatching(/ · revision \d+$/)]);
@@ -4863,11 +4868,13 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
             }
             const [head, run] = await main.locator(".ps-wf-tab-head, .ps-wf-bar.is-run").evaluateAll(elements => elements.map(element => element.getBoundingClientRect().height));
             expect(head).toBeLessThan(60);
-            // UXP-TL-01: the run bar is the picker and the state on one line, the buttons on the next.
-            expect(run).toBeLessThan(60 + 48);
+            // The run bar is one row: the state, then Pause and Stop…; the Workflow picker is in the header's row.
+            expect(run).toBeLessThan(60);
             const middle = async (locator) => { const box = await locator.boundingBox(); return box.y + box.height / 2; };
-            expect(Math.abs(await middle(bar.locator(".ps-wf-state")) - await middle(shown))).toBeLessThanOrEqual(1);
-            expect(await middle(bar.getByRole("button", { name: "Pause", exact: true }))).toBeGreaterThan(await middle(shown) + 40);
+            expect(Math.abs(await middle(bar.locator(".ps-wf-state")) - await middle(bar.getByRole("button", { name: "Pause", exact: true })))).toBeLessThanOrEqual(1);
+            const headRow = main.locator(".ps-wf-tab-head");
+            expect(Math.abs(await middle(headRow.getByRole("combobox", { name: "Workflow", exact: true }))
+                - await middle(headRow.getByRole("button", { name: "Back to Workflows", exact: true })))).toBeLessThanOrEqual(1);
         } else {
             await expect(bar.locator(".ps-wf-bar-text")).toHaveText(/^revision 1 · \d/);
             await expect(bar.locator(".ps-wf-state")).toHaveText("Running");
@@ -5247,7 +5254,7 @@ test("layout: on a phone the Workflow pane lies over the session, a panel opens 
     // A link to a Workflow on a phone: the session's chat with the Workflow pane over it (S4, 12).
     const main = workflowTab(page);
     await expect(main.getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue(OWNED.running);
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
     await shot(page, "layout-phone-sheet");
     // Back closes the sheet, not the pane or the page.
@@ -5481,7 +5488,7 @@ test("the bottom panel keeps one height across its tabs, resizes by drag and key
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
-    await panelTab(main, "Node").click();
+    await openPanelTab(main, "Node");
     const start = await panelHeight(main);
     expect(new Set(await everyPanelHeight(main))).toEqual(new Set([start]));
     // Drag the handle up 80 px: the panel grows by 80, and the graph keeps its minimum.
@@ -5505,7 +5512,7 @@ test("the bottom panel keeps one height across its tabs, resizes by drag and key
     // Kept in the profile, for this device class, and back after a reload.
     await expect.poll(() => profile.stored?.workflowPanelHeights?.desktop ?? null, { timeout: 15_000 }).toBe(start + 80);
     await page.reload();
-    await panelTab(workflowTab(page), "Log").click();
+    await openPanelTab(workflowTab(page), "Log");
     await expect.poll(() => panelHeight(workflowTab(page))).toBe(start + 80);
     // A double-click puts the default back.
     await workflowTab(page).getByRole("separator", { name: "Resize the bottom panel", exact: true }).dblclick();
@@ -5521,7 +5528,7 @@ test("on a phone the bottom panel's sheet keeps one height across its tabs", asy
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
     const heights = await everyPanelHeight(main);
     expect(heights.length).toBeGreaterThan(1);
@@ -5567,8 +5574,15 @@ async function leaveWorkflowMode(page, mode, profile) {
     }
     await expect.poll(() => profile.stored?.desktopPanes?.zen ?? false, { timeout: 15_000 }).toBe(false);
 }
-/** Show `name` in the panel; a click on the tab already shown would close it. */
+/**
+ * Show `name` in the panel; a click on the tab already shown would close it. A phone's compact header (2026-11-29) has no
+ * tab row: its Panes button opens the sheet first.
+ */
 async function openPanelTab(tab, name) {
+    const tabs = tab.getByRole("tablist", { name: "Workflow panel" });
+    const panes = tab.getByRole("button", { name: "Panes", exact: true });
+    await expect(tabs.or(panes).first()).toBeVisible();
+    if (!(await tabs.isVisible())) await panes.click();
     const button = panelTab(tab, name);
     if ((await button.getAttribute("aria-selected")) !== "true") await button.click();
     await expect(button).toHaveAttribute("aria-selected", "true");
@@ -5616,7 +5630,7 @@ test("OF-S2-1: in full screen and zen the panel is a column right of the graph a
             const first = await tabs[0].boundingBox();
             const second = await tabs[1].boundingBox();
             expect(second.y, "stacked").toBeGreaterThanOrEqual(first.y + first.height - 1);
-            await panelTab(main, "Node").click();
+            await openPanelTab(main, "Node");
             await expectBesideGraph(main, "node");
             await shot(page, `of-s2-1-side-${mode}-${width}`);
             for (const name of ["Log", "Variables", "Node"]) {
@@ -5627,7 +5641,7 @@ test("OF-S2-1: in full screen and zen the panel is a column right of the graph a
             await viewSwitch(head, "Definition").click();
             await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
             await expect(main.locator(".ps-wf-panel.is-side.is-closed")).toBeVisible();
-            await panelTab(main, "Revisions").click();
+            await openPanelTab(main, "Revisions");
             await expectBesideGraph(main, "revisions");
             await openPanelTab(main, "Node");
             await expectBesideGraph(main, "node");
@@ -5753,7 +5767,7 @@ test("OF-S2-1: a phone's maximize keeps the bottom sheet (390 px)", async ({ pag
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
     await main.locator(".ps-wf-tab-head").getByRole("button", { name: "Maximize canvas", exact: true }).click();
     await expect(page.locator(".ps-mobile-canvas-layer")).toHaveClass(/is-maximized/);
-    await panelTab(main, "Log").click();
+    await openPanelTab(main, "Log");
     await expect(main.locator('.ps-wf-panel.is-sheet[data-panel="log"]')).toBeVisible();
     await expect(main.locator(".ps-wf-panel.is-side")).toHaveCount(0);
     await expect(main.locator(".ps-wf-split")).toHaveCount(0);

@@ -147,10 +147,12 @@ test("on a phone the Workflow tab has no meta line: the state carries the time t
     globalThis.window = { matchMedia: query => ({ matches: query === PHONE_MEDIA_QUERY, addEventListener() {}, removeEventListener() {} }) };
     try {
         const phone = renderToStaticMarkup(React.createElement(WorkflowTab, { controller: mountTab(), mobile: true }));
-        assert.match(phone, /^<section class="ps-wf-tab is-mobile is-phone"/);
+        assert.match(phone, /^<section class="ps-wf-tab is-mobile is-phone is-compact"/);
         assert.ok(!phone.includes("ps-wf-bar-text"), "no meta line");
-        // No events read here: no time taken yet, and the revision is in the state's tooltip.
-        assert.match(phone, /<span class="ps-wf-state is-running" data-state="running" title="revision 1">Running<\/span>/);
+        // No events read here: no time taken yet. The compact header's state (2026-11-29) is a button named by the state, with a
+        // shape before the word; its details (a tap) say the revision.
+        assert.match(phone, /<button type="button" class="ps-wf-state-button" aria-label="Running"[^>]*><span class="ps-wf-state is-running has-glyph" data-state="running"><span class="ps-wf-state-glyph" aria-hidden="true">\u25CF<\/span><span class="ps-wf-state-label">Running<\/span><\/span><\/button>/);
+        assert.match(phone, /<div id="[^"]+" class="ps-wf-state-pop" role="group" aria-label="Workflow state" hidden=""><p class="ps-wf-state-pop-head">Running<\/p><p class="ps-wf-muted">revision 1<\/p><\/div>/);
         // A wide window in the mobile layout (601 to 920 px) is not a phone: it keeps the meta line.
         globalThis.window = { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) };
         const tablet = renderToStaticMarkup(React.createElement(WorkflowTab, { controller: mountTab(), mobile: true }));

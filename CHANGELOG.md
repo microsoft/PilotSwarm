@@ -13,16 +13,20 @@
 - Portal (phones only, maximized or not): the Workflow screen gives the graph
   more room. A Workflow's controls are two rows: ‹ (back to the Workflows), the
   Definition picker, the Workflow picker ("#2/2"), the view icons and maximize;
-  then the state with its time, Pause, Stop…, Re-run and Panes. Panes opens the
-  bottom sheet at the pane shown last; Node, Log and Variables are tabs inside
+  then the state with its time, Pause, Stop…, Re-run and Panes. The state is a
+  button: a tap shows the whole state, the start, the revision and the
+  Workflow's lineage (Re-run of, Re-run as, Spawned by). Each state has its own
+  shape, so colour is never the only cue. On a 320 px phone Re-run is its menu,
+  which also offers Run again…. Panes opens the bottom sheet at the pane shown
+  last and moves the focus to its tab; Node, Log and Variables are tabs inside
   it, and the row of tabs under the graph is gone. The Definition view has the
   same two rows (YAML, Compare, Start…, Delete… and Panes in the second), and
-  the Workflows list has Start… in its header. The graph's controls are a
-  strip at its bottom-right edge: Fit and ⓘ for the definition's notes (a
-  touch screen pinches to zoom and drags to move), without the React Flow
-  label. In Live the timeline shows no words beside the slider. At 390 × 844,
-  maximized, the graph of a running Workflow grows from 559 px to 693 px. The
-  desktop does not change.
+  the Workflows list has Start… in its header. The graph's controls are one
+  strip at its bottom-right corner: Zoom out, Zoom in, Fit and ⓘ for the
+  definition's notes, without the React Flow label. In Live the timeline hides
+  the words beside the slider but keeps their room, so the slider does not
+  move. At 390 × 844, maximized, the graph of a running Workflow grows from
+  559 px to 693 px. The desktop does not change.
 
 ## 0.8.20 — 2026-11-29
 

@@ -145,7 +145,7 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
         "data-view": view, "data-definition": definition.name, "data-definition-id": definition.definitionId, "data-revision": revision ?? undefined,
         "data-session-definitions": "true" },
         h("header", { className: `ps-wf-tab-head is-pickers${compact ? " is-compact" : ""}` },
-            compact && runShown ? h(WorkflowToolButton, { label: "Back to Workflows", glyph: "back", "data-action": "back-to-workflows", tipAbove: true,
+            compact && runShown ? h(WorkflowToolButton, { label: "Back to Workflows", glyph: "back", "data-action": "back-to-workflows", tipAbove: true, title: workflowTabButtonTip("back"),
                 onClick: () => chooseDefinition(definition.definitionId, "workflows") }) : null,
             h(SessionDefinitionPicker, { definitions, chosen: definition, onChoose: chooseDefinition, compact }),
             compact && runShown ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, phone, compact: true }) : null,
@@ -277,6 +277,8 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
     const onPanel = id => setTab(id ? { definitionPanel: id, definitionPanelLast: id } : { definitionPanel: null });
+    const panesRef = React.useRef(null);
+    const sheetId = `wf-panes-${React.useId().replace(/:/g, "")}`;
     const select = id => {
         setSelectedId(id);
         if (!mobile || id === selectedId) onPanel("node");
@@ -318,7 +320,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
         // place of Delete… on the lines below and of the panel's tab row.
         compact ? h("div", { className: "ps-wf-bar is-def-actions" },
             h(DefinitionActions, { definition, revision, read, decisionBlocked, tab, setTab }, removeButton),
-            h(PanesButton, { open: Boolean(panel), panes: "Node and Revisions",
+            h(PanesButton, { open: Boolean(panel), panes: "Node and Revisions", buttonRef: panesRef, controls: sheetId,
                 onOpen: () => onPanel(panel ?? (panels.includes(tab.definitionPanelLast) ? tab.definitionPanelLast : "node")) })) : null,
         latest ? h("div", { className: "ps-wf-line ps-wf-latest", role: "status", "data-field": "latest-workflow" },
             h("span", { className: "ps-wf-latest-text" },
@@ -340,7 +342,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
             h("button", { type: "button", className: "ps-mini-button", onClick: retry }, "Retry")) : null,
         line ? h("p", { className: `ps-wf-line ${line.calm ? "is-quiet" : "is-error"}`, role: "status", "data-drafting": line.calm ? "true" : undefined }, line.text) : null,
         h(DecisionAvailabilityNotice, { states: model?.graph?.states, decision }),
-        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, side, panes: compact, onPanel },
+        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, side, panes: compact ? { id: sheetId, returnRef: panesRef } : null, onPanel },
             // OF-S2-8: the node's script and samples come from the revision's YAML, for those who may read it.
             panel === "node" ? h(NodeFacts, { node: selected, yaml: read?.phase === "ready" ? access.yaml : null, pending: read?.phase !== "ready" && read?.phase !== "failed",
                 hidden: read?.phase === "failed" ? `The script could not be read: ${read.error ?? "no reason given"}`
@@ -709,6 +711,10 @@ function SessionRunView({ controller, ownerId, definition, workflow, tab, setTab
         compact ? null : h("p", { className: "ps-wf-line" },
             h("button", { type: "button", className: "ps-link-button", "data-action": "back-to-workflows", onClick: onBack }, "Back to Workflows")),
         h(WorkflowRunView, { controller, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen, nodeStateId, sessionRevision: revision, extraActions,
+            runAgain: { label: "Run again…", disabled: !control.enabled || decisionBlocked,
+                title: decisionBlocked ? "Decision nodes are unavailable for this definition"
+                    : control.enabled ? `start Workflow #${nextNumber} from revision ${revision}, the revision #${workflow.number} ran` : control.title,
+                onClick: () => setAgain(true) },
             rerun, compactHead: compact }),
         again ? h(StartDialog, { controller, sessionId: definition.definitionId, name: definition.name, number: nextNumber,
             source: { number: workflow.number, inputs: workflowRunInputs(workflowChildModel(view)) },
