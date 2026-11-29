@@ -48,7 +48,7 @@ import {
     workflowRerunTimeline,
 } from "../../core/src/workflow-rerun.js";
 import { WorkflowToolButton } from "./workflow-tool-button.js";
-import { workflowRecordedVisit } from "../../core/src/workflow-visit-io.js";
+import { workflowRecordedVisit, workflowVisitSteps } from "../../core/src/workflow-visit-io.js";
 import { DecisionQuestionSection, NodeCodeSections } from "./workflow-code.js";
 import { workflowDecisionDefinition } from "../../core/src/workflow-decision.js";
 import { PHONE_MEDIA_QUERY, useMediaQuery } from "./use-media-query.js";
@@ -470,9 +470,18 @@ const PANEL_ROOM_ABOVE = 190;
  * height is remembered per device class in the profile settings (workflowPanelHeights). With `side` (OF-S2-1: a desktop
  * in full screen or zen, workflowPanelIsSide), the same panel is a column to the right of the graph instead (SidePanel).
  */
-export function BottomPanel({ controller, panels, panel, onPanel, mobile, phone = false, children, extra = null, side = false }) {
+export function BottomPanel({ controller, panels, panel, onPanel, mobile, phone = false, children, extra = null, side = false, back = "← Graph" }) {
     if (side && !mobile) return h(SidePanel, { controller, panels, panel, onPanel, extra }, children);
-    return h(UnderPanel, { controller, panels, panel, onPanel, mobile, phone, extra }, children);
+    return h(UnderPanel, { controller, panels, panel, onPanel, mobile, phone, extra, back }, children);
+}
+
+/**
+ * Ruling 5 (owner 2026-11-29): the phone sheet's Back is named for where it goes, "← Nodes" when the node was opened from the
+ * Nodes list (the graph's outline stays shown under it), else "← Graph". [label, note(from)]: note it when the sheet opens.
+ */
+export function useSheetBack() {
+    const [from, setFrom] = React.useState(null);
+    return [from === "nodes" ? "← Nodes" : "← Graph", setFrom];
 }
 
 /** The panel's tab buttons: one per panel; a second click on the shown one closes it (not on a phone, whose sheet has Back). */
@@ -484,7 +493,7 @@ function PanelTabs({ panels, panel, onPanel, mobile = false, vertical = false })
 }
 
 /** The bottom panel, as it was (normal mode, and a phone's sheet). */
-function UnderPanel({ controller, panels, panel, onPanel, mobile, phone, children, extra = null }) {
+function UnderPanel({ controller, panels, panel, onPanel, mobile, phone, children, extra = null, back = "← Graph" }) {
     const sheetRef = React.useRef(null);
     const backRef = React.useRef(null);
     const returnFocus = React.useRef(null);
@@ -575,7 +584,7 @@ function UnderPanel({ controller, panels, panel, onPanel, mobile, phone, childre
             title: "Drag, or use the arrow keys, to resize. Double-click puts it back.",
             onPointerDown, onKeyDown, onDoubleClick: () => keep(null) }),
         h("div", { className: "ps-wf-panel-bar" },
-            mobile ? h("button", { ref: backRef, type: "button", className: "ps-mini-button ps-wf-back", onClick: () => onPanel(null) }, "← Graph") : null,
+            mobile ? h("button", { ref: backRef, type: "button", className: "ps-mini-button ps-wf-back", onClick: () => onPanel(null) }, back) : null,
             tabs, extra,
             mobile ? null : h("button", { type: "button", className: "ps-wf-panel-close", "aria-label": "Close the panel", title: "Close", onClick: () => onPanel(null) }, "✕")),
         h("div", { className: "ps-wf-panel-body" }, children));
@@ -718,10 +727,11 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, phone, on
     const panel = panels.includes(tab.definitionPanel) ? tab.definitionPanel : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
-    const select = (id, { open = false } = {}) => {
+    const [sheetBack, setBackFrom] = useSheetBack();
+    const select = (id, { open = false, from = null } = {}) => {
         controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } });
         // A desktop click opens the node's facts; a phone tap only selects, and a second tap opens them (12).
-        if (open || !mobile || id === view.selectedNodeId) setTab({ definitionPanel: "node" });
+        if (open || !mobile || id === view.selectedNodeId) { setBackFrom(from); setTab({ definitionPanel: "node" }); }
     };
     const onPlaces = React.useCallback(steps => controller.dispatch({ type: "ui/workflowLayout", key: `session:${sessionId}`, steps, at: Date.now() }),
         [controller, sessionId]);
@@ -766,7 +776,7 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, phone, on
             line.text) : null,
         h(DecisionAvailabilityNotice, { states: graph?.states, decision }),
         notice ? h(WorkflowRunCommandNotice, { controller, sessionId, notice }) : null,
-        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, phone, side, onPanel: id => setTab({ definitionPanel: id }) },
+        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, phone, side, back: sheetBack, onPanel: id => setTab({ definitionPanel: id }) },
             panel === "node" ? h(NodeFacts, { node: selected, ...nodeCode, decision })
                 : panel === "test" ? h(TestPanel, { controller, child, runCommand })
                 : panel === "revisions"
@@ -1148,10 +1158,11 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const panel = WORKFLOW_RUN_PANELS.includes(tab.runPanel) ? tab.runPanel : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
-    const select = (id, { open = false } = {}) => {
+    const [sheetBack, setBackFrom] = useSheetBack();
+    const select = (id, { open = false, from = null } = {}) => {
         controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } });
         // A tap selects; a second tap on the selected node, or a desktop click, opens its details (12).
-        if (open || !mobile || id === view.selectedNodeId) setTab({ runPanel: "node" });
+        if (open || !mobile || id === view.selectedNodeId) { setBackFrom(from); setTab({ runPanel: "node" }); }
     };
     const onPlaces = React.useCallback(steps => controller.dispatch({ type: "ui/workflowLayout", key: `session:${sessionId}`, steps, at: Date.now() }),
         [controller, sessionId]);
@@ -1226,7 +1237,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             h("button", { type: "button", className: "ps-mini-button", onClick: () => controller.ensureWorkflowReadModel(sessionId, { force: true }) }, "Retry")) : null,
         notice ? h(WorkflowRunCommandNotice, { controller, sessionId, notice }) : null,
         h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels: variables ? WORKFLOW_RUN_PANELS : WORKFLOW_RUN_PANELS.filter(id => id !== "variables"),
-            panel, mobile, phone, side, onPanel: id => setTab({ runPanel: id }) },
+            panel, mobile, phone, side, back: sheetBack, onPanel: id => setTab({ runPanel: id }) },
             panel === "node" ? h(RunNodePanel, { controller, child: replayed ? { ...child, nodes } : child, selected, replayFrame: replayed ? frame : null,
                 // Review R2: the run's failure only once the moment shown has its end (a replay before the end has none).
                 failure: (replayed ?? projection)?.status?.terminalState ? failure : null,
@@ -1525,8 +1536,17 @@ export function RunNodePanel({ controller, child, selected, onLog = null, replay
         ? (replayPick?.key === replayKey ? replayPick.index : workflowReplayBranchIndex(selected, replayFrame))
         : liveBranchIndex;
     const approval = !replayFrame ? workflowApprovalView(child.workflowModel ?? child.readModel, selected.current) : null;
+    // Ruling 2 (owner 2026-11-29): live, ‹ › choose the visit shown (the selected execution, as the TUI's [ ] do), never the
+    // timeline. At the end of the head row, which no visit changes, so they never move under the pointer.
+    const shownVisit = !replayFrame && !workflowBranchChoice(selected.branches, liveBranchIndex) ? workflowNodeDetailsVisit(selected, { runId, selection: view.selectedExecution ?? null }) : null;
+    const steps = shownVisit ? workflowVisitSteps(selected, runId, shownVisit.id) : null;
+    const step = (label, action, glyph, to) => h("button", { type: "button", className: "ps-mini-button", "data-action": action, "aria-label": label, title: label,
+        disabled: to === undefined, onClick: () => controller.selectWorkflowExecution(sessionId, to) }, glyph);
     return h("section", { className: "ps-wf-node", "aria-label": "Node details" },
-        h("p", { className: "ps-wf-node-head" }, h("strong", null, selected.id), ` · ${selected.label}`),
+        h("div", { style: { display: "flex", alignItems: "flex-start", gap: 4 } },
+            h("p", { className: "ps-wf-node-head", style: { flex: "1 1 auto", minWidth: 0 } }, h("strong", null, selected.id), ` · ${selected.label}`),
+            steps ? h("span", { "data-field": "visit-nav", style: { display: "flex", gap: 4, flex: "none" } },
+                step("Older visit", "older-visit", "‹", steps.older), step("Newer visit", "newer-visit", "›", steps.newer)) : null),
         approval ? h(WorkflowApprovalDetails, { key: selected.current?.id ?? selected.id, controller, sessionId, approval }) : null,
         h(WorkflowNodeSummary, {
             selected, nodes: child.nodes, runId, sessionName,

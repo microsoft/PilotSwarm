@@ -150,6 +150,21 @@ function outputOf(node, full) {
 }
 
 /**
+ * Ruling 2 (owner 2026-11-29): the Node panel's visit picker, ‹ older and newer ›, from the visit shown (`shownId`), as the
+ * TUI's [ ] step (workflowViewExecutionStep): each a selected execution for exactly this run and node; the newest visit is
+ * `null` (no visit chosen, the node as it is now); `undefined` when there is none that way. Null when there is nothing to
+ * pick: one visit, or a visit shown that is not in the node's loaded visits. Pure.
+ */
+export function workflowVisitSteps(node, runId, shownId) {
+    const executions = Array.isArray(node?.executions) ? node.executions : [];
+    const index = executions.findIndex(item => isRecord(item) && item.id === shownId);
+    if (executions.length < 2 || index < 0) return null;
+    const bound = typeof node.parallel === "string" ? { parallelExecutionId: node.parallelVisitId ?? null } : {};
+    const pick = at => (at === 0 ? null : { runId: runId ?? null, stateId: node.id, executionId: executions[at].id, ...bound });
+    return { older: index + 1 < executions.length ? pick(index + 1) : undefined, newer: index > 0 ? pick(index - 1) : undefined };
+}
+
+/**
  * One visit of a node with its input and output, for its details: { id, ordinal, header, input, output }. `visit` is the
  * visit as the moment shown has it (workflowDetailsVisit); `recorded` its copy as recorded (workflowRecordedVisit: a
  * replay's moment has no result for a visit that ended later); `atMs` the moment a replay shows (null live).

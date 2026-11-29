@@ -570,6 +570,25 @@ export function workflowGraphPlaces(layout, moved = new Map()) {
 }
 
 /**
+ * Ruling 4 (owner 2026-11-29): the view `view` ({ x, y, zoom }) moved the least so that `box` (graph coordinates) is wholly
+ * inside `area` ({ width, height }) with `margin` px to spare, at the same zoom; null when it already is. A box larger than
+ * the area keeps its top left in view. Pure.
+ */
+export function workflowPanIntoView(view, box, area, margin = 8) {
+    if (!view || !box || !area || !(view.zoom > 0)) return null;
+    const axis = (offset, start, size, room) => {
+        const from = offset + start * view.zoom;
+        const to = from + size * view.zoom;
+        if (from >= margin && to <= room - margin) return offset;
+        if (from < margin || to - from > room - 2 * margin) return offset + margin - from;
+        return offset + room - margin - to;
+    };
+    const x = axis(view.x, box.x, box.width, area.width);
+    const y = axis(view.y, box.y, box.height, area.height);
+    return x === view.x && y === view.y ? null : { x, y, zoom: view.zoom };
+}
+
+/**
  * The key a box's place is saved under in the person's profile (batch 6, f-03): a step's id; a branch box's id; and for a
  * step inside a branch box (H2), '<parallel id>/<step id>', its place relative to its box, so a place saved before the
  * box existed is never read as one inside it. Null for anything else (a join bar moves with its box). Pure.

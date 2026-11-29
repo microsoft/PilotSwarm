@@ -105,8 +105,9 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   start time and duration; select one to see its graph with **Node**,
   **Log** and **Variables** in a bottom panel). A failed Workflow shows its
   failure first. **Stop…** opens one dialog: **Let running nodes finish**
-  (it ends as Stopped) or **Cancel now** (it ends as Canceled); its close
-  button says **Keep running**.
+  or **Cancel now**. Either way it ends as Canceled; the state's tooltip
+  says which ("Canceled after started nodes finished" or "Canceled at
+  once"). Its close button says **Keep running**.
   The tab has the canvas's **Zen** and **Full screen** buttons at the right
   end of its header, with the same behaviour: zen makes the session a rail beside
   the tab; full screen covers chat and sessions and moves the tab switch, Zen

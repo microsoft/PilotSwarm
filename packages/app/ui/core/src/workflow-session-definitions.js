@@ -145,12 +145,15 @@ export function sessionNextWorkflowNumber(definition) {
     return (definition?.workflows?.length ?? 0) + 1;
 }
 
-/** Who saved a revision, as a person reads it (E2-2): "by the session", "by Affan Dar", "imported". */
+/**
+ * Who saved a revision, as a person reads it (E2-2): "by the session", "by a person · Affan Dar" (ruling 6: the actor as
+ * the approval says it, workflowApprovalBy), "imported".
+ */
 export function sessionRevisionAuthorWords(revision) {
     if (revision?.imported) return "imported";
     const actor = revision?.actor;
     if (actor?.kind === "session") return "by the session";
-    if (actor?.kind === "user") return `by ${text(actor.display) ?? "a person"}`;
+    if (actor?.kind === "user") return text(actor.display) ? `by a person · ${text(actor.display)}` : "by a person";
     if (actor?.kind === "system") return actor.name === "imported" ? "imported" : "by the system";
     return null;
 }
@@ -168,7 +171,8 @@ export function sessionRevisionOptionLabel(revision, { time = null, current = fa
         const when = text(time)?.replace(/^\d{4}-/, "").replace(/(\d{1,2}:\d{2}):\d{2}/, "$1") ?? null;
         return [String(revision.revision), revision.valid ? null : "not valid", who ? who.replace(/^by /, "") : null, when].filter(Boolean).join(" · ");
     }
-    return [`Revision ${revision.revision}${current ? " · newest" : ""}`, sessionRevisionAuthorWords(revision), text(time),
+    // Ruling 6: the clock without seconds, with its zone ("18:51 PST"); the full time is the option's tooltip.
+    return [`Revision ${revision.revision}${current ? " · newest" : ""}`, sessionRevisionAuthorWords(revision), text(time)?.replace(/(\d{1,2}:\d{2}):\d{2}/, "$1") ?? null,
         revision.valid ? null : "not valid", revision.semver ? `version ${revision.semver}` : null].filter(Boolean).join(" · ");
 }
 

@@ -244,6 +244,23 @@ async function openTab(page) {
     return main;
 }
 
+// Owner ruling 6 (b44): a revision says who saved it as the approval says a person ("by a person · Affan Dar"), and when
+// as the clock with the reader's zone ("18:51 PST"), its full time in the option's tooltip.
+test("ruling b44 6: the revision list and its line say a person · name and the clock with its zone; the full time is the tooltip", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeSession(page);
+    const main = await openTab(page);
+    const revisions = main.getByRole("combobox", { name: "Revision", exact: true });
+    const two = revisions.locator('option[value="2"]');
+    await expect(two).toHaveText(/^Revision 2 · by a person · Affan Dar · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 1\.1\.0$/);
+    await expect(two).toHaveAttribute("title", /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [A-Z][A-Za-z0-9+:-]*$/);
+    await revisions.selectOption("2");
+    await expect(main.locator('[data-field="author"]')).toHaveText("by a person · Affan Dar");
+    expect(errors).toEqual([]);
+});
+
 test("session definitions: one option per definition; each revision says who saved it; a revision with errors says why Start refuses it; a valid one draws and starts", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const errors = [];
@@ -260,7 +277,7 @@ test("session definitions: one option per definition; each revision says who sav
     const labels = await revisions.locator("option").allTextContents();
     expect(labels).toHaveLength(3);
     expect(labels[0]).toMatch(/^Revision 3 · newest · by the session · .+ · not valid · version 1\.2\.0$/);
-    expect(labels[1]).toMatch(/^Revision 2 · by Affan Dar · .+ · version 1\.1\.0$/);
+    expect(labels[1]).toMatch(/^Revision 2 · by a person · Affan Dar · .+ · version 1\.1\.0$/);
     expect(labels[2]).toMatch(/^Revision 1 · by the session · .+ · version 1\.0\.0$/);
     // Revision 3 has errors: one line says why, no graph, and Start is off and says why (E2-5), pointing at revision 2.
     await expect(main.locator(".ps-wf-line.is-error").first()).toHaveText("Revision 3 not valid · line 4: initial names no state: nowhere.");
@@ -339,7 +356,7 @@ test("save: the editor names the revision it edited; a newer one saved meanwhile
     expect(state.saves[1].operationId).not.toBe(state.saves[0].operationId);
     await expect(main).toHaveAttribute("data-revision", "5");
     await expect(main.getByRole("combobox", { name: "Revision", exact: true }).locator("option").first())
-        .toHaveText(/^Revision 5 · newest · by Affan Dar · /);
+        .toHaveText(/^Revision 5 · newest · by a person · Affan Dar · /);
     await expect(box).toHaveValue(`${yamlOf(4)}# tuned\n`);
     await expect(save).toBeDisabled();
     expect(errors).toEqual([]);
@@ -980,7 +997,7 @@ test("OF-S2-8: at 1440 px Definition, Rev, the view icons, YAML, Compare and Sta
     // Revision 2: its own detail on the line, by Affan Dar, not the newest.
     await parts.revisions.selectOption("2");
     await expect(parts.revisionFace).toHaveText("2");
-    await expect(parts.info).toHaveText(/^by Affan Dar · \d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 1\.1\.0(?! · newest)/);
+    await expect(parts.info).toHaveText(/^by a person · Affan Dar · \d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 1\.1\.0(?! · newest)/);
     await shot(page, "of-s2-8-definition-row-1440");
     // The row is the tab's: the Workflows icon keeps the focus when it changes the view, and the Definition picker stays.
     await viewSwitch(main, "Workflows").focus();

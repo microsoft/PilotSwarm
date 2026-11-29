@@ -96,8 +96,9 @@ test("one row: Definition and its picker, Rev and its picker, the view icons, YA
     // The faces are short: the name alone, the number alone; the open lists keep the detail.
     const faces = [...head.matchAll(/<span class="ps-wf-picker-face-text">([^<]*)<\/span>/g)].map(match => match[1]);
     assert.deepEqual(faces, ["hn-top-watch", "3"]);
-    assert.deepEqual(optionsOf(head, revisionId).map(words => words.replace(/ · \d{4}-\d{2}-\d{2} \d{1,2}:\d{2}:\d{2}| · \d{1,2}:\d{2}:\d{2}/, " · T")),
-        ["Revision 3 · newest · by the session · T · not valid · version 1.0.0", "Revision 2 · by Ada Admin · T · version 1.1.0", "Revision 1 · by the session · T · version 1.0.0"]);
+    // Owner ruling 6 (b44): a person · name; the clock without seconds, with its zone.
+    assert.deepEqual(optionsOf(head, revisionId).map(words => words.replace(/ · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]*/, " · T")),
+        ["Revision 3 · newest · by the session · T · not valid · version 1.0.0", "Revision 2 · by a person · Ada Admin · T · version 1.1.0", "Revision 1 · by the session · T · version 1.0.0"]);
     // Delete… is not in the row: it ends the line under it.
     assert.ok(!head.includes('data-action="delete"'));
 });
@@ -114,14 +115,14 @@ test("the dimmed line under the row: who, when without seconds, version, newest,
     // An older revision chosen: its own author and version, no "newest".
     const older = render({ view: "definition", sessionDefinitionId: "def-hn", sessionRevision: 2 });
     assert.match(older, /<span class="ps-wf-picker-face-text">2<\/span>/);
-    assert.match(older.replace(/<[^>]+>/g, ""), /by Ada Admin · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 1\.1\.0(?! · newest)/);
+    assert.match(older.replace(/<[^>]+>/g, ""), /by a person · Ada Admin · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 1\.1\.0(?! · newest)/);
     // A package's definition: the name alone on the face, its package words on the line.
     const locked = render({ view: "definition", sessionDefinitionId: "def-pkg" });
     assert.match(header(locked), /<span class="ps-wf-picker-face-text">loop-lab\/health-loop<\/span>/);
     // (Make a copy follows once a read says the person may change the session's definitions: the browser specs.)
     const lockedLine = locked.slice(locked.lastIndexOf("<div", locked.indexOf('data-field="revision-info"')));
     assert.match(lockedLine.slice(0, lockedLine.indexOf("</div>")).replace(/<[^>]+>/g, ""),
-        /^by Ada Admin · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 0\.2\.0 · newest · from loop-lab 0\.2\.0 · locked$/);
+        /^by a person · Ada Admin · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 0\.2\.0 · newest · from loop-lab 0\.2\.0 · locked$/);
     assert.match(locked, /data-field="revision-info" data-session-definition="locked"/);
 });
 
@@ -135,7 +136,7 @@ test("sessionRevisionInfoWords and sessionRevisionFace: pure", () => {
     assert.deepEqual(sessionRevisionInfoWords(hn, 9), []);
     assert.deepEqual(sessionRevisionInfoWords(null, 1), []);
     const [locked] = sessionDefinitionsModel([LOCKED]);
-    assert.deepEqual(sessionRevisionInfoWords(locked, 1).map(part => part.text), ["by Ada Admin", "version 0.2.0", "newest", "from loop-lab 0.2.0 · locked"]);
+    assert.deepEqual(sessionRevisionInfoWords(locked, 1).map(part => part.text), ["by a person · Ada Admin", "version 0.2.0", "newest", "from loop-lab 0.2.0 · locked"]);
     assert.equal(sessionRevisionFace(12), "12");
     assert.equal(sessionRevisionFace(null), "—");
 });
