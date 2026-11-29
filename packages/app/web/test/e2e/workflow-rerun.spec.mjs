@@ -693,7 +693,9 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
         await shot(page, `rerun-three-node-${viewport.width}`);
         if (phone) await main.getByRole("button", { name: "← Graph", exact: true }).click();
 
-        // The Log: the reused lines folded into one, the supplied line its own and in view.
+        // The Log: the reused lines folded into one, the supplied line its own and in view. A phone opens the sheet with Panes
+        // (owner, 2026-11-29: no row of panel tabs under the graph).
+        if (phone) await main.getByRole("button", { name: "Panes", exact: true }).click();
         await panelTab(main, "Log").click();
         const log = main.getByRole("list", { name: "Workflow log" }).filter({ visible: true });
         const fold = log.locator('li.ps-wf-log-fold[data-log="reused"]');
@@ -978,3 +980,182 @@ for (const themeId of ["workspace-dark", "github-light"]) {
         expect(errors).toEqual([]);
     });
 }
+
+// Owner 2026-11-29 (phones only, maximized or not): the Workflow screen's compact header. Two rows (‹, Definition, "#2/2",
+// the view icons, maximize; then the state, the actions and Panes), no row of panel tabs, the graph's controls a strip at
+// its bottom-right edge with no React Flow label, and no timeline words in Live.
+/** Overflowing rows, and controls a finger uses that are under 44 px, in the Workflow tab's chrome (not the graph's steps). */
+const compactChrome = (main) => main.evaluate((tab) => {
+    const shown = (element) => { const box = element.getBoundingClientRect(); return box.width > 0 && box.height > 0; };
+    const rows = [".ps-wf-tab-head", ".ps-wf-bar.is-run", ".ps-wf-bar.is-def-actions", ".ps-wf-replay"].flatMap((selector) => [...tab.querySelectorAll(selector)])
+        .filter(shown);
+    const overflow = rows.filter((row) => row.scrollWidth > row.clientWidth + 0.5).map((row) => `${row.className}: ${row.scrollWidth} > ${row.clientWidth}`);
+    const small = [];
+    for (const row of rows) {
+        for (const element of row.querySelectorAll("button, select")) {
+            if (!shown(element)) continue;
+            const box = (element.classList.contains("ps-wf-picker-native") ? element.parentElement : element).getBoundingClientRect();
+            if (box.width < 44 - 0.01 || box.height < 44 - 0.01) small.push(`${element.getAttribute("aria-label") || element.textContent.trim()}: ${box.width} x ${box.height}`);
+        }
+    }
+    return { overflow, small };
+});
+
+for (const maximized of [false, true]) {
+    test(`phone compact header (390 x 844${maximized ? ", maximized" : ""}): two rows, no tab row, Panes opens the sheet at the last pane`, async ({ page }) => {
+        await page.setViewportSize(PHONE);
+        const errors = watchErrors(page);
+        await routeRerun(page);
+        const main = await openWorkflow(page, 2);
+        const head = main.locator(".ps-wf-tab-head");
+        if (maximized) {
+            await head.getByRole("button", { name: "Maximize canvas", exact: true }).click();
+            await expect(page.locator(".ps-mobile-canvas-layer")).toHaveClass(/is-maximized/);
+        }
+        // Row one: the way back, the Definition and Workflow pickers (their words are their names), the view icons.
+        const back = head.getByRole("button", { name: "Back to Workflows", exact: true });
+        await expect(back).toBeVisible();
+        await expect(head.getByRole("combobox", { name: "Definition", exact: true })).toHaveValue("def-pc");
+        await expect(head.getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue(W2);
+        await expect(head.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#2/2");
+        await expect(head.locator(".ps-wf-picker-label").first()).toHaveCSS("position", "absolute");
+        await expect(main.locator('p.ps-wf-line [data-action="back-to-workflows"]')).toHaveCount(0);
+        // Row two, right under it: the state with its time, the actions, Panes.
+        const bar = main.locator(".ps-wf-bar.is-run");
+        const headBox = await head.boundingBox();
+        const barBox = await bar.boundingBox();
+        expect(headBox.height).toBeLessThanOrEqual(56);
+        expect(barBox.height).toBeLessThanOrEqual(52);
+        expect(Math.abs(barBox.y - (headBox.y + headBox.height))).toBeLessThan(1);
+        await expect(bar.locator(".ps-wf-state")).toContainText("Failed");
+        await expect(bar.locator('[data-action="run-again-menu"]')).toBeVisible();
+        // No row of panel tabs; Panes opens the sheet at Node, then at the pane shown last.
+        await expect(main.getByRole("tablist", { name: "Workflow panel" })).toHaveCount(0);
+        const panes = bar.getByRole("button", { name: "Panes", exact: true });
+        await expect(panes).toHaveAttribute("aria-expanded", "false");
+        await panes.click();
+        const sheet = main.locator(".ps-wf-panel.is-sheet");
+        await expect(sheet).toHaveAttribute("data-panel", "node");
+        await expect(panes).toHaveAttribute("aria-expanded", "true");
+        await panelTab(main, "Log").click();
+        await expect(sheet).toHaveAttribute("data-panel", "log");
+        await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
+        await expect(sheet).toHaveCount(0);
+        await panes.click();
+        await expect(sheet).toHaveAttribute("data-panel", "log");
+        await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
+        // The graph: its controls are a strip at its right edge; no React Flow label.
+        const graph = graphOf(main);
+        const controls = graph.getByRole("group", { name: "Graph view" });
+        const graphBox = await graph.boundingBox();
+        const controlsBox = await controls.boundingBox();
+        expect(graphBox.x + graphBox.width - (controlsBox.x + controlsBox.width)).toBeLessThan(24);
+        expect(controlsBox.height).toBeGreaterThan(controlsBox.width);
+        await expect(controls.getByRole("button", { name: "Fit to screen", exact: true })).toBeVisible();
+        await expect(graph.locator(".react-flow__attribution")).toHaveCount(0);
+        // The timeline: no words beside the slider in Live; the time and visit in history.
+        const timeline = main.getByRole("group", { name: "Timeline" });
+        await expect(timeline.locator(".ps-wf-replay-label")).toBeHidden();
+        await timeline.locator('[data-action="replay-back"]').click();
+        await expect(timeline).toHaveAttribute("data-mode", "history");
+        await expect(timeline.locator(".ps-wf-replay-label")).toBeVisible();
+        expect(await compactChrome(main)).toEqual({ overflow: [], small: [] });
+        // ‹ goes back to the list.
+        await back.click();
+        await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+        await shot(page, `phone-compact-run-${maximized ? "maximized" : "normal"}`);
+        expect(errors).toEqual([]);
+    });
+}
+
+test("phone compact header at 320 x 640: a re-run's chip and every action fit one row; the state keeps its shape and time", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    const errors = watchErrors(page);
+    await routeRerun(page, { rerunDone: true });
+    const main = await openWorkflow(page, 3);
+    const bar = main.locator(".ps-wf-bar.is-run");
+    await expect(bar.locator('[data-field="rerun-of"]')).toBeVisible();
+    const chip = bar.locator(".ps-wf-state");
+    // The word is read, not shown; the shape and the time are shown.
+    await expect(chip.locator(".ps-wf-state-glyph")).toHaveText("\u2713");
+    await expect(chip.locator(".ps-wf-state-label")).toHaveText("Completed");
+    await expect(chip.locator(".ps-wf-state-label")).toHaveCSS("position", "absolute");
+    await expect(chip).toHaveAttribute("title", /Completed/);
+    const panes = bar.getByRole("button", { name: "Panes", exact: true });
+    const barBox = await bar.boundingBox();
+    const panesBox = await panes.boundingBox();
+    expect(panesBox.x + panesBox.width).toBeLessThanOrEqual(barBox.x + barBox.width + 0.5);
+    expect(Math.abs(panesBox.y + panesBox.height / 2 - (barBox.y + barBox.height / 2))).toBeLessThan(2);
+    expect(await compactChrome(main)).toEqual({ overflow: [], small: [] });
+    expect(errors).toEqual([]);
+});
+
+test("phone compact Definition view and list (390 x 844): YAML, Compare, Start…, Delete… and Panes in row two; the list's Start… in the header", async ({ page }) => {
+    await page.setViewportSize(PHONE);
+    const errors = watchErrors(page);
+    await routeRerun(page);
+    await openWorkflow(page, 2);
+    const main = workflowTab(page);
+    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Definition", exact: true }).click();
+    await expect(graphOf(main)).toHaveAttribute("data-renderer", "flow");
+    const head = main.locator(".ps-wf-tab-head");
+    await expect(head.getByRole("combobox", { name: "Revision", exact: true })).toBeVisible();
+    const actions = main.locator(".ps-wf-bar.is-def-actions");
+    for (const name of ["YAML", "Compare", "Start…", "Delete…", "Panes"]) await expect(actions.getByRole("button", { name, exact: true })).toBeVisible();
+    await expect(main.locator('[data-field="revision-info"] [data-action="delete"], [data-field="latest-workflow"] [data-action="delete"]')).toHaveCount(0);
+    await expect(main.getByRole("tablist", { name: "Workflow panel" })).toHaveCount(0);
+    const headBox = await head.boundingBox();
+    const actionsBox = await actions.boundingBox();
+    expect(Math.abs(actionsBox.y - (headBox.y + headBox.height))).toBeLessThan(1);
+    // Panes opens Node; Compare opens the sheet at Revisions, and Panes then reopens it there.
+    await actions.getByRole("button", { name: "Panes", exact: true }).click();
+    const sheet = main.locator(".ps-wf-panel.is-sheet");
+    await expect(sheet).toHaveAttribute("data-panel", "node");
+    await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
+    await actions.getByRole("button", { name: "Compare", exact: true }).click();
+    await expect(sheet).toHaveAttribute("data-panel", "revisions");
+    await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
+    await actions.getByRole("button", { name: "Panes", exact: true }).click();
+    await expect(sheet).toHaveAttribute("data-panel", "revisions");
+    await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
+    expect(await compactChrome(main)).toEqual({ overflow: [], small: [] });
+    await shot(page, "phone-compact-definition");
+    // The list: Start… is in the header, and no bar under the list holds it alone.
+    // Workflows shows #2 again (the Workflow shown); its ‹ goes to the list.
+    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
+    await head.getByRole("button", { name: "Back to Workflows", exact: true }).click();
+    await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+    await head.getByRole("button", { name: "Start…", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Start provision-cluster", exact: true })).toBeVisible();
+    await expect(main.locator(".ps-wf-bar.is-foot")).toHaveCount(0);
+    expect(errors).toEqual([]);
+});
+
+test("a touch phone's graph strip has Fit and no zoom or hand buttons; a desktop keeps its controls at the bottom left and its tab row", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: PHONE, hasTouch: true, isMobile: true });
+    const page = await context.newPage();
+    const errors = watchErrors(page);
+    await routeRerun(page);
+    let main = await openWorkflow(page, 2);
+    let controls = graphOf(main).getByRole("group", { name: "Graph view" });
+    await expect(controls.getByRole("button", { name: "Fit to screen", exact: true })).toBeVisible();
+    for (const name of ["Zoom in", "Zoom out", "Move the graph"]) await expect(controls.getByRole("button", { name, exact: true })).toHaveCount(0);
+    expect(errors).toEqual([]);
+    await context.close();
+
+    const desktopContext = await browser.newContext({ viewport: DESKTOP });
+    const desktop = await desktopContext.newPage();
+    const desktopErrors = watchErrors(desktop);
+    await routeRerun(desktop);
+    main = await openWorkflow(desktop, 2);
+    await expect(main.locator('p.ps-wf-line [data-action="back-to-workflows"]')).toHaveText("Back to Workflows");
+    await expect(main.getByRole("tablist", { name: "Workflow panel" })).toBeVisible();
+    await expect(main.getByRole("button", { name: "Panes", exact: true })).toHaveCount(0);
+    controls = graphOf(main).getByRole("group", { name: "Graph view" });
+    for (const name of ["Zoom in", "Zoom out", "Fit to screen", "Move the graph"]) await expect(controls.getByRole("button", { name, exact: true })).toBeVisible();
+    const graphBox = await graphOf(main).boundingBox();
+    expect((await controls.boundingBox()).x - graphBox.x).toBeLessThan(24);
+    await expect(graphOf(main).locator(".react-flow__attribution")).toHaveCount(1);
+    expect(desktopErrors).toEqual([]);
+    await desktopContext.close();
+});
