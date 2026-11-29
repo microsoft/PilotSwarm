@@ -39,7 +39,7 @@ test("readWorkflow is one GET session:read operation: the session in the path, a
         params: { sessionId: { in: "path", name: "sessionId" }, runId: { in: "query", type: "string", strict: true },
             cursor: { in: "query", type: "json" }, executionId: { in: "query", type: "string", strict: true }, limit: { in: "query", type: "json" },
             kvRevision: { in: "query", type: "json" }, kvKey: { in: "query", type: "string", strict: true }, agentVersions: { in: "query", type: "json" },
-            definitionRevision: { in: "query", type: "json" }, stepInput: { in: "query", type: "json" } },
+            definitionRevision: { in: "query", type: "json" }, stepInput: { in: "query", type: "json" }, rerunPlan: { in: "query", type: "json" } },
     });
     // Stage 2.5 (PR 235 8055fcd8): the legacy creation route is gone (every call was refused: a Workflow needs a parent agent).
     assert.equal(OPERATIONS.find((entry) => entry.name === "createWorkflowSession"), undefined);
@@ -200,6 +200,7 @@ async function routeHarness({ config, enforce = true, shared = [] } = {}) {
     // and the definition pins no agent.
     const run = (runId, mode, status) => ({ runId, workflowSessionId: "wf1", mode, status, revision: 1, irSha256: "i", inputs: {}, terminalOutcome: null, pausedFrom: null, terminalNodeId: null,
         terminalOutput: null, terminalError: null, kvRevision: 0, kv: {}, controllerVersion: null, stop: null,
+        createdAt: new Date("2026-01-01T00:00:00Z"), finishedAt: status === "completed" ? new Date("2026-01-01T00:00:05Z") : null,
         testAgentMode: mode === "test" ? "mocked" : null, virtualNow: null, testScenario: null, deadlineAt: null });
     const runs = [run("run-live", "live", "running"), run("R", "live", "completed"), run("T", "test", "running")];
     const store = {
@@ -273,6 +274,22 @@ async function routeHarness({ config, enforce = true, shared = [] } = {}) {
     };
     return { runtime, adapterCalls, get, origin, close: () => new Promise((resolve) => server.close(resolve)) };
 }
+
+test("the HTTP route serializes recorded run times from the SDK reader", async () => {
+    const h = await routeHarness();
+    try {
+        const result = await h.get("/sessions/wf1/workflow?runId=R");
+        assert.equal(result.status, 200);
+        const { run, runs } = result.body.result;
+        for (const row of [run, runs.find(item => item.runId === "R")]) {
+            assert.equal(row.createdAt, "2026-01-01T00:00:00.000Z");
+            assert.equal(row.finishedAt, "2026-01-01T00:00:05.000Z");
+        }
+        assert.equal(runs.find(item => item.runId === "run-live").finishedAt, null);
+    } finally {
+        await h.close();
+    }
+});
 
 test("the HTTP route keeps an explicit empty or blank runId for the adapter's validation, after the session gate", async () => {
     const h = await routeHarness();

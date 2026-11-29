@@ -180,14 +180,22 @@ import { createFactTools } from "./facts-tools.js";
 import { workflowAgentToolOffer } from "./workflow/agent-tools.js";
 import { COPILOT_NATIVE_TOOL_NAMES } from "./reserved-tool-names.js";
 import { NATIVE_EXCLUDED_TOOLS } from "./native-subagents.js";
-import { readWorkflowModel, retainedWorkflowReadModel, workflowExclusiveRead } from "./workflow/tools.js";
-import { WORKFLOW_READ_STATUS } from "./workflow/read-pages.js";
-import { updateWorkflowForPerson, workflowCapabilities, workflowCommandsForPerson, workflowCommandStatus } from "./workflow/human-commands.js";
+import { readWorkflowModel, retainedWorkflowReadModel, workflowApprovalAnswers, workflowApprovalState, workflowExclusiveRead } from "./workflow/tools.js";
+import { WORKFLOW_RERUN_READ_STATUS, workflowReadStatus } from "./workflow/read-pages.js";
+import { PilotSwarmClient, type PilotSwarmSession } from "./client.js";
+import { loadSkillsSync } from "./skills.js";
+import {
+    sendWorkflowInputForPerson, updateWorkflowForPerson, workflowCapabilities, workflowCommandsForPerson, workflowCommandStatus,
+    type SendWorkflowInputRequest, type WorkflowInputSendReceipt,
+} from "./workflow/human-commands.js";
 import {
     attachSessionPackageWorkflow, copySessionPackageWorkflow, deleteSessionWorkflowDefinition, findPackageWorkflow, listSessionWorkflowDefinitions,
-    packageWorkflowFacts,
-    readSessionWorkflowDefinition, requireSessionDefinitionsWritable, saveSessionWorkflowDefinition, startSessionWorkflowDefinition, withPackageUpdates,
+    packageWorkflowFacts, readPackageWorkflowCard, readSessionWorkflowDefinition, refuseSessionDefinitionFromInsideWorkflow, requirePackageRef,
+    requireSessionDefinitionsWritable, saveSessionWorkflowDefinition, startSessionWorkflowDefinition, withPackageUpdates,
 } from "./workflow/session-definitions.js";
+import type { SessionAttachReceipt } from "./workflow/session-definition-store.js";
+import { WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR } from "./workflow/guidance.js";
+import { validateWorkflowYaml, type WorkflowValidationResult } from "./workflow/validation.js";
 import { createPackageWorkflowSource, type PackageViewer, type PackageWorkflowSource } from "./workflow/session-packages.js";
 import { coordinatingInstructions, workflowEffectFactsWords, workflowModelHintWords } from "./workflow/package-card.js";
 import { resolveWorkflowTestMode } from "./workflow/test-mode-switch.js";
@@ -215,6 +223,46 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { SqliteProvider, Client } = require("duroxide");
 
+export interface CreateSessionForWorkflowOptions {
+    model?: string;
+    reasoningEffort?: ReasoningEffort | string;
+    contextTier?: ContextTier | string;
+    /** Session row owner, passed to createSession only when given (unchanged behavior). */
+    owner?: SessionOwnerInfo | null;
+    /** Package viewer and attach actor. Defaults to owner when it has provider and subject, else null. */
+    principal?: { provider: string; subject: string; displayName?: string | null } | null;
+    groupId?: string | null;
+    visibility?: SessionVisibility | string | null;
+    /** When proxied for an agent session, refuses if that session is inside a Workflow (403 WORKFLOW_DEFINITION_TOOLS_REFUSED) (proposed; owner to confirm). */
+    originatingSessionId?: string | null;
+    /** Direct mode only: reuse caller's started PilotSwarmClient instead of opening a temporary client. */
+    client?: Pick<PilotSwarmClient, "createSession">;
+    /** Direct mode only: invoked with the live PilotSwarmSession handle ONLY when options.client was supplied and attach succeeded. */
+    onSession?: (session: PilotSwarmSession) => void;
+}
+
+export interface CreatedWorkflowCoordinatingSession {
+    sessionId: string;
+    model: string | null;
+    reasoningEffort?: string;
+    workflowRef: string;
+    title: string;
+}
+
+const cachedBaseWorkflowSkills: { loaded: ReturnType<typeof loadSkillsSync> | null } = { loaded: null };
+const cachedTestModeWorkflowSkills: { loaded: ReturnType<typeof loadSkillsSync> | null } = { loaded: null };
+
+function loadCachedWorkflowSkills(testMode: boolean): ReturnType<typeof loadSkillsSync> {
+    if (!cachedBaseWorkflowSkills.loaded) {
+        cachedBaseWorkflowSkills.loaded = loadSkillsSync(WORKFLOW_SKILLS_DIR);
+    }
+    if (!testMode) return cachedBaseWorkflowSkills.loaded;
+    if (!cachedTestModeWorkflowSkills.loaded) {
+        cachedTestModeWorkflowSkills.loaded = loadSkillsSync(WORKFLOW_TEST_MODE_SKILLS_DIR);
+    }
+    return [...cachedBaseWorkflowSkills.loaded, ...cachedTestModeWorkflowSkills.loaded];
+}
+
 const STATUS_WAIT_SLICE_MS = 10_000;
 // The longest title a person may give a session. A named agent's prefix
 // ("Agent Smith: ") is extra: it never shortens what the person typed.
@@ -226,6 +274,49 @@ const DEFAULT_SESSION_PAGE_LIMIT = 50;
 const MAX_SESSION_PAGE_LIMIT = 200;
 const DEFAULT_TOP_EVENT_EMITTER_LIMIT = 20;
 const MAX_TOP_EVENT_EMITTER_LIMIT = 100;
+
+const RERUN_FROM_FIELDS = ["workflowId", "executionId", "mode", "result", "note"];
+
+/**
+ * Phase 3 I7: a person's Start's rerunFrom, only its own fields, or null when absent. A re-run takes its source Workflow's
+ * inputs and workspace and names no other Workflow to repeat, so those arguments (and any other rerunFrom field, such as a
+ * child) are refused before anything is read (400 RERUN_ARGUMENT_REFUSED).
+ */
+function personRerunFrom(request: { rerunFrom?: unknown; inputs?: unknown; workspace?: unknown; runAgainOf?: unknown })
+    : { workflowId: string; executionId?: string | null; mode?: "run_again" | "continue" | "supply" | null; result?: unknown; note?: unknown } | null {
+    const value = request.rerunFrom;
+    if (value === undefined || value === null) return null;
+    const refused = (message: string) => new WorkflowStoreError("RERUN_ARGUMENT_REFUSED", message);
+    if (!isJsonObject(value)) throw refused("rerunFrom must be { workflowId, executionId?, mode?, result?, note? }.");
+    const extra = Object.keys(value).filter(key => !RERUN_FROM_FIELDS.includes(key));
+    if (extra.length) throw refused(`rerunFrom takes ${RERUN_FROM_FIELDS.join(", ")}; leave out ${extra.join(", ")}.`);
+    if (typeof value.workflowId !== "string" || !value.workflowId.trim()) throw refused("rerunFrom.workflowId must name an ended Workflow.");
+    if (value.executionId !== undefined && value.executionId !== null && (typeof value.executionId !== "string" || !value.executionId.trim())) {
+        throw refused("rerunFrom.executionId, when given, must be a node execution id.");
+    }
+    const inputs = request.inputs;
+    if (inputs !== undefined && inputs !== null && !(isJsonObject(inputs) && Object.keys(inputs).length === 0)) {
+        throw refused("A re-run takes the source Workflow's inputs: omit inputs with rerunFrom.");
+    }
+    if (Object.hasOwn(request, "workspace")) throw refused("A re-run keeps the source Workflow's workspace: omit workspace with rerunFrom.");
+    if (request.runAgainOf !== undefined && request.runAgainOf !== null) throw refused("rerunFrom cannot be combined with runAgainOf.");
+    return Object.fromEntries(RERUN_FROM_FIELDS.filter(key => value[key] !== undefined).map(key => [key, value[key]])) as {
+        workflowId: string; executionId?: string | null; mode?: "run_again" | "continue" | "supply" | null; result?: unknown; note?: unknown };
+}
+
+/**
+ * Phase 3 I7: who reads a re-run plan (`rerunPlan`), for its allowed and grantSource fields: `context.principal` (a user), or
+ * the management client as a system caller; `context.originatingSessionId` marks an agent-proxied call (M3).
+ */
+function workflowReaderOf(context: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null;
+    originatingSessionId?: string | null }): { actor: WorkflowActor; originatingSessionId: string | null } {
+    const provider = String(context.principal?.provider ?? "").trim();
+    const subject = String(context.principal?.subject ?? "").trim();
+    const actor: WorkflowActor = provider && subject
+        ? { kind: "user", provider, subject, ...(context.principal?.displayName ? { name: context.principal.displayName } : {}) } as WorkflowActor
+        : { kind: "system", name: "management-client" };
+    return { actor, originatingSessionId: context.originatingSessionId ?? null };
+}
 
 function clampInteger(value: number | undefined, defaultValue: number, min: number, max: number): number {
     if (value == null) return defaultValue;
@@ -2083,16 +2174,18 @@ export class PilotSwarmManagementClient {
      * A store that cannot be reached or has no room now is
      * WORKFLOW_STORE_UNAVAILABLE (503) with its reason (batch 7, n-3).
      */
-    async readWorkflow(sessionId: string, options: WorkflowReadOptions = {})
+    async readWorkflow(sessionId: string, options: WorkflowReadOptions = {},
+        context: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null; originatingSessionId?: string | null } = {})
         : Promise<Record<string, unknown>> {
         try {
-            return await this._readWorkflow(sessionId, options);
+            return await this._readWorkflow(sessionId, options, context);
         } catch (error) {
             throw workflowAdapterFailure(error);
         }
     }
 
-    private async _readWorkflow(sessionId: string, options: WorkflowReadOptions)
+    private async _readWorkflow(sessionId: string, options: WorkflowReadOptions,
+        context: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null; originatingSessionId?: string | null } = {})
         : Promise<Record<string, unknown>> {
         this._ensureStarted();
         const failure = (code: string, status: number, message: string): Error => Object.assign(new Error(message), { code, status });
@@ -2109,9 +2202,10 @@ export class PilotSwarmManagementClient {
                         ...(options?.runId !== undefined ? { run_id: options.runId } : {}),
                     });
                 } catch (error) {
-                    const status = error instanceof WorkflowStoreError ? WORKFLOW_READ_STATUS[error.code] : undefined;
+                    const status = error instanceof WorkflowStoreError ? workflowReadStatus(error.code) : undefined;
                     if (error instanceof WorkflowStoreError && status !== undefined) {
-                        Object.assign(error, { status });
+                        // A cleaned-up Workflow's re-run refusal (I7) shows its kept outcome.
+                        Object.assign(error, { status, ...(Object.hasOwn(WORKFLOW_RERUN_READ_STATUS, error.code) ? { exposeDetails: true } : {}) });
                         throw error;
                     }
                     throw error;
@@ -2129,39 +2223,53 @@ export class PilotSwarmManagementClient {
             // and a step's proposed inputs (q6) compiled as its saves compile them. The portal reads a definition revision's and a
             // step's YAML only for a person who may change the workflow; this client is trusted.
             // With test mode off, test runs are not shown or found (review SF-5): this client's own test mode, or else the flag.
-            view = await readWorkflowModel({ store,
+            view = await readWorkflowModel({ store, catalog: this._catalog!,
                 readPackagePins: id => import("./workflow/package-pins.js").then(module => module.readWorkflowPackagePins(this._catalog!, id)),
                 ...(typeof enabled?.testMode === "boolean" ? { testMode: enabled.testMode } : {}), ...(enabled
-                ? { resolveAgent: createRegistryWorkflowAgentResolver(this._catalog!) } : {}) }, sessionId, request, "api");
+                ? { resolveAgent: createRegistryWorkflowAgentResolver(this._catalog!) } : {}) }, sessionId, request, "api", workflowReaderOf(context));
         } catch (error) {
-            const status = error instanceof WorkflowStoreError ? WORKFLOW_READ_STATUS[error.code] : undefined;
-            if (error instanceof WorkflowStoreError && status !== undefined) throw failure(error.code, status, error.message);
+            const status = error instanceof WorkflowStoreError ? workflowReadStatus(error.code) : undefined;
+            if (error instanceof WorkflowStoreError && status !== undefined) {
+                // A re-run plan's refusal (I7) keeps its details (the visit, its reason) for the caller, as Start's do.
+                throw Object.hasOwn(WORKFLOW_RERUN_READ_STATUS, error.code)
+                    ? Object.assign(failure(error.code, status, error.message), { details: error.details, exposeDetails: true })
+                    : failure(error.code, status, error.message);
+            }
             throw error;
         }
         // The read never depends on the option: absent (or no options at all, as for a host that lends this adapter its
         // catalog), the view is exactly the tool's. A page, an execution's value or a read of its own is not the view: it has
         // no commands.
         const given = (value: unknown) => value !== undefined && value !== null;
-        if (!enabled || workflowExclusiveRead(request) !== null || given(request.cursor) || given(request.executionId)
-            || given(request.kvRevision) || given(request.kvKey)) return view;
+        // Each approval row's mayAnswer (workflowApprovalAnswers), on a page and one execution as on the view.
+        const reader = workflowReaderOf(context).actor;
+        const callerIsOwner = reader.kind === "user" && session.owner?.provider === reader.provider && session.owner?.subject === reader.subject;
+        const state = await workflowApprovalState(store, view);
+        const testMode = resolveWorkflowTestMode(enabled?.testMode);
+        if (workflowExclusiveRead(request) !== null || given(request.cursor) || given(request.executionId)
+            || given(request.kvRevision) || given(request.kvKey)) {
+            if (state) {
+                const operations = enabled ? (await workflowCommandsForPerson(store, sessionId,
+                    { runId: typeof view.runId === "string" ? view.runId : null, testMode })).operations as string[] : [];
+                workflowApprovalAnswers(view, { state, callerIsOwner, acceptsAnswer: operations.includes("approval_respond") });
+            }
+            return view;
+        }
+        // A deployment that takes no person's command takes no person's approval answer either.
+        if (!enabled) {
+            workflowApprovalAnswers(view, { acceptsAnswer: false, callerIsOwner: false, state });
+            return view;
+        }
         const run = view.run as { runId?: unknown } | null | undefined;
         const shown = run !== null && typeof run === "object" && typeof run.runId === "string" ? run.runId : null;
         // A draft's current revision: its YAML is what a person who may change the draft edits.
         const definition = view.definition as { state?: unknown; currentRevision?: unknown } | null | undefined;
         const draftRevision = definition?.state === "draft" && typeof definition.currentRevision === "number" ? definition.currentRevision : null;
         const personCommands = await workflowCommandsForPerson(store, sessionId,
-            { runId: shown, draftRevision, published: definition?.state === "published",
-                testMode: resolveWorkflowTestMode(enabled.testMode) });
-        const visibleRun = isJsonObject(view.run) ? view.run : null;
-        const approvalExecutions = visibleRun === null ? [] : [...(Array.isArray(visibleRun.nodeExecutions) ? visibleRun.nodeExecutions : []),
-            ...(Array.isArray(visibleRun.openExecutions) ? visibleRun.openExecutions : [])];
-        const approvals = new Map<string, JsonValue>();
-        for (const execution of approvalExecutions) {
-            if (!isJsonObject(execution) || !isJsonObject(execution.approval) || typeof execution.approval.approvalId !== "string") continue;
-            approvals.set(execution.approval.approvalId, { approvalId: execution.approval.approvalId, runId: shown,
-                mayAnswer: false, reason: "Answer directly as the pinned Workflow owner in the portal." });
-        }
-        return { ...view, personCommands: { ...personCommands, ...(approvals.size > 0 ? { approvals: [...approvals.values()] } : {}) } };
+            { runId: shown, draftRevision, published: definition?.state === "published", testMode });
+        workflowApprovalAnswers(view, { state, callerIsOwner,
+            acceptsAnswer: (personCommands.operations as string[]).includes("approval_respond") });
+        return { ...view, personCommands };
     }
 
     /**
@@ -2171,8 +2279,8 @@ export class PilotSwarmManagementClient {
      * WORKFLOW_COMMANDS_UNAVAILABLE, 501, and nothing changes. The command is
      * the update_workflow tool's: `operation`, `operation_id` and the
      * operation's arguments (replace_definition, publish, publish_and_start,
-     * start, set_vars, pause, resume, cancel; stop, and the test operations
-     * while workflow test mode is on), run by the same implementation
+     * start, set_vars, pause, resume, cancel, approval_respond; stop, and the
+     * test operations while workflow test mode is on), run by the same implementation
      * (human-commands.ts). Authorization is the caller's (the portal gates
      * the session before this runs; the direct client is trusted), and its
      * actor is `options.principal` (a user) or, without one, this client as
@@ -2232,6 +2340,63 @@ export class PilotSwarmManagementClient {
         } catch (error) {
             // The details of a refusal (field errors, the conflicting revision, the controlling agent) are safe to show over the
             // Web API (exposeDetails), as its message is.
+            if (error instanceof WorkflowStoreError) {
+                throw Object.assign(failure(error.code, workflowCommandStatus(error.code), error.message, error.details), { exposeDetails: true });
+            }
+            if ((error as { code?: unknown })?.code === "WORKFLOW_HUMAN_INPUT_DENIED") throw Object.assign(error as Error, { exposeDetails: true });
+            throw error;
+        }
+    }
+
+    /**
+     * Deliver a typed message to a Workflow waiting at an open receive step
+     * (human-commands.ts: sendWorkflowInputForPerson). Returns the stored
+     * acceptance receipt; refusals carry their code, HTTP status, and
+     * safe details (`exposeDetails: true`).
+     */
+    async sendWorkflowInput(
+        sessionId: string,
+        input: SendWorkflowInputRequest,
+        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null } = {},
+    ): Promise<WorkflowInputSendReceipt> {
+        try {
+            return await this._sendWorkflowInput(sessionId, input, options);
+        } catch (error) {
+            throw workflowAdapterFailure(error);
+        }
+    }
+
+    private async _sendWorkflowInput(
+        sessionId: string,
+        input: SendWorkflowInputRequest,
+        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null },
+    ): Promise<WorkflowInputSendReceipt> {
+        this._ensureStarted();
+        const failure = (code: string, status: number, message: string, details?: unknown): Error =>
+            Object.assign(new Error(message), { code, status, ...(details !== undefined ? { details } : {}) });
+        const enabled = this.config.workflowCommands;
+        if (!enabled) {
+            throw Object.assign(failure("WORKFLOW_COMMANDS_UNAVAILABLE", 501,
+                "This deployment does not take workflow input from people yet; an agent session sends it with send_workflow_input."), { expose: true });
+        }
+        const session = await this._catalog!.getSession(sessionId);
+        if (!session || session.deletedAt) throw failure("NOT_FOUND", 404, "Session not found.");
+        const store = this._catalog!.workflowStore?.();
+        if (session.sessionKind !== "workflow" || !store) throw failure("WORKFLOW_NOT_FOUND", 404, "This session is not a durable Workflow.");
+        const provider = typeof options.principal?.provider === "string" ? options.principal.provider.trim() : "";
+        const subject = typeof options.principal?.subject === "string" ? options.principal.subject.trim() : "";
+        const actor: WorkflowActor = provider && subject ? { kind: "user", provider, subject } : { kind: "system", name: "management-client" };
+        const host: WorkflowHost = {
+            catalog: this._catalog!, store, duroxideClient: this._duroxideClient,
+            ...(typeof this.config.workflowScripts === "boolean" ? { scripts: this.config.workflowScripts } : {}),
+            testMode: resolveWorkflowTestMode(enabled.testMode),
+        };
+        try {
+            return await sendWorkflowInputForPerson(input, {
+                host, workflowSessionId: sessionId, actor,
+                ...(options.originatingSessionId !== undefined ? { originatingSessionId: options.originatingSessionId } : {}),
+            });
+        } catch (error) {
             if (error instanceof WorkflowStoreError) {
                 throw Object.assign(failure(error.code, workflowCommandStatus(error.code), error.message, error.details), { exposeDetails: true });
             }
@@ -2400,16 +2565,44 @@ export class PilotSwarmManagementClient {
     }
 
     /**
+     * Phase 4: Read one package Workflow Definition's interface card in the context of an owning session.
+     * Uses the owning session's owner as package viewer (matching Start).
+     */
+    async readSessionWorkflowCard(ownerSessionId: string, ref: { name: string }): Promise<Record<string, unknown>> {
+        try {
+            const host = await this._sessionForDefinitions(ownerSessionId);
+            const name = typeof ref?.name === "string" && ref.name.trim() ? ref.name.trim() : null;
+            if (!name) throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "card needs name: <package>/<name>.");
+            const card = await readPackageWorkflowCard(host, ownerSessionId, requirePackageRef(name).ref, await this._sessionViewer(ownerSessionId));
+            return {
+                name: card.ref,
+                package: card.packageName,
+                version: card.semver,
+                attached: card.attached !== null,
+                ...(card.newerVersion ? { newerVersion: card.newerVersion } : {}),
+                inputsSchema: card.interface?.inputSchema ?? null,
+                exampleInputs: card.card.inputs.example,
+                outcomes: card.card.outcomes,
+                card: card.words,
+            };
+        } catch (error) {
+            throw this._definitionFailure(error);
+        }
+    }
+
+    /**
      * Stage 2.1: a person saves a revision (the YAML tab's Save; E2-1..E2-4). `definitionId` and `expectedRevision` name the
      * revision the edit was based on (Q1); without them, the first save of `name`. The session gets a note on its next turn
      * ("<person> saved <name> revision N."); nothing wakes it.
      */
     async saveSessionWorkflowDefinition(ownerSessionId: string, request: { name: string; yaml: string; definitionId?: string | null; expectedRevision?: number | null;
-        operationId: string }, options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null; email?: string | null } | null } = {})
+        operationId: string }, options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null; email?: string | null } | null;
+        originatingSessionId?: string | null } = {})
         : Promise<Record<string, unknown>> {
         try {
             this._requirePersonCommands();
             const host = await this._sessionForDefinitions(ownerSessionId);
+            await refuseSessionDefinitionFromInsideWorkflow(host.store, options.originatingSessionId);
             const provider = String(options.principal?.provider ?? "").trim();
             const subject = String(options.principal?.subject ?? "").trim();
             const display = String(options.principal?.displayName ?? options.principal?.email ?? "").trim() || null;
@@ -2425,17 +2618,23 @@ export class PilotSwarmManagementClient {
     }
 
     /** Stage 2.1: a person starts a Workflow from a revision (Start; Run again names the Workflow it repeats). */
-    async startSessionWorkflowDefinition(ownerSessionId: string, request: { definitionId: string; revision?: number | null; runAgainOf?: string | null;
+    async startSessionWorkflowDefinition(ownerSessionId: string, request: { definitionId?: string | null; name?: string | null; revision?: number | null; runAgainOf?: string | null;
         inputs?: unknown; vars?: Record<string, unknown> | null; notifyParent?: boolean; operationId: string; key?: string;
         workspace?: SessionWorkspace | { root: string; folder?: string; extra?: Record<string, unknown> } | null | "none";
         /** Agent node models chosen at start, by state id (agent-models.ts); absent with runAgainOf: the repeated one's. */
         agentModels?: unknown;
         /** Additive Decision-node model overrides; absent with Run again retains the repeated effective bindings. */
-        decisionModels?: unknown },
-        options: { principal?: { provider?: string | null; subject?: string | null } | null } = {}): Promise<Record<string, unknown>> {
+        decisionModels?: unknown;
+        /** Phase 3 I7: re-run an ended Workflow of this definition from a step (its inputs and workspace are the source's). */
+        rerunFrom?: { workflowId: string; executionId?: string | null; mode?: "run_again" | "continue" | "supply" | null; result?: unknown; note?: unknown } | null;
+        /** Phase 3 I7 (OQ5): an MCP server's call; it never reuses an answered approval. */
+        viaMcp?: boolean },
+        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null } = {}): Promise<Record<string, unknown>> {
         try {
             this._requirePersonCommands();
+            const rerunFrom = personRerunFrom(request);
             const host = await this._sessionForDefinitions(ownerSessionId);
+            await refuseSessionDefinitionFromInsideWorkflow(host.store, options.originatingSessionId);
             const provider = String(options.principal?.provider ?? "").trim();
             const subject = String(options.principal?.subject ?? "").trim();
             const actor: WorkflowActor = provider && subject ? { kind: "user", provider, subject } : { kind: "system", name: "management-client" };
@@ -2459,7 +2658,8 @@ export class PilotSwarmManagementClient {
                     ? creation.workspace as SessionWorkspace : null);
             const defaultsEvent = latestDefaultsEvents.find(event => event.eventType === "session.workspace_defaults") as any;
             const hasCreationDefaults = creation !== null && Object.hasOwn(creation, "workspaceDefaults");
-            if (request.workspace !== "none" && !defaultsEvent && !hasCreationDefaults) {
+            // A re-run keeps its source Workflow's workspace, so a session with no turn yet may start one (S9).
+            if (!rerunFrom && request.workspace !== "none" && !defaultsEvent && !hasCreationDefaults) {
                 throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "The Workflow was not started because this session's effective "
                     + "default folders have not been captured yet. Send one turn in the session, then start it again. Nothing was started.");
             }
@@ -2470,7 +2670,8 @@ export class PilotSwarmManagementClient {
             const capturedWorkingDirectory = inheritedWorkspace && workspaceRevision === 0 && capturedWorkspace === null
                 && typeof creation?.workingDirectory === "string" && creation.workingDirectory
                 ? creation.workingDirectory : undefined;
-            return (await startSessionWorkflowDefinition(host, { ownerSessionId: ownerSessionId, definition: { definitionId: request.definitionId },
+            return (await startSessionWorkflowDefinition(host, { ownerSessionId: ownerSessionId,
+                definition: { definitionId: request.definitionId ?? null, name: request.name ?? null },
                 revision: request.revision ?? null, runAgainOf: request.runAgainOf ?? null, inputs: inputs as JsonValue,
                 vars: (request.vars ?? null) as { [key: string]: JsonValue } | null, notifyParent: request.notifyParent !== false, actor,
                 operationId: request.operationId,
@@ -2482,6 +2683,8 @@ export class PilotSwarmManagementClient {
                 // OF7-R4: kept as given, an explicit {} included (it clears Run again's choices); the start parses and checks it.
                 ...(request.agentModels !== undefined && request.agentModels !== null ? { agentModels: request.agentModels } : {}),
                 ...(request.decisionModels !== undefined && request.decisionModels !== null ? { decisionModels: request.decisionModels } : {}),
+                // Phase 3 I7: OQ5 (viaMcp) and M3 (originatingSessionId) decide approval reuse and the OQ1 tool grant.
+                ...(rerunFrom ? { rerunFrom, viaMcp: request.viaMcp === true, originatingSessionId: options.originatingSessionId ?? null } : {}),
             })) as unknown as Record<string, unknown>;
         } catch (error) {
             throw this._definitionFailure(error);
@@ -2489,18 +2692,172 @@ export class PilotSwarmManagementClient {
     }
 
     /** Stage 2.1: a person deletes a definition (Q8); refused while one of its Workflows is active (R6). */
-    async deleteSessionWorkflowDefinition(ownerSessionId: string, request: { definitionId: string; operationId: string },
-        options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null } = {}): Promise<Record<string, unknown>> {
+    async deleteSessionWorkflowDefinition(ownerSessionId: string, request: { definitionId?: string | null; name?: string | null; operationId: string },
+        options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null; originatingSessionId?: string | null } = {}): Promise<Record<string, unknown>> {
         try {
             this._requirePersonCommands();
             const host = await this._sessionForDefinitions(ownerSessionId);
+            await refuseSessionDefinitionFromInsideWorkflow(host.store, options.originatingSessionId);
             const provider = String(options.principal?.provider ?? "").trim();
             const subject = String(options.principal?.subject ?? "").trim();
             const actor = provider && subject ? { kind: "user" as const, provider, subject, display: options.principal?.displayName ?? null }
                 : { kind: "system" as const, name: "management-client" };
-            const stored = await deleteSessionWorkflowDefinition(host, { ownerSessionId: ownerSessionId, definitionId: request.definitionId, actor,
-                operationId: request.operationId });
+            const stored = await deleteSessionWorkflowDefinition(host, {
+                ownerSessionId: ownerSessionId,
+                definitionId: request.definitionId ?? null,
+                name: request.name ?? null,
+                actor,
+                operationId: request.operationId,
+            });
             return { ...stored.receipt, replayed: stored.replayed } as unknown as Record<string, unknown>;
+        } catch (error) {
+            throw this._definitionFailure(error);
+        }
+    }
+
+    /**
+     * Phase 4: Read Workflow skills packaged with this deployment (exact name match, never path-joined).
+     * Lists all available Workflow skills when `name` is omitted; returns `{ name, description, content }` when given.
+     */
+    async readWorkflowSkills(options: { name?: string | null } = {})
+        : Promise<{ skills: Array<{ name: string; description: string }> } | { name: string; description: string; content: string }> {
+        this._ensureStarted();
+        try {
+            const testMode = resolveWorkflowTestMode(this.config.workflowCommands?.testMode);
+            const loaded = loadCachedWorkflowSkills(testMode);
+            const byName = new Map<string, (typeof loaded)[number]>();
+            for (const skill of loaded) {
+                if (!byName.has(skill.name)) byName.set(skill.name, skill);
+            }
+            const sorted = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+            if (options?.name === undefined || options?.name === null) {
+                return { skills: sorted.map(skill => ({ name: skill.name, description: skill.description })) };
+            }
+            if (typeof options.name !== "string" || !options.name.trim()) {
+                throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "name must be a non-empty Workflow skill name.");
+            }
+            const requested = options.name.trim();
+            const found = sorted.find(skill => skill.name === requested);
+            if (!found) {
+                throw new WorkflowStoreError(
+                    "WORKFLOW_SKILL_NOT_FOUND",
+                    `No Workflow skill '${requested}' is available on this deployment. Available skills: ${sorted.map(s => s.name).join(", ")}.`,
+                );
+            }
+            return { name: found.name, description: found.description, content: found.prompt };
+        } catch (error) {
+            throw this._definitionFailure(error);
+        }
+    }
+
+    /**
+     * Phase 4: Pure no-write validation of Workflow YAML against this deployment's compiler, scripts posture,
+     * and Cluster Decision Default capability.
+     */
+    async validateWorkflowDefinition(yaml: string): Promise<WorkflowValidationResult> {
+        this._ensureStarted();
+        try {
+            if (typeof yaml !== "string") {
+                throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "yaml must be a string.");
+            }
+            return await validateWorkflowYaml(yaml, {
+                ...(this.config.workflowScripts !== undefined ? { scripts: this.config.workflowScripts } : {}),
+                decisionCapability: () => this._workflowDecisionCapability(),
+            });
+        } catch (error) {
+            throw this._definitionFailure(error);
+        }
+    }
+
+    /**
+     * Phase 4 / Stage 2.3: Create a coordinating session for a package Workflow Definition `<package>/<name>`:
+     * prepare (version-pinned) -> createSession -> attachSessionWorkflowPackage (delete on failure, S2SF-F3) -> kickoff send.
+     *
+     * Callers that already hold a started `PilotSwarmClient` (TUI, Portal, MCP direct mode) should pass `options.client`
+     * to avoid the per-call cost of starting and initializing a temporary `PilotSwarmClient`.
+     */
+    async createSessionForWorkflow(ref: string, options: CreateSessionForWorkflowOptions = {}): Promise<CreatedWorkflowCoordinatingSession> {
+        this._ensureStarted();
+        try {
+            if (options.originatingSessionId !== undefined && options.originatingSessionId !== null) {
+                await refuseSessionDefinitionFromInsideWorkflow(this._catalog?.workflowStore?.() ?? null, options.originatingSessionId);
+            }
+            const principal = options.principal !== undefined
+                ? options.principal
+                : (options.owner?.provider && options.owner?.subject
+                    ? { provider: options.owner.provider, subject: options.owner.subject, displayName: options.owner.displayName ?? options.owner.email ?? null }
+                    : null);
+            const prepared = await this.prepareSessionForWorkflow(ref, principal);
+            let tempClient: PilotSwarmClient | null = null;
+            let sessionClient: Pick<PilotSwarmClient, "createSession">;
+            if (options.client) {
+                sessionClient = options.client;
+            } else {
+                tempClient = new PilotSwarmClient({
+                    store: this.config.store!,
+                    ...(this.config.storageConfig ? { storageConfig: this.config.storageConfig } : {}),
+                    ...(this.config.useManagedIdentity !== undefined ? { useManagedIdentity: this.config.useManagedIdentity } : {}),
+                    ...(this.config.cmsFactsDatabaseUrl ? { cmsFactsDatabaseUrl: this.config.cmsFactsDatabaseUrl } : {}),
+                    ...(this.config.aadDbUser ? { aadDbUser: this.config.aadDbUser } : {}),
+                    ...(this.config.cmsSchema ? { cmsSchema: this.config.cmsSchema } : {}),
+                    ...(this.config.duroxideSchema ? { duroxideSchema: this.config.duroxideSchema } : {}),
+                    ...(this.config.factsSchema ? { factsSchema: this.config.factsSchema } : {}),
+                    ...(this.config.factsProvider ? { factsProvider: this.config.factsProvider } : {}),
+                    ...(this.config.enhancedFactsDatabaseUrl ? { enhancedFactsDatabaseUrl: this.config.enhancedFactsDatabaseUrl } : {}),
+                    ...(this.config.enhancedFactsSchema ? { enhancedFactsSchema: this.config.enhancedFactsSchema } : {}),
+                    ...(this.config.modelProvidersPath ? { modelProvidersPath: this.config.modelProvidersPath } : {}),
+                    ...(this.config.traceWriter ? { traceWriter: this.config.traceWriter } : {}),
+                } as any);
+                await tempClient.start();
+                sessionClient = tempClient;
+            }
+            try {
+                const session = await sessionClient.createSession({
+                    ...(options.model ? { model: options.model } : {}),
+                    ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
+                    ...(options.contextTier ? { contextTier: options.contextTier } : {}),
+                    systemMessage: prepared.systemMessage,
+                    ...(options.owner ? { owner: options.owner } : {}),
+                    ...(options.groupId ? { groupId: options.groupId } : {}),
+                    ...(options.visibility ? { visibility: options.visibility } : {}),
+                } as any);
+                try {
+                    await this.attachSessionWorkflowPackage(
+                        session.sessionId,
+                        {
+                            ref: prepared.ref,
+                            operationId: `session-for-workflow:${session.sessionId}`,
+                            coordinating: true,
+                            title: prepared.title,
+                            packageId: prepared.packageId,
+                            sha256: prepared.sha256,
+                        },
+                        { principal },
+                    );
+                } catch (error) {
+                    await this.deleteSession(session.sessionId).catch(() => {});
+                    throw error;
+                }
+                if (options.client) {
+                    options.onSession?.(session);
+                }
+                await session.send(prepared.kickoff, {
+                    bootstrap: true,
+                    sender: { kind: "system", display: `${prepared.ref} kickoff`, origin: "api" },
+                });
+                const created = await this.getSession(session.sessionId).catch(() => null);
+                return {
+                    sessionId: session.sessionId,
+                    model: created?.model || null,
+                    reasoningEffort: created?.reasoningEffort || (options.reasoningEffort as string | undefined) || undefined,
+                    workflowRef: prepared.ref,
+                    title: prepared.title,
+                };
+            } finally {
+                if (tempClient) {
+                    await tempClient.stop().catch(() => {});
+                }
+            }
         } catch (error) {
             throw this._definitionFailure(error);
         }
@@ -2599,16 +2956,42 @@ export class PilotSwarmManagementClient {
     }
 
     /** P6: a person attaches the package's newer version to a locked definition, for the session's next Workflow. */
-    async updateSessionWorkflowPackage(ownerSessionId: string, request: { definitionId: string; operationId: string },
-        options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null } = {}): Promise<Record<string, unknown>> {
+    async updateSessionWorkflowPackage(ownerSessionId: string, request: { definitionId?: string | null; name?: string | null; operationId: string },
+        options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null } | null; originatingSessionId?: string | null } = {}): Promise<Record<string, unknown>> {
         try {
             this._requirePersonCommands();
             const host = await this._sessionForDefinitions(ownerSessionId);
+            await refuseSessionDefinitionFromInsideWorkflow(host.store, options.originatingSessionId);
             // Review PRS-002: refused for a session inside a Workflow before the definition is looked up (as the attach it makes).
             await requireSessionDefinitionsWritable(host, ownerSessionId);
-            const definition = await host.store.sessionDefinitions.readDefinition(request.definitionId);
+            const reqDefId = typeof request.definitionId === "string" && request.definitionId.trim() ? request.definitionId.trim() : null;
+            const reqName = typeof request.name === "string" && request.name.trim() ? request.name.trim() : null;
+            if (!reqDefId && !reqName) {
+                throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "updateSessionWorkflowPackage needs definitionId or name.");
+            }
+            const storedOp = await host.store.sessionDefinitions.readStoredOperation?.<SessionAttachReceipt>(ownerSessionId, request.operationId);
+            if (storedOp) {
+                if (storedOp.kind !== "attach") {
+                    throw new WorkflowStoreError("OPERATION_CONFLICT", `Operation ${request.operationId} was used for a different request; use another operation id.`);
+                }
+                const matchesId = !reqDefId || storedOp.receipt.definitionId === reqDefId;
+                const matchesName = !reqName || storedOp.receipt.name === reqName;
+                if (!matchesId || !matchesName) {
+                    throw new WorkflowStoreError("OPERATION_CONFLICT", `Operation ${request.operationId} was used for a different request; use another operation id.`);
+                }
+                return { ...storedOp.receipt, replayed: true } as unknown as Record<string, unknown>;
+            }
+            const definition = reqDefId
+                ? await host.store.sessionDefinitions.readDefinition(reqDefId)
+                : await host.store.sessionDefinitions.readDefinitionByName(ownerSessionId, reqName!);
+            if (reqDefId && reqName && definition && definition.ownerSessionId === ownerSessionId && definition.name !== reqName) {
+                throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID",
+                    `definition_id ${reqDefId} is ${definition.name}, not ${reqName}. Pass either definition_id or name, or matching values.`);
+            }
             if (!definition || definition.ownerSessionId !== ownerSessionId || definition.deletedAt !== null || !definition.locked) {
-                throw new WorkflowStoreError("DEFINITION_NOT_FOUND", "This session has no package Workflow Definition with that id.");
+                throw new WorkflowStoreError("DEFINITION_NOT_FOUND", reqName
+                    ? `This session has no package Workflow Definition named ${reqName}.`
+                    : "This session has no package Workflow Definition with that id.");
             }
             // S2SF-F6 / L4: only the same package's strictly greater version (PACKAGE_NOT_NEWER for a rollback or another package).
             return await this.attachSessionWorkflowPackage(ownerSessionId, { ref: definition.name, operationId: request.operationId, newerOnly: true }, options);
@@ -2618,18 +3001,26 @@ export class PilotSwarmManagementClient {
     }
 
     /** E2-7, P5: a person's Make a copy of a locked definition: an editable definition of the session's own, at revision 1. */
-    async copySessionWorkflowDefinition(ownerSessionId: string, request: { definitionId: string; revision?: number | null; operationId: string },
-        options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null; email?: string | null } | null } = {})
+    async copySessionWorkflowDefinition(ownerSessionId: string, request: { definitionId?: string | null; name?: string | null; revision?: number | null; operationId: string },
+        options: { principal?: { provider?: string | null; subject?: string | null; displayName?: string | null; email?: string | null } | null; originatingSessionId?: string | null } = {})
         : Promise<Record<string, unknown>> {
         try {
             this._requirePersonCommands();
             const host = await this._sessionForDefinitions(ownerSessionId);
+            await refuseSessionDefinitionFromInsideWorkflow(host.store, options.originatingSessionId);
             const provider = String(options.principal?.provider ?? "").trim();
             const subject = String(options.principal?.subject ?? "").trim();
             const display = String(options.principal?.displayName ?? options.principal?.email ?? "").trim() || null;
             const actor = provider && subject ? { kind: "user" as const, provider, subject, display } : { kind: "system" as const, name: "management-client" };
-            const stored = await copySessionPackageWorkflow(host, { ownerSessionId: ownerSessionId, definitionId: request.definitionId, revision: request.revision ?? null,
-                actor, operationId: request.operationId, personWords: display ?? (subject || "A person") });
+            const stored = await copySessionPackageWorkflow(host, {
+                ownerSessionId: ownerSessionId,
+                definitionId: request.definitionId ?? null,
+                name: request.name ?? null,
+                revision: request.revision ?? null,
+                actor,
+                operationId: request.operationId,
+                personWords: display ?? (subject || "A person"),
+            });
             return { ...stored.receipt, replayed: stored.replayed } as unknown as Record<string, unknown>;
         } catch (error) {
             throw this._definitionFailure(error);
