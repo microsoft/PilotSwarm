@@ -13491,8 +13491,9 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-log time { color: var(--ps-muted); white-space: nowrap; }
 /* Stage 2.4 (FU-26): the replay under a Workflow's graph, and the Log line of the visit it shows. */
 /* Owner 2026-11-29: the timeline is one row that never wraps, so its height is the same in Live and history and Step
-   back, Play and Step on never move. Latest (Live) keeps its word at the right end; Re-run from here… and Load older visits
-   shorten to an ellipsis, and the slider gives way to them. */
+   back, Play and Step on never move. Latest (Live) keeps its word at the right end; the words give way first, then
+   Re-run from here… and Load older visits shorten to an ellipsis. A narrow timeline (below 560 px) shows neither: Step back
+   loads older visits itself (UXP-TL-04), and the header's Re-run options offer the visit shown. */
 .ps-wf-replay {
   flex: none;
   display: flex;
@@ -13501,8 +13502,9 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   gap: 6px;
   padding: 4px 10px;
   border-top: 1px solid var(--ps-border);
+  container: wf-replay / inline-size;
 }
-.ps-wf-replay > .ps-workflow-tool-button,
+.ps-wf-replay > .ps-workflow-tool-wrap,
 .ps-wf-replay > .ps-wf-replay-live { flex: none; }
 .ps-wf-replay > .ps-wf-replay-action { flex: 0 1 auto; min-width: 0; }
 .ps-wf-replay-action-words,
@@ -13512,11 +13514,14 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 /* UXP-TL-04: the words beside the slider have a width of their own, so the slider's length (and its thumb's place) never
    changes with them ("· 7 newer" is longer than "· 4 newer"); words longer than it end in an ellipsis (the slider's value
    text says them whole). It never holds the graph's column wide: a narrow column shortens it (OF-S2-1). */
-.ps-wf-replay .ps-wf-replay-label { flex: 0 1 24em; width: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.ps-wf-replay .ps-wf-replay-label { flex: 0 3 24em; width: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 .ps-wf-replay[data-replaying="true"] .ps-wf-replay-label { color: var(--ps-foreground); }
 /* Owner 2026-11-09 (the timeline): Live (Latest once the run ended) is pressed while the graph shows the run as it is. */
 .ps-wf-replay-live.is-on[aria-disabled="true"] { opacity: 1; cursor: default; color: var(--ps-success); border-color: var(--ps-success); }
 .ps-wf-replay-older-short { display: none; }
+@container wf-replay (max-width: 559.98px) {
+  .ps-wf-replay > .ps-wf-replay-action { display: none; }
+}
 .ps-wf-log li.is-current {
   background: color-mix(in srgb, var(--ps-accent) 14%, transparent);
   border-radius: var(--ps-radius-sm);
