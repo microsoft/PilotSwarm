@@ -29,34 +29,64 @@ const ARCHIVE_REF = "waldemort/archive-tui-and-legacy-orchestrations";
 const UPGRADED_MODEL_NAME = "fixture-model-v2";
 const UPGRADED_QUALIFIED_MODEL = `${FIXTURE_PROVIDER}:${UPGRADED_MODEL_NAME}`;
 
+function resolveLocalArchiveSha() {
+    for (const ref of [ARCHIVE_REF, `refs/heads/${ARCHIVE_REF}`, `refs/remotes/origin/${ARCHIVE_REF}`]) {
+        try {
+            const sha = execFileSync("git", ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`], {
+                cwd: REPO_ROOT,
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "pipe"],
+            }).trim();
+            if (sha) return sha;
+        } catch {
+            // Try next ref
+        }
+    }
+    return null;
+}
+
 function createTempRepoCopy() {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-legacy-graft-"));
-    // Materialize a clean git worktree at HEAD (with local tracked/untracked
-    // changes copied over) so the archive commit is reachable via shared git objects.
-    execFileSync("git", ["worktree", "add", "--detach", tmpDir, "HEAD"], {
-        cwd: REPO_ROOT,
-        stdio: ["ignore", "pipe", "pipe"],
-    });
-
-    // Mirror current working-tree modifications in packages/sdk and scripts/
-    // so the test exercises the exact code under review.
-    const statusOut = execFileSync(
-        "git",
-        ["status", "--porcelain", "--", "packages/sdk/src", "scripts/enable-legacy-orchestrations.mjs"],
-        { cwd: REPO_ROOT, encoding: "utf8" },
-    );
-    for (const line of statusOut.split(/\r?\n/)) {
-        if (!line.trim()) continue;
-        const status = line.slice(0, 2);
-        const rel = line.slice(3).trim();
+    // I5: build a completely isolated scratch copy in /tmp without ever running
+    // `git worktree add` against REPO_ROOT or mutating the checkout's git metadata.
+    for (const rel of ["package.json", "tsconfig.json", "scripts/enable-legacy-orchestrations.mjs"]) {
         const src = path.join(REPO_ROOT, rel);
+        if (!fs.existsSync(src)) continue;
         const dst = path.join(tmpDir, rel);
-        if (status.includes("D") || !fs.existsSync(src)) {
-            fs.rmSync(dst, { recursive: true, force: true });
-        } else {
-            fs.mkdirSync(path.dirname(dst), { recursive: true });
-            fs.cpSync(src, dst, { recursive: true });
-        }
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.cpSync(src, dst);
+    }
+    const sdkSrc = path.join(REPO_ROOT, "packages/sdk");
+    const sdkDst = path.join(tmpDir, "packages/sdk");
+    fs.mkdirSync(sdkDst, { recursive: true });
+    for (const entry of ["package.json", "tsconfig.json", "src", "api", "plugins"]) {
+        const src = path.join(sdkSrc, entry);
+        if (!fs.existsSync(src)) continue;
+        fs.cpSync(src, path.join(sdkDst, entry), { recursive: true });
+    }
+
+    // Initialize an isolated git repository inside tmpDir and import ONLY the
+    // archive commit (from local objects if present, or fetched depth=1 from origin
+    // in shallow CI checkouts).
+    execFileSync("git", ["init", "-q"], { cwd: tmpDir, stdio: ["ignore", "pipe", "pipe"] });
+    const localSha = resolveLocalArchiveSha();
+    if (localSha) {
+        execFileSync(
+            "git",
+            ["fetch", "--no-tags", "--depth=1", REPO_ROOT, `${localSha}:refs/remotes/origin/${ARCHIVE_REF}`],
+            { cwd: tmpDir, stdio: ["ignore", "pipe", "pipe"] },
+        );
+    } else {
+        const originUrl = execFileSync("git", ["remote", "get-url", "origin"], {
+            cwd: REPO_ROOT,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+        }).trim();
+        execFileSync(
+            "git",
+            ["fetch", "--no-tags", "--depth=1", originUrl, `refs/heads/${ARCHIVE_REF}:refs/remotes/origin/${ARCHIVE_REF}`],
+            { cwd: tmpDir, stdio: ["ignore", "pipe", "pipe"] },
+        );
     }
 
     // Reuse installed node_modules from the repo root for fast offline tsc compilation.
@@ -66,14 +96,7 @@ function createTempRepoCopy() {
 
 function removeTempRepoCopy(tmpDir) {
     if (!tmpDir) return;
-    try {
-        execFileSync("git", ["worktree", "remove", "--force", tmpDir], {
-            cwd: REPO_ROOT,
-            stdio: ["ignore", "pipe", "pipe"],
-        });
-    } catch {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
 async function waitForCondition(check, timeoutMs = 60_000, intervalMs = 250) {
@@ -202,6 +225,19 @@ describe("legacy-enabled orchestration graft build (scripts/enable-legacy-orches
 
                 const beforeInfo = await duroxideClient.getInstanceInfo(orchId);
                 expect(beforeInfo?.orchestrationVersion, `grafted ${version} running version`).toBe(version);
+
+                // M4: confirm 1.0.47 actually scheduled the restored legacy <=1.0.57 lifecycle activity.
+                if (version === "1.0.47") {
+                    const exec1History = await duroxideClient.readExecutionHistory(orchId, 1);
+                    const scheduledLegacyActivities = exec1History.filter(
+                        (event) => event.kind === "ActivityScheduled"
+                            && /needsHydrationSession|dehydrateSession|checkpointSession/.test(String(event.data ?? "")),
+                    );
+                    expect(
+                        scheduledLegacyActivities.length,
+                        "1.0.47 must schedule restored legacy lifecycle activity (needsHydrationSession/dehydrateSession/checkpointSession)",
+                    ).toBeGreaterThan(0);
+                }
 
                 // Trigger continue-as-new upgrade onto 1.0.86
                 await mgmt.setSessionModel(session.sessionId, UPGRADED_QUALIFIED_MODEL);

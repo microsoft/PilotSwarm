@@ -78,7 +78,16 @@ function persona(apiUrl, id) {
     };
 }
 
-async function seedRetiredSession({ env, catalog, duroxideClient, version, model, owner = ALICE, materializeRunning = false }) {
+async function seedRetiredSession({
+    env,
+    catalog,
+    duroxideClient,
+    version,
+    model,
+    owner = ALICE,
+    materializeRunning = false,
+    realisticHistory = false,
+}) {
     const sessionId = randomUUID();
     const orchId = `session-${sessionId}`;
     await catalog.createSession(sessionId, { model, owner });
@@ -87,18 +96,27 @@ async function seedRetiredSession({ env, catalog, duroxideClient, version, model
         state: "idle",
         lastError: null,
     });
-    if (materializeRunning) {
+    if (materializeRunning || realisticHistory) {
         // Simulate a real pre-upgrade session already materialized in Duroxide's
-        // instances table and parked waiting on the messages queue.
+        // instances table. When realisticHistory=true, record a completed
+        // activity plus a cancelled dequeue-vs-timer race breadcrumb before
+        // parking on the next dequeue (matching PilotSwarm's real turn loop).
         const seedProvider = await PostgresProvider.connectWithSchema(env.store, env.duroxideSchema);
         const seedRuntime = new Runtime(seedProvider, {
             dispatcherPollIntervalMs: 25,
             logLevel: "error",
         });
+        seedRuntime.registerActivity("seedRetiredTurn", async () => "ok");
         seedRuntime.registerOrchestrationVersioned(
             DURABLE_SESSION_ORCHESTRATION_NAME,
             version,
             function* seedParked(ctx) {
+                if (realisticHistory) {
+                    yield ctx.scheduleActivity("seedRetiredTurn", { sessionId });
+                    // Race a short timer against dequeueEvent so the losing
+                    // future records a real QueueSubscriptionCancelled breadcrumb.
+                    yield ctx.race(ctx.dequeueEvent("messages"), ctx.scheduleTimer(50));
+                }
                 yield ctx.dequeueEvent("messages");
                 return "";
             },
@@ -121,7 +139,13 @@ async function seedRetiredSession({ env, catalog, duroxideClient, version, model
             while (Date.now() < deadline) {
                 try {
                     const info = await duroxideClient.getInstanceInfo(orchId);
-                    if (info?.status === "Running" && info?.orchestrationVersion === version) break;
+                    if (info?.status === "Running" && info?.orchestrationVersion === version) {
+                        if (!realisticHistory) break;
+                        const history = await duroxideClient.readExecutionHistory(orchId, 1);
+                        const hasActivity = history.some((e) => e.kind === "ActivityCompleted");
+                        const hasTimer = history.some((e) => e.kind === "TimerFired");
+                        if (hasActivity && hasTimer) break;
+                    }
                 } catch {
                     // Wait until seedRuntime materializes the instance row
                 }
@@ -209,7 +233,7 @@ describe("retired session orchestration versions (1.0.26..1.0.81)", () => {
             expect(seededInfo?.orchestrationVersion).toBe("1.0.64");
             expect(seededInfo?.status).toBe("Running");
 
-            // Boundary 2: PilotSwarmClient send / sendAndWait
+            // Boundary 2: PilotSwarmClient send / sendAndWait / sendEvent / cancelPendingMessage (I3)
             const resumed = await client.resumeSession(sessionId);
             await expect(resumed.send("hello retired")).rejects.toMatchObject({
                 code: ORCHESTRATION_VERSION_RETIRED_CODE,
@@ -220,6 +244,21 @@ describe("retired session orchestration versions (1.0.26..1.0.81)", () => {
                 buildGuide: DURABLE_SESSION_LEGACY_BUILD_DOC,
             });
             await expect(resumed.sendAndWait("hello retired", 5_000)).rejects.toMatchObject({
+                code: ORCHESTRATION_VERSION_RETIRED_CODE,
+                statusCode: 409,
+                version: "1.0.64",
+            });
+            await expect(resumed.sendEvent("messages", { prompt: "event on retired" })).rejects.toMatchObject({
+                code: ORCHESTRATION_VERSION_RETIRED_CODE,
+                statusCode: 409,
+                version: "1.0.64",
+            });
+            await expect(resumed.cancelPendingMessage(["msg-1"])).rejects.toMatchObject({
+                code: ORCHESTRATION_VERSION_RETIRED_CODE,
+                statusCode: 409,
+                version: "1.0.64",
+            });
+            await expect(client.cancelPendingMessage(sessionId, ["msg-1"])).rejects.toMatchObject({
                 code: ORCHESTRATION_VERSION_RETIRED_CODE,
                 statusCode: 409,
                 version: "1.0.64",
@@ -326,10 +365,12 @@ describe("retired session orchestration versions (1.0.26..1.0.81)", () => {
             const retiredVersions = ["1.0.47", "1.0.64", "1.0.81"];
             const seeded = [];
             for (const version of retiredVersions) {
-                // 1.0.64 simulates a pre-upgrade session already materialized in
-                // Duroxide and parked on dequeueEvent("messages"); 1.0.47 & 1.0.81
-                // test freshly queued retired starts.
+                // 1.0.64 simulates a parked retired session; 1.0.81 simulates a
+                // realistic pre-upgrade history with a completed activity + a
+                // cancelled dequeue-vs-timer race breadcrumb (I1); 1.0.47 tests
+                // a freshly queued retired start.
                 const materializeRunning = version === "1.0.64";
+                const realisticHistory = version === "1.0.81";
                 const entry = await seedRetiredSession({
                     env,
                     catalog,
@@ -337,15 +378,16 @@ describe("retired session orchestration versions (1.0.26..1.0.81)", () => {
                     version,
                     model: FIXTURE_QUALIFIED_MODEL,
                     materializeRunning,
+                    realisticHistory,
                 });
-                if (materializeRunning) {
+                if (materializeRunning || realisticHistory) {
                     await duroxideClient.enqueueEvent(
                         entry.orchId,
                         "messages",
-                        JSON.stringify({ prompt: "background wake on parked retired session" }),
+                        JSON.stringify({ prompt: `background wake on retired ${version}` }),
                     );
                 }
-                seeded.push({ version, ...entry });
+                seeded.push({ version, realisticHistory, ...entry });
             }
 
             // Start the real worker with active 1.0.82..1.0.86 handlers + 1.0.26..1.0.81 sentinels.
@@ -372,22 +414,42 @@ describe("retired session orchestration versions (1.0.26..1.0.81)", () => {
                 "1.0.86",
             ]);
 
-            for (const { version, sessionId, orchId } of seeded) {
+            for (const { version, realisticHistory, sessionId, orchId } of seeded) {
                 const result = await duroxideClient.waitForOrchestration(orchId, 30_000);
                 expect(result?.status, `${version} sentinel status`).toBe("Failed");
-                const errorText = String(result?.error ?? "");
-                expect(errorText, `${version} names version`).toContain(`retired orchestration version ${version}`);
-                expect(errorText, `${version} names archive branch`).toContain(DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH);
-                expect(errorText, `${version} names build doc`).toContain(DURABLE_SESSION_LEGACY_BUILD_DOC);
 
                 const executions = await duroxideClient.listExecutions(orchId);
                 expect(executions, `${version} single execution`).toHaveLength(1);
 
-                const history = await duroxideClient.readExecutionHistory(orchId, executions[0]);
-                const scheduledActivities = history.filter((e) => e.kind === "ActivityScheduled");
-                const scheduledTimers = history.filter((e) => e.kind === "TimerCreated");
-                expect(scheduledActivities, `${version} zero activities`).toHaveLength(0);
-                expect(scheduledTimers, `${version} zero retry timers`).toHaveLength(0);
+                if (!realisticHistory) {
+                    const errorText = String(result?.error ?? "");
+                    expect(errorText, `${version} names version`).toContain(`retired orchestration version ${version}`);
+                    expect(errorText, `${version} names archive branch`).toContain(DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH);
+                    expect(errorText, `${version} names build doc`).toContain(DURABLE_SESSION_LEGACY_BUILD_DOC);
+
+                    const history = await duroxideClient.readExecutionHistory(orchId, executions[0]);
+                    const scheduledActivities = history.filter((e) => e.kind === "ActivityScheduled");
+                    const scheduledTimers = history.filter((e) => e.kind === "TimerCreated");
+                    expect(scheduledActivities, `${version} zero activities`).toHaveLength(0);
+                    expect(scheduledTimers, `${version} zero retry timers`).toHaveLength(0);
+                }
+
+                // I1: Regardless of whether Duroxide rewrites a cancelled-race replay
+                // error, the worker sentinel persists the actionable retired error
+                // durably to CMS (state="error", lastError, session.error event).
+                await expect.poll(async () => {
+                    const row = await catalog.getSession(sessionId);
+                    return row?.state === "error" && String(row?.lastError ?? "").includes(DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH);
+                }, { timeout: 10_000 }).toBe(true);
+                const cmsRow = await catalog.getSession(sessionId);
+                expect(cmsRow?.lastError).toContain(`retired orchestration version ${version}`);
+                expect(cmsRow?.lastError).toContain(DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH);
+                expect(cmsRow?.lastError).toContain(DURABLE_SESSION_LEGACY_BUILD_DOC);
+
+                await expect.poll(async () => {
+                    const evs = await catalog.getSessionEvents(sessionId);
+                    return evs.some((e) => e.eventType === "session.error" && e.data?.code === ORCHESTRATION_VERSION_RETIRED_CODE);
+                }, { timeout: 10_000 }).toBe(true);
 
                 // Even after the sentinel fails the instance, client and management
                 // sends still report ORCHESTRATION_VERSION_RETIRED (not generic terminal).
@@ -403,6 +465,48 @@ describe("retired session orchestration versions (1.0.26..1.0.81)", () => {
                     version,
                 });
             }
+
+            // I4: Worker cross-session activities (sendToSession / sendCommandToSession /
+            // notifyParent) fail fast with ORCHESTRATION_VERSION_RETIRED on a retired target.
+            const { registerActivities } = await import("../../src/session-proxy.ts");
+            const handlers = {};
+            registerActivities(
+                { registerActivity: (name, fn) => { handlers[name] = fn; } },
+                worker.sessionManager,
+                worker.sessionStore,
+                undefined,
+                catalog,
+                worker._provider,
+                env.store,
+                env.cmsSchema,
+                {
+                    duroxideSchema: env.duroxideSchema,
+                    factsSchema: env.factsSchema,
+                    modelProvidersPath,
+                },
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                "retired-cross-session-test",
+            );
+            const retiredTarget = seeded[0];
+            const stubActCtx = { traceInfo: () => {}, instanceId: "session-caller" };
+            await expect(
+                handlers.sendToSession(stubActCtx, { sessionId: retiredTarget.sessionId, message: "hello from peer" }),
+            ).rejects.toMatchObject({ code: ORCHESTRATION_VERSION_RETIRED_CODE, statusCode: 409, version: retiredTarget.version });
+            await expect(
+                handlers.sendCommandToSession(stubActCtx, { sessionId: retiredTarget.sessionId, command: { type: "cmd", cmd: "get_info", id: "c1" } }),
+            ).rejects.toMatchObject({ code: ORCHESTRATION_VERSION_RETIRED_CODE, statusCode: 409, version: retiredTarget.version });
+            await expect(
+                handlers.notifyParent(stubActCtx, {
+                    parentOrchId: retiredTarget.orchId,
+                    childOrchId: "session-child-1",
+                    childSessionId: "child-1",
+                    update: { type: "completed" },
+                }),
+            ).rejects.toMatchObject({ code: ORCHESTRATION_VERSION_RETIRED_CODE, statusCode: 409, version: retiredTarget.version });
         } finally {
             await worker?.stop?.();
             await mgmt?.stop?.();

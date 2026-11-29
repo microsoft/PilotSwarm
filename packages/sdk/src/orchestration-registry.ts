@@ -25,7 +25,16 @@ export const DURABLE_SESSION_ORCHESTRATION_REGISTRY: ReadonlyArray<{
     { version: DURABLE_SESSION_LATEST_VERSION, handler: durableSessionOrchestration_1_0_86 },
 ];
 
-function createRetiredOrchestrationSentinel(version: string) {
+export type RetiredSentinelObserver = (info: {
+    version: string;
+    sessionId?: string;
+    error: ReturnType<typeof retiredSessionOrchestrationError>;
+}) => void;
+
+export function createRetiredOrchestrationSentinel(
+    version: string,
+    onTriggered?: RetiredSentinelObserver,
+) {
     return function* retiredDurableSessionOrchestration(ctx: any, input: any): Generator<any, string, any> {
         const sessionId = typeof input?.sessionId === "string" && input.sessionId.trim()
             ? input.sessionId.trim()
@@ -37,6 +46,13 @@ function createRetiredOrchestrationSentinel(version: string) {
         ctx?.traceInfo?.(
             `[orch] ${err.code} version=${version}${sessionId ? ` session=${sessionId}` : ""}`,
         );
+        if (onTriggered) {
+            try {
+                onTriggered({ version, ...(sessionId ? { sessionId } : {}), error: err });
+            } catch {
+                // Never mask the retired error with an observer failure.
+            }
+        }
         throw err;
     };
 }

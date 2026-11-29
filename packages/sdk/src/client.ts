@@ -709,6 +709,7 @@ export class PilotSwarmClient {
         if (ids.length === 0) return;
         if (!this.duroxideClient) return;
         const orchestrationId = `session-${sessionId}`;
+        await this._assertOrchestrationVersionSupported(orchestrationId, sessionId, "cancelPendingMessage");
         await this.duroxideClient.enqueueEvent(
             orchestrationId,
             "messages",
@@ -1022,13 +1023,7 @@ export class PilotSwarmClient {
         // session's existing Duroxide instance runs a retired orchestration
         // version (1.0.26..1.0.81). Fails open only on NotFound / transient
         // read errors so brand-new starts are unaffected.
-        const existingVersion = await this._readOrchestrationVersion(orchestrationId);
-        if (isRetiredSessionOrchestrationVersion(existingVersion)) {
-            throw retiredSessionOrchestrationError(existingVersion!, {
-                sessionId,
-                operation: "send",
-            });
-        }
+        await this._assertOrchestrationVersionSupported(orchestrationId, sessionId, "send");
 
         if (cmsRow?.isSystem) this.systemSessions.add(sessionId);
         if (
@@ -1181,6 +1176,22 @@ export class PilotSwarmClient {
     /** @internal */
     _getDuroxideClient() {
         return this.duroxideClient;
+    }
+
+    /**
+     * @internal Throws ORCHESTRATION_VERSION_RETIRED (409) when the existing
+     * Duroxide instance runs a retired orchestration version. Fails open on
+     * NotFound or transient read errors.
+     */
+    async _assertOrchestrationVersionSupported(
+        orchestrationId: string,
+        sessionId: string,
+        operation: string,
+    ): Promise<void> {
+        const existingVersion = await this._readOrchestrationVersion(orchestrationId);
+        if (isRetiredSessionOrchestrationVersion(existingVersion)) {
+            throw retiredSessionOrchestrationError(existingVersion!, { sessionId, operation });
+        }
     }
 
     /**
@@ -1768,6 +1779,7 @@ export class PilotSwarmSession {
         const duroxideClient = this.client._getDuroxideClient();
         const orchestrationId = this.lastOrchestrationId ?? `session-${this.sessionId}`;
         if (duroxideClient) {
+            await this.client._assertOrchestrationVersionSupported?.(orchestrationId, this.sessionId, "sendEvent");
             await duroxideClient.enqueueEvent(
                 orchestrationId,
                 "messages",
@@ -1791,6 +1803,7 @@ export class PilotSwarmSession {
         const duroxideClient = this.client._getDuroxideClient();
         if (!duroxideClient) return;
         const orchestrationId = this.lastOrchestrationId ?? `session-${this.sessionId}`;
+        await this.client._assertOrchestrationVersionSupported?.(orchestrationId, this.sessionId, "cancelPendingMessage");
         await duroxideClient.enqueueEvent(
             orchestrationId,
             "messages",

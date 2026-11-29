@@ -78,8 +78,10 @@ export function retiredSessionOrchestrationError(
     opts?: { sessionId?: string; operation?: string },
 ): RetiredSessionOrchestrationError {
     const floorPatch = parseSessionOrchestrationPatch(DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION) ?? 82;
+    const minPatch = parseSessionOrchestrationPatch(DURABLE_SESSION_RETIRED_MIN_VERSION) ?? 26;
     const retiredMax = floorPatch > 0 ? `1.0.${floorPatch - 1}` : DURABLE_SESSION_RETIRED_MAX_VERSION;
-    const retiredRange = `${DURABLE_SESSION_RETIRED_MIN_VERSION}..${retiredMax}`;
+    const retiredMin = floorPatch <= minPatch ? "1.0.0" : DURABLE_SESSION_RETIRED_MIN_VERSION;
+    const retiredRange = floorPatch <= 0 ? "none" : `${retiredMin}..${retiredMax}`;
     const supportedRange = `${DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION}..${DURABLE_SESSION_LATEST_VERSION}`;
     const subject = opts?.sessionId
         ? `Session ${opts.sessionId.slice(0, 8)} uses retired orchestration version ${version}`

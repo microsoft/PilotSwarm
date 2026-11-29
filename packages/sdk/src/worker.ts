@@ -17,6 +17,7 @@ import {
     DURABLE_SESSION_ORCHESTRATION_NAME,
     DURABLE_SESSION_ORCHESTRATION_REGISTRY,
     DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS,
+    createRetiredOrchestrationSentinel,
 } from "./orchestration-registry.js";
 import { PgSessionCatalog, resolveEffectiveSpawnOwner } from "./cms.js";
 import { createAgentDiscoveryTool } from "./agent-discovery.js";
@@ -1043,11 +1044,52 @@ export class PilotSwarmWorker {
         // strictly increasing semver order, and kept out of
         // DURABLE_SESSION_ORCHESTRATION_REGISTRY so worker capabilities
         // advertise only active supported versions.
+        //
+        // I1: Duroxide's finalize_turn can overwrite a step-0 generator throw
+        // with a Nondeterminism cancellation mismatch when the retired history
+        // holds cancelled race futures. Persist the actionable error durably to
+        // CMS (state="error", lastError, session.error event) via a best-effort
+        // observer whenever a sentinel fires so the operator/user always sees
+        // ORCHESTRATION_VERSION_RETIRED + the archive branch/guide pointer.
+        const onRetiredSentinelTriggered = ({ version, sessionId, error }: {
+            version: string;
+            sessionId?: string;
+            error: ReturnType<typeof import("./orchestration-version.js").retiredSessionOrchestrationError>;
+        }) => {
+            if (!sessionId || !this._catalog) return;
+            const catalog = this._catalog;
+            const nodeId = this.config.workerNodeId;
+            void (async () => {
+                try {
+                    await catalog.updateSession(sessionId, {
+                        state: "error",
+                        lastError: error.message,
+                        waitReason: null,
+                        lastActiveAt: new Date(),
+                    });
+                } catch {}
+                try {
+                    await catalog.recordEvents(sessionId, [{
+                        eventType: "session.error",
+                        data: {
+                            code: error.code,
+                            version,
+                            message: error.message,
+                            retiredRange: error.retiredRange,
+                            supportedRange: error.supportedRange,
+                            archiveBranch: error.archiveBranch,
+                            archiveUrl: error.archiveUrl,
+                            buildGuide: error.buildGuide,
+                        },
+                    }], nodeId);
+                } catch {}
+            })();
+        };
         for (const sentinel of DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS) {
             this.runtime.registerOrchestrationVersioned(
                 DURABLE_SESSION_ORCHESTRATION_NAME,
                 sentinel.version,
-                sentinel.handler,
+                createRetiredOrchestrationSentinel(sentinel.version, onRetiredSentinelTriggered),
             );
         }
         for (const registration of DURABLE_SESSION_ORCHESTRATION_REGISTRY) {

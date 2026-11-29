@@ -11,7 +11,7 @@
  *   --ref <git-ref>      Archive branch, tag, or commit SHA
  *                        (default: waldemort/archive-tui-and-legacy-orchestrations)
  *   --min <1.0.N>        Oldest orchestration version to restore (default: 1.0.47, min: 1.0.26)
- *   --max <1.0.N>        Newest retired version to restore (default: 1.0.81, max: 1.0.81)
+ *                        Restores every version continuously from --min through 1.0.81.
  *   --repo-root <path>   Repository root to modify (default: parent of scripts/)
  *   --dry-run            Print planned changes without modifying files
  *   --help, -h           Show this help message
@@ -24,9 +24,8 @@ import { fileURLToPath } from "node:url";
 
 const DEFAULT_ARCHIVE_REF = "waldemort/archive-tui-and-legacy-orchestrations";
 const DEFAULT_MIN_VERSION = "1.0.47";
-const DEFAULT_MAX_VERSION = "1.0.81";
-const MIN_ARCHIVE_PATCH = 26;
 const MAX_ARCHIVE_PATCH = 81;
+const MIN_ARCHIVE_PATCH = 26;
 const LEGACY_LIFECYCLE_ACTIVITY_MAX_PATCH = 57;
 const VERSION_RE = /^1\.0\.(0|[1-9]\d*)$/;
 
@@ -36,8 +35,7 @@ function printHelp() {
 
 Options:
   --ref <git-ref>      Archive ref (default: ${DEFAULT_ARCHIVE_REF})
-  --min <1.0.N>        Oldest version to restore (default: ${DEFAULT_MIN_VERSION}, min: 1.0.${MIN_ARCHIVE_PATCH})
-  --max <1.0.N>        Newest retired version to restore (default: ${DEFAULT_MAX_VERSION}, max: 1.0.${MAX_ARCHIVE_PATCH})
+  --min <1.0.N>        Oldest version to restore (default: ${DEFAULT_MIN_VERSION}, min: 1.0.${MIN_ARCHIVE_PATCH}; restores continuously through 1.0.${MAX_ARCHIVE_PATCH})
   --repo-root <path>   Repository root (default: auto-detected from script path)
   --dry-run            Show planned changes without writing files
   --help, -h           Show help
@@ -67,7 +65,6 @@ function parseArgs(argv) {
     const opts = {
         ref: DEFAULT_ARCHIVE_REF,
         min: DEFAULT_MIN_VERSION,
-        max: DEFAULT_MAX_VERSION,
         repoRoot: path.resolve(scriptDir, ".."),
         dryRun: false,
         help: false,
@@ -86,10 +83,6 @@ function parseArgs(argv) {
             opts.min = argv[++i];
         } else if (arg.startsWith("--min=")) {
             opts.min = arg.slice("--min=".length);
-        } else if (arg === "--max" && argv[i + 1]) {
-            opts.max = argv[++i];
-        } else if (arg.startsWith("--max=")) {
-            opts.max = arg.slice("--max=".length);
         } else if (arg === "--repo-root" && argv[i + 1]) {
             opts.repoRoot = path.resolve(argv[++i]);
         } else if (arg.startsWith("--repo-root=")) {
@@ -110,18 +103,22 @@ function git(repoRoot, args, encoding = "utf8") {
 }
 
 function resolveArchiveCommit(repoRoot, ref) {
-    const candidates = [ref, `refs/heads/${ref}`, `refs/remotes/origin/${ref}`];
+    const trimmed = String(ref || "").trim();
+    if (!trimmed || trimmed.startsWith("-")) {
+        throw new Error(`Invalid archive ref '${ref}': ref must be non-empty and must not start with '-'.`);
+    }
+    const candidates = [trimmed, `refs/heads/${trimmed}`, `refs/remotes/origin/${trimmed}`];
     for (const candidate of candidates) {
         try {
-            const sha = git(repoRoot, ["rev-parse", "--verify", `${candidate}^{commit}`]).trim();
+            const sha = git(repoRoot, ["rev-parse", "--verify", "--end-of-options", `${candidate}^{commit}`]).trim();
             if (sha) return { sha, resolvedRef: candidate };
         } catch {
             // Try next candidate
         }
     }
     throw new Error(
-        `Archive ref '${ref}' was not found locally. Fetch it first with:\n` +
-        `  git fetch origin ${ref}`,
+        `Archive ref '${trimmed}' was not found locally. Fetch it first with:\n` +
+        `  git fetch origin -- ${trimmed}`,
     );
 }
 
@@ -327,11 +324,14 @@ function rewriteOrchestrationRegistry(repoRoot, restoredVersions, dryRun) {
         ({ patch }) => `    { version: "1.0.${patch}", handler: durableSessionOrchestration_1_0_${patch} },`,
     );
 
-    const sentinelTailStart = current.indexOf("function createRetiredOrchestrationSentinel(");
-    if (sentinelTailStart < 0) {
+    const sentinelTailStart = current.indexOf("export type RetiredSentinelObserver =");
+    const fallbackTailStart = sentinelTailStart >= 0
+        ? sentinelTailStart
+        : current.indexOf("export function createRetiredOrchestrationSentinel(");
+    if (fallbackTailStart < 0) {
         throw new Error(`Could not locate sentinel builder in ${registryRel}.`);
     }
-    const sentinelTail = current.slice(sentinelTailStart);
+    const sentinelTail = current.slice(fallbackTailStart);
 
     const nextRegistry = [
         "import {",
@@ -372,10 +372,7 @@ function main() {
     }
 
     const minPatch = parsePatch("--min", opts.min);
-    const maxPatch = parsePatch("--max", opts.max);
-    if (minPatch > maxPatch) {
-        throw new Error(`--min (1.0.${minPatch}) must be <= --max (1.0.${maxPatch}).`);
-    }
+    const maxPatch = MAX_ARCHIVE_PATCH;
 
     const { sha, resolvedRef } = resolveArchiveCommit(opts.repoRoot, opts.ref);
     const restoredVersions = [];

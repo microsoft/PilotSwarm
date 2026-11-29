@@ -13,6 +13,7 @@
 
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import {
+    ORCHESTRATION_VERSION_RETIRED_CODE,
     isRetiredSessionOrchestrationVersion,
     retiredSessionOrchestrationError,
 } from "./orchestration-version.js";
@@ -377,6 +378,7 @@ function isIgnorableCancelError(error: unknown): boolean {
 }
 
 function isIgnorableRestartCommandError(error: unknown): boolean {
+    if ((error as any)?.code === ORCHESTRATION_VERSION_RETIRED_CODE) return true;
     const message = String((error as any)?.message || error || "");
     return isIgnorableCancelError(error) || /not started|status=(?:missing|notfound|unknown)/i.test(message);
 }

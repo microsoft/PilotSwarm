@@ -112,30 +112,38 @@ node -e 'import("./packages/sdk/dist/index.js").then(m => console.log({ floor: m
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `--ref <git-ref>` | `waldemort/archive-tui-and-legacy-orchestrations` | Archive branch, tag, or commit SHA supplying the retired files. |
-| `--min <1.0.N>` | `1.0.47` | Oldest orchestration version to restore (`1.0.26` through `1.0.81`). |
-| `--max <1.0.N>` | `1.0.81` | Newest retired orchestration version to restore (`--min` through `1.0.81`). |
+| `--ref <git-ref>` | `waldemort/archive-tui-and-legacy-orchestrations` | Archive branch, tag, or commit SHA supplying retired files. Must not start with `-`. |
+| `--min <1.0.N>` | `1.0.47` | Oldest version to restore (`1.0.26` through `1.0.81`). Restores continuously through `1.0.81`. |
 | `--repo-root <path>` | Repo root above `scripts/` | Target checkout directory to modify. |
 | `--dry-run` | `false` | Print planned extraction and floor changes without writing files. |
 
 ---
 
-## 5. Drain and Return to Standard Main
+## 5. Deploy Ordering, Drain, and Return to Standard Main
 
-After deploying the temporary worker image, drain active legacy sessions before returning to standard builds.
+Sentinel failure is irreversible. Once a standard `main` worker wakes a retired session, its Duroxide execution becomes `Failed` and cannot resume on a legacy worker.
 
-1. Query Duroxide `instances` for running rows with `orchestration_version < '1.0.82'`.
-2. Let active sessions cross a continue-as-new boundary, or issue `set_model` to force an upgrade onto `1.0.86`.
-3. Delete abandoned retired sessions with `managementClient.deleteSession(sessionId)`.
-4. Re-query Duroxide `instances` and verify zero running rows remain below `1.0.82`.
-5. Redeploy the standard `main` worker image and discard the temporary graft worktree.
+Follow this strict rollout order whenever a database may contain running pre-`1.0.82` sessions:
+
+1. Run the census query below **before** deploying any standard `main` worker onto the database.
+2. If the census returns any rows, deploy the legacy-enabled worker image across **all** worker replicas.
+3. Never mix standard `main` workers and legacy-enabled workers on the same database during drain.
+4. Let active sessions cross a continue-as-new boundary, or run `set_model` to move them onto `1.0.86`.
+5. Delete abandoned retired sessions with `managementClient.deleteSession(sessionId)`.
+6. Re-run the census query and confirm zero running rows remain below `1.0.82`.
+7. Roll out the standard `main` worker image and discard the temporary graft worktree.
+
+The default Duroxide schema is `ps_duroxide` (`PILOTSWARM_DUROXIDE_SCHEMA`). Replace `ps_duroxide` with your configured schema name if customized.
 
 ```sql
-SELECT instance_id, orchestration_version, status
-FROM duroxide.instances
-WHERE orchestration_name = 'durable-session-v2'
-  AND status = 'Running'
-  AND string_to_array(orchestration_version, '.')::int[] < ARRAY[1, 0, 82];
+SELECT i.instance_id, i.orchestration_version, e.status
+FROM ps_duroxide.instances i
+JOIN ps_duroxide.executions e
+  ON e.instance_id = i.instance_id
+ AND e.execution_id = i.current_execution_id
+WHERE i.orchestration_name = 'durable-session-v2'
+  AND e.status = 'Running'
+  AND string_to_array(i.orchestration_version, '.')::int[] < ARRAY[1, 0, 82];
 ```
 
 ---

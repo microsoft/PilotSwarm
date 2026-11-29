@@ -199,12 +199,26 @@ describe("retained older orchestration versions (1.0.82..1.0.85 -> 1.0.86)", () 
                             DURABLE_SESSION_LATEST_VERSION,
                         );
 
+                        // M4: explicitly verify zero Nondeterminism or failed executions across every execution.
+                        for (const execId of await duroxideClient.listExecutions(orchId)) {
+                            const history = await duroxideClient.readExecutionHistory(orchId, execId);
+                            const failures = history.filter(
+                                (event) => /^(Orchestration|Execution)\w*Failed$/.test(String(event.kind ?? ""))
+                                    || /nondetermin/i.test(String(event.data ?? "")),
+                            );
+                            expect(failures, `${version} exec ${execId} zero failures/nondeterminism`).toEqual([]);
+                        }
+
                         const row = await catalog.getSession(session.sessionId);
                         expect(row?.model).toBe(UPGRADED_QUALIFIED_MODEL);
                         expect(row?.state).not.toBe("error");
                         expect(row?.state).not.toBe("failed");
 
                         const events = await catalog.getSessionEvents(session.sessionId);
+                        const nondeterminismEvents = events.filter(
+                            (e) => /nondetermin/i.test(JSON.stringify(e.data ?? "")),
+                        );
+                        expect(nondeterminismEvents, `${version} zero CMS nondeterminism events`).toEqual([]);
                         const assistantTexts = events
                             .filter((e) => e.eventType === "assistant.message")
                             .map((e) => String(e.data?.content ?? ""));

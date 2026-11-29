@@ -39,6 +39,10 @@ import type { ManagedSession } from "./managed-session.js";
 import type { AgentConfig } from "./agent-loader.js";
 import { systemChildAgentUUID } from "./agent-loader.js";
 import { PilotSwarmClient } from "./client.js";
+import {
+    isRetiredSessionOrchestrationVersion,
+    retiredSessionOrchestrationError,
+} from "./orchestration-version.js";
 import { buildStoredSessionTitle, getNamedAgentTitlePrefix, PilotSwarmManagementClient, type SessionOrchestrationStats } from "./management-client.js";
 import { replyInternalSessionMessage, sendInternalSessionMessage } from "./session-messages.js";
 import { loadKnowledgeIndexFromFactStore } from "./knowledge-index.js";
@@ -879,6 +883,37 @@ function observeToolCompletion(event: { eventType: string; data: unknown }): voi
     try {
         runtimeMetrics().toolCall(isFailureToolCompletion(event.data) ? "error" : "success");
     } catch {}
+}
+
+async function readTargetOrchestrationVersion(
+    duroxideClient: any,
+    targetOrchId: string,
+): Promise<string | null> {
+    if (!duroxideClient || typeof duroxideClient.getInstanceInfo !== "function") return null;
+    try {
+        const info = await duroxideClient.getInstanceInfo(targetOrchId);
+        const version = typeof info?.orchestrationVersion === "string"
+            ? info.orchestrationVersion.trim()
+            : "";
+        return version || null;
+    } catch {
+        return null;
+    }
+}
+
+async function assertTargetOrchestrationSupported(
+    duroxideClient: any,
+    targetOrchId: string,
+    targetSessionId: string,
+    operation: string,
+): Promise<void> {
+    const version = await readTargetOrchestrationVersion(duroxideClient, targetOrchId);
+    if (isRetiredSessionOrchestrationVersion(version)) {
+        throw retiredSessionOrchestrationError(version!, {
+            sessionId: targetSessionId,
+            operation,
+        });
+    }
 }
 
 // ─── SessionProxy ────────────────────────────────────────────────
@@ -3206,15 +3241,21 @@ export function registerActivities(
                     }
 
                     const target = await catalog!.getSession(targetId).catch(() => null);
+                    const sdkClient = await getInlineClient();
+                    const targetOrchId = `session-${targetId}`;
+                    await assertTargetOrchestrationSupported(
+                        (sdkClient as any)._getDuroxideClient(),
+                        targetOrchId,
+                        targetId,
+                        "message_agent_session",
+                    );
                     if (target && ["failed", "terminated"].includes(String(target.state))) {
                         return `[SYSTEM: message_agent_session failed — session ${targetId.slice(0, 8)} is ${target.state} and cannot accept messages.]`;
                     }
-
-                    const sdkClient = await getInlineClient();
                     bridgeStep("message_agent_session", "queueing the message");
                     // FU-9: an agent's words, from this session, never merged with a person's.
                     await (sdkClient as any)._getDuroxideClient().enqueueEvent(
-                        `session-${targetId}`,
+                        targetOrchId,
                         "messages",
                         JSON.stringify({ prompt: message, sender: agentSender(input.sessionId, `agent ${input.sessionId.slice(0, 8)}`) }),
                     );
@@ -3258,27 +3299,35 @@ export function registerActivities(
 
                     const target = await catalog!.getSession(targetId).catch(() => null);
                     const sdkClient = await getInlineClient();
+                    const targetOrchId = `session-${targetId}`;
+                    const targetVersion = await readTargetOrchestrationVersion(sdkClient._getDuroxideClient(), targetOrchId);
+                    const targetRetired = isRetiredSessionOrchestrationVersion(targetVersion);
                     const reason = args.reason ?? `${action} requested by agent-manager`;
 
                     if (action === "delete") {
-                        // A terminal session has no live orchestration to ask,
-                        // so the row is removed directly — mirroring
-                        // deleteAgent rather than inventing a second rule.
-                        if (target && ["completed", "failed", "cancelled", "terminated"].includes(String(target.state))) {
+                        // A terminal or retired session has no supported live
+                        // orchestration to ask, so the row is removed directly.
+                        if (targetRetired || (target && ["completed", "failed", "cancelled", "terminated"].includes(String(target.state)))) {
                             bridgeStep("manage_agent_session", "deleting the session");
                             await sdkClient.deleteSession(targetId);
-                            return `[SYSTEM: session ${targetId.slice(0, 8)} was already ${target.state} and has been deleted. Reason: ${reason}]`;
+                            return `[SYSTEM: session ${targetId.slice(0, 8)} was already ${targetRetired ? `retired (${targetVersion})` : target!.state} and has been deleted. Reason: ${reason}]`;
                         }
                         const deleteCommand = { type: "cmd", cmd: "delete", id: `delete-mgr-${Date.now()}`, args: { reason } };
                         // S7-DX2 follow-up: a workflow is deleted in its store at once; any other session gets the command queued.
                         bridgeStep("manage_agent_session", "applying the delete");
                         if (!await operatorCommandApplied(sdkClient, targetId, deleteCommand)) {
                             bridgeStep("manage_agent_session", "queueing the delete");
-                            await sdkClient._getDuroxideClient().enqueueEvent(`session-${targetId}`, "messages", JSON.stringify(deleteCommand));
+                            await sdkClient._getDuroxideClient().enqueueEvent(targetOrchId, "messages", JSON.stringify(deleteCommand));
                         }
                         return `[SYSTEM: graceful deletion requested for ${targetId}. It cancels its descendants first, then deletes itself. Poll read_session_info to confirm. Reason: ${reason}]`;
                     }
 
+                    if (targetRetired) {
+                        throw retiredSessionOrchestrationError(targetVersion!, {
+                            sessionId: targetId,
+                            operation: `manage_agent_session:${action}`,
+                        });
+                    }
                     const cmd = action === "complete" ? "done" : "cancel";
                     const command = { type: "cmd", cmd, id: `${cmd}-mgr-${Date.now()}`, args: { reason } };
                     // S7-DX2 follow-up: a workflow's active run ends in its store at once; the command is then queued only when
@@ -3289,7 +3338,7 @@ export function registerActivities(
                         // The mark and its command are one step for the fence, so it never leaves a mark without its command.
                         bridgeStep("manage_agent_session", `queueing the ${action}`);
                         if (catalog) await recordSessionEndRequested(catalog, targetId, command, input.sessionId);
-                        await sdkClient._getDuroxideClient().enqueueEvent(`session-${targetId}`, "messages", JSON.stringify(command));
+                        await sdkClient._getDuroxideClient().enqueueEvent(targetOrchId, "messages", JSON.stringify(command));
                     }
                     return `[SYSTEM: ${action} requested for ${targetId}. It settles on its own schedule — poll read_session_info to confirm. Reason: ${reason}]`;
                 } catch (error: any) {
@@ -3400,8 +3449,12 @@ export function registerActivities(
                         store: host.store,
                         authorizeNotice: (workflowSessionId, parentSessionId) => authorizeWorkflowTestNotice(
                             id => catalog!.getSession(id), workflowSessionId, parentSessionId),
-                        notice: (parentSessionId, prompt, clientMessageId) => host.duroxideClient.enqueueEvent(`session-${parentSessionId}`, "messages",
-                            JSON.stringify({ prompt, sender: { kind: "system", display: "workflow test" }, clientMessageIds: [clientMessageId] })),
+                        notice: async (parentSessionId, prompt, clientMessageId) => {
+                            const parentOrchId = `session-${parentSessionId}`;
+                            await assertTargetOrchestrationSupported(host.duroxideClient, parentOrchId, parentSessionId, "workflowTestNotice");
+                            await host.duroxideClient.enqueueEvent(parentOrchId, "messages",
+                                JSON.stringify({ prompt, sender: { kind: "system", display: "workflow test" }, clientMessageIds: [clientMessageId] }));
+                        },
                     }, workflowTestScope, input.sessionId)(tool, args);
                 },
             } : {}),
@@ -4070,6 +4123,12 @@ export function registerActivities(
                 try {
                     const child = await resolveManagedChild(args.agent_id);
                     const sdkClient = await getInlineClient();
+                    await assertTargetOrchestrationSupported(
+                        sdkClient._getDuroxideClient(),
+                        child.orchId,
+                        child.sessionId,
+                        "regenerate_agent",
+                    );
                     bridgeStep("regenerate_agent", "queueing the regeneration");
                     await sdkClient._getDuroxideClient().enqueueEvent(
                         child.orchId,
@@ -4135,6 +4194,12 @@ export function registerActivities(
                     }
                     const queue = async () => {
                         const sdkClient = await getInlineClient();
+                        await assertTargetOrchestrationSupported(
+                            sdkClient._getDuroxideClient(),
+                            child.orchId,
+                            child.sessionId,
+                            "message_agent",
+                        );
                         bridgeStep("message_agent", "queueing the message");
                         await sdkClient._getDuroxideClient().enqueueEvent(
                             child.orchId,
@@ -4356,6 +4421,12 @@ export function registerActivities(
                         );
                     }
                     const sdkClient = await getInlineClient();
+                    await assertTargetOrchestrationSupported(
+                        sdkClient._getDuroxideClient(),
+                        child.orchId,
+                        child.sessionId,
+                        "complete_agent",
+                    );
                     const cmdId = `done-inline-${Date.now()}`;
                     const command = { type: "cmd", cmd: "done", id: cmdId, args: { reason: "Completed by parent" }, requestedBy: input.sessionId };
                     // S7-DX2: a workflow child's command goes through the store first, as the orchestration's path sends it.
@@ -4400,6 +4471,12 @@ export function registerActivities(
                         );
                     }
                     const sdkClient = await getInlineClient();
+                    await assertTargetOrchestrationSupported(
+                        sdkClient._getDuroxideClient(),
+                        child.orchId,
+                        child.sessionId,
+                        "cancel_agent",
+                    );
                     const cmdId = `cancel-inline-${Date.now()}`;
                     const command = { type: "cmd", cmd: "cancel", id: cmdId, args: { reason: args.reason ?? "Cancelled by parent" }, requestedBy: input.sessionId };
                     // S7-DX2: a workflow child's command goes through the store first, as the orchestration's path sends it.
@@ -4437,7 +4514,8 @@ export function registerActivities(
                 try {
                     const child = await resolveManagedChild(args.agent_id);
                     const sdkClient = await getInlineClient();
-                    if (child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
+                    const childVersion = await readTargetOrchestrationVersion(sdkClient._getDuroxideClient(), child.orchId);
+                    if (isRetiredSessionOrchestrationVersion(childVersion) || child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
                         bridgeStep("delete_agent", "deleting the child");
                         await sdkClient.deleteSession(child.sessionId);
                         return `[SYSTEM: Sub-agent ${child.orchId} has been deleted.${args.reason ? ` Reason: ${args.reason}` : ""}]`;
@@ -6712,6 +6790,13 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
+            const orchestrationId = `session-${input.sessionId}`;
+            await assertTargetOrchestrationSupported(
+                (sdkClient as any).duroxideClient,
+                orchestrationId,
+                input.sessionId,
+                "sendToSession",
+            );
             const info = await (sdkClient as any)._getSessionInfo(input.sessionId);
             if (info?.status === "failed") {
                 throw new Error(
@@ -6731,7 +6816,6 @@ export function registerActivities(
             }
             // Enqueue directly to the orchestration's event queue. FU-9: the calling orchestration is an agent session
             // (a parent's message_agent, a child's failure report), so its prompt is an agent's, never a person's.
-            const orchestrationId = `session-${input.sessionId}`;
             const sender = agentSender(sessionIdOfInstance(activityCtx?.instanceId),
                 input.message.startsWith("[CHILD_UPDATE") ? "sub-agent" : "parent agent");
             await (sdkClient as any).duroxideClient.enqueueEvent(
@@ -6805,6 +6889,12 @@ export function registerActivities(
         try {
             await startInternalClient(sdkClient);
             const orchestrationId = `session-${input.sessionId}`;
+            await assertTargetOrchestrationSupported(
+                (sdkClient as any).duroxideClient,
+                orchestrationId,
+                input.sessionId,
+                "sendCommandToSession",
+            );
             await (sdkClient as any).duroxideClient.enqueueEvent(
                 orchestrationId,
                 "messages",
@@ -6957,6 +7047,8 @@ export function registerActivities(
         if (!provider) throw new Error("No provider available");
         const { Client } = (await import("node:module")).createRequire(import.meta.url)("duroxide");
         const client = new Client(provider);
+        const parentSessionId = input.parentOrchId.replace(/^session-/, "");
+        await assertTargetOrchestrationSupported(client, input.parentOrchId, parentSessionId, "notifyParent");
         await client.enqueueEvent(
             input.parentOrchId,
             "child_updates",
@@ -7222,8 +7314,15 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
+            const distillerOrchId = `session-${distillerSessionId}`;
+            await assertTargetOrchestrationSupported(
+                (sdkClient as any).duroxideClient,
+                distillerOrchId,
+                distillerSessionId,
+                `distiller:${cmd}`,
+            );
             await (sdkClient as any).duroxideClient.enqueueEvent(
-                `session-${distillerSessionId}`,
+                distillerOrchId,
                 "messages",
                 JSON.stringify({ type: "cmd", cmd, id: `${idPrefix}-${randomUUID()}` }),
             );

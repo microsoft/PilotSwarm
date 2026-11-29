@@ -7,6 +7,9 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
 import {
     DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION,
     DURABLE_SESSION_LATEST_VERSION,
@@ -124,4 +127,19 @@ test("PilotSwarmClient._startSessionsAt throws ORCHESTRATION_VERSION_RETIRED for
     }
 
     assert.throws(() => client._startSessionsAt("1.0.99"), /New sessions start at a registered version/);
+});
+
+test("enable-legacy-orchestrations.mjs rejects leading-dash --ref (M5) and unsupported --max gaps (I7)", () => {
+    const scriptPath = path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        "../../../../scripts/enable-legacy-orchestrations.mjs",
+    );
+    assert.throws(
+        () => execFileSync(process.execPath, [scriptPath, "--ref", "--all", "--dry-run"], { encoding: "utf8", stdio: "pipe" }),
+        /must not start with '-'/,
+    );
+    assert.throws(
+        () => execFileSync(process.execPath, [scriptPath, "--min", "1.0.47", "--max", "1.0.60", "--dry-run"], { encoding: "utf8", stdio: "pipe" }),
+        /Unknown or incomplete argument: --max/,
+    );
 });
