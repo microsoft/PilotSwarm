@@ -253,7 +253,7 @@ The diagrams below show both planes:
 
 #### 1. Local Source Setup
 
-This is the contributor/developer path described by `./run.sh local`: portal local mode with 4 local workers, PostgreSQL local or remote, and repo-local session state under `.tmp/`.
+This is the contributor/developer path described by `npm run portal:start`: portal local mode with embedded workers, PostgreSQL local or remote, and repo-local session state under `.tmp/`.
 
 Recommended observability stance:
 
@@ -262,7 +262,7 @@ Recommended observability stance:
 
 ```text
  Developer Terminal
- ./run.sh local
+ npm run portal:start
      │
      ▼
 ┌─────────────────────────────────────────────────────────────┐
@@ -303,7 +303,7 @@ For metrics, the cleanest shape is **one extra Collector container on the same D
 
 ```text
  Browser Portal                    SSH
- http://localhost:3001      ssh -p 2222 pilotswarm@localhost
+ http://localhost:3001
      │                                 │
      └──────────────┬──────────────────┘
               ▼

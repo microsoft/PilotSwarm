@@ -269,7 +269,7 @@ Facts use the same database as the runtime and CMS. Facts are session-scoped by 
 ```
 ┌─ Your Machine ──────────────────────────────────┐
 │  npx pilotswarm --env .env              │
-│  (or: ./run.sh)                                  │
+│  (or: npm run portal:start)                      │
 │                                                  │
 │    ├─ PilotSwarmWorker × 4 (poll DB)         │
 │    └─ PilotSwarmClient (sends messages)      │

@@ -8,9 +8,9 @@
  */
 import { createDevopsTools } from "./tools.js";
 
-export function register(worker) {
-    const workerMarker = worker?.workerNodeId || process.env.WORKER_NODE_ID || "local";
-    worker.registerTools(createDevopsTools({ workerMarker }));
+export function register(worker, context) {
+    const workerMarker = context?.workerNodeId || undefined;
+    worker.registerTools(createDevopsTools(workerMarker ? { workerMarker } : undefined));
 }
 
 export default {

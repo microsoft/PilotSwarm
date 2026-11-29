@@ -49,8 +49,8 @@ test("repository has zero tracked file paths matching /tui/i", () => {
 
 test("repository has zero TUI token traces outside exempted historical files", () => {
     const files = listTrackedFiles().filter((f) => !isExemptPath(f));
-    // Case-insensitive token/word/phrase check plus case-sensitive camelCase (e.g. resolveTuiColor, startTuiApp) and retired Ink/CLI-mode commands.
-    const forbiddenCI = /(?:^|[^a-z])tui(?![a-z])|TUI_|terminal[\s-]+ui|PORTAL_TUI_MODE|startTuiApp|pilotswarm-tui\.sh/i;
+    // Case-insensitive token/word/phrase check plus case-sensitive camelCase (e.g. resolveTuiColor, startTuiApp) and retired Ink/CLI/SSH traces.
+    const forbiddenCI = /(?:^|[^a-z])tui(?![a-z])|TUI_|terminal[\s-]+ui|PORTAL_TUI_MODE|startTuiApp|pilotswarm-tui\.sh|ssh\s+-p\s+2222|\.\/run\.sh\b|PILOTSWARM_SSH_PASSWORD/i;
     const forbiddenCS = /(?<=[a-z])Tui|\bInk\b|\bpilotswarm\s+(?:local|remote)\b/;
     const hits = [];
 

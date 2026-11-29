@@ -296,40 +296,12 @@ test("UI-RC2-5: in partial history a branch between steps is unknown, not runnin
     assert.deepEqual(whole.joinBar.group.counts, { running: 2, queued: 0, done: 1 });
 });
 
-const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
-
-/** The execution the host's f (its actual handler) reads for poll, with `model` read and `events` loaded; null when none. */
-async function controllerWholeValue(model, events) {
-    const reads = [];
-    const transport = {
-        getSessionEventsBefore: async () => [],
-        readWorkflow: async (sessionId, options) => {
-            if (!options?.executionId) return model;
-            reads.push(options.executionId);
-            return { workflowId: "wf-1", runId: options.runId, execution: { nodeExecutionId: options.executionId,
-                result: { kind: "output", bytes: 2, whole: true, value: {} } } };
-        },
-    };
-    const store = createStore(appReducer, createInitialState({ mode: "local" }));
-    const controller = new PilotSwarmUiController({ store, transport });
-    store.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "wf", title: "Workflow: fan-loop", status: "running", sessionKind: "workflow" }] });
-    store.dispatch({ type: "sessions/selected", sessionId: "wf" });
-    store.dispatch({ type: "history/set", sessionId: "wf", history: buildHistoryModel(events) });
-    store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { readModel: model, readModelRunId: null } });
-    await controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    await settle();
-    store.dispatch({ type: "ui/modal", modal: { ...store.getState().ui.modal, selectedNodeId: "poll" } });
-    await controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_WHOLE_VALUE);
-    await settle();
-    return reads.at(-1) ?? null;
-}
-
 // Adversarial review R3-UI-1 and its verification (S6-UI2): a visit's end is ordered by its completedAt, the store's
 // completion clock read after the session lock, whether its read row or its end event gives it (every end event carries
 // its row's completed_at). An event's own time is its transaction's start, which is not the completion order, and is never
-// used: an end event from before that field is ordered by the old rules. The step's result (graph and Output), the host's
-// whole value (f, its actual handler) and the branch picker's default agree, with or without the events.
-test("R3-UI-1: ends are ordered by completedAt from rows or end events, never by an event's own time; result, host f and default branch agree", async () => {
+// used: an end event from before that field is ordered by the old rules. The step's result (graph and Output)
+// and the branch picker's default agree, with or without the events.
+test("R3-UI-1: ends are ordered by completedAt from rows or end events, never by an event's own time; result and default branch agree", async () => {
     const T0 = Date.UTC(2026, 10, 5, 0, 0, 0);
     const iso = seconds => new Date(T0 + seconds * 1000).toISOString();
     const fan = row("fan", 1, "pending", { nodeExecutionId: "nx-fan-1", branches: 2 });

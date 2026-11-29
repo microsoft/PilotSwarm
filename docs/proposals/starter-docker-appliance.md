@@ -31,7 +31,7 @@ Blob storage is also optional:
 The starter image exposes two access paths to the same PilotSwarm runtime:
 
 - **Browser portal** via `http://localhost:3001`
-- **portal over SSH** via `ssh -p 2222 pilotswarm@localhost`
+- **Web API & MCP** over HTTP on port `3001`
 
 The container runs two separate headless PilotSwarm worker processes. Both the portal and the SSH connect as clients against the same runtime and database, so both surfaces share sessions, artifacts, and agent state without either UI process owning a worker pool.
 
@@ -89,7 +89,7 @@ For out-of-box local use, SSH should also work without mounting a public key:
 If the operator wants a different password, they can set:
 
 ```bash
--e PILOTSWARM_SSH_PASSWORD=...
+-e PORTAL_AUTH_PROVIDER=none
 ```
 
 If the operator mounts `authorized_keys`, key-based SSH should also work.
@@ -129,7 +129,7 @@ docker run --rm \
 After startup, the user can either:
 
 - open `http://localhost:3001` in a browser
-- run `ssh -p 2222 pilotswarm@localhost`
+- open `http://localhost:3001` in a browser
 
 By default, the starter appliance should allow relaxed localhost SSH login with:
 

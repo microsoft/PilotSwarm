@@ -10,7 +10,7 @@
 #   ./scripts/portal-start.sh --port 3001  # custom port
 #   ./scripts/portal-start.sh --no-auth    # LOCAL DEV ONLY: no sign-in, admin role
 #
-# Equivalent to ./run.sh but serves the shared browser workspace.
+# Serves the shared browser workspace locally or against remote workers.
 #
 # Stop with: ./scripts/portal-stop.sh
 

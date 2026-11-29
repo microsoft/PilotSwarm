@@ -1249,104 +1249,6 @@ export function workflowPickerItems(workflows = []) {
     });
 }
 
-/** @deprecated the grouped shape; kept only for the host's collapse tests. */
-export function buildGroupedAgentPickerItems(catalog = [], collapsedKeys = [], genericItem = null) {
-    const collapsed = new Set(collapsedKeys);
-    const items = [];
-
-    const builtins = catalog.filter((agent) => agent.builtin);
-    const packaged = catalog.filter((agent) => !agent.builtin);
-
-    // Generic sits ABOVE everything, outside both sections and outside every
-    // collapse. It is not an agent — it is the absence of one — and it is the
-    // most common pick, so it must never be a click away behind a twisty.
-    if (genericItem) items.push({ ...genericItem, depth: 0 });
-
-    if (builtins.length > 0) {
-        const builtinAgents = orderAgentsByComposition(builtins);
-        items.push({
-            id: `section:${AGENT_PICKER_BUILTIN_KEY}`,
-            kind: "section",
-            sectionKind: "builtin",
-            sectionKey: AGENT_PICKER_BUILTIN_KEY,
-            title: "Built-in",
-            meta: `${builtinAgents.length} agent${builtinAgents.length === 1 ? "" : "s"}`,
-            collapsed: collapsed.has(AGENT_PICKER_BUILTIN_KEY),
-            depth: 0,
-        });
-        if (!collapsed.has(AGENT_PICKER_BUILTIN_KEY)) {
-            // One level in from the header, so the section reads as a
-            // container rather than as a label floating above a flat list.
-            items.push(...builtinAgents.map((agent) => ({ ...agent, depth: agent.depth + 1 })));
-        }
-    }
-
-    // An empty category is omitted entirely rather than shown reading "0
-    // packages" — a heading whose only content is its own emptiness is noise.
-    for (const [sectionKey, title, belongs] of [
-        [AGENT_PICKER_SHARED_KEY, "Installed · Shared", (agent) => agent.group !== "mine"],
-        [AGENT_PICKER_MINE_KEY, "Installed · Yours", (agent) => agent.group === "mine"],
-    ]) {
-        const members = packaged.filter(belongs);
-        if (members.length === 0) continue;
-
-        const groups = new Map();
-        for (const agent of members) {
-            const key = agentPickerPackageKey(agent);
-            if (!groups.has(key)) groups.set(key, []);
-            groups.get(key).push(agent);
-        }
-        items.push({
-            id: `section:${sectionKey}`,
-            kind: "section",
-            sectionKind: "installed",
-            sectionKey,
-            title,
-            meta: `${groups.size} package${groups.size === 1 ? "" : "s"}`,
-            collapsed: collapsed.has(sectionKey),
-            depth: 0,
-        });
-        if (collapsed.has(sectionKey)) continue;
-
-        const keys = [...groups.keys()].sort((a, b) => {
-            const at = groups.get(a)[0];
-            const bt = groups.get(b)[0];
-            return String(at.packageTitle || at.packageName || "")
-                .localeCompare(String(bt.packageTitle || bt.packageName || ""));
-        });
-        for (const key of keys) {
-            const packageAgents = orderAgentsByComposition(groups.get(key));
-            const first = packageAgents[0] || {};
-            const entries = packageAgents.filter((agent) => agent.depth === 0).length;
-            items.push({
-                id: `section:${key}`,
-                kind: "section",
-                sectionKind: "package",
-                sectionKey: key,
-                title: first.packageTitle || first.packageName || "Package",
-                packageName: first.packageName || null,
-                packageSemver: first.packageSemver || null,
-                packageScope: first.packageScope || null,
-                ownerLabel: first.ownerLabel || null,
-                mine: first.group === "mine",
-                // No scope badge: the section it sits in already says which
-                // shelf this is, and repeating "[shared]" on every row under
-                // "Installed · Shared" is the kind of noise that makes a list
-                // harder to scan, not easier.
-                meta: `${entries} ${entries === 1 ? "entry" : "entries"} · ${packageAgents.length} agent${packageAgents.length === 1 ? "" : "s"}`,
-                collapsed: collapsed.has(key),
-                depth: 1,
-            });
-            if (collapsed.has(key)) continue;
-            // Package rows sit one level in from their section header, so
-            // their sub-agents start at depth 2.
-            items.push(...packageAgents.map((agent) => ({ ...agent, depth: agent.depth + 2 })));
-        }
-    }
-
-    return items;
-}
-
 function buildPromptAttachmentToken(filename) {
     return `📎 ${JSON.stringify(String(filename ?? ""))}`;
 }
@@ -7443,9 +7345,7 @@ export class PilotSwarmUiController {
      * exact `definitionHash` shown), publish_and_start (the same, with
      * `inputs` and optional `vars`) or start (the published `definitionHash`,
      * `inputs`, optional `vars`). Stop, cancel and an update that removes
-     * variables open the confirm dialog first; one opened from the host's
-     * workflow view or its variables form (modals) returns to it when it
-     * closes, sent or not. One
+     * variables open the confirm dialog first. One
      * command per session at a time: the view records it as `runCommand` ({
      * operation, runId, operationId, args, phase, message, code }). Accepted:
      * the record is cleared, the status line says what was accepted, and the
@@ -9581,20 +9481,16 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * Human input to a workflow agent state's subtree (design 03; T115, T116
-     * in the host): read what a person may send to `sessionId` from the
-     * server, once per session (its lineage never changes), and record it
-     * (ui.workflowInputPolicies), so the host's composer is read-only where
-     * the server refuses input. The server decides: getWorkflowInputPolicy
-     * (the host's direct transport) or the session access the Web API
-     * reports (its API mode). Only a session that may be in such a subtree
-     * by its loaded ancestry is asked about (workflowInputPolicyApplies): a
-     * root session, an ordinary agent tree and a workflow session never are.
-     * While it is asked, and after a read that failed or answered something
-     * unreadable, the session's check is "checking" or "failed"
-     * (selectWorkflowInputCheck): the composer shows that instead of the
-     * message box, and nothing is sent (owner decision q18); a failed read
-     * records no policy and the next call asks again. Never throws.
+     * Human input to a workflow agent state's subtree: read what a person may
+     * send to `sessionId` from the server once per session (its lineage never
+     * changes) and record it (`ui.workflowInputPolicies`), so the composer is
+     * read-only where the server refuses input. The server decides via
+     * `getWorkflowInputPolicy` (direct transport) or `getSessionAccess` (Web API).
+     * Only a session that may be in such a subtree by its loaded ancestry is
+     * asked about (`workflowInputPolicyApplies`): a root session, an ordinary
+     * agent tree, and a workflow session never are. While it is asked, and after
+     * a read that failed or answered something unreadable, the session's check
+     * is "checking" or "failed" (`selectWorkflowInputCheck`). Never throws.
      */
     async ensureWorkflowInputPolicy(sessionId) {
         const state = this.getState();
