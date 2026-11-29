@@ -47,7 +47,7 @@ test("a frozen 1.0.82 turn's declarations name its operations only", () => {
 test("on a 1.0.83 turn the declarations add the milestone operations and fields", () => {
     assert.deepEqual([...UPDATE_WORKFLOW_MILESTONE_OPERATIONS], MILESTONE_OPERATIONS);
     const update = UPDATE_WORKFLOW_MILESTONE_TOOL_SPEC;
-    assert.deepEqual([...update.parameters.properties.operation.enum], [...DECLARED_OPERATIONS, ...MILESTONE_OPERATIONS]);
+    assert.deepEqual([...update.parameters.properties.operation.enum], [...DECLARED_OPERATIONS, ...MILESTONE_OPERATIONS, "approval_respond"]);
     for (const name of Object.keys(UPDATE_WORKFLOW_TOOL_SPEC.parameters.properties)) assert.ok(Object.hasOwn(update.parameters.properties, name), name);
     for (const name of ["grace_seconds", "agent_mode", "fixtures", "scenario", "interception_id", "response", "seconds"]) {
         assert.ok(Object.hasOwn(update.parameters.properties, name), name);
@@ -208,7 +208,7 @@ test("the handler takes the milestone operations and reads each added argument",
     for (const operation of [...PRODUCTION_OPERATIONS, ...MILESTONE_OPERATIONS]) assert.ok(unknown.error.message.includes(operation), operation);
 });
 
-test("the milestone operations keep the production authorization: only the agent that created the workflow uses them", async () => {
+test("the milestone operations keep the production authorization: an unrelated session is refused them", async () => {
     const as = async (callerSessionId, workflowId, args) => JSON.parse(await updateWorkflowFromTool({ workflow_id: workflowId, operation_id: "op-1", ...args },
         { callerSessionId, host: hostOf() }));
     // Each with arguments that parse, so only authorization can refuse it; pause is a production operation, for comparison.
@@ -222,7 +222,7 @@ test("the milestone operations keep the production authorization: only the agent
     for (const [operation, args] of Object.entries(valid)) {
         const other = await as("someone-else", "wf", args);
         assert.deepEqual([other.ok, other.error.code], [false, "FORBIDDEN"], operation);
-        assert.equal(other.error.message, "Only the agent that created this workflow may change or read it with this tool.", operation);
+        assert.match(other.error.message, /^Only a session above this Workflow \(the session that started it, or one above that\) may read or control it/, operation);
         const missing = await as("parent", "nope", args);
         assert.deepEqual([missing.ok, missing.error.code], [false, "WORKFLOW_NOT_FOUND"], operation);
     }

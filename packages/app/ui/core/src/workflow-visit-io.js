@@ -6,6 +6,7 @@
  * the portal's Node panel and the TUI's details, in the same words. Pure: `now` only decides whether a time shows its date.
  */
 import { workflowNodeResult } from "./workflow-node-summary.js";
+import { workflowVisitProvenance } from "./workflow-rerun.js";
 import { workflowRunsText, workflowShortTime, workflowTimeTitle } from "./workflow-words.js";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -90,7 +91,8 @@ function outputOf(node, full) {
             summary: Boolean(result.summary), semantic: Boolean(result.semantic), error: Boolean(result.error), executionId: full.id };
         return { kind: "none", label: WORKFLOW_VISIT_WORDS.output, text: WORKFLOW_VISIT_WORDS.noOutput, truncated: false, executionId: full.id };
     }
-    const value = full.outputPreview === "null" ? null : workflowVisitValueText(full.outputPreview);
+    // A recorded JSON null is a result ("null", as the TUI says it); only a visit with no preview has no output.
+    const value = workflowVisitValueText(full.outputPreview);
     if (value) return { kind: "output", label: WORKFLOW_VISIT_WORDS.output, text: value.text, truncated: value.truncated, summary: false,
         semantic: false, error: false, executionId: full.id };
     // A message sent or taken, when the visit records no output of its own.
@@ -110,8 +112,10 @@ function outputOf(node, full) {
  * `output`: its recorded output as formatted JSON, a Decision's semantic result, or its error in words ({ kind: output,
  * error, none or pending, label, text, truncated, summary, semantic, error, executionId }), with `recordedAfter` ("Recorded
  * 2026-11-20 15:13:33 UTC, after this point") when a replay shows a moment before the visit ended. Null without a visit.
+ * `provenance` (Phase 3 I7): where a re-run's reused or supplied visit came from (workflowVisitProvenance; `numberOf` and
+ * `workflowNumber` number the Workflows), null for a visit that ran here.
  */
-export function workflowVisitIo(node, visit, { recorded = null, atMs = null, now = Date.now() } = {}) {
+export function workflowVisitIo(node, visit, { recorded = null, atMs = null, now = Date.now(), numberOf = null, workflowNumber = null } = {}) {
     if (!isRecord(visit) || typeof visit.id !== "string") return null;
     const full = isRecord(recorded) && recorded.id === visit.id ? recorded : visit;
     const ended = full.status === "completed";
@@ -132,6 +136,7 @@ export function workflowVisitIo(node, visit, { recorded = null, atMs = null, now
         id: visit.id, ordinal, header,
         input: workflowVisitValueText(visit.inputPreview ?? full.inputPreview),
         output: { ...output, recordedAfter: after ? WORKFLOW_VISIT_WORDS.recordedAfter(workflowTimeTitle(endMs)) : null },
+        provenance: workflowVisitProvenance(full, { numberOf, workflowNumber, now }),
     };
 }
 

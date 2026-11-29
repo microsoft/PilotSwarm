@@ -1,6 +1,7 @@
 import { isMap, isNode, isScalar, parseDocument, visit } from "yaml";
+import { workflowActorView, workflowInputSenderView, workflowPublicValueText, workflowPublicValueView, workflowTerminalErrorView } from "./actor-view.js";
 import {
-    assertJsonValue, canonicalJson, isJsonObject, isStorableText, jsonbSafeText, previewJson, sha256Hex, utf8ByteLength, WORKFLOW_PAYLOAD_MAX_BYTES,
+    assertJsonValue, canonicalJson, isJsonObject, isStorableText, jsonbSafeText, parseStoredJson, previewJson, sha256Hex, utf8ByteLength, WORKFLOW_PAYLOAD_MAX_BYTES,
     WorkflowJsonError,
     type JsonObject,
     type JsonValue,
@@ -14,18 +15,26 @@ import {
     type WorkflowReadCursor, type WorkflowReadSection,
 } from "./read-pages.js";
 import { describeWorkflowStates, parseBranchScope, ROOT_SCOPE } from "./runtime.js";
+import { workflowAgentSessionContinues } from "./agent-ids.js";
+import {
+    authorizeWorkflowAccess, decideWorkflowAccess, mayReadRetainedWorkflow, WORKFLOW_ACCESS_REFUSALS,
+    type WorkflowAccess, type WorkflowAccessDecision, type WorkflowRelation,
+} from "./access.js";
 import { workflowStoreFailure } from "./failure.js";
 import { redactWorkflowErrorValue } from "./redact.js";
 import { workflowErrorWords } from "./error-words.js";
 import { mergeWorkflowAgentModels, parseWorkflowAgentModels, parseWorkflowDecisionModels, readStoredAgentModels } from "./agent-models.js";
 import { parseTestFixtures, parseTestResponse, WORKFLOW_TEST_NOTICE, WORKFLOW_TEST_REAL_AGENT_NOTICE } from "./test-mode.js";
 import { resolveWorkflowTestMode } from "./test-mode-switch.js";
+import { resolveEffectiveSpawnOwner } from "../cms.js";
+import { parseApprovalCommand } from "./approval.js";
 import {
     advanceWorkflowTest,
     controlWorkflowRun,
     inspectWorkflowController,
     previewWorkflowAgentVersions,
     recoverWorkflowRun,
+    respondWorkflowApproval,
     respondWorkflowTest,
     sendTypedWorkflowInput,
     startWorkflowTest,
@@ -48,6 +57,7 @@ import {
     type WorkflowRunControl,
     type WorkflowStore,
     type WorkflowAgentInvocation,
+    type WorkflowAgentMemoryLoss,
     type WorkflowDecisionInferenceSummary,
     type WorkflowInboxMessage,
     type WorkflowNodeExecutionRow,
@@ -63,15 +73,17 @@ import {
 
 /**
  * update_workflow's operations, declared once (design 04): the definition commands, the run commands, recover (the
- * parent agent's only; a person's adapter refuses it), and the milestone operations (stop, then the test operations;
- * declared on a turn of session orchestration 1.0.83). The tool's operation enums, a person's lists (human-commands.ts), the
- * dispatch below and its refusals are made from these.
+ * parent agent's only; a person's adapter refuses it), the milestone operations (stop, then the test operations;
+ * declared on a turn of session orchestration 1.0.83), and approval_respond (a controlling session answers for the
+ * owner, as the owner's own command does; declared on a 1.0.83 turn). The tool's operation enums, a person's lists
+ * (human-commands.ts), the dispatch below and its refusals are made from these.
  */
 export const UPDATE_WORKFLOW_OPERATIONS = {
     definition: ["replace_definition", "publish", "publish_and_start", "start"],
     run: ["set_vars", "pause", "resume", "cancel"],
     agent: ["recover"],
     milestone: ["stop", "test", "test_respond", "test_advance"],
+    approval: ["approval_respond"],
 } as const;
 
 /** Operations as a sentence names them: "a, b or c". */
@@ -87,9 +99,10 @@ export function operationWords(operations: readonly string[]): string {
  * (runUpdateWorkflowCommand): a person's commands use them.
  */
 function updateWorkflowDescription(options: { stop: boolean; test: boolean }): string {
-    return "Control one of your Workflows: workflow_id, operation, and a new operation_id for each change (a retry reuses it). "
+    return "Control one of your Workflows, or a child Workflow below one (started by its spawn steps, at any depth): workflow_id, operation, and a new operation_id for each change (a retry reuses it). "
         + "pause, resume, cancel; "
-        + (options.stop ? "stop (grace_seconds 0 to 3600, default 60: nothing new starts, started work may finish, then the run ends stopped); " : "")
+        + (options.stop ? "stop (grace_seconds 0 to 3600, default 60: nothing new starts, started work may finish); "
+            + "approval_respond answers an approval for its owner; " : "")
         + "set_vars (set, delete, and expected_kv_revision from read_workflow: one atomic change to the run's variables); recover (when "
         + "read_workflow shows needsRecovery). "
         + (options.test ? "test, test_respond and test_advance run and answer a draft's test run (call load_skill with name workflow-testing). " : "")
@@ -123,7 +136,8 @@ const READ_WORKFLOW_RECOVER_WORDS = " A run that shows needsRecovery needs updat
 
 export const READ_WORKFLOW_TOOL_SPEC = {
     description:
-        "Read one of your Workflows; reading changes nothing. Returns JSON: its definition, graph and runs, and one run (run_id, default the "
+        "Read one of your Workflows, or a child Workflow below one (started by its spawn steps, at any depth; an agent step reads its own); "
+        + "reading changes nothing. Returns JSON: its definition, graph and runs, and one run (run_id, default the "
         + "live run) with its step executions, variables (kv, kvRevision), the inputs it received (inbox) and the messages it sent (outbox). "
         + "Its lastControl says who last paused, resumed, stopped or cancelled it or set its variables, and when. "
         + `Use it, not list_sessions, for a Workflow's status.${READ_WORKFLOW_RECOVER_WORDS}`,
@@ -141,28 +155,33 @@ export const READ_WORKFLOW_TOOL_SPEC = {
 /** The operations update_workflow declares only on a 1.0.83 turn (a workflow request turn); its handler always takes them. */
 export const UPDATE_WORKFLOW_MILESTONE_OPERATIONS = UPDATE_WORKFLOW_OPERATIONS.milestone;
 
-/** update_workflow on a 1.0.83 turn while workflow test mode is off (spec 16, E1/O2): stop, and no test operation. */
+/** update_workflow on a 1.0.83 turn while workflow test mode is off (spec 16, E1/O2): stop and approval_respond, and no test operation. */
 export const UPDATE_WORKFLOW_MILESTONE_NO_TEST_TOOL_SPEC = {
     description: updateWorkflowDescription({ stop: true, test: false }),
     parameters: {
         type: "object",
         properties: {
             ...UPDATE_WORKFLOW_TOOL_SPEC.parameters.properties,
-            operation: { type: "string", enum: [...UPDATE_WORKFLOW_DECLARED_OPERATIONS, "stop"] },
+            operation: { type: "string", enum: [...UPDATE_WORKFLOW_DECLARED_OPERATIONS, "stop", ...UPDATE_WORKFLOW_OPERATIONS.approval] },
             grace_seconds: { type: "integer" },
+            // approval_respond: each read_workflow approval row's mayAnswer (the workflow-tools skill).
+            approval_id: { type: "string" },
+            context_sha256: { type: "string" },
+            decision: { type: "string", enum: ["approved", "rejected"] },
         },
         required: ["workflow_id", "operation", "operation_id"],
     },
 } as const;
 
-/** update_workflow on a 1.0.83 turn with workflow test mode on: stop and the test operations (the workflow-testing skill). */
+/** update_workflow on a 1.0.83 turn with workflow test mode on: stop, approval_respond and the test operations (the workflow-testing skill). */
 export const UPDATE_WORKFLOW_MILESTONE_TOOL_SPEC = {
     description: updateWorkflowDescription({ stop: true, test: true }),
     parameters: {
         type: "object",
         properties: {
             ...UPDATE_WORKFLOW_MILESTONE_NO_TEST_TOOL_SPEC.parameters.properties,
-            operation: { type: "string", enum: [...UPDATE_WORKFLOW_DECLARED_OPERATIONS, ...UPDATE_WORKFLOW_MILESTONE_OPERATIONS] },
+            operation: { type: "string", enum: [...UPDATE_WORKFLOW_DECLARED_OPERATIONS, ...UPDATE_WORKFLOW_MILESTONE_OPERATIONS,
+                ...UPDATE_WORKFLOW_OPERATIONS.approval] },
             // test: the draft's revision and hash (read_workflow), its inputs and initial variables (the workflow-testing skill).
             expected_revision: { type: "integer" },
             definition_hash: { type: "string" },
@@ -183,7 +202,8 @@ export const UPDATE_WORKFLOW_MILESTONE_TOOL_SPEC = {
 
 const READ_MILESTONE_WORDS = " It also shows a run's stop, each agent step's session and each branch. Each section holds its newest rows, open "
     + "rows listed apart; limit and cursor (from run.pages) page older rows. execution_id, kv_revision with kv_key, agent_versions, "
-    + "definition_revision and step_input are separate reads (call load_skill with name workflow-tools for each).";
+    + "definition_revision and step_input are separate reads (call load_skill with name workflow-tools for each). rerun_plan, alone, "
+    + "previews a re-run of an ended Workflow from a step (call load_skill with name workflow-rerun).";
 
 /** read_workflow on a 1.0.83 turn while workflow test mode is off: paging and the separate reads (design 04; R01; mock M10). */
 export const READ_WORKFLOW_MILESTONE_NO_TEST_TOOL_SPEC = {
@@ -200,6 +220,10 @@ export const READ_WORKFLOW_MILESTONE_NO_TEST_TOOL_SPEC = {
             agent_versions: { type: "boolean" },
             definition_revision: { type: "integer" },
             step_input: { type: "object" },
+            rerun_plan: { type: "object", description: "{ execution_id?, mode?: run_again | continue | supply, revision?, outcome? }; never output.",
+                properties: { execution_id: { type: "string" }, mode: { type: "string", enum: ["run_again", "continue", "supply"] },
+                    revision: { type: "integer" }, outcome: { type: "string" } },
+                additionalProperties: false },
         },
         required: ["workflow_id"],
     },
@@ -281,18 +305,23 @@ function receiptJson(receipt: WorkflowDefinitionReceipt, replayed: boolean): { [
     };
 }
 
-/** The calling agent must be the workflow's parent, by catalog lineage and the definition's own record. */
-async function authorizeParent(host: WorkflowToolHost, workflowSessionId: string, callerSessionId: string): Promise<void> {
-    const [row, definition] = await Promise.all([host.catalog.getSession(workflowSessionId), host.store.readDefinition(workflowSessionId)]);
-    if (!row || row.deletedAt || row.sessionKind !== "workflow" || !definition) {
-        throw new WorkflowStoreError("WORKFLOW_NOT_FOUND", `No Workflow ${workflowSessionId} is visible to this session.`);
+/**
+ * I2: control of a Workflow for the session that asks, by the access rule (access.ts). A test run belongs to the work on its
+ * definition, so only the parent controls one: a session above the parent that names a test run is refused.
+ */
+async function authorizeRunControl(host: WorkflowToolHost, workflowSessionId: string, callerSessionId: string, runId: string | null)
+    : Promise<WorkflowRelation> {
+    const relation = await authorizeWorkflowAccess(host, workflowSessionId, callerSessionId, "control");
+    if (relation === "ancestor" && runId !== null) {
+        const run = await host.store.readRun(runId);
+        if (run?.workflowSessionId === workflowSessionId && run.mode === "test") {
+            throw new WorkflowStoreError("FORBIDDEN", WORKFLOW_ACCESS_REFUSALS.definition);
+        }
     }
-    if (row.parentSessionId !== callerSessionId || definition.parentSessionId !== callerSessionId) {
-        throw new WorkflowStoreError("FORBIDDEN", "Only the agent that created this workflow may change or read it with this tool.");
-    }
+    return relation;
 }
 
-function optionalString(args: Record<string, unknown>, name: string): string | null {
+export function optionalString(args: Record<string, unknown>, name: string): string | null {
     const value = args[name];
     if (value === undefined || value === null) return null;
     if (typeof value !== "string" || !value.trim()) throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", `${name} must be a non-empty string.`);
@@ -304,15 +333,31 @@ function retainedResultOf(row: { outcomeType?: "agent" | "workflow" | null; resu
     return row.outcomeType === "workflow" && current?.kind === "workflow" ? current : null;
 }
 
+function retainedResultView<T extends Record<string, unknown>>(value: T): T {
+    const outputText = typeof value.outputText === "string" ? workflowPublicValueText(value.outputText) : value.outputText;
+    const error = value.status === "stopped" && typeof value.errorText === "string" ? parseStoredJson(value.errorText) : null;
+    const view = workflowTerminalErrorView(error);
+    const errorText = error === view ? value.errorText : canonicalJson(view);
+    return outputText === value.outputText && errorText === value.errorText ? value : { ...value, outputText, errorText };
+}
+
 /** A deleted Workflow's owner-scoped terminal result, shaped as the ordinary read model enough for agent and portal readers. */
 export function retainedWorkflowReadModel(workflowSessionId: string, row: { outcomeType?: "agent" | "workflow" | null; resultJson: Record<string, unknown> | null },
     options: Record<string, unknown> = {}): { [key: string]: JsonValue } {
-    const current = retainedResultOf(row);
-    if (!current) throw new WorkflowStoreError("WORKFLOW_NOT_FOUND", `No retained result exists for Workflow ${workflowSessionId}.`);
+    const stored = retainedResultOf(row);
+    if (!stored) throw new WorkflowStoreError("WORKFLOW_NOT_FOUND", `No retained result exists for Workflow ${workflowSessionId}.`);
+    const current = retainedResultView(stored);
     const runId = typeof current.runId === "string" ? current.runId : workflowSessionId;
     const requestedRunValue = options.run_id ?? options.runId;
     const requestedRun = optionalString({ value: requestedRunValue }, "value");
     if (requestedRun && requestedRun !== runId) throw new WorkflowStoreError("RUN_NOT_FOUND", `Run ${requestedRun} is not a run of this workflow.`);
+    // Phase 3 I7 (design §6.3): a cleaned-up Workflow cannot be re-run from a step; only its result is kept.
+    if ((options.rerun_plan ?? options.rerunPlan) !== undefined && (options.rerun_plan ?? options.rerunPlan) !== null) {
+        throw new WorkflowStoreError("RERUN_SOURCE_GONE", `Workflow ${workflowSessionId} was cleaned up. Only its result is kept. Use Run again.`, {
+            workflowId: workflowSessionId, runId, status: typeof current.status === "string" ? current.status : null, outcome: current.outcome ?? null,
+            completedAt: typeof current.completedAt === "string" ? current.completedAt : null,
+        } as JsonValue);
+    }
     const unsupported = ["execution_id", "executionId", "cursor", "limit", "kv_revision", "kvRevision", "kv_key", "kvKey",
         "agent_versions", "agentVersions", "definition_revision", "definitionRevision", "step_input", "stepInput"]
         .filter(key => options[key] !== undefined && options[key] !== null);
@@ -330,8 +375,13 @@ export function retainedWorkflowReadModel(workflowSessionId: string, row: { outc
             inbox: { order: "newest_first", limit: 0, nextCursor: null, openComplete: true },
             outbox: { order: "newest_first", limit: 0, nextCursor: null, openComplete: true } },
     };
+    const revisions = row.resultJson?.revisions;
+    const retainedOutcome = {
+        ...row.resultJson, ...(current === stored ? {} : { current }), ...(Array.isArray(revisions) ? { revisions: revisions.map(item =>
+            isJsonObject(item) && isJsonObject(item.result) ? { ...item, result: retainedResultView(item.result) } : item) } : {}),
+    };
     return {
-        workflowId: workflowSessionId, deleted: true, retainedOutcome: row.resultJson as JsonValue,
+        workflowId: workflowSessionId, deleted: true, retainedOutcome: retainedOutcome as JsonValue,
         definition: { state: "deleted", currentRevision: revision, publishedRevision: revision,
             semver: typeof current.version === "string" ? current.version : null },
         revision: { revision, valid: true, name: typeof current.name === "string" ? current.name : null,
@@ -340,7 +390,7 @@ export function retainedWorkflowReadModel(workflowSessionId: string, row: { outc
     } as { [key: string]: JsonValue };
 }
 
-function requiredString(args: Record<string, unknown>, name: string): string {
+export function requiredString(args: Record<string, unknown>, name: string): string {
     const value = optionalString(args, name);
     if (value === null) throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", `${name} is required.`);
     return value;
@@ -355,7 +405,7 @@ function revisionArg(args: Record<string, unknown>): number {
 }
 
 /** A JSON argument of typed input; anything that is not plain JSON is INPUT_INVALID. */
-function inputJsonArg(value: unknown, name: string): JsonValue {
+export function inputJsonArg(value: unknown, name: string): JsonValue {
     try {
         assertJsonValue(value, name);
         return value;
@@ -509,7 +559,7 @@ export function workflowTestModeAbsentError(operation: unknown, host: Pick<Workf
     return workflowTestModeRefusal(operation, host) ? unknownOperationError(null, { milestone: true, testing: false }) : null;
 }
 
-async function testOperation(args: Record<string, unknown>, host: WorkflowToolHost, actor: WorkflowActor, authorize: (workflowSessionId: string) => Promise<void>)
+async function testOperation(args: Record<string, unknown>, host: WorkflowToolHost, actor: WorkflowActor, authorize: (workflowSessionId: string) => Promise<unknown>)
     : Promise<{ [key: string]: JsonValue }> {
     const workflowSessionId = requiredString(args, "workflow_id");
     const operationId = requiredString(args, "operation_id");
@@ -610,9 +660,9 @@ async function recoverWorkflowFromTool(args: Record<string, unknown>, context: {
     const workflowSessionId = requiredString(args, "workflow_id");
     const operationId = requiredString(args, "operation_id");
     refuseAgentModelsArg(args, "recover");
-    await authorizeParent(context.host, workflowSessionId, context.callerSessionId);
-    const runs = await context.host.store.listRuns(workflowSessionId);
     const requested = optionalString(args, "run_id");
+    await authorizeRunControl(context.host, workflowSessionId, context.callerSessionId, requested);
+    const runs = await context.host.store.listRuns(workflowSessionId);
     const run = requested ? runs.find(item => item.runId === requested) : runs.find(item => item.mode === "live");
     if (!run) throw new WorkflowStoreError("RUN_NOT_FOUND", requested ? `Run ${requested} is not a run of this workflow.` : "This workflow has no live run.");
     const recovered = await recoverWorkflowRun(context.host, run.runId, { requestedBy: context.callerSessionId, operationId });
@@ -636,7 +686,7 @@ async function recoverWorkflowFromTool(args: Record<string, unknown>, context: {
  * throws the refusal.
  */
 export async function runUpdateWorkflowCommand(args: Record<string, unknown>, host: WorkflowToolHost, actor: WorkflowActor,
-    authorize: (workflowSessionId: string) => Promise<void>): Promise<{ [key: string]: JsonValue }> {
+    authorize: (workflowSessionId: string) => Promise<WorkflowRelation | void>): Promise<{ [key: string]: JsonValue }> {
     // Stop, and the test operations while workflow test mode is on (WorkflowHost.testMode, or else the deployment flag;
     // test-mode-switch.ts).
     const testing = resolveWorkflowTestMode(host.testMode);
@@ -647,8 +697,9 @@ export async function runUpdateWorkflowCommand(args: Record<string, unknown>, ho
     }
     if (typeof args.operation === "string" && (RUN_COMMANDS.has(args.operation) || args.operation === "stop")) {
         const { workflowSessionId, operationId, command } = parseRunCommandArgs(args, { stop: true });
-        await authorize(workflowSessionId);
-        const stored = await controlWorkflowRun(host, workflowSessionId, command, { actor, operationId });
+        const relation = await authorize(workflowSessionId);
+        const stored = await controlWorkflowRun(host, workflowSessionId, command,
+            { actor, operationId, ...(relation === "ancestor" ? { aboveParent: true } : {}) });
         return runCommandJson(stored.receipt, stored.replayed);
     }
     const { workflowSessionId, operationId, command } = parseUpdateWorkflowArgs(args, { milestone: true, testing });
@@ -659,12 +710,36 @@ export async function runUpdateWorkflowCommand(args: Record<string, unknown>, ho
     return receiptJson(stored.receipt, stored.replayed);
 }
 
+/**
+ * update_workflow operation approval_respond: a session that controls the Workflow answers its approval for the owner. It
+ * answers as its own session's owner, so approvals.respond() applies the owner's checks unchanged (only the Workflow's and
+ * the approval's pinned owner answers; the first committed answer wins); the receipt names the session (viaSessionId).
+ */
+async function approvalFromTool(args: Record<string, unknown>, context: { callerSessionId: string; host: WorkflowToolHost }): Promise<string> {
+    const workflowSessionId = requiredString(args, "workflow_id");
+    await authorizeRunControl(context.host, workflowSessionId, context.callerSessionId, optionalString(args, "run_id"));
+    const owner = await resolveEffectiveSpawnOwner(id => context.host.catalog.getSession(id), context.callerSessionId);
+    const actor: WorkflowActor = owner ? { kind: "user", provider: owner.provider, subject: owner.subject }
+        : { kind: "agent", sessionId: context.callerSessionId };
+    // The receipt is every surface's (approvalReceiptView): the owner shows as a person, never the provider or subject.
+    return payload({ ok: true, ...await respondWorkflowApproval(context.host, workflowSessionId, parseApprovalCommand(args), actor, context.callerSessionId) });
+}
+
 export async function updateWorkflowFromTool(args: Record<string, unknown>, context: { callerSessionId: string; host: WorkflowToolHost }): Promise<string> {
     try {
         if (args.operation === "recover") return await recoverWorkflowFromTool(args, context);
+        if (args.operation === "approval_respond") return await approvalFromTool(args, context);
         const actor: WorkflowActor = { kind: "agent", sessionId: context.callerSessionId };
-        const result = await runUpdateWorkflowCommand(args, context.host, actor,
-            workflowSessionId => authorizeParent(context.host, workflowSessionId, context.callerSessionId));
+        // I2: a run command (pause, resume, stop, cancel, set_vars) is control, which every session above the Workflow has; the
+        // definition and test operations stay with its parent.
+        const operation = typeof args.operation === "string" ? args.operation : "";
+        const access: WorkflowAccess = RUN_COMMANDS.has(operation) || operation === "stop" ? "control" : "definition";
+        // A cancel by a session above the parent says so, unless it gives its own reason: the relation the authorization
+        // returns picks the default after the request is hashed (controlWorkflowRun's aboveParent).
+        const runId = typeof args.run_id === "string" ? args.run_id : null;
+        const result = await runUpdateWorkflowCommand(args, context.host, actor, async workflowSessionId =>
+            access === "control" ? await authorizeRunControl(context.host, workflowSessionId, context.callerSessionId, runId)
+                : await authorizeWorkflowAccess(context.host, workflowSessionId, context.callerSessionId, access));
         return payload({ ok: true, ...result });
     } catch (error) {
         return errorPayload(error);
@@ -698,6 +773,7 @@ export interface WorkflowViewReadOptions {
      * session"); null for a management, Web API or MCP read (an agent's action reads "another session" with its id).
      */
     callerSessionId?: string | null;
+    approvalViewer?: Extract<WorkflowActor, { kind: "user" }>;
 }
 
 /** The runs a read may show: all of them, or, with test mode off (`hide`), the live ones (review SF-5). */
@@ -707,23 +783,40 @@ const readableRuns = <T extends { mode: string }>(runs: readonly T[], hide: bool
 const readInvalid = (message: string): WorkflowStoreError => new WorkflowStoreError("WORKFLOW_READ_INVALID", message);
 
 /** A read's options as an adapter received them (read_workflow's arguments, or readWorkflow's options), for readWorkflowModel. */
-export interface WorkflowReadRequest extends Omit<WorkflowViewReadOptions, "includeYaml" | "hideTestRuns" | "callerSessionId"> {
+export interface WorkflowReadRequest extends Omit<WorkflowViewReadOptions, "includeYaml" | "hideTestRuns" | "callerSessionId" | "approvalViewer"> {
     includeYaml?: unknown; agentVersions?: unknown; definitionRevision?: unknown; stepInput?: unknown;
+    /** Phase 3 I7: a re-run plan (readWorkflowRerunPlan), a read of its own. */
+    rerunPlan?: unknown;
 }
 
 /** Each read option as read_workflow spells it, in the order a refusal names them; readWorkflow's refusals use the option's own name. */
 const READ_TOOL_NAMES: { readonly [K in keyof Required<WorkflowReadRequest>]: string } = {
     runId: "run_id", includeYaml: "include_yaml", cursor: "cursor", limit: "limit", executionId: "execution_id", kvRevision: "kv_revision",
-    kvKey: "kv_key", agentVersions: "agent_versions", definitionRevision: "definition_revision", stepInput: "step_input",
+    kvKey: "kv_key", agentVersions: "agent_versions", definitionRevision: "definition_revision", stepInput: "step_input", rerunPlan: "rerun_plan",
 };
 
 /** Whether a read option is given: an absent or null one is not, nor include_yaml false (the view's default). */
 const readOptionGiven = (request: WorkflowReadRequest, key: keyof WorkflowReadRequest): boolean =>
     request[key] !== undefined && request[key] !== null && !(key === "includeYaml" && request[key] === false);
 
-/** The read of its own asked for, the first given of agent versions (q1), a definition revision (q4), a step's inputs (q6); else null. Pure. */
-export function workflowExclusiveRead(request: WorkflowReadRequest): "agentVersions" | "definitionRevision" | "stepInput" | null {
-    return (["agentVersions", "definitionRevision", "stepInput"] as const).find(key => readOptionGiven(request, key)) ?? null;
+/**
+ * The read of its own asked for, the first given of agent versions (q1), a definition revision (q4), a step's inputs (q6)
+ * and a re-run plan (I7); else null. Pure.
+ */
+export function workflowExclusiveRead(request: WorkflowReadRequest): "agentVersions" | "definitionRevision" | "stepInput" | "rerunPlan" | null {
+    return (["agentVersions", "definitionRevision", "stepInput", "rerunPlan"] as const).find(key => readOptionGiven(request, key)) ?? null;
+}
+
+/**
+ * Who reads, for a re-run plan's `allowed` and `grantSource` (session-definitions.ts readWorkflowRerunPlan): the session whose
+ * read_workflow this is, or a person's or system caller's actor and the session its call comes from (M3).
+ */
+export interface WorkflowModelReader {
+    callerSessionId?: string | null;
+    actor?: WorkflowActor | null;
+    originatingSessionId?: string | null;
+    /** The person a session's read_workflow answers approvals for: its owner. */
+    approvalViewer?: Extract<WorkflowActor, { kind: "user" }> | null;
 }
 
 /**
@@ -731,8 +824,9 @@ export function workflowExclusiveRead(request: WorkflowReadRequest): "agentVersi
  * of its own, any other given option refused by the caller's name for it, or the view, a page or a value. Who may read
  * is decided before this, and what an adapter adds to the view, after it.
  */
-export async function readWorkflowModel(host: Pick<WorkflowHost, "store" | "resolveAgent" | "readPackagePins"> & { testMode?: boolean },
-    workflowSessionId: string, request: WorkflowReadRequest, names: "tool" | "api", reader: { callerSessionId?: string | null } = {})
+export async function readWorkflowModel(host: Pick<WorkflowHost, "store" | "resolveAgent" | "readPackagePins"> & Partial<Pick<WorkflowHost, "catalog">>
+    & { testMode?: boolean },
+    workflowSessionId: string, request: WorkflowReadRequest, names: "tool" | "api", reader: WorkflowModelReader = {})
     : Promise<{ [key: string]: JsonValue }> {
     const own = workflowExclusiveRead(request);
     const extra = (Object.keys(READ_TOOL_NAMES) as (keyof WorkflowReadRequest)[])
@@ -740,9 +834,17 @@ export async function readWorkflowModel(host: Pick<WorkflowHost, "store" | "reso
     if (own === "agentVersions") return readWorkflowAgentVersions(host, workflowSessionId, request.agentVersions, extra);
     if (own === "definitionRevision") return readWorkflowDefinitionRevision(host.store, workflowSessionId, request.definitionRevision, extra);
     if (own === "stepInput") return readWorkflowStepInput(host, workflowSessionId, request.stepInput, extra);
+    if (own === "rerunPlan") {
+        readAlone("A re-run plan is a read of its own", extra);
+        if (!host.catalog) throw readInvalid("This host cannot read a re-run plan.");
+        // Loaded at call time: session-definitions.ts imports this module.
+        const { readWorkflowRerunPlan } = await import("./session-definitions.js");
+        return readWorkflowRerunPlan({ store: host.store, catalog: host.catalog }, workflowSessionId, request.rerunPlan, reader);
+    }
     // With test mode off (the host's, or else the deployment flag), test runs are not shown and not found (review SF-5).
     const view = await readWorkflowView(host.store, workflowSessionId, { ...request, runId: request.runId ?? null, includeYaml: request.includeYaml === true,
-        hideTestRuns: !resolveWorkflowTestMode(host.testMode), callerSessionId: reader.callerSessionId ?? null });
+        hideTestRuns: !resolveWorkflowTestMode(host.testMode), callerSessionId: reader.callerSessionId ?? null,
+        approvalViewer: reader.approvalViewer ?? (reader.actor?.kind === "user" ? reader.actor : undefined) });
     if (host.readPackagePins && !(["cursor", "executionId", "kvRevision", "kvKey"] as const)
         .some(key => readOptionGiven(request, key))) {
         view.pins = (await host.readPackagePins(workflowSessionId)).map(pin => ({ ...pin }));
@@ -1054,9 +1156,9 @@ export async function readWorkflowView(store: WorkflowStore, workflowSessionId: 
     if (given(options.kvKey) && !kv) throw readInvalid("kv_key names a variable of a KV revision: give kv_revision with it.");
     if ((paging || execution || kv) && options.includeYaml === true) throw readInvalid("include_yaml belongs to the workflow's view, not to a page or to a value.");
     if ((execution || kv) && given(options.limit)) throw readInvalid("limit belongs to the view and its pages, not to a value.");
-    if (execution) return readExecution(store, workflowSessionId, options.runId ?? null, options.executionId, options.hideTestRuns);
-    if (kv) return readKvRevision(store, workflowSessionId, options.runId ?? null, options.kvRevision, options.kvKey, options.hideTestRuns);
-    if (paging) return readSectionPage(store, workflowSessionId, options.runId ?? null, options.cursor, options.limit, options.hideTestRuns);
+    if (execution) return readExecution(store, workflowSessionId, options.runId ?? null, options.executionId, options.hideTestRuns, options.approvalViewer);
+    if (kv) return readKvRevision(store, workflowSessionId, options.runId ?? null, options.kvRevision, options.kvKey, options);
+    if (paging) return readSectionPage(store, workflowSessionId, options.runId ?? null, options.cursor, options.limit, options.hideTestRuns, options.approvalViewer);
     return readOverview(store, workflowSessionId, options);
 }
 
@@ -1074,7 +1176,7 @@ const KV_ENTRY_PREVIEW_CHARS = 200;
  * it is not set. A revision the run does not have is KV_REVISION_NOT_FOUND. Reading changes nothing.
  */
 async function readKvRevision(store: WorkflowStore, workflowSessionId: string, runId: string | null, revisionValue: unknown, keyValue: unknown,
-    hideTestRuns?: boolean): Promise<{ [key: string]: JsonValue }> {
+    options: Pick<WorkflowViewReadOptions, "hideTestRuns" | "callerSessionId">): Promise<{ [key: string]: JsonValue }> {
     if (typeof revisionValue !== "number" || !Number.isSafeInteger(revisionValue) || revisionValue < 1) {
         throw readInvalid("kv_revision must be a positive integer.");
     }
@@ -1083,7 +1185,7 @@ async function readKvRevision(store: WorkflowStore, workflowSessionId: string, r
         throw readInvalid(`kv_key must be a variable name of 1 to ${WORKFLOW_KV_LIMITS.maxKeyLength} characters.`);
     }
     if (!await store.readDefinition(workflowSessionId)) throw new WorkflowStoreError("WORKFLOW_NOT_FOUND", `No Workflow ${workflowSessionId}.`);
-    const runs = readableRuns(await store.listRuns(workflowSessionId), hideTestRuns);
+    const runs = readableRuns(await store.listRuns(workflowSessionId), options.hideTestRuns);
     const run = runId ? runs.find(item => item.runId === runId) : runs.find(item => item.mode === "live");
     if (!run) {
         throw new WorkflowStoreError("RUN_NOT_FOUND", runId ? `Run ${runId} is not a run of this workflow.`
@@ -1093,22 +1195,27 @@ async function readKvRevision(store: WorkflowStore, workflowSessionId: string, r
         throw new WorkflowStoreError("KV_REVISION_NOT_FOUND", `Run ${run.runId} has KV revisions 1 to ${run.kvRevision}, not ${revisionValue}.`);
     }
     const map = await store.readKv(run.runId, revisionValue);
+    const change = revisionValue > 1 ? await store.readKvRevisionChange(workflowSessionId, run.runId, revisionValue) : null;
+    const revision = { revision: revisionValue, acceptedRevision: run.kvRevision,
+        ...(change ? { change: runControlView(change, options.callerSessionId ?? null) } : {}) };
     const values: { [key: string]: JsonValue } = isJsonObject(map) ? map : {};
     const head = { workflowId: workflowSessionId, runId: run.runId };
     if (key !== null) {
         const present = Object.hasOwn(values, key);
-        return { ...head, kv: { revision: revisionValue, acceptedRevision: run.kvRevision, key, present,
-            ...(present ? { bytes: utf8ByteLength(canonicalJson(values[key])), value: values[key] } : {}) } };
+        const text = present ? canonicalJson(values[key]) : null;
+        return { ...head, kv: { ...revision, key, present,
+            ...(text !== null ? { bytes: utf8ByteLength(text), value: workflowPublicValueView(values[key], text) } : {}) } };
     }
     const names = Object.keys(values).sort();
     const bytes = utf8ByteLength(canonicalJson(values));
     const whole = bytes <= KV_WHOLE_MAX_BYTES;
     const entries = names.map(name => {
         const text = canonicalJson(values[name]);
+        const view = workflowPublicValueView(values[name], text);
         return { key: name, bytes: utf8ByteLength(text), sha256: sha256Hex(text),
-            ...(whole ? { value: values[name] } : { preview: jsonbSafeText(text, KV_ENTRY_PREVIEW_CHARS) }) };
+            ...(whole ? { value: view } : { preview: jsonbSafeText(view === values[name] ? text : canonicalJson(view), KV_ENTRY_PREVIEW_CHARS) }) };
     });
-    return { ...head, kv: { revision: revisionValue, acceptedRevision: run.kvRevision, keys: names.length, bytes, whole, entries } };
+    return { ...head, kv: { ...revision, keys: names.length, bytes, whole, entries } };
 }
 
 export { workflowResolvedInputsSchema };
@@ -1182,7 +1289,7 @@ async function readOverview(store: WorkflowStore, workflowSessionId: string, opt
     const runs = readableRuns(await store.listRuns(workflowSessionId), options.hideTestRuns);
     const selected = options.runId ? runs.find(run => run.runId === options.runId) : runs.find(run => run.mode === "live");
     if (options.runId && !selected) throw new WorkflowStoreError("RUN_NOT_FOUND", `Run ${options.runId} is not a run of this workflow.`);
-    const sections = selected ? await runSectionsOf(store, selected, limits) : null;
+    const sections = selected ? await runSectionsOf(store, selected, limits, options.approvalViewer) : null;
     // A paused run has settled once no state it admitted is still running; so has a stopping run (migration 0088).
     const pauseSettled = selected?.status === "paused" ? !await store.hasPendingNodes(selected.runId) : null;
     const stopping = selected?.stop && ACTIVE_RUN_STATUSES.includes(selected.status) ? selected.stop : null;
@@ -1227,8 +1334,15 @@ async function readOverview(store: WorkflowStore, workflowSessionId: string, opt
             spawnChildrenByExec.set(child.nodeExecutionId, entry);
         }
     }
+    // Phase 3 I7: where reused and supplied visits came from, and this Workflow's re-runs (a store without re-runs has none).
+    const gone = selected && sections
+        ? await goneRerunOriginsOf(store, [...sections.executions.rows, ...sections.openExecutions], selected) : new Set<string>();
+    const reruns = typeof store.listWorkflowReruns === "function" ? await store.listWorkflowReruns(workflowSessionId) : [];
+    const number = definition.sessionDefinitionId
+        ? await store.sessionDefinitions.readWorkflowNumber(workflowSessionId)
+        : null;
     return {
-        workflowId: workflowSessionId,
+        workflowId: workflowSessionId, number,
         ...(spawnedBy ? { spawnedBy } : {}),
         ...(delegated !== null ? { delegated } : {}),
         definition: {
@@ -1249,12 +1363,16 @@ async function readOverview(store: WorkflowStore, workflowSessionId: string, opt
         },
         // With the input schema of that revision, its references resolved (batch 7, f-05; null without one).
         graph: ir ? workflowGraphJson(ir, graphRevision) : null,
-        runs: runs.map(run => ({ runId: run.runId, mode: run.mode, status: run.status, revision: run.revision, outcome: run.terminalOutcome })),
+        runs: runs.map(run => ({ runId: run.runId, mode: run.mode, status: run.status, revision: run.revision, outcome: run.terminalOutcome,
+            ...runTimesView(run) })),
+        ...(reruns.length ? { reruns: reruns.map(item => ({ workflowId: item.workflowSessionId, runId: item.runId, mode: item.mode,
+            fromExecutionId: item.fromExecutionId, status: item.status, createdAt: item.createdAt.toISOString() })) } : {}),
         // Review UI-5: whether test runs are shown (the deployment's test mode is on), said explicitly and only then;
         // a screen shows test runs only where it reads this (absent: hidden), whatever commands the reader may send.
         ...(options.hideTestRuns === false ? { testMode: true } : {}),
         run: selected && sections ? {
-            runId: selected.runId, mode: selected.mode, status: selected.status, outcome: selected.terminalOutcome,
+            runId: selected.runId, mode: selected.mode, status: selected.status, outcome: selected.terminalOutcome, ...runTimesView(selected),
+            ...rerunOfView(selected, gone),
             ...(selected.pausedFrom !== null ? { pausedFrom: selected.pausedFrom, pauseSettled } : {}),
             // A graceful stop (only such a run has one): when it was accepted, its deadline, and while the run is
             // still active, whether its admitted work has settled.
@@ -1269,24 +1387,25 @@ async function readOverview(store: WorkflowStore, workflowSessionId: string, opt
             // run's is on its virtual clock).
             ...(selected.deadlineAt ? { deadline: selected.deadlineAt.toISOString() } : {}),
             terminalState: selected.terminalNodeId,
-            output: selected.terminalOutput === null ? null : previewJson(selected.terminalOutput, 2_000),
-            error: selected.terminalError === null ? null : previewJson(selected.terminalError, 2_000),
+            output: selected.terminalOutput === null ? null : previewJson(workflowPublicValueView(selected.terminalOutput), 2_000),
+            error: selected.terminalError === null ? null : previewJson(selected.status === "stopped"
+                ? workflowTerminalErrorView(selected.terminalError) : selected.terminalError, 2_000),
             ...(selected.terminalError === null ? {} : errorWordsView(selected.terminalError)),
             kvRevision: selected.kvRevision,
-            kv: previewJson(selected.kv, 4_000),
+            kv: previewJson(workflowPublicValueView(selected.kv), 4_000),
             // The run's inputs as it started with them (review UI-13: Start another fills its form with them), bounded as
             // the variables are; a cut preview is not JSON, and a screen then says it cannot read them.
-            inputs: previewJson(selected.inputs, 4_000),
+            inputs: previewJson(workflowPublicValueView(selected.inputs), 4_000),
             // OF-S2-7: the agent node models its start chose (by state id); only a run with any shows them, and every other
             // agent node uses its session's model.
             ...(agentModelsView(selected.agentModels)),
             ...(spawnChildrenList ? { spawnChildren: spawnChildrenList } : {}),
             nodeExecutions: sections.executions.rows.map(node => nodeExecutionViewOf(
-                node, sections.agents, sections.approvals, sections.decisionInference, spawnChildrenByExec)),
+                node, sections.agents, sections.approvals, sections.decisionInference, sections.agentModels.get(node.nodeExecutionId), spawnChildrenByExec, gone)),
             openExecutions: sections.openExecutions.map(node => nodeExecutionViewOf(
-                node, sections.agents, sections.approvals, sections.decisionInference, spawnChildrenByExec)),
-            inbox: sections.inbox.rows.map(inboxViewOf),
-            openInbox: sections.openInbox.map(inboxViewOf),
+                node, sections.agents, sections.approvals, sections.decisionInference, sections.agentModels.get(node.nodeExecutionId), spawnChildrenByExec, gone)),
+            inbox: sections.inbox.rows.map(message => inboxViewOf(message, sections.inputSenders)),
+            openInbox: sections.openInbox.map(message => inboxViewOf(message, sections.inputSenders)),
             outbox: sections.outbox.rows.map(message => outboxViewOf(message, sections.intakeOutcomes)),
             openOutbox: sections.openOutbox.map(message => outboxViewOf(message, sections.intakeOutcomes)),
             pages: {
@@ -1354,11 +1473,47 @@ function openNotPaged<T>(open: readonly T[], paged: readonly T[], id: (row: T) =
     return open.filter(row => !shown.has(id(row)));
 }
 
+/** An agent visit as a read shows it: its invocation and, issue I1 review D-2, whether its conversation was lost after its report. */
+type AgentVisitRead = WorkflowAgentInvocation & { memoryLost?: WorkflowAgentMemoryLoss };
+
+function runTimesView(run: WorkflowRunRow) {
+    return { createdAt: run.createdAt.toISOString(), finishedAt: run.finishedAt?.toISOString() ?? null };
+}
+
+async function agentModelsOf(store: WorkflowStore, run: WorkflowRunRow, nodes: readonly WorkflowNodeExecutionRow[]) {
+    const groups = new Map<string, { workflowId: string; runId: string; visits: Map<string, string> }>();
+    for (const node of nodes) {
+        if (node.nodeType !== "agent") continue;
+        // Re-run insertion flattens provenance to the original visit, even for successive re-runs.
+        const workflowId = node.reusedFromWorkflowSessionId ?? run.workflowSessionId;
+        const runId = node.reusedFromRunId ?? run.runId;
+        const key = JSON.stringify([workflowId, runId]);
+        const group = groups.get(key) ?? { workflowId, runId, visits: new Map<string, string>() };
+        group.visits.set(node.nodeExecutionId, node.reusedFromExecutionId ?? node.nodeExecutionId);
+        groups.set(key, group);
+    }
+    const result = new Map<string, JsonValue>();
+    await Promise.all([...groups.values()].map(async ({ workflowId, runId, visits }) => {
+        const models = await store.readAgentSpawnedModels(workflowId, runId, [...new Set(visits.values())]);
+        for (const [visit, source] of visits) {
+            const model = models.get(source);
+            if (model) result.set(visit, model);
+        }
+    }));
+    return result;
+}
+
 /** An agent state's child session and its lifecycle, by node execution id: read only for the agent states shown. */
-async function agentInvocationsOf(store: WorkflowStore, runId: string, nodes: readonly WorkflowNodeExecutionRow[]): Promise<Map<string, WorkflowAgentInvocation>> {
+async function agentInvocationsOf(store: WorkflowStore, runId: string, nodes: readonly WorkflowNodeExecutionRow[]): Promise<Map<string, AgentVisitRead>> {
     const ids = nodes.filter(node => node.nodeType === "agent").map(node => node.nodeExecutionId);
-    return ids.length > 0 ? new Map((await store.listAgentInvocationsFor(runId, ids)).map(invocation => [invocation.nodeExecutionId, invocation] as const))
-        : new Map();
+    if (ids.length === 0) return new Map();
+    const invocations = await store.listAgentInvocationsFor(runId, ids);
+    const continued = invocations.find(invocation => workflowAgentSessionContinues(invocation));
+    const lost = continued ? await store.readAgentCycleMemoryLost(continued.workflowSessionId) : new Map<string, WorkflowAgentMemoryLoss>();
+    return new Map(invocations.map(invocation => {
+        const memoryLost = lost.get(invocation.nodeExecutionId);
+        return [invocation.nodeExecutionId, memoryLost ? { ...invocation, memoryLost } : invocation] as const;
+    }));
 }
 
 async function decisionInferenceOf(store: WorkflowStore, runId: string, nodes: readonly WorkflowNodeExecutionRow[])
@@ -1387,23 +1542,26 @@ async function intakeOutcomesOf(store: WorkflowStore, runId: string, messages: r
  * A run's sections as the view shows them: the newest page of each, and its open rows that the page does not hold
  * (each read apart, at most WORKFLOW_READ_OPEN_MAX), with the agent children and delivery outcomes of the rows shown.
  */
-async function runSectionsOf(store: WorkflowStore, run: WorkflowRunRow, limits: Record<WorkflowReadSection, number>) {
+async function runSectionsOf(store: WorkflowStore, run: WorkflowRunRow, limits: Record<WorkflowReadSection, number>,
+    viewer: WorkflowViewReadOptions["approvalViewer"]) {
     const executions = await executionsPageOf(store, run, limits.executions, null);
     const openNodes = await store.listOpenNodeExecutions(run.runId, WORKFLOW_READ_OPEN_MAX);
     const openExecutions = openNotPaged(openNodes.rows, executions.rows, node => node.nodeExecutionId);
     const shownNodes = [...executions.rows, ...openExecutions];
-    const agents = await agentInvocationsOf(store, run.runId, shownNodes);
-    const approvals = await approvalViewsOf(store, run, shownNodes);
+    const [agents, agentModels] = await Promise.all([agentInvocationsOf(store, run.runId, shownNodes), agentModelsOf(store, run, shownNodes)]);
+    const approvals = await approvalViewsOf(store, run, shownNodes, viewer);
     const decisionInference = await decisionInferenceOf(store, run.runId, shownNodes);
     const inbox = await inboxPageOf(store, run, limits.inbox, null);
     const openInputs = await store.listOpenInbox(run.runId, WORKFLOW_READ_OPEN_MAX);
+    const openInbox = openNotPaged(openInputs.rows, inbox.rows, message => message.messageId);
+    const inputSenders = await inputSendersOf(store, [...inbox.rows, ...openInbox]);
     const outbox = await outboxPageOf(store, run, limits.outbox, null);
     const openSent = await store.listOpenOutbox(run.runId, WORKFLOW_READ_OPEN_MAX);
     const openOutbox = openNotPaged(openSent.rows, outbox.rows, message => message.exchangeId);
     const intakeOutcomes = await intakeOutcomesOf(store, run.runId, [...outbox.rows, ...openOutbox]);
     return {
-        executions, openExecutions, openExecutionsComplete: !openNodes.more, agents, approvals, decisionInference,
-        inbox, openInbox: openNotPaged(openInputs.rows, inbox.rows, message => message.messageId), openInboxComplete: !openInputs.more,
+        executions, openExecutions, openExecutionsComplete: !openNodes.more, agents, agentModels, approvals, decisionInference,
+        inbox, openInbox, inputSenders, openInboxComplete: !openInputs.more,
         outbox, openOutbox, openOutboxComplete: !openSent.more, intakeOutcomes,
     };
 }
@@ -1438,9 +1596,10 @@ function agentModelsView(stored: string | null): { agentModels?: JsonValue; agen
 }
 
 /** One node execution as a read shows it: its result as bounded previews (an execution read gives the whole value). */
-async function approvalViewsOf(store: WorkflowStore, run: WorkflowRunRow, nodes: readonly WorkflowNodeExecutionRow[]): Promise<Map<string, JsonValue>> {
+async function approvalViewsOf(store: WorkflowStore, run: WorkflowRunRow, nodes: readonly WorkflowNodeExecutionRow[],
+    viewer?: WorkflowViewReadOptions["approvalViewer"]): Promise<Map<string, JsonValue>> {
     const ids = run.mode === "live" ? [...new Set(nodes.filter(node => node.nodeType === "approval").map(node => node.nodeExecutionId))] : [];
-    return ids.length > 0 ? store.approvals.readMany(ids) : new Map();
+    return ids.length > 0 ? store.approvals.readMany(ids, viewer) : new Map();
 }
 
 const DECISION_READ_SUMMARY_MAX_BYTES = 4 * 1024;
@@ -1568,14 +1727,70 @@ function decisionInferenceReadView(node: WorkflowNodeExecutionRow, rows: readonl
     }));
 }
 
-function nodeExecutionViewOf(node: WorkflowNodeExecutionRow, agents: ReadonlyMap<string, WorkflowAgentInvocation>,
+export function workflowDecisionExecutionReadSummary(node: Pick<WorkflowNodeExecutionRow,
+    "nodeType" | "resultKind" | "outcome" | "output" | "suppliedFromExecutionId" | "suppliedNote">) {
+    if (node.nodeType !== "decision" || node.resultKind !== "business") return null;
+    if (!node.suppliedFromExecutionId) return workflowDecisionReadSummary(node.output);
+    const outcome = decisionReadText(node.outcome);
+    if (!outcome) return null;
+    const note = decisionReadText(node.suppliedNote)?.replace(/\s+/g, " ");
+    const summarize = (outcome: string, note?: string) => ({
+        supplied: true as const, outcome, text: `Supplied · ${outcome}${note ? ` · ${note}` : ""}`,
+    });
+    const summary = summarize(outcome, note);
+    return utf8ByteLength(canonicalJson(summary)) <= DECISION_READ_SUMMARY_MAX_BYTES ? summary
+        : summarize(jsonbSafeText(outcome, DECISION_READ_SUMMARY_TEXT_CHARS),
+            note && jsonbSafeText(note, DECISION_READ_SUMMARY_TEXT_CHARS));
+}
+
+/** Phase 3 I7: the origin Workflows of these visits (and of a re-run's source) that were cleaned up since, for originGone. */
+async function goneRerunOriginsOf(store: WorkflowStore, nodes: readonly WorkflowNodeExecutionRow[], run?: WorkflowRunRow | null)
+    : Promise<ReadonlySet<string>> {
+    const ids = [...nodes.flatMap(node => [node.reusedFromWorkflowSessionId, node.suppliedFromWorkflowSessionId]), run?.rerunOfWorkflowSessionId]
+        .filter((id): id is string => typeof id === "string" && id.length > 0);
+    return ids.length ? store.listGoneSessions(ids) : new Set();
+}
+
+/** A supplied result's actor as a read shows it: who, never a person's account ids. */
+/**
+ * Phase 3 I7 (design §6.4): where a visit of a re-run came from: `reused` (copied from an earlier run) and `supplied` (a
+ * result given at Start, never run), each only on such a visit; `originGone` when the Workflow it came from was cleaned up.
+ */
+function rerunProvenanceOf(node: WorkflowNodeExecutionRow, gone: ReadonlySet<string>): { [key: string]: JsonValue } {
+    const originOf = (workflowId: string | null | undefined, runId: string | null | undefined, executionId: string) => ({
+        workflowId: workflowId ?? null, runId: runId ?? null, executionId, ...(workflowId && gone.has(workflowId) ? { originGone: true } : {}),
+    });
+    return {
+        ...(node.reusedFromExecutionId ? { reused: {
+            ...originOf(node.reusedFromWorkflowSessionId, node.reusedFromRunId, node.reusedFromExecutionId),
+            reusedAt: node.reusedAt ? node.reusedAt.toISOString() : null,
+        } } : {}),
+        ...(node.suppliedFromExecutionId ? { supplied: {
+            from: originOf(node.suppliedFromWorkflowSessionId, node.suppliedFromRunId, node.suppliedFromExecutionId),
+            by: workflowActorView(node.suppliedActor), note: node.suppliedNote ?? null, at: node.suppliedAt ? node.suppliedAt.toISOString() : null,
+        } } : {}),
+    };
+}
+
+/** Phase 3 I7: a re-run's source as its run shows it (run.rerunOf); nothing for a run that is not a re-run. */
+function rerunOfView(run: WorkflowRunRow, gone: ReadonlySet<string>): { rerunOf?: JsonValue } {
+    if (!run.rerunOfWorkflowSessionId || !run.rerunOfRunId) return {};
+    const resume = run.rerunResume ?? null;
+    return { rerunOf: {
+        workflowId: run.rerunOfWorkflowSessionId, runId: run.rerunOfRunId, executionId: run.rerunFromExecutionId ?? null, mode: run.rerunMode ?? null,
+        stateId: resume?.fromStateId ?? null, visit: resume?.fromVisit ?? null, revision: resume?.sourceRevision ?? null,
+        ...(resume?.supplied ? { supplied: { outcome: resume.supplied.outcome, note: resume.supplied.note, at: resume.supplied.at } } : {}),
+        ...(gone.has(run.rerunOfWorkflowSessionId) ? { originGone: true } : {}),
+    } };
+}
+
+function nodeExecutionViewOf(node: WorkflowNodeExecutionRow, agents: ReadonlyMap<string, AgentVisitRead>,
     approvals: ReadonlyMap<string, JsonValue>, decisionInference: ReadonlyMap<string, WorkflowDecisionInferenceSummary[]>,
-    spawnChildren?: ReadonlyMap<string, JsonValue>)
+    agentModel?: JsonValue, spawnChildren?: ReadonlyMap<string, JsonValue>, gone: ReadonlySet<string> = new Set())
     : { [key: string]: JsonValue } {
     const agent = agents.get(node.nodeExecutionId);
     const inference = decisionInference.get(node.nodeExecutionId);
-    const decisionSummary = node.nodeType === "decision" && node.resultKind === "business"
-        ? workflowDecisionReadSummary(node.output) : null;
+    const decisionSummary = workflowDecisionExecutionReadSummary(node);
     return {
         nodeExecutionId: node.nodeExecutionId, stateId: node.nodeId, ordinal: node.ordinal, state: node.state,
         outcome: node.outcome, resultKind: node.resultKind, winner: node.winner, attempts: node.effectAttempts, kvRevision: node.kvRevision,
@@ -1593,11 +1808,13 @@ function nodeExecutionViewOf(node: WorkflowNodeExecutionRow, agents: ReadonlyMap
         ...(node.deadlineAt !== null ? { deadline: node.deadlineAt.toISOString() } : {}),
         ...(node.receive !== null ? { receive: { contract: node.receive.contract, from: node.receive.from, correlation: node.receive.correlation } } : {}),
         ...(agent !== undefined ? { agent: agentViewOf(agent) } : {}),
+        ...(agentModel !== undefined ? { agentModel } : {}),
         ...(spawnChildren?.has(node.nodeExecutionId) ? { spawnChild: spawnChildren.get(node.nodeExecutionId)! } : {}),
+        ...rerunProvenanceOf(node, gone),
         // The visit's input as it was entered (owner 2026-11-20: a node's details show each visit's input and output), bounded
         // as its output is; an execution read (execution_id) gives it whole. Readers of the output read it under the same gate.
-        inputPreview: previewJson(node.input, 500),
-        ...(node.resultKind === "business" ? { outputPreview: previewJson(node.output, 500) } : {}),
+        inputPreview: previewJson(workflowPublicValueView(node.input), 500),
+        ...(node.resultKind === "business" ? { outputPreview: previewJson(executionOutputView(node), 500) } : {}),
         ...(node.resultKind === "runtime_error" ? { errorPreview: previewJson(node.error, 500), ...errorWordsView(node.error) } : {}),
     };
 }
@@ -1609,11 +1826,18 @@ function errorWordsView(error: JsonValue): { errorWords?: string } {
 }
 
 /** One typed input of a run's inbox, as a read shows it. */
-function inboxViewOf(message: WorkflowInboxMessage): { [key: string]: JsonValue } {
+async function inputSendersOf(store: WorkflowStore, messages: readonly WorkflowInboxMessage[]) {
+    return messages.some(message => message.senderSessionId.startsWith("person:user:"))
+        ? store.readInputSenderViews(messages) : new Map<string, JsonValue>();
+}
+
+function inboxViewOf(message: WorkflowInboxMessage, senders: ReadonlyMap<string, JsonValue>): { [key: string]: JsonValue } {
+    const sender = senders.get(message.senderSessionId) ?? workflowInputSenderView(message.senderSessionId);
     return {
-        messageId: message.messageId, contract: message.contract, senderSessionId: message.senderSessionId,
+        messageId: message.messageId, contract: message.contract, senderSessionId: sender ? null : message.senderSessionId,
+        ...(sender ? { sender } : {}),
         correlation: message.correlation, acceptedAt: message.acceptedAt, expiresAt: message.expiresAt,
-        claimedBy: message.consumedBy, claimedAt: message.consumedAt, payloadPreview: previewJson(message.payload, 300),
+        claimedBy: message.consumedBy, claimedAt: message.consumedAt, payloadPreview: previewJson(workflowPublicValueView(message.payload), 300),
     };
 }
 
@@ -1624,7 +1848,7 @@ function outboxViewOf(message: WorkflowOutboxMessage, intakeOutcomes: ReadonlyMa
     return {
         exchangeId: message.exchangeId, nodeExecutionId: message.nodeExecutionId, recipientSessionId: message.recipientSessionId,
         recipientKind: message.recipientKind, contract: message.contract, state: message.state, attempts: message.attempts,
-        createdAt: message.createdAt, deliveredAt: message.receipt?.deliveredAt ?? null, payloadPreview: previewJson(message.payload, 300),
+        createdAt: message.createdAt, deliveredAt: message.receipt?.deliveredAt ?? null, payloadPreview: previewJson(workflowPublicValueView(message.payload), 300),
         ...(message.receipt?.input ? { inputMessageId: message.receipt.input.messageId, claimedBy: message.receipt.input.claimedBy?.nodeExecutionId ?? null } : {}),
         ...(message.error !== null ? { errorPreview: previewJson(message.error, 500) } : {}),
         ...(intake !== undefined ? { ...intake } : {}),
@@ -1633,7 +1857,7 @@ function outboxViewOf(message: WorkflowOutboxMessage, intakeOutcomes: ReadonlyMa
 
 /** The next page of one section of a run (read-pages.ts): its rows, oldest first, and the cursor of the page after it. */
 async function readSectionPage(store: WorkflowStore, workflowSessionId: string, runId: string | null, cursorValue: unknown, limitValue: unknown,
-    hideTestRuns?: boolean): Promise<{ [key: string]: JsonValue }> {
+    hideTestRuns?: boolean, viewer?: WorkflowViewReadOptions["approvalViewer"]): Promise<{ [key: string]: JsonValue }> {
     if (!await store.readDefinition(workflowSessionId)) throw new WorkflowStoreError("WORKFLOW_NOT_FOUND", `No Workflow ${workflowSessionId}.`);
     const cursor = parseWorkflowReadCursor(cursorValue, workflowSessionId, runId);
     const limit = workflowReadLimit(limitValue, cursor.section);
@@ -1647,10 +1871,12 @@ async function readSectionPage(store: WorkflowStore, workflowSessionId: string, 
     const after = cursor.after;
     if (cursor.section === "executions" && "enteredAt" in after) {
         const read = await executionsPageOf(store, run, limit, after);
-        const agents = await agentInvocationsOf(store, run.runId, read.rows);
-        const approvals = await approvalViewsOf(store, run, read.rows);
+        const [agents, agentModels] = await Promise.all([agentInvocationsOf(store, run.runId, read.rows), agentModelsOf(store, run, read.rows)]);
+        const approvals = await approvalViewsOf(store, run, read.rows, viewer);
         const decisionInference = await decisionInferenceOf(store, run.runId, read.rows);
-        return page(read.rows.map(node => nodeExecutionViewOf(node, agents, approvals, decisionInference)), read.nextCursor);
+        const gone = await goneRerunOriginsOf(store, read.rows);
+        return page(read.rows.map(node => nodeExecutionViewOf(
+            node, agents, approvals, decisionInference, agentModels.get(node.nodeExecutionId), undefined, gone)), read.nextCursor);
     }
     if (cursor.section === "outbox" && "createdAt" in after) {
         const read = await outboxPageOf(store, run, limit, after);
@@ -1659,7 +1885,8 @@ async function readSectionPage(store: WorkflowStore, workflowSessionId: string, 
     }
     if (cursor.section === "inbox" && "seq" in after) {
         const read = await inboxPageOf(store, run, limit, after.seq);
-        return page(read.rows.map(inboxViewOf), read.nextCursor);
+        const senders = await inputSendersOf(store, read.rows);
+        return page(read.rows.map(message => inboxViewOf(message, senders)), read.nextCursor);
     }
     if (cursor.section === "interceptions" && "seq" in after) {
         if (run.mode !== "test") throw new WorkflowStoreError("WORKFLOW_CURSOR_INVALID", "Only a test run has intercepted effects to page.");
@@ -1681,7 +1908,7 @@ async function readSectionPage(store: WorkflowStore, workflowSessionId: string, 
  * whatever workflow or run the id belongs to.
  */
 async function readExecution(store: WorkflowStore, workflowSessionId: string, runId: string | null, executionIdValue: unknown,
-    hideTestRuns?: boolean): Promise<{ [key: string]: JsonValue }> {
+    hideTestRuns?: boolean, viewer?: WorkflowViewReadOptions["approvalViewer"]): Promise<{ [key: string]: JsonValue }> {
     if (typeof executionIdValue !== "string" || !executionIdValue.trim() || executionIdValue.length > 256) {
         throw readInvalid("execution_id must be a node execution id of 1 to 256 characters.");
     }
@@ -1697,20 +1924,22 @@ async function readExecution(store: WorkflowStore, workflowSessionId: string, ru
             : "This workflow has no live run; name the run whose execution to read (run_id).");
     }
     const inference = (await decisionInferenceOf(store, run.runId, [node])).get(node.nodeExecutionId);
-    const decisionSummary = node.nodeType === "decision" && node.resultKind === "business"
-        ? workflowDecisionReadSummary(node.output) : null;
+    const agentModel = (await agentModelsOf(store, run, [node])).get(node.nodeExecutionId);
+    const decisionSummary = workflowDecisionExecutionReadSummary(node);
     return {
         workflowId: workflowSessionId,
         runId: run.runId,
         execution: {
             nodeExecutionId: node.nodeExecutionId, stateId: node.nodeId, ordinal: node.ordinal, state: node.state,
             outcome: node.outcome, resultKind: node.resultKind, winner: node.winner, attempts: node.effectAttempts,
-            approval: (await approvalViewsOf(store, run, [node])).get(node.nodeExecutionId) ?? null,
+            approval: (await approvalViewsOf(store, run, [node], viewer)).get(node.nodeExecutionId) ?? null,
+            ...(agentModel !== undefined ? { agentModel } : {}),
             ...(inference?.length ? { decisionInference: decisionInferenceReadView(node, inference) } : {}),
             ...(decisionSummary ? { decisionSummary } : {}),
             ...(node.scopeId !== ROOT_SCOPE ? { scopeId: node.scopeId, ...branchViewOf(node.scopeId) } : {}),
             enteredAt: node.enteredAt.toISOString(), completedAt: node.completedAt === null ? null : node.completedAt.toISOString(),
-            input: storedValueOf(node.input),
+            ...rerunProvenanceOf(node, await goneRerunOriginsOf(store, [node])),
+            input: storedValueOf(workflowPublicValueView(node.input)),
             result: executionResultOf(node),
         },
     };
@@ -1731,7 +1960,20 @@ function storedValueOf(value: JsonValue): { [key: string]: JsonValue } {
 function executionResultOf(node: WorkflowNodeExecutionRow): { [key: string]: JsonValue } | null {
     if (node.state !== "completed" || node.resultKind === null) return null;
     const kind = node.resultKind === "business" ? "output" : "error";
-    return { kind, ...storedValueOf(node.resultKind === "business" ? node.output : node.error) };
+    return { kind, ...storedValueOf(node.resultKind === "business" ? executionOutputView(node) : node.error) };
+}
+
+function executionOutputView(node: WorkflowNodeExecutionRow): JsonValue {
+    const output = node.output;
+    if (!isJsonObject(output)) return workflowPublicValueView(output);
+    if (node.nodeType === "approval" && Object.hasOwn(output, "decidedBy")) {
+        return workflowPublicValueView({ ...output, decidedBy: workflowActorView(output.decidedBy) });
+    }
+    if (Array.isArray(node.receive?.contract) && typeof output.from === "string") {
+        const sender = workflowInputSenderView(output.from);
+        if (sender) return workflowPublicValueView({ ...output, from: sender });
+    }
+    return workflowPublicValueView(output);
 }
 
 /**
@@ -1822,8 +2064,11 @@ function branchViewOf(scopeId: string): { [key: string]: JsonValue } {
     return scope === null ? {} : { branch: { parallelNodeExecutionId: scope.parallelNodeExecutionId, index: scope.index } };
 }
 
-/** An agent state's child, as read_workflow shows it: the session to open for its session, and where its lifecycle is. */
-function agentViewOf(invocation: WorkflowAgentInvocation): { [key: string]: JsonValue } {
+/**
+ * An agent state's child, as read_workflow shows it: the session to open for its session, and where its lifecycle is; and,
+ * issue I1 review D-2, `memoryLost` ({ cycle, reason, at }) when a continued visit's conversation was lost after its report.
+ */
+function agentViewOf(invocation: AgentVisitRead): { [key: string]: JsonValue } {
     return {
         childSessionId: invocation.childSessionId,
         task: invocation.task.source === "prompt" ? { source: "prompt" }
@@ -1836,6 +2081,7 @@ function agentViewOf(invocation: WorkflowAgentInvocation): { [key: string]: Json
         end: invocation.endRequested,
         endSent: invocation.endSentAt !== null,
         ...(invocation.endChildStatus !== null ? { endChildStatus: invocation.endChildStatus } : {}),
+        ...(invocation.memoryLost ? { memoryLost: { cycle: invocation.memoryLost.cycle, reason: invocation.memoryLost.reason, at: invocation.memoryLost.at } } : {}),
     };
 }
 
@@ -1846,38 +2092,130 @@ function agentViewOf(invocation: WorkflowAgentInvocation): { [key: string]: Json
  * name). Pure.
  */
 export function runControlView(control: WorkflowRunControl, callerSessionId: string | null): { [key: string]: JsonValue } {
-    const actor = control.actor;
-    const by: { [key: string]: JsonValue } = actor.kind === "agent"
-        ? (actor.sessionId === callerSessionId ? { by: "this session" } : { by: "another session", sessionId: actor.sessionId })
-        : actor.kind === "user" ? { by: "a person", ...(control.displayName ? { name: control.displayName } : {}) }
-            : { by: "system", name: actor.name };
+    const by = workflowActorView(control.actor, callerSessionId, control.displayName);
     return { operation: control.operation, ...by, at: control.at.toISOString(), ...(control.reason ? { reason: control.reason } : {}) };
+}
+
+/**
+ * What workflowApprovalAnswers checks besides the read itself, judged by PostgreSQL's clock as approvals.respond() judges it:
+ * the run, whether each listed approval's deadline has passed (`due`), and whether each branch parent is open (`parents`;
+ * a missing parent is closed).
+ */
+export interface WorkflowApprovalState {
+    run?: { runId: string; mode: string; status: string; stop: boolean } | null;
+    due?: Record<string, boolean>;
+    parents?: Record<string, boolean>;
+}
+
+/** The approval rows a read shows: an overview's executions, a page's items, or one execution. */
+function approvalExecutionsOf(view: Record<string, unknown>): JsonObject[] {
+    const run = isJsonObject(view.run) ? view.run : null;
+    const list = (value: unknown): JsonValue[] => (Array.isArray(value) ? value as JsonValue[] : []);
+    const all = run ? [...list(run.nodeExecutions), ...list(run.openExecutions)] : [...list(view.items), view.execution as JsonValue];
+    return all.filter((item): item is JsonObject => isJsonObject(item) && isJsonObject(item.approval) && typeof item.approval.approvalId === "string");
+}
+
+const branchParentOf = (execution: JsonObject): string | null =>
+    isJsonObject(execution.branch) && typeof execution.branch.parallelNodeExecutionId === "string" ? execution.branch.parallelNodeExecutionId : null;
+
+/** The run and branch parents behind a read's approval rows, for workflowApprovalAnswers; null when it shows none. */
+export async function workflowApprovalState(store: WorkflowStore, view: Record<string, unknown>): Promise<WorkflowApprovalState | null> {
+    const executions = approvalExecutionsOf(view);
+    const runId = isJsonObject(view.run) && typeof view.run.runId === "string" ? view.run.runId : typeof view.runId === "string" ? view.runId : null;
+    if (executions.length === 0 || runId === null) return null;
+    const run = await store.readRun(runId);
+    const approvalIds = executions.map(execution => (execution.approval as JsonObject).approvalId as string);
+    const parentIds = executions.map(branchParentOf).filter((id): id is string => id !== null);
+    const nodes = await store.readNodeDeadlines([...new Set([...approvalIds, ...parentIds])]);
+    const due: Record<string, boolean> = {};
+    for (const id of approvalIds) due[id] = nodes.get(id)?.due !== false;
+    const parents: Record<string, boolean> = {};
+    for (const id of parentIds) parents[id] = nodes.get(id)?.state === "pending" && nodes.get(id)?.due !== true;
+    return { run: run ? { runId: run.runId, mode: run.mode, status: run.status, stop: run.stop !== null } : null, due, parents };
+}
+
+/**
+ * Whether each approval a read shows takes an answer now from the caller (approval_respond), by the rules
+ * approvals.respond() applies: the Workflow takes the answer (`acceptsAnswer`); the caller is the Workflow's current owner
+ * (`callerIsOwner`; for a session, its owner), may control it (`mayControl`) and is the approval's pinned owner (the row's
+ * `viewerIsPinnedOwner`); the live run and the approval's branch are open; and the deadline has not passed. The run, branch
+ * and deadline come from `state` (workflowApprovalState: PostgreSQL's clock, never this host's). It sets each row's `mayAnswer`
+ * and, when false, `answerReason`: the one field every surface reads. It only lowers: a row already false stays so, and
+ * without `state` (a surface over a read already answered, such as the Portal) a row keeps its own run, branch and deadline answer.
+ */
+export function workflowApprovalAnswers(view: Record<string, unknown>, options: {
+    callerIsOwner: boolean; mayControl?: boolean; acceptsAnswer?: boolean; state?: WorkflowApprovalState | null }): void {
+    const overview = isJsonObject(view.run) ? view.run : null;
+    const state = options.state ?? null;
+    const closed = (execution: JsonObject): boolean => {
+        const run = state?.run ?? null;
+        const branch = branchParentOf(execution);
+        return !run || run.mode !== "live" || run.stop || !["admitted", "running", "paused"].includes(run.status)
+            || (branch !== null && state?.parents?.[branch] !== true);
+    };
+    const annotate = (execution: JsonValue): JsonValue => {
+        if (!isJsonObject(execution) || !isJsonObject(execution.approval) || typeof execution.approval.approvalId !== "string") return execution;
+        const approval = execution.approval;
+        if (approval.mayAnswer === false) return execution;
+        let reason: string | null = null;
+        if (options.acceptsAnswer === false) reason = "This Workflow does not accept a person's approval answer.";
+        else if (!options.callerIsOwner || options.mayControl === false || approval.viewerIsPinnedOwner !== true) reason = "Only the pinned owner, while still the Workflow's owner, can answer.";
+        else if (approval.status !== "pending" || (state === null ? approval.mayAnswer !== true : closed(execution))) {
+            reason = "This approval no longer accepts a new answer.";
+        } else if (state !== null && state.due?.[String(approval.approvalId)] !== false) {
+            reason = "The approval deadline has passed.";
+        }
+        return { ...execution, approval: { ...approval, mayAnswer: reason === null, answerReason: reason } };
+    };
+    if (overview) {
+        view.run = { ...overview, ...(Array.isArray(overview.nodeExecutions) ? { nodeExecutions: overview.nodeExecutions.map(annotate) } : {}),
+            ...(Array.isArray(overview.openExecutions) ? { openExecutions: overview.openExecutions.map(annotate) } : {}) };
+        return;
+    }
+    if (Array.isArray(view.items)) view.items = view.items.map(item => annotate(item as JsonValue));
+    if (isJsonObject(view.execution)) view.execution = annotate(view.execution);
 }
 
 export async function readWorkflowFromTool(args: Record<string, unknown>, context: { callerSessionId: string; host: WorkflowToolHost }): Promise<string> {
     try {
         const workflowSessionId = requiredString(args, "workflow_id");
         try {
-            await authorizeParent(context.host, workflowSessionId, context.callerSessionId);
+            await authorizeWorkflowAccess(context.host, workflowSessionId, context.callerSessionId, "read");
         } catch (error) {
             if (!(error instanceof WorkflowStoreError) || error.code !== "WORKFLOW_NOT_FOUND"
                 || typeof context.host.catalog.getChildOutcome !== "function") throw error;
+            // A cleaned-up Workflow: its outcome kept with its parent, for the parent and every session above it (I2).
             const retained = await context.host.catalog.getChildOutcome(workflowSessionId);
-            if (!retained || retained.parentSessionId !== context.callerSessionId) throw error;
+            if (!retained?.parentSessionId || !await mayReadRetainedWorkflow(context.host, retained.parentSessionId, context.callerSessionId)) {
+                throw error;
+            }
             return payload({ ok: true, ...retainedWorkflowReadModel(workflowSessionId, retained, args) });
         }
+        // A session answers approvals as its owner (approvalFromTool), so it reads them as its owner.
+        const owner = await resolveEffectiveSpawnOwner(id => context.host.catalog.getSession(id), context.callerSessionId);
+        const approvalViewer = owner ? { kind: "user" as const, provider: owner.provider, subject: owner.subject } : null;
         // cursor, limit and execution_id are passed as they came: the read checks them (WORKFLOW_CURSOR_INVALID, WORKFLOW_READ_INVALID).
         const view = await readWorkflowModel(context.host, workflowSessionId, {
             runId: optionalString(args, "run_id"), includeYaml: args.include_yaml, cursor: args.cursor, limit: args.limit,
             executionId: args.execution_id, kvRevision: args.kv_revision, kvKey: args.kv_key, agentVersions: args.agent_versions,
-            definitionRevision: args.definition_revision, stepInput: args.step_input,
-        }, "tool", { callerSessionId: context.callerSessionId });
+            definitionRevision: args.definition_revision, stepInput: args.step_input, rerunPlan: args.rerun_plan,
+        }, "tool", { callerSessionId: context.callerSessionId, approvalViewer });
         // Report (never change) whether an active run's controller can still end it; the view only (a page, an execution's value
         // or a read of its own has no run object).
         const shown = isJsonObject(view.run) && typeof view.run.runId === "string" ? await context.host.store.readRun(view.run.runId) : null;
         if (shown && isJsonObject(view.run) && ACTIVE_RUN_STATUSES.includes(shown.status)) {
             const controller = await inspectWorkflowController(context.host, shown);
             view.run = { ...view.run, controller: { status: controller.status, error: controller.error, needsRecovery: controller.needsRecovery } };
+        }
+        // Each approval row's mayAnswer, on an overview, a page and one execution alike.
+        const state = await workflowApprovalState(context.host.store, view);
+        if (state) {
+            const workflowOwner = (await context.host.catalog.getSession(workflowSessionId))?.owner;
+            const runId = state.run?.runId ?? (isJsonObject(view.run) ? view.run.runId : view.runId) as string;
+            const mayControl = await authorizeRunControl(context.host, workflowSessionId, context.callerSessionId, runId)
+                .then(() => true, () => false);
+            workflowApprovalAnswers(view, { mayControl, state, callerIsOwner: !!approvalViewer && !!workflowOwner
+                && workflowOwner.provider === approvalViewer.provider && workflowOwner.subject === approvalViewer.subject });
         }
         return payload({ ok: true, ...view });
     } catch (error) {
@@ -1887,9 +2225,11 @@ export async function readWorkflowFromTool(args: Record<string, unknown>, contex
 
 /**
  * send_workflow_input: the calling session (from the host) gives a run typed
- * input. Unlike update_workflow it is not limited to the parent: the
- * service also allows a live session owned by the same user as the
- * workflow (authority.ts); unknown or system ownership allows nothing.
+ * input. Its rule is the typed-input rule (authority.ts), which the store
+ * decides again under its locks: the parent, or a live session owned by the
+ * same user as the workflow; unknown or system ownership allows nothing. So
+ * every session above a Workflow in a user's tree may send to it (I2), as it
+ * may read and control it.
  */
 export async function sendWorkflowInputFromTool(args: Record<string, unknown>, context: { callerSessionId: string; host: WorkflowToolHost }): Promise<string> {
     try {
@@ -1930,6 +2270,7 @@ export const CHILD_WORKFLOWS_TOOL_SPEC = {
             limit: { type: "number", description: "For list: max rows 1..100 (default: 50)." },
             cursor: { type: "string", description: "For list: pagination cursor from a previous call." },
             workflow_id: { type: "string", description: "For read/stop/cancel: child Workflow session id." },
+            full_output: { type: "boolean", description: "For read: only the child's result, run.output its whole output (JSON text), not a preview." },
             operation_id: { type: "string", description: "For stop/cancel: stable idempotency key." },
             grace_seconds: { type: "number", description: "For stop: grace period 0..3600 seconds (default: 60)." },
             reason: { type: "string", description: "For stop/cancel: optional reason." },
@@ -1938,13 +2279,40 @@ export const CHILD_WORKFLOWS_TOOL_SPEC = {
     },
 } as const;
 
-/** Strict parent-only authorization for child_workflows: anything other than a live child of callerWorkflowSessionId answers WORKFLOW_NOT_FOUND. */
+const childNotFound = (workflowSessionId: string): WorkflowStoreError =>
+    new WorkflowStoreError("WORKFLOW_NOT_FOUND", `No child Workflow ${workflowSessionId} belongs to this Workflow.`);
+
+/**
+ * child_workflows reaches the calling Workflow's own children only: the parent relation of the Workflow access rule
+ * (access.ts). Anything else, a grandchild included, answers WORKFLOW_NOT_FOUND.
+ */
 async function authorizeChildOfWorkflow(host: WorkflowToolHost, workflowSessionId: string, callerWorkflowSessionId: string): Promise<void> {
-    const [row, definition] = await Promise.all([host.catalog.getSession(workflowSessionId), host.store.readDefinition(workflowSessionId)]);
-    if (!row || row.deletedAt || row.sessionKind !== "workflow" || !definition
-        || row.parentSessionId !== callerWorkflowSessionId || definition.parentSessionId !== callerWorkflowSessionId) {
-        throw new WorkflowStoreError("WORKFLOW_NOT_FOUND", `No child Workflow ${workflowSessionId} belongs to this Workflow.`);
-    }
+    const decision = await decideWorkflowAccess(host, workflowSessionId, callerWorkflowSessionId).catch(error => {
+        if (error instanceof WorkflowStoreError && error.code === "WORKFLOW_NOT_FOUND") throw childNotFound(workflowSessionId);
+        throw error;
+    });
+    if (!decision.allowed || decision.relation !== "parent") throw childNotFound(workflowSessionId);
+}
+
+/**
+ * child_workflows read with `full_output` (I6): the child's result only, so the answer stays small whatever its graph and
+ * history: `run.output` is the whole output as its stored canonical JSON text (at most 256 KiB, the most a run's output may
+ * be; JSON null is the text "null", no output is null), once.
+ */
+function childResultView(workflowSessionId: string, deleted: boolean, run: { [key: string]: JsonValue }, outputText: string | null)
+    : { [key: string]: JsonValue } {
+    return {
+        workflowId: workflowSessionId, ...(deleted ? { deleted: true } : {}),
+        run: { runId: run.runId ?? null, status: run.status ?? null, outcome: run.outcome ?? null, terminalState: run.terminalState ?? null,
+            output: outputText, error: run.error ?? null },
+    };
+}
+
+function fullOutputArg(args: Record<string, unknown>): boolean {
+    const value = args.full_output;
+    if (value === undefined || value === null) return false;
+    if (typeof value !== "boolean") throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", "full_output must be true or false.");
+    return value;
 }
 
 /**
@@ -1983,6 +2351,8 @@ export async function childWorkflowsFromTool(
                 limit: limit + 1,
                 offset,
                 includeDeleted: false,
+                // The parent relation of the access rule: the child's session row and its definition both name this Workflow.
+                requireDefinitionParent: true,
             });
             const hasMore = rows.length > limit;
             const slice = hasMore ? rows.slice(0, limit) : rows;
@@ -2010,10 +2380,44 @@ export async function childWorkflowsFromTool(
         }
         if (op === "read") {
             const workflowSessionId = requiredString(args, "workflow_id");
-            await authorizeChildOfWorkflow(context.host, workflowSessionId, context.callerWorkflowSessionId);
+            const fullOutput = fullOutputArg(args);
+            // Null: the Workflow is gone (deleted or missing). Only then is its kept outcome read; a live Workflow that this one
+            // may not read stays not found (review r1).
+            let decision: WorkflowAccessDecision | null;
+            try {
+                decision = await decideWorkflowAccess(context.host, workflowSessionId, context.callerWorkflowSessionId);
+            } catch (error) {
+                if (!(error instanceof WorkflowStoreError) || error.code !== "WORKFLOW_NOT_FOUND") throw error;
+                decision = null;
+            }
+            if (decision !== null && (!decision.allowed || decision.relation !== "parent")) throw childNotFound(workflowSessionId);
+            if (decision === null) {
+                // I6: a cleaned-up child, through the outcome kept with this Workflow, as read_workflow reads one.
+                const retained = typeof context.host.catalog.getChildOutcome === "function"
+                    ? await context.host.catalog.getChildOutcome(workflowSessionId) : null;
+                if (!retained || retained.parentSessionId !== context.callerWorkflowSessionId) throw childNotFound(workflowSessionId);
+                const kept = retainedWorkflowReadModel(workflowSessionId, retained);
+                const keptRun = isJsonObject(kept.run) ? kept.run : {};
+                const outputText = typeof keptRun.output === "string" ? keptRun.output : null;
+                if (fullOutput) return payload({ ok: true, ...childResultView(workflowSessionId, true, keptRun, outputText) });
+                // The preview carries no whole copy: the kept outcome's own record is left out.
+                const view: { [key: string]: JsonValue } = { ...kept, run: { ...keptRun, output: outputText === null ? null : jsonbSafeText(outputText, 2_000) } };
+                delete view.retainedOutcome;
+                return payload({ ok: true, ...view });
+            }
+            if (fullOutput) {
+                const run = await context.host.store.readLiveRunResult(workflowSessionId);
+                if (!run) throw new WorkflowStoreError("RUN_NOT_FOUND", "This workflow has no live run.");
+                return payload({ ok: true, ...childResultView(workflowSessionId, false, {
+                    runId: run.runId, status: run.status, outcome: run.outcome, terminalState: run.terminalState,
+                    error: run.error === null ? null : previewJson(workflowTerminalErrorView(run.error), 2_000),
+                }, workflowPublicValueText(run.outputText)) });
+            }
             const view = await readWorkflowModel(context.host, workflowSessionId, {}, "tool", {
                 callerSessionId: context.callerWorkflowSessionId,
             });
+            // A Workflow never answers an approval: every approval row it reads says so.
+            workflowApprovalAnswers(view, { callerIsOwner: false, state: null });
             return payload({ ok: true, ...view });
         }
         if (op === "stop" || op === "cancel") {

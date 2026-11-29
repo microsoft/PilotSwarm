@@ -52,6 +52,7 @@ Sub-folders (each has its own README, runner and case list):
 | `paired/` | The messaging request (intent and code models), `paired/recipient/` (durable intake) and `paired/request/` (variant B) | `store.ts`, `authority.ts` at `8021c75e`, `57fbb0d6`; the intake at `66739e07` and later |
 | `handoff/` | The move of a running Workflow to the latest controller at continue-as-new (FB-064; batch ch3: controller 1.2.0 and the frozen parsers that refuse a Decision plan) | `controller*/`, `controller-features.ts`, `controller-registry.ts` at `93710d97`; ch3 at `911c5558` |
 | `decision/` | One Decision state on controller 1.2.0: its effect or test interception, provider deliveries, ledger claim and settlement, the compare-and-swap | `controller/index.ts`, `effect_1_1_0/`, `runtime.ts` (`runDecision`), `store.ts` at `911c5558` |
+| `rerun/` | Re-run a Workflow from a chosen visit (`I7` v1): two-step claim/copy against `SweeperDirect`/`DeleteWorkflow`/`OwnerEnded`, unchanged 1.3.0 pass-over, cut guard, plan budget, approval gate, carried inbox (stray child notices, second-generation carry times, the source run's end racing an acceptance), receive total anchor, 2-generation origin flattening | design model ahead of `rerun.ts`, `store.ts`, `runtime.ts`, `session-definitions.ts` |
 
 | Module | Checks | Section |
 |---|---|---|
@@ -782,8 +783,9 @@ a cancel receipt that an earlier build stored, and who is told that the run
 ended. A cancel records its requester as `controlWorkflowRun` does: an
 agent's session id, or null for any other actor (`Rec`); the model keeps
 the actual requester (`endTruth`) apart from that recorded, nullable value
-(`endReq`). `update_workflow` admits only the parent, so `other` and
-`system` are service callers, not production entry points; the system actor
+(`endReq`). `update_workflow` admits the parent and, since I2, the sessions
+above it (`other` is such a session, or a service caller); `system` is a
+service caller, not a production entry point; the system actor
 is the input of the control regression "tells the parent of a run another
 requester's cancel ended before it began" (finding
 `be9aa9b3-lifecycle-requester`). Pause before begin is in the admission
