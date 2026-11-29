@@ -339,6 +339,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         await controls.getByRole("button", { name: "Zoom out", exact: true }).click();
         await controls.getByRole("button", { name: "Zoom out", exact: true }).click();
         await expect.poll(async () => (await viewportOf()).scale).toBeLessThan(enlarged.scale * 0.95);
+        if (fitted.scale >= 0.8) expect((await settledView(graph)).scale).toBeGreaterThanOrEqual(0.8);
         await controls.getByRole("button", { name: "Fit to screen", exact: true }).click();
         await expect.poll(async () => Math.abs((await viewportOf()).scale - fitted.scale)).toBeLessThan(0.01);
         await expect.poll(async () => Math.abs((await viewportOf()).x - fitted.x)).toBeLessThan(2);
@@ -3689,12 +3690,13 @@ async function graphPaneSize(page, height) {
     });
 }
 
-async function openOverview(page) {
+async function openOverview(page, { outOfOrder = false } = {}) {
     const states = OVERVIEW_ORDER.map((id, index) => id === "end" ? { id, type: "terminal", outcome: "succeeded" }
         : id === "w_signoff" ? { id, type: "approval", question: "Approve?", timeoutSeconds: 300,
             outcomes: ["approved"], next: { approved: "end" } }
             : { id, type: "script", outcomes: ["ok"], next: { ok: OVERVIEW_ORDER[index + 1] } });
     states.push(states.shift()); // The layout puts the initial state first even when declared last.
+    if (outOfOrder) [states[0], states[3]] = [states[3], states[0]];
     const runId = "run-1";
     const visit = { runId, stateId: "w_signoff", nodeExecutionId: "nx-w-signoff", step: 14, scopeId: "root", ordinal: 1, type: "approval" };
     const events = [
@@ -3717,7 +3719,7 @@ async function openOverview(page) {
 test.describe("UX C phone", () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     test("N1: the Nodes list pins a late pending approval before the steps in graph order", async ({ page }) => {
-        const graph = await openOverview(page);
+        const graph = await openOverview(page, { outOfOrder: true });
         await graph.getByRole("button", { name: "Nodes list" }).tap();
         await expect(graph.locator(".ps-workflow-graph-viewport")).toBeHidden();
         const rows = graph.getByRole("list", { name: "Workflow nodes" }).getByRole("button");
@@ -3729,6 +3731,37 @@ test.describe("UX C phone", () => {
 });
 
 const desktopGraphTest = test.extend({ viewport: { width: 1440, height: 900 }, hasTouch: false, isMobile: false });
+
+desktopGraphTest("manual Zoom out stops at 0.8 when Fit is larger, and at Fit when it is smaller", async ({ page }) => {
+    const states = [
+        { id: "collect", type: "script", outcomes: ["ok"], next: { ok: "published" } },
+        { id: "published", type: "terminal", outcome: "succeeded" },
+    ];
+    await routeApi(page, { workflowEvents: [{ ...WORKFLOW_EVENTS[0], data: { ...WORKFLOW_EVENTS[0].data, states } }] });
+    await graphPaneSize(page, 480);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const graph = workflowTab(page).getByRole("group", { name: "Workflow graph" });
+    await flowReady(graph);
+    const zoomOut = graph.getByRole("button", { name: "Zoom out", exact: true });
+    expect((await settledView(graph)).scale).toBeGreaterThan(0.8);
+    await zoomOut.click();
+    await zoomOut.click();
+    expect((await settledView(graph)).scale).toBeCloseTo(0.8, 4);
+
+    await page.addStyleTag({ content: ".ps-workflow-graph:not(.is-phone) { height: 150px !important; }" });
+    await expect(graph.locator(".ps-workflow-graph-viewport")).toHaveCSS("height", "150px");
+    await graph.getByRole("button", { name: "Fit to screen" }).click();
+    const fit = (await settledView(graph)).scale;
+    expect(fit).toBeLessThan(0.8);
+    await zoomOut.click();
+    expect((await settledView(graph)).scale).toBeCloseTo(fit, 4);
+});
+
+desktopGraphTest("graph labels follow the graph text token", async ({ page }) => {
+    const graph = await openOverview(page);
+    await graph.evaluate(el => el.style.setProperty("--ps-wf-graph-text", "10px"));
+    await expect(graph.locator(".ps-workflow-node-name").first()).toHaveCSS("font-size", "10px");
+});
 
 desktopGraphTest("N2: initial fit and Fit show all 15 steps, hiding text until it reaches 11 screen px", async ({ page }) => {
     const graph = await openOverview(page);
@@ -3805,7 +3838,7 @@ test("N11: running graph meta meets 4.5:1 against its node fill", async ({ page 
     expect(ratio, `${inkColor} on ${fillColor}`).toBeGreaterThanOrEqual(4.5);
 });
 
-desktopGraphTest("N9: the desktop join bar has a 24 px target", async ({ page }) => {
+desktopGraphTest("N9: the desktop join bar stays centered with a 24 px target inside its rank gap", async ({ page }) => {
     const states = PARALLEL_STATES.map(state => state.id === "fan"
         ? Object.fromEntries(Object.entries(state).filter(([key]) => key !== "timeoutSeconds")) : state);
     const events = [{ ...PARALLEL_EVENTS[0], data: { ...PARALLEL_EVENTS[0].data, states } }];
@@ -3816,9 +3849,62 @@ desktopGraphTest("N9: the desktop join bar has a 24 px target", async ({ page })
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const graph = workflowTab(page).getByRole("group", { name: "Workflow graph" });
     await flowReady(graph);
-    await settledView(graph);
     const join = graph.getByRole("button", { name: /^fan: Joins at the first 2 of 3/ });
-    expect((await join.boundingBox()).height).toBeGreaterThanOrEqual(24);
+    async function checkJoin() {
+        const { scale } = await settledView(graph);
+        const geometry = await join.evaluate(el => {
+            const node = el.closest(".react-flow__node").getBoundingClientRect();
+            const bar = el.querySelector(".ps-workflow-join-bar").getBoundingClientRect();
+            const x = node.left + node.width / 4;
+            const middle = (node.top + node.bottom) / 2;
+            const hits = y => el.contains(document.elementFromPoint(x, y));
+            return { centerDelta: (bar.top + bar.bottom) / 2 - middle,
+                hits24: hits(middle - 11.99) && hits(middle + 11.99),
+                clearsRank: !hits(node.bottom + 64 * node.height / 26),
+                coversEdge: el.contains(document.elementFromPoint(node.left + node.width / 2, node.bottom + 1)),
+                height: el.getBoundingClientRect().height };
+        });
+        expect(Math.abs(geometry.centerDelta)).toBeLessThan(0.5);
+        expect(geometry.height).toBeCloseTo(26 * scale, 1);
+        expect(geometry.hits24).toBe(true);
+        expect(geometry.clearsRank).toBe(true);
+        expect(geometry.coversEdge).toBe(false);
+        return scale;
+    }
+    const fit = await checkJoin();
+    await page.addStyleTag({ content: ".ps-workflow-graph:not(.is-phone) { height: 210px !important; }" });
+    await expect(graph.locator(".ps-workflow-graph-viewport")).toHaveCSS("height", "210px");
+    await graph.getByRole("button", { name: "Fit to screen" }).click();
+    expect(await checkJoin()).toBeLessThan(fit);
+});
+
+desktopGraphTest("UXP-TL-02: desktop Fit leaves a saved bottom-left step clear of the controls", async ({ page }) => {
+    await routeWorkflow(page, { onCommand: (route, command) => accept(route, command) });
+    const saved = { workflowLayouts: { [LAYOUT_KEY]: { at: Date.now(), steps: { done: [-500, 550], poll_query: [400, 60] } } } };
+    await page.route("**/api/v1/**", route => {
+        if (new URL(route.request().url()).pathname.endsWith("/me/profile")) {
+            return route.fulfill({ json: { ok: true, result: { isAdmin: false, profileSettings: saved } } });
+        }
+        return route.fallback();
+    });
+    await graphPaneSize(page, 300);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const graph = workflowTab(page).getByRole("group", { name: "Workflow graph" });
+    await flowReady(graph);
+    await expect.poll(async () => (await flowNodeAt(graph, "done")).x).toBe(-500);
+    const panel = graph.locator(".ps-workflow-graph-controls");
+    const corner = graph.getByRole("button", { name: "Inspect done", exact: true });
+    async function checkFit() {
+        await settledView(graph);
+        await expectFitted(graph);
+        const a = await corner.boundingBox(), b = await panel.boundingBox();
+        expect(a.x).toBeLessThan(b.x + b.width);
+        expect(a.x + a.width).toBeGreaterThan(b.x);
+        expect(a.y + a.height).toBeLessThanOrEqual(b.y);
+    }
+    await checkFit();
+    await graph.getByRole("button", { name: "Fit to screen" }).click();
+    await checkFit();
 });
 
 test.describe("Workflow UX B", () => {

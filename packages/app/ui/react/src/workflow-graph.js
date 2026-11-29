@@ -282,7 +282,9 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
     let outlineNodes;
     if (showOutline) {
         const byId = new Map(nodes.map(node => [node.id, node]));
-        const ordered = Array.from(layout.positions.keys(), id => byId.get(id)).filter(Boolean);
+        const ordered = [...layout.positions]
+            .sort(([, a], [, b]) => a.y - b.y || a.x - b.x)
+            .map(([id]) => byId.get(id)).filter(Boolean);
         const needsAttention = node => node.state === "running" || node.state === "failed" || node.phase === "waiting";
         outlineNodes = [...ordered.filter(needsAttention), ...ordered.filter(node => !needsAttention(node))];
     }

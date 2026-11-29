@@ -1,7 +1,7 @@
 import React from "react";
 import { createPortal } from "react-dom";
 import {
-    Background, BackgroundVariant, Handle, MarkerType, Panel, Position, ReactFlow, getBezierPath, getViewportForBounds, useReactFlow, useStore,
+    Background, BackgroundVariant, Handle, MarkerType, Panel, Position, ReactFlow, getBezierPath, getViewportForBounds, useReactFlow, useStore, useStoreApi,
 } from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
 import { WorkflowEdgeShape, WorkflowGroupBox, WorkflowJoinBar, WorkflowStepCard } from "./workflow-graph.js";
@@ -53,6 +53,7 @@ const h = React.createElement;
 
 // Below this scale the 14 px graph labels would render under 11 screen px.
 const LABEL_ZOOM = 11 / 14;
+const MIN_ZOOM = 0.8;
 const MAX_ZOOM = 2;
 /** F8: how long after a change of display mode the area's new size (measured as it settles) fits the view again. */
 const MODE_REFIT_MS = 1000;
@@ -194,8 +195,9 @@ const graphZoom = state => state.transform[2];
  * `touched` is true while the person has panned or zoomed since the last fit; `modeChanged` is when the display mode last
  * changed (F8): until MODE_REFIT_MS after it, the area's new size fits the view again unless it was touched.
  */
-function GraphView({ bounds, area, hostRef, fitted, touched, modeChanged, hand, onHand, onReset, refit = 0, onInteract = null, dock = null }) {
+function GraphView({ bounds, shown, area, hostRef, fitted, fitZoom, touched, modeChanged, hand, onHand, onReset, refit = 0, onInteract = null, dock = null }) {
     const flow = useReactFlow();
+    const flowStore = useStoreApi();
     const ready = useStore(panZoomReady);
     const scale = useStore(graphZoom);
     React.useLayoutEffect(() => {
@@ -207,8 +209,27 @@ function GraphView({ bounds, area, hostRef, fitted, touched, modeChanged, hand, 
     const fit = React.useCallback(options => {
         if (!area) return;
         touched.current = false;
-        flow.setViewport(getViewportForBounds(bounds, area.width, area.height, 0, FIT_MAX_ZOOM, FIT_PADDING), options);
-    }, [flow, bounds, area, touched]);
+        const viewAtHeight = height => getViewportForBounds(bounds, area.width, height, 0, FIT_MAX_ZOOM, FIT_PADDING);
+        let view = viewAtHeight(area.height);
+        const host = hostRef.current;
+        const panel = !dock && host?.querySelector(".ps-workflow-graph-controls");
+        if (panel) {
+            const { left, top } = host.getBoundingClientRect();
+            const panelBox = panel.getBoundingClientRect();
+            const panelTop = panelBox.top - top;
+            // Keep the full-size fit unless a box would land underneath the controls.
+            if (panelTop > 0 && [...shown.values()].some(box =>
+                view.x + box.x * view.zoom < panelBox.right - left
+                    && view.x + (box.x + box.width + (box.stack ?? 0)) * view.zoom > panelBox.left - left
+                    && view.y + (box.y + box.height + (box.stack ?? 0)) * view.zoom > panelTop
+                    && view.y + box.y * view.zoom < panelBox.bottom - top)) {
+                view = viewAtHeight(panelTop);
+            }
+        }
+        fitZoom.current = view.zoom;
+        flowStore.getState().setMinZoom(Math.min(MIN_ZOOM, view.zoom));
+        flow.setViewport(view, options);
+    }, [flow, flowStore, bounds, shown, area, dock, hostRef, fitZoom, touched]);
     React.useEffect(() => {
         if (!ready || !area || fitted.current) return;
         fitted.current = true;
@@ -260,6 +281,9 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
     // remembered without the word (taken before F8) counts as the person's.
     const [startFitted] = React.useState(() => start !== null && viewport?.fitted === true);
     const [startStale] = React.useState(() => startFitted && typeof viewport?.mode === "string" && viewport.mode !== mode);
+    const [startFitZoom] = React.useState(() => Math.min(MIN_ZOOM, start?.zoom ?? MIN_ZOOM,
+        viewport?.fitZoom > 0 ? viewport.fitZoom : MIN_ZOOM));
+    const fitZoom = React.useRef(startFitZoom);
     const fitted = React.useRef(start !== null && !startStale);
     const touched = React.useRef(start !== null && !startFitted);
     const modeNow = React.useRef(mode);
@@ -364,7 +388,8 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
             return [keep({ id: join.id, type: "workflowJoin", position: { x: place.at.x, y: place.at.y }, width: join.width, height: join.height,
                 ...(place.parent ? { parentId: place.parent } : {}),
                 data: { join, node: byId.get(join.parallel) ?? null, selected: join.parallel === selectedId, onSelect },
-                ...fixed, draggable: false, className: "nopan", style: NODE_STYLE, handles: handles(join.width, join.height) })];
+                ...fixed, draggable: false, className: "nopan", style: { ...NODE_STYLE, "--ps-wf-join-height": `${join.height}px` },
+                handles: handles(join.width, join.height) })];
         });
         made.current = next;
         return [...groups, ...steps, ...joins];
@@ -425,17 +450,17 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
         // A short press is a click (it selects the step and is not swallowed); past this distance it drags the box.
         nodeDragThreshold: DRAG_THRESHOLD_PX, nodeClickDistance: DRAG_THRESHOLD_PX,
         panOnDrag: hand, zoomOnScroll: hand, zoomOnPinch: hand, panOnScroll: false, zoomOnDoubleClick: false, preventScrolling: hand,
-        minZoom: 0, maxZoom: MAX_ZOOM, proOptions: { hideAttribution: true },
+        minZoom: startFitZoom, maxZoom: MAX_ZOOM, proOptions: { hideAttribution: true },
         ...(start ? { defaultViewport: start } : {}),
         // Every settled view, the person's or a button's, so it can be restored exactly. A move the person starts (it has
         // an event) or a box they drag counts as touching the view (UI-6).
         onMoveStart: event => { if (event) { interacted.current = true; touched.current = true; } },
         onNodeDragStart: () => { interacted.current = true; },
         // F8: with it, whether it is still the fitted view and the display mode it was taken in.
-        onMoveEnd: (_event, view) => { onViewport?.({ x: view.x, y: view.y, zoom: view.zoom, fitted: !touched.current, mode: modeNow.current }); },
+        onMoveEnd: (_event, view) => { onViewport?.({ ...view, fitZoom: fitZoom.current, fitted: !touched.current, mode: modeNow.current }); },
         defaultMarkerColor: null,
         className: `ps-workflow-flow${hand ? " is-hand" : " is-still"}`,
     },
     h(Background, { variant: BackgroundVariant.Dots, gap: 18, size: 1 }),
-    h(GraphView, { bounds, area, hostRef, fitted, touched, modeChanged, hand, onHand: setHand, onReset: moved.size ? reset : null, refit, onInteract, dock }));
+    h(GraphView, { bounds, shown, area, hostRef, fitted, fitZoom, touched, modeChanged, hand, onHand: setHand, onReset: moved.size ? reset : null, refit, onInteract, dock }));
 }
