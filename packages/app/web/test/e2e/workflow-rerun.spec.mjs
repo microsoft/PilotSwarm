@@ -106,7 +106,7 @@ function planFor(query, decision = false) {
  * `rerunDone`: #3 is there from the start. `holdStart`: a promise each Start's answer waits for. `planFault`: a function of a
  * plan read's query giving what its answer waits for (`wait`, a promise) and whether it then fails with 502 (`fail`).
  */
-async function routeRerun(page, { rerunDone = false, decision = false } = {}) {
+async function routeRerun(page, { rerunDone = false, decision = false, rerunActive = false } = {}) {
     const revision = (number, actor) => ({ definitionId: "def-pc", revision: number, valid: true, semver: `1.${number - 1}.0`, yamlSha256: `y${number}`,
         irSha256: `ir${number}`, basedOn: number > 1 ? number - 1 : null, actor, imported: false, createdAt: iso(-800_000 + number * 60_000), errorCount: 0 });
     const state = {
@@ -129,8 +129,9 @@ async function routeRerun(page, { rerunDone = false, decision = false } = {}) {
     const start = (supplied) => {
         state.supplied = supplied;
         if (state.definition.workflows.some((item) => item.workflowSessionId === W3)) return;
-        state.definition.workflows.push({ workflowSessionId: W3, definitionId: "def-pc", revision: 3, runStatus: "completed", createdAt: iso(-100_000) });
-        state.rows.push({ sessionId: W3, title: "Workflow: provision-cluster", status: "completed", sessionKind: "workflow", parentSessionId: AGENT_ID,
+        state.definition.workflows.push({ workflowSessionId: W3, definitionId: "def-pc", revision: 3, runStatus: rerunActive ? "running" : "completed",
+            createdAt: iso(-100_000) });
+        state.rows.push({ sessionId: W3, title: "Workflow: provision-cluster", status: rerunActive ? "running" : "completed", sessionKind: "workflow", parentSessionId: AGENT_ID,
             createdAt: now - 100_000, updatedAt: now - 90_000 });
     };
     if (rerunDone) start({ outcome: "provisioned", output: { resourceId: GOOD_ID, objectId: OBJECT_ID }, note: WHY });
@@ -167,8 +168,13 @@ async function routeRerun(page, { rerunDone = false, decision = false } = {}) {
                 createdAt: iso(-100_000) }] } : {}) }),
         [W3]: () => {
             const supplied = state.supplied;
-            return { ...base(W3), runs: [{ runId: `run-${W3}`, mode: "live", status: "completed", revision: 3, outcome: "succeeded" }],
-                run: { runId: `run-${W3}`, mode: "live", status: "completed", outcome: "succeeded", terminalState: "done", output: null, error: null,
+            // `rerunActive`: #3 still runs (configure), and a person may pause and stop it.
+            const ended = !rerunActive;
+            return { ...base(W3), runs: [{ runId: `run-${W3}`, mode: "live", status: ended ? "completed" : "running", revision: 3, outcome: ended ? "succeeded" : null }],
+                ...(ended ? {} : { personCommands: { operations: ["pause", "resume", "stop", "cancel"], viewer: { allowed: true, reason: null },
+                    run: { runId: `run-${W3}`, stop: true } } }),
+                run: { runId: `run-${W3}`, mode: "live", status: ended ? "completed" : "running", outcome: ended ? "succeeded" : null,
+                    terminalState: ended ? "done" : null, output: null, error: null,
                     kvRevision: 1, kv: "{}", inputs: { server: "pg1" },
                     rerunOf: { workflowId: W2, runId: `run-${W2}`, executionId: "nx-provision-1", mode: "supply", stateId: "provision", visit: 1, revision: 3 },
                     nodeExecutions: [
@@ -180,8 +186,9 @@ async function routeRerun(page, { rerunDone = false, decision = false } = {}) {
                             outputPreview: JSON.stringify(supplied.output),
                             supplied: { from: { workflowId: W2, runId: `run-${W2}`, executionId: "nx-provision-1" }, by: { kind: "user", name: "Affan Dar" },
                                 note: supplied.note, at: at(1, t3) } }),
-                        row("configure", 1, { predecessorId: "nx-provision-1", enteredAt: at(2, t3), endedAt: at(8, t3), outcome: "configured" }),
-                        row("done", 1, { predecessorId: "nx-configure-1", enteredAt: at(9, t3), endedAt: at(9, t3), outcome: "succeeded" }),
+                        ended ? row("configure", 1, { predecessorId: "nx-provision-1", enteredAt: at(2, t3), endedAt: at(8, t3), outcome: "configured" })
+                            : row("configure", 1, { predecessorId: "nx-provision-1", enteredAt: at(2, t3), endedAt: null, state: "running", outcome: null }),
+                        ...(ended ? [row("done", 1, { predecessorId: "nx-configure-1", enteredAt: at(9, t3), endedAt: at(9, t3), outcome: "succeeded" })] : []),
                     ],
                     inbox: [], outbox: [] } };
         },
@@ -198,17 +205,20 @@ async function routeRerun(page, { rerunDone = false, decision = false } = {}) {
             const reused = (stateId, seq) => ({ sessionId: W3, seq, eventType: "workflow.state_reused", createdAt: at(0, t3), data: data(stateId, {
                 outcome: "ok", resultKind: "business", reusedFrom: { workflowId: W2, runId: `run-${W2}`, executionId: `nx-${stateId}-1` } }) });
             return [
-                { sessionId: W3, seq: 1, eventType: "workflow.started", createdAt: at(0, t3), data: { runId: `run-${W3}`, mode: "live", revision: 3,
+                // An active #3 has run for 2 h 03 min (the longest elapsed time a phone's chip shows).
+                { sessionId: W3, seq: 1, eventType: "workflow.started", createdAt: at(rerunActive ? -7_380 : 0, t3), data: { runId: `run-${W3}`, mode: "live", revision: 3,
                     definitionHash: `h-${W3}`, irSha256: "ir", name: "provision-cluster", version: "1.2.0", initial: "validate", states: STATES } },
                 reused("validate", 2), reused("plan", 3),
                 { sessionId: W3, seq: 4, eventType: "workflow.state_supplied", createdAt: at(1, t3), data: data("provision", { outcome: state.supplied.outcome,
                     resultKind: "business", by: { kind: "user", provider: "dev", subject: "affan", displayName: "Affan Dar" }, note: state.supplied.note,
                     suppliedAt: at(1, t3) }) },
                 { sessionId: W3, seq: 5, eventType: "workflow.state_started", createdAt: at(2, t3), data: data("configure", { step: 4, kvRevision: 1 }) },
-                { sessionId: W3, seq: 6, eventType: "workflow.state_completed", createdAt: at(8, t3), data: data("configure", { step: 4, outcome: "configured",
-                    resultKind: "business", durationMs: 6000 }) },
-                { sessionId: W3, seq: 7, eventType: "workflow.completed", createdAt: at(9, t3), data: { runId: `run-${W3}`, name: "provision-cluster",
-                    stateId: "done", outcome: "succeeded" } },
+                ...(rerunActive ? [] : [
+                    { sessionId: W3, seq: 6, eventType: "workflow.state_completed", createdAt: at(8, t3), data: data("configure", { step: 4, outcome: "configured",
+                        resultKind: "business", durationMs: 6000 }) },
+                    { sessionId: W3, seq: 7, eventType: "workflow.completed", createdAt: at(9, t3), data: { runId: `run-${W3}`, name: "provision-cluster",
+                        stateId: "done", outcome: "succeeded" } },
+                ]),
             ];
         },
     };
@@ -657,7 +667,8 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
 
         // #3 opens: what it re-ran, its reused steps (✓ Reused from #2, muted), its supplied step (✎, a dashed edge).
         await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible();
-        await expect(main.locator('[data-field="rerun-of"]')).toHaveText(phone ? "Re-run of #2" : "Re-run of #2 · supplied provision · visit 1");
+        // A phone's compact header keeps it in the state's details, in the same words.
+        await expect(main.locator('[data-field="rerun-of"]')).toHaveText("Re-run of #2 · supplied provision · visit 1");
         const graph = graphOf(main);
         for (const id of ["validate", "plan"]) {
             const card = graph.locator(`.ps-workflow-node[data-node-id="${id}"]`);
@@ -983,23 +994,38 @@ for (const themeId of ["workspace-dark", "github-light"]) {
 
 // Owner 2026-11-29 (phones only, maximized or not): the Workflow screen's compact header. Two rows (‹, Definition, "#2/2",
 // the view icons, maximize; then the state, the actions and Panes), no row of panel tabs, the graph's controls a strip at
-// its bottom-right edge with no React Flow label, and no timeline words in Live.
+// its bottom-right corner with no React Flow label, and no timeline words in Live. Review 07e48acc6 (F1-F8): zoom buttons in
+// the strip, one slider length in Live and history, bounded pickers, the lineage in the state's details, the Panes focus.
 /** Overflowing rows, and controls a finger uses that are under 44 px, in the Workflow tab's chrome (not the graph's steps). */
 const compactChrome = (main) => main.evaluate((tab) => {
-    const shown = (element) => { const box = element.getBoundingClientRect(); return box.width > 0 && box.height > 0; };
+    const shown = (element) => { const box = element.getBoundingClientRect(); return box.width > 0 && box.height > 0 && getComputedStyle(element).visibility !== "hidden"; };
     const rows = [".ps-wf-tab-head", ".ps-wf-bar.is-run", ".ps-wf-bar.is-def-actions", ".ps-wf-replay"].flatMap((selector) => [...tab.querySelectorAll(selector)])
         .filter(shown);
     const overflow = rows.filter((row) => row.scrollWidth > row.clientWidth + 0.5).map((row) => `${row.className}: ${row.scrollWidth} > ${row.clientWidth}`);
     const small = [];
+    const boxes = [];
     for (const row of rows) {
         for (const element of row.querySelectorAll("button, select")) {
-            if (!shown(element)) continue;
+            if (!shown(element) || element.closest(".ps-wf-state-pop, [role=menu]")) continue;
             const box = (element.classList.contains("ps-wf-picker-native") ? element.parentElement : element).getBoundingClientRect();
-            if (box.width < 44 - 0.01 || box.height < 44 - 0.01) small.push(`${element.getAttribute("aria-label") || element.textContent.trim()}: ${box.width} x ${box.height}`);
+            const name = element.getAttribute("aria-label") || element.textContent.trim();
+            if (box.width < 44 - 0.01 || box.height < 44 - 0.01) small.push(`${name}: ${box.width} x ${box.height}`);
+            if (box.right > row.getBoundingClientRect().right + 0.5) small.push(`${name}: outside its row`);
+            boxes.push({ name, box });
         }
     }
-    return { overflow, small };
+    // No two controls overlap (a faced picker's select lies over its own face only).
+    const overlap = [];
+    for (let i = 0; i < boxes.length; i += 1) {
+        for (let j = i + 1; j < boxes.length; j += 1) {
+            const a = boxes[i].box, b = boxes[j].box;
+            // (A split button's two halves share their 1 px border.)
+            if (a.right > b.left + 1.5 && b.right > a.left + 1.5 && a.bottom > b.top + 1.5 && b.bottom > a.top + 1.5) overlap.push(`${boxes[i].name} / ${boxes[j].name}`);
+        }
+    }
+    return { overflow, small, overlap };
 });
+const CLEAN = { overflow: [], small: [], overlap: [] };
 
 for (const maximized of [false, true]) {
     test(`phone compact header (390 x 844${maximized ? ", maximized" : ""}): two rows, no tab row, Panes opens the sheet at the last pane`, async ({ page }) => {
@@ -1020,16 +1046,16 @@ for (const maximized of [false, true]) {
         await expect(head.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#2/2");
         await expect(head.locator(".ps-wf-picker-label").first()).toHaveCSS("position", "absolute");
         await expect(main.locator('p.ps-wf-line [data-action="back-to-workflows"]')).toHaveCount(0);
-        // Row two, right under it: the state with its time, the actions, Panes.
+        // Row two, right under it: the state (a button named by the whole state) with its time, the actions, Panes.
         const bar = main.locator(".ps-wf-bar.is-run");
         const headBox = await head.boundingBox();
         const barBox = await bar.boundingBox();
         expect(headBox.height).toBeLessThanOrEqual(56);
         expect(barBox.height).toBeLessThanOrEqual(52);
         expect(Math.abs(barBox.y - (headBox.y + headBox.height))).toBeLessThan(1);
-        await expect(bar.locator(".ps-wf-state")).toContainText("Failed");
+        await expect(bar.getByRole("button", { name: /^Failed/ })).toBeVisible();
         await expect(bar.locator('[data-action="run-again-menu"]')).toBeVisible();
-        // No row of panel tabs; Panes opens the sheet at Node, then at the pane shown last.
+        // No row of panel tabs; Panes controls the sheet, opens it at Node with the focus on its tab, then at the pane shown last.
         await expect(main.getByRole("tablist", { name: "Workflow panel" })).toHaveCount(0);
         const panes = bar.getByRole("button", { name: "Panes", exact: true });
         await expect(panes).toHaveAttribute("aria-expanded", "false");
@@ -1037,21 +1063,30 @@ for (const maximized of [false, true]) {
         const sheet = main.locator(".ps-wf-panel.is-sheet");
         await expect(sheet).toHaveAttribute("data-panel", "node");
         await expect(panes).toHaveAttribute("aria-expanded", "true");
+        expect(await panes.getAttribute("aria-controls")).toBe(await sheet.getAttribute("id"));
+        await expect(panelTab(main, "Node")).toBeFocused();
         await panelTab(main, "Log").click();
         await expect(sheet).toHaveAttribute("data-panel", "log");
         await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
         await expect(sheet).toHaveCount(0);
+        await expect(panes).toBeFocused();
         await panes.click();
         await expect(sheet).toHaveAttribute("data-panel", "log");
-        await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
-        // The graph: its controls are a strip at its right edge; no React Flow label.
+        await expect(panelTab(main, "Log")).toBeFocused();
+        // Browser Back closes the sheet first, keeps the Workflow, and puts the focus back on Panes.
+        await page.goBack();
+        await expect(sheet).toHaveCount(0);
+        await expect(main.locator(`.ps-wf-body[data-session-id="${W2}"]`)).toBeVisible();
+        await expect(panes).toBeFocused();
+        // The graph: its controls are one horizontal strip at its bottom-right corner, with zoom; no React Flow label.
         const graph = graphOf(main);
         const controls = graph.getByRole("group", { name: "Graph view" });
         const graphBox = await graph.boundingBox();
         const controlsBox = await controls.boundingBox();
         expect(graphBox.x + graphBox.width - (controlsBox.x + controlsBox.width)).toBeLessThan(24);
-        expect(controlsBox.height).toBeGreaterThan(controlsBox.width);
-        await expect(controls.getByRole("button", { name: "Fit to screen", exact: true })).toBeVisible();
+        expect(graphBox.y + graphBox.height - (controlsBox.y + controlsBox.height)).toBeLessThan(24);
+        expect(controlsBox.width).toBeGreaterThan(controlsBox.height);
+        for (const name of ["Zoom out", "Zoom in", "Fit to screen"]) await expect(controls.getByRole("button", { name, exact: true })).toBeVisible();
         await expect(graph.locator(".react-flow__attribution")).toHaveCount(0);
         // The timeline: no words beside the slider in Live; the time and visit in history.
         const timeline = main.getByRole("group", { name: "Timeline" });
@@ -1059,7 +1094,7 @@ for (const maximized of [false, true]) {
         await timeline.locator('[data-action="replay-back"]').click();
         await expect(timeline).toHaveAttribute("data-mode", "history");
         await expect(timeline.locator(".ps-wf-replay-label")).toBeVisible();
-        expect(await compactChrome(main)).toEqual({ overflow: [], small: [] });
+        expect(await compactChrome(main)).toEqual(CLEAN);
         // ‹ goes back to the list.
         await back.click();
         await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
@@ -1068,25 +1103,121 @@ for (const maximized of [false, true]) {
     });
 }
 
-test("phone compact header at 320 x 640: a re-run's chip and every action fit one row; the state keeps its shape and time", async ({ page }) => {
+// Review F2: the slider keeps one rectangle in Live and in history, so a drag never changes the track under the finger.
+for (const size of [PHONE, { width: 320, height: 640 }]) {
+    test(`phone timeline (${size.width} px): the slider keeps its rectangle from Live through a drag into history`, async ({ page }) => {
+        await page.setViewportSize(size);
+        const errors = watchErrors(page);
+        await routeRerun(page);
+        const main = await openWorkflow(page, 2);
+        const timeline = main.getByRole("group", { name: "Timeline" });
+        const range = timeline.locator(".ps-wf-replay-range");
+        await expect(timeline).toHaveAttribute("data-mode", "live");
+        const rect = async () => { const box = await range.boundingBox(); return [box.x, box.y, box.width, box.height].map((value) => Math.round(value * 10) / 10); };
+        const live = await rect();
+        expect(live[2]).toBeGreaterThanOrEqual(60);
+        const [x, y, width, height] = live;
+        await page.mouse.move(x + width - 4, y + height / 2);
+        await page.mouse.down();
+        await page.mouse.move(x + 4, y + height / 2, { steps: 6 });
+        await expect(timeline).toHaveAttribute("data-mode", "history");
+        expect(await rect(), "while the finger is down").toEqual(live);
+        await page.mouse.up();
+        await expect(timeline.locator(".ps-wf-replay-label")).toBeVisible();
+        expect(await rect(), "after the drag").toEqual(live);
+        expect(errors).toEqual([]);
+    });
+}
+
+for (const maximized of [false, true]) {
+    test(`phone compact header at 320 x 640${maximized ? ", maximized" : ""}: an active re-run keeps every action, its time, and its lineage one tap away`, async ({ page }) => {
+        await page.setViewportSize({ width: 320, height: 640 });
+        const errors = watchErrors(page);
+        await routeRerun(page, { rerunDone: true, rerunActive: true });
+        const main = await openWorkflow(page, 3);
+        if (maximized) await main.locator(".ps-wf-tab-head").getByRole("button", { name: "Maximize canvas", exact: true }).click();
+        const bar = main.locator(".ps-wf-bar.is-run");
+        for (const name of ["Pause", "Stop…", "Re-run options", "Panes"]) await expect(bar.getByRole("button", { name, exact: true })).toBeVisible();
+        // The split's Run again… half gives way; the menu offers it.
+        await expect(bar.locator('[data-action="run-again-dialog"]')).toBeHidden();
+        // The state: its shape and time are shown, the time whole; the word is its name.
+        const state = bar.getByRole("button", { name: /^Running · 2:0\d:\d{2}$/ });
+        await expect(state).toBeVisible();
+        const chip = state.locator(".ps-wf-state");
+        await expect(chip.locator(".ps-wf-state-glyph")).toHaveText("\u25CF");
+        const time = chip.locator(".ps-wf-state-time");
+        await expect(time).toHaveText(/^ 2:0\d:\d{2}$/);
+        const [chipBox, timeBox] = [await chip.boundingBox(), await time.boundingBox()];
+        expect(timeBox.width).toBeGreaterThan(20);
+        expect(timeBox.x + timeBox.width).toBeLessThanOrEqual(chipBox.x + chipBox.width + 0.5);
+        expect(await time.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+        expect(await compactChrome(main)).toEqual(CLEAN);
+        // The lineage is in the state's details: "Re-run of #2…" opens #2.
+        await expect(bar.locator('[data-field="rerun-of"]')).toBeHidden();
+        await state.click();
+        await expect(state).toHaveAttribute("aria-expanded", "true");
+        const details = main.getByRole("group", { name: "Workflow state", exact: true });
+        await expect(details).toContainText("Running");
+        const source = details.locator('[data-field="rerun-of"]');
+        await expect(source).toHaveText("Re-run of #2 · supplied provision · visit 1");
+        const sourceBox = await source.boundingBox();
+        expect(sourceBox.height).toBeGreaterThanOrEqual(44 - 0.01);
+        expect(sourceBox.x + sourceBox.width).toBeLessThanOrEqual(320 + 0.5);
+        expect(await source.evaluate((element) => element.scrollWidth <= element.clientWidth + 1), "its words whole").toBe(true);
+        // "#3/3" whole: the Definition picker gave way first.
+        await expect(main.locator(".ps-wf-tab-head .ps-wf-picker.is-number .ps-wf-picker-face-text")).toHaveText("#3/3");
+        expect(await main.locator(".ps-wf-tab-head .ps-wf-picker.is-number .ps-wf-picker-face-text")
+            .evaluate((element) => element.scrollWidth <= element.clientWidth + 0.5), "#3/3 not cut").toBe(true);
+        await shot(page, `phone-compact-active-rerun-320${maximized ? "-maximized" : ""}`);
+        await page.keyboard.press("Escape");
+        await expect(details).toBeHidden();
+        await expect(state).toBeFocused();
+        // Run again… from the Re-run menu.
+        await bar.getByRole("button", { name: "Re-run options", exact: true }).click();
+        await bar.getByRole("menuitem", { name: "Run again…", exact: true }).click();
+        await expect(page.getByRole("dialog", { name: "Run provision-cluster again", exact: true })).toBeVisible();
+        await page.keyboard.press("Escape");
+        await state.click();
+        await source.click();
+        await expect(main.locator(`.ps-wf-body[data-session-id="${W2}"]`)).toBeVisible();
+        expect(errors).toEqual([]);
+    });
+}
+
+test("phone compact header at 320 x 640: Workflow #9999 of 9999 gives way with an ellipsis; no picker overlaps, every target is 44 px", async ({ page }) => {
+    test.setTimeout(90_000);
     await page.setViewportSize({ width: 320, height: 640 });
     const errors = watchErrors(page);
-    await routeRerun(page, { rerunDone: true });
-    const main = await openWorkflow(page, 3);
-    const bar = main.locator(".ps-wf-bar.is-run");
-    await expect(bar.locator('[data-field="rerun-of"]')).toBeVisible();
-    const chip = bar.locator(".ps-wf-state");
-    // The word is read, not shown; the shape and the time are shown.
-    await expect(chip.locator(".ps-wf-state-glyph")).toHaveText("\u2713");
-    await expect(chip.locator(".ps-wf-state-label")).toHaveText("Completed");
-    await expect(chip.locator(".ps-wf-state-label")).toHaveCSS("position", "absolute");
-    await expect(chip).toHaveAttribute("title", /Completed/);
-    const panes = bar.getByRole("button", { name: "Panes", exact: true });
-    const barBox = await bar.boundingBox();
-    const panesBox = await panes.boundingBox();
-    expect(panesBox.x + panesBox.width).toBeLessThanOrEqual(barBox.x + barBox.width + 0.5);
-    expect(Math.abs(panesBox.y + panesBox.height / 2 - (barBox.y + barBox.height / 2))).toBeLessThan(2);
-    expect(await compactChrome(main)).toEqual({ overflow: [], small: [] });
+    const state = await routeRerun(page);
+    // 9,997 older Workflows before #1 and #2, which become #9998 and #9999.
+    const [first, second] = state.definition.workflows;
+    const fillers = Array.from({ length: 9_997 }, (_, index) => ({ workflowSessionId: `f0000000-0000-0000-0000-${String(index).padStart(12, "0")}`,
+        definitionId: "def-pc", revision: 3, runStatus: "completed", createdAt: iso(-700_000), number: index + 1 }));
+    state.definition.workflows = [...fillers, { ...first, number: 9_998 }, { ...second, number: 9_999 }];
+    await page.route(/\/api\/v1\/.*sessions\/f0000000-/, (route) => {
+        const pathname = new URL(route.request().url()).pathname;
+        const id = pathname.match(/sessions\/(f0000000-[^/]+)/)[1];
+        const answer = (result) => route.fulfill({ json: { ok: true, result } });
+        if (pathname.endsWith("/events")) return answer([]);
+        if (pathname.endsWith("/workflow")) return answer(null);
+        return answer({ sessionId: id, title: "Workflow: provision-cluster", status: "completed", sessionKind: "workflow", parentSessionId: AGENT_ID,
+            events: [], messages: [] });
+    });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+    const main = workflowTab(page);
+    await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
+    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
+    await main.getByRole("button", { name: "Open provision-cluster #9999", exact: true }).click();
+    await expect(main.locator(`.ps-wf-body[data-session-id="${W2}"]`)).toBeVisible();
+    const head = main.locator(".ps-wf-tab-head");
+    const face = head.locator(".ps-wf-picker.is-number .ps-wf-picker-face-text");
+    await expect(face).toHaveText("#9999/9999");
+    // Cut at its end: the whole number is the picker's tooltip and the select's own value.
+    expect(await face.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+    await expect(head.getByRole("combobox", { name: "Workflow", exact: true })).toHaveAttribute("title", "Workflow #9999 of 9999");
+    await expect(head.getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue(W2);
+    expect(await compactChrome(main)).toEqual(CLEAN);
+    await shot(page, "phone-compact-9999-320");
     expect(errors).toEqual([]);
 });
 
@@ -1107,21 +1238,24 @@ test("phone compact Definition view and list (390 x 844): YAML, Compare, Start�
     const headBox = await head.boundingBox();
     const actionsBox = await actions.boundingBox();
     expect(Math.abs(actionsBox.y - (headBox.y + headBox.height))).toBeLessThan(1);
-    // Panes opens Node; Compare opens the sheet at Revisions, and Panes then reopens it there.
-    await actions.getByRole("button", { name: "Panes", exact: true }).click();
+    // Panes opens Node (focus on its tab); Compare opens the sheet at Revisions, and Panes then reopens it there.
+    const panes = actions.getByRole("button", { name: "Panes", exact: true });
+    await panes.click();
     const sheet = main.locator(".ps-wf-panel.is-sheet");
     await expect(sheet).toHaveAttribute("data-panel", "node");
+    expect(await panes.getAttribute("aria-controls")).toBe(await sheet.getAttribute("id"));
+    await expect(panelTab(main, "Node")).toBeFocused();
     await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
+    await expect(panes).toBeFocused();
     await actions.getByRole("button", { name: "Compare", exact: true }).click();
     await expect(sheet).toHaveAttribute("data-panel", "revisions");
     await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
-    await actions.getByRole("button", { name: "Panes", exact: true }).click();
+    await panes.click();
     await expect(sheet).toHaveAttribute("data-panel", "revisions");
     await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
-    expect(await compactChrome(main)).toEqual({ overflow: [], small: [] });
+    expect(await compactChrome(main)).toEqual(CLEAN);
     await shot(page, "phone-compact-definition");
-    // The list: Start… is in the header, and no bar under the list holds it alone.
-    // Workflows shows #2 again (the Workflow shown); its ‹ goes to the list.
+    // Workflows shows #2 again (the Workflow shown); its ‹ goes to the list, whose Start… is in the header.
     await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
     await head.getByRole("button", { name: "Back to Workflows", exact: true }).click();
     await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
@@ -1131,15 +1265,21 @@ test("phone compact Definition view and list (390 x 844): YAML, Compare, Start�
     expect(errors).toEqual([]);
 });
 
-test("a touch phone's graph strip has Fit and no zoom or hand buttons; a desktop keeps its controls at the bottom left and its tab row", async ({ browser }) => {
+test("a touch phone's graph strip is − + Fit, with no hand; a desktop keeps its controls at the bottom left and its tab row", async ({ browser }) => {
     const context = await browser.newContext({ viewport: PHONE, hasTouch: true, isMobile: true });
     const page = await context.newPage();
     const errors = watchErrors(page);
     await routeRerun(page);
     let main = await openWorkflow(page, 2);
     let controls = graphOf(main).getByRole("group", { name: "Graph view" });
-    await expect(controls.getByRole("button", { name: "Fit to screen", exact: true })).toBeVisible();
-    for (const name of ["Zoom in", "Zoom out", "Move the graph"]) await expect(controls.getByRole("button", { name, exact: true })).toHaveCount(0);
+    await expect(controls.getByRole("button")).toHaveText(["", "", ""]);
+    expect(await controls.getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label"))))
+        .toEqual(["Zoom out", "Zoom in", "Fit to screen"]);
+    for (const button of await controls.getByRole("button").all()) {
+        const box = await button.boundingBox();
+        expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44 - 0.01);
+    }
+    await shot(page, "phone-compact-touch-strip");
     expect(errors).toEqual([]);
     await context.close();
 
@@ -1151,6 +1291,7 @@ test("a touch phone's graph strip has Fit and no zoom or hand buttons; a desktop
     await expect(main.locator('p.ps-wf-line [data-action="back-to-workflows"]')).toHaveText("Back to Workflows");
     await expect(main.getByRole("tablist", { name: "Workflow panel" })).toBeVisible();
     await expect(main.getByRole("button", { name: "Panes", exact: true })).toHaveCount(0);
+    await expect(main.locator('[data-action="state-details"]')).toHaveCount(0);
     controls = graphOf(main).getByRole("group", { name: "Graph view" });
     for (const name of ["Zoom in", "Zoom out", "Fit to screen", "Move the graph"]) await expect(controls.getByRole("button", { name, exact: true })).toBeVisible();
     const graphBox = await graphOf(main).boundingBox();
