@@ -5,7 +5,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
 import { WorkflowEdgeShape, WorkflowGroupBox, WorkflowJoinBar, WorkflowStepCard } from "./workflow-graph.js";
-import { WORKFLOW_GRAPH_NODE_HEIGHT, workflowGraphEdgeKey, workflowGraphPlaces, workflowPanIntoView, workflowPlaceKey } from "../../core/src/workflow-graph-layout.js";
+import { workflowGraphEdgeKey, workflowGraphPlaces, workflowPanIntoView, workflowPlaceKey } from "../../core/src/workflow-graph-layout.js";
 import { WorkflowToolButton } from "./workflow-tool-button.js";
 
 const h = React.createElement;
@@ -60,12 +60,6 @@ const MODE_REFIT_MS = 1000;
 /** The fitted view never enlarges the steps past their own size, and leaves this share of the area around the graph. */
 const FIT_MAX_ZOOM = 1;
 const FIT_PADDING = 0.06;
-/**
- * Owner bug 7 (build 4.2 review): Fit's readability floor. A plain card (66 graph px) holds its one 11 px name line
- * (line-height 1.15) with 2 px above and below it: 17 screen px. Where the whole graph needs less, Fit stays at this
- * zoom and centres the step that matters; the rest is a pan or the Nodes list away.
- */
-const FIT_READABLE_ZOOM = (11 * 1.15 + 4) / WORKFLOW_GRAPH_NODE_HEIGHT;
 const FIT_DURATION_MS = 200;
 const ZOOM_DURATION_MS = 150;
 /** A press on a step that moves less than this is a click; a longer one drags the box (f-03). */
@@ -202,7 +196,7 @@ const graphZoom = state => state.transform[2];
  * changed (F8): until MODE_REFIT_MS after it, the area's new size fits the view again unless it was touched.
  */
 function GraphView({ bounds, shown, area, hostRef, fitted, fitZoom, touched, modeChanged, hand, onHand, onReset, refit = 0, onInteract = null, dock = null,
-    focus = null, selected = null }) {
+    selected = null }) {
     const flow = useReactFlow();
     const flowStore = useStoreApi();
     const ready = useStore(panZoomReady);
@@ -233,18 +227,10 @@ function GraphView({ bounds, shown, area, hostRef, fitted, fitZoom, touched, mod
                 view = viewAtHeight(panelTop);
             }
         }
-        if (view.zoom < FIT_READABLE_ZOOM) {
-            // Bug 7: too small to read; the floor, centred on the step that matters (else the graph's top middle).
-            const box = (focus && shown.get(focus)) || null;
-            const zoom = FIT_READABLE_ZOOM;
-            const x = box ? box.x + box.width / 2 : bounds.x + bounds.width / 2;
-            const y = box ? box.y + box.height / 2 : bounds.y + area.height / 2 / zoom;
-            view = { x: area.width / 2 - x * zoom, y: area.height / 2 - y * zoom, zoom };
-        }
         fitZoom.current = view.zoom;
         flowStore.getState().setMinZoom(Math.min(MIN_ZOOM, view.zoom));
         flow.setViewport(view, options);
-    }, [flow, flowStore, bounds, shown, area, dock, hostRef, fitZoom, touched, focus]);
+    }, [flow, flowStore, bounds, shown, area, dock, hostRef, fitZoom, touched]);
     React.useEffect(() => {
         if (!ready || !area || fitted.current) return;
         fitted.current = true;
@@ -467,9 +453,6 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
         latest.current.onPlaces?.(null);
     }, []);
     const bounds = React.useMemo(() => workflowGraphBounds(layout, moved), [layout, moved]);
-    // Bug 7: the step a floored Fit centres: the current one, else one that needs attention, the selected one, the start.
-    const focus = lit?.current ?? nodes.find(node => node.state === "running" || node.state === "failed" || node.phase === "waiting")?.id
-        ?? selectedId ?? nodes.find(node => node.initial)?.id ?? null;
     return h(ReactFlow, {
         ref: hostRef,
         nodes: flowNodes, edges: flowEdges, nodeTypes: NODE_TYPES, edgeTypes: EDGE_TYPES,
@@ -493,5 +476,5 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
     },
     h(Background, { variant: BackgroundVariant.Dots, gap: 18, size: 1 }),
     h(GraphView, { bounds, shown, area, hostRef, fitted, fitZoom, touched, modeChanged, hand, onHand: setHand, onReset: moved.size ? reset : null, refit, onInteract, dock,
-        focus, selected: selectedId }));
+        selected: selectedId }));
 }

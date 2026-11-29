@@ -270,7 +270,7 @@ function loadFlow() {
  * the controls outside the graph (UXP-TL-02).
  */
 export function WorkflowGraph({ definition, nodes, selected, select, scope = null, viewport = null, onViewport = null, places = null, onPlaces = null,
-    mode = "normal", lit = null, phone = false }) {
+    mode = "normal", lit = null, phone = false, onOutline = null }) {
     const key = workflowGraphKey(definition);
     // The key holds everything of the definition the layout reads.
     const layout = React.useMemo(() => layoutWorkflowGraphTB(definition), [key]);
@@ -293,7 +293,12 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
     }
     const selectRef = React.useRef(select);
     selectRef.current = select;
-    const selectFromOutline = React.useCallback(id => selectRef.current(id, { open: true, from: "nodes" }), []);
+    const selectFromOutline = React.useCallback(id => selectRef.current(id, { open: true }), []);
+    // Ruling 5 (review R2): the view names the sheet's Back for what it reveals, the Nodes list while it is shown.
+    React.useEffect(() => {
+        onOutline?.(showOutline);
+        return () => onOutline?.(false);
+    }, [showOutline, onOutline]);
     React.useEffect(() => {
         if (Flow) return undefined;
         let live = true;

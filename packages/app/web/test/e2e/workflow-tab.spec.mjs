@@ -2449,20 +2449,8 @@ const sameView = (a, b) => {
     expect(Math.abs(a.y - b.y)).toBeLessThan(1);
     expect(Math.abs(a.scale - b.scale)).toBeLessThan(0.001);
 };
-/** Owner bug 7: Fit's readability floor (a 66 px card holds an 11 px name line with 2 px above and below). */
-const FIT_READABLE_ZOOM = (11 * 1.15 + 4) / 66;
 async function expectFitted(graph) {
     const area = await graph.boundingBox();
-    // Bug 7: a graph too big to show whole above the floor is fitted at the floor around the step that matters.
-    if ((await viewOf(graph)).scale < FIT_READABLE_ZOOM + 0.0005) {
-        expect((await viewOf(graph)).scale).toBeCloseTo(FIT_READABLE_ZOOM, 3);
-        const whole = await graph.locator(".ps-workflow-node").evaluateAll((cards, [left, top, right, bottom]) => cards.filter(card => {
-            const box = card.getBoundingClientRect();
-            return box.left >= left - 1 && box.right <= right + 1 && box.top >= top - 1 && box.bottom <= bottom + 1;
-        }).length, [area.x, area.y, area.x + area.width, area.y + area.height]);
-        expect(whole, "a step in view at the floor").toBeGreaterThan(0);
-        return;
-    }
     for (const node of await graph.locator(".ps-workflow-node").all()) {
         const box = await node.boundingBox();
         expect(box.x).toBeGreaterThanOrEqual(area.x - 1);
@@ -3771,7 +3759,7 @@ async function graphPaneSize(page, height, width = 636) {
     });
 }
 
-async function openOverview(page, { outOfOrder = false, width = 636, height = 617, titles = {} } = {}) {
+async function openOverview(page, { outOfOrder = false, width = 636, titles = {} } = {}) {
     const states = OVERVIEW_ORDER.map((id, index) => id === "end" ? { id, type: "terminal", outcome: "succeeded" }
         : id === "w_signoff" ? { id, type: "approval", question: "Approve?", timeoutSeconds: 300,
             outcomes: ["approved"], next: { approved: "end" } }
@@ -3791,7 +3779,7 @@ async function openOverview(page, { outOfOrder = false, width = 636, height = 61
     await routeApi(page, { workflowEvents: events, workflowState: { title: "Workflow: watch-flow", status: "running" },
         onReadWorkflow: route => route.fulfill({ json: { ok: true, result: model } }) });
     // Fix the available graph pane, not the browser dimensions or any graph internals.
-    await graphPaneSize(page, height, width);
+    await graphPaneSize(page, 617, width);
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const graph = workflowTab(page).getByRole("group", { name: "Workflow graph" });
     await flowReady(graph);
@@ -3886,55 +3874,6 @@ for (const width of [470, 636]) {
         await expect(graph.locator('[data-node-id="m_build"] .ps-workflow-node-id')).toBeHidden();
     });
 }
-
-/**
- * Owner bug 7 (build 4.2 review): in a short pane Fit stops at a readable zoom. Every card on screen holds its name, painted
- * 11 px tall or more, and the current step (w_signoff, the approval waiting) is in view.
- */
-async function expectReadableFit(graph) {
-    await graph.getByRole("button", { name: "Fit to screen" }).click();
-    await settledView(graph);
-    const seen = await graph.locator(".ps-workflow-graph-viewport").evaluate(pane => {
-        const area = pane.getBoundingClientRect();
-        const inView = box => box.right > area.left && box.left < area.right && box.bottom > area.top && box.top < area.bottom;
-        return [...pane.querySelectorAll(".ps-workflow-node")].flatMap(card => {
-            const box = card.getBoundingClientRect();
-            if (!inView(box)) return [];
-            const name = card.querySelector(".ps-workflow-node-name");
-            const text = name.getBoundingClientRect();
-            return [{ id: card.dataset.nodeId, height: Math.round(text.height * 100) / 100, shown: name.checkVisibility() && name.textContent.trim().length > 0,
-                inside: text.left >= box.left - 0.5 && text.right <= box.right + 0.5 && text.top >= box.top - 0.5 && text.bottom <= box.bottom + 0.5,
-                whole: box.top >= area.top - 0.5 && box.bottom <= area.bottom + 0.5 && box.left >= area.left - 0.5 && box.right <= area.right + 0.5 }];
-        });
-    });
-    expect(seen.length, JSON.stringify(seen)).toBeGreaterThan(0);
-    for (const card of seen.filter(item => item.whole)) {
-        expect(card, card.id).toMatchObject({ shown: true, inside: true });
-        expect(card.height, card.id).toBeGreaterThanOrEqual(11);
-    }
-    expect(seen.find(item => item.id === "w_signoff"), "the current step is in view").toMatchObject({ whole: true, shown: true, inside: true });
-    return seen;
-}
-
-desktopGraphTest("bug 7: in a 200 px pane Fit stops at a readable zoom around the current step", async ({ page }) => {
-    const graph = await openOverview(page, { height: 200 });
-    await expect(graph.locator(".ps-workflow-graph-viewport")).toHaveCSS("height", "200px");
-    await expectReadableFit(graph);
-    // Manual Zoom out stops at that zoom too.
-    const fit = (await settledView(graph)).scale;
-    await graph.getByRole("button", { name: "Zoom out", exact: true }).click();
-    expect((await settledView(graph)).scale).toBeCloseTo(fit, 4);
-    if (SHOTS) await graph.screenshot({ path: path.join(SHOTS, "bug7-fit-200.png") });
-});
-
-test.describe("bug 7, a phone held sideways (844 x 390, touch)", () => {
-    test.use({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true });
-    test("bug 7: on a landscape phone Fit stops at a readable zoom around the current step", async ({ page }) => {
-        const graph = await openOverview(page);
-        await expectReadableFit(graph);
-        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "bug7-fit-phone-landscape.png") });
-    });
-});
 
 desktopGraphTest("N2: initial fit and Fit show all 15 steps, and their names at 11 screen px or more", async ({ page }) => {
     const graph = await openOverview(page);
@@ -6843,6 +6782,12 @@ test.describe("ruling b44 phone", () => {
         await expect(sheet).toBeHidden();
         await expect(nodes).toBeVisible();
         await graph.getByRole("button", { name: "Graph view" }).tap();
+        // Review R2: the Node tab opened with the graph shown names Back for the graph, whatever opened the sheet before.
+        await panelTab(main, "Node").tap();
+        await expect(sheet.locator(".ps-wf-back")).toHaveText("← Graph");
+        await sheet.locator(".ps-wf-back").tap();
+        await expect(sheet).toBeHidden();
+        await expect(graph.locator(".ps-workflow-graph-viewport")).toBeVisible();
         const card = graph.getByRole("button", { name: "Inspect poll", exact: true });
         await card.tap();
         await card.tap();

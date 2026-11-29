@@ -254,7 +254,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
     const startModels = workflowStartModels(model?.graph?.states, { sessionModel, decision });
     const decisionBlocked = startModels.some(entry => entry.kind === "decision" && entry.available !== true);
     const [deleting, setDeleting] = React.useState(false);
-    const [back, setBackFrom] = useSheetBack();
+    const [back, onOutline] = useSheetBack();
     // Start… from the Workflows view opens the Start form here once the revision is read.
     React.useEffect(() => {
         if (!tab.definitionStart || (read?.phase !== "ready" && read?.phase !== "failed")) return;
@@ -266,9 +266,9 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
     const panel = panels.includes(tab.definitionPanel) ? tab.definitionPanel : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
-    const select = (id, { open = false, from = null } = {}) => {
+    const select = (id, { open = false } = {}) => {
         setSelectedId(id);
-        if (open || !mobile || id === selectedId) { setBackFrom(from); setTab({ definitionPanel: "node" }); }
+        if (open || !mobile || id === selectedId) setTab({ definitionPanel: "node" });
     };
     const line = revisionLine(model, { writing: ownerWorking && revision === definition.currentRevision, writer: ownerTitle });
     const nextNumber = sessionNextWorkflowNumber(definition);
@@ -332,7 +332,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
                 : null) },
         h("div", { className: "ps-wf-main", hidden: mode !== "graph" || undefined },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: placesKey, viewport: graphView, onViewport: setGraphView,
-                places, onPlaces, phone, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
+                places, onPlaces, phone, onOutline, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
                 : projection && line ? h("div", { className: "ps-wf-errors" }, h(WorkflowDiagnostics, { diagnostics: projection.diagnostics }))
                 : projection ? h(WorkflowNoGraph, { projection })
                 : h("p", { className: "ps-wf-muted" }, Number.isSafeInteger(revision) ? `Reading revision ${revision}…` : "No revisions yet.")),

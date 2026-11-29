@@ -60,13 +60,14 @@ The screens use one word per idea: **Session**, **Workflow Definition**,
 and **Start**. A Workflow that was canceled reads **Canceled**; the stored
 value stays `cancelled`. Every Workflow screen takes its words from one module
 (`ui/core/src/workflow-words.js`): a state is one word (a Workflow is Running,
-Waiting, Pausing, Paused, Canceling, Completed, Failed, Canceled or Stopped; a
+Waiting, Pausing, Paused, Canceling, Completed, Failed or Canceled; a
 node's run is Running, Waiting, Sending, Paused, Done, Failed, Canceled or Not
 reached), with its detail in the tooltip; a node's execution is a **run**;
 counts are numbers; durations read `820 ms`, `4 s`, `2 min 45 s`, `1 h 3 min`;
 times are local, the clock alone on the same day, the zone only in a tooltip.
-A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
-**Canceled**.
+A stop either way reads **Canceled** (the stored value stays `stopped` or
+`cancelled`); the tooltip says which: "Canceled after started nodes finished"
+or "Canceled at once".
 
 - **Session list.** A Workflow is a row under its session, like a sub-agent
   (same listing, collapse and order), titled by its definition and number
