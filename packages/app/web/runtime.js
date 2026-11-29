@@ -893,14 +893,15 @@ export class PortalRuntime {
                 const view = overview
                     ? { ...readerView, ownerOnlyArtifacts: { readable: this._ownerOnlyArtifactsReadable(gate?.snapshot ?? null, isAdmin) } }
                     : readerView;
-                if (!view.personCommands || typeof view.personCommands !== "object") return view;
-                const { draft, ...personCommands } = view.personCommands;
-                // The SDK's answer rules (workflowApprovalAnswers), for this viewer: the owner who may change the Workflow.
-                const approvals = workflowApprovalAnswers(view, {
-                    acceptsAnswer: personCommands.operations?.includes("approval_respond") === true && !personCommands.restriction,
-                    callerIsOwner: viewer.allowed && gate.snapshot?.viewerIsOwner === true });
-                return { ...view, personCommands: { ...personCommands, ...(Array.isArray(personCommands.approvals) ? { approvals } : {}),
-                    ...(viewer.allowed && draft !== undefined ? { draft } : {}), viewer } };
+                // The SDK's answer rules (workflowApprovalAnswers) on each approval row, for this viewer's access only: the owner
+                // who may change the Workflow. The SDK read already judged the run, branch and deadline by PostgreSQL's clock;
+                // this only lowers its answer.
+                const commands = view.personCommands && typeof view.personCommands === "object" ? view.personCommands : null;
+                workflowApprovalAnswers(view, { callerIsOwner: viewer.allowed && gate.snapshot?.viewerIsOwner === true,
+                    ...(commands ? { acceptsAnswer: commands.operations?.includes("approval_respond") === true && !commands.restriction } : {}) });
+                if (!commands) return view;
+                const { draft, ...personCommands } = commands;
+                return { ...view, personCommands: { ...personCommands, ...(viewer.allowed && draft !== undefined ? { draft } : {}), viewer } };
             }
             // Workflow: a person's command, after the session:manage gate
             // above, which is enforced for it even while the ownership switch is off. The actor is the signed-in caller,

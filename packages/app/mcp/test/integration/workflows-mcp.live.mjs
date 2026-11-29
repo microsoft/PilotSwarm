@@ -503,16 +503,16 @@ async function runModeFlow(modeLabel, stdioOpts, publishPkg, cleanupPkg) {
             assert.ok(gated.workflowId, `${modeLabel}: mcp-gate started (${JSON.stringify(gated)})`);
             sessionsToClean.push(gated.workflowId);
             let pending = null;
-            let answer = null;
+            let mirror = null;
             for (const until = Date.now() + 60_000; Date.now() < until && !pending;) {
                 const gv = parse(await client.callTool({ name: "read_workflow", arguments: { session_id: gated.workflowId } }));
                 pending = [...(gv?.run?.nodeExecutions ?? []), ...(gv?.run?.openExecutions ?? [])].find((e) => e.stateId === "gate" && e.approval?.status === "pending")?.approval ?? null;
-                answer = gv?.personCommands?.approvals?.find((a) => a.approvalId === pending?.approvalId) ?? null;
+                mirror = gv?.personCommands?.approvals;
                 if (!pending) await new Promise((r) => setTimeout(r, 500));
             }
             assert.ok(pending, `${modeLabel}: the approval opens`);
             assert.equal(pending.mayAnswer, true, `${modeLabel}: the approval row says the owner may answer (${JSON.stringify(pending)})`);
-            assert.equal(answer?.mayAnswer, true, `${modeLabel}: personCommands mirrors it (${JSON.stringify(answer)})`);
+            assert.equal(mirror, undefined, `${modeLabel}: the row is the one field; personCommands has no mirror (${JSON.stringify(mirror)})`);
             const receipt = parse(await client.callTool({
                 name: "update_workflow",
                 arguments: { session_id: gated.workflowId, command: { operation: "approval_respond", operation_id: "answer-gate-1", run_id: gated.runId,

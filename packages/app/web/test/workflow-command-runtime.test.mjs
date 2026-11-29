@@ -82,11 +82,11 @@ test("the Portal still offers and sends an owner answer after approval owner mas
     const { workflowApprovalView } = await import("../../ui/core/src/workflow-commands.js");
     const { NodeSdkTransport } = await import("../../tui/src/node-sdk-transport.js");
     const approval = { approvalId: "visit", status: "pending", owner: { by: "a person", name: "Alice" },
-        deadlineAt: new Date(Date.now() + 172800000).toISOString() };
+        deadlineAt: new Date(Date.now() + 172800000).toISOString(), mayAnswer: true, answerReason: null };
     const mgmt = { readWorkflow: async (_id, _options, context) => ({
         run: { runId: "run", mode: "live", status: "running",
             nodeExecutions: [{ approval: { ...approval, viewerIsPinnedOwner: context?.principal?.subject === "alice" } }] },
-        personCommands: { operations: ["approval_respond"], approvals: [{ approvalId: "visit", runId: "run", mayAnswer: false }] },
+        personCommands: { operations: ["approval_respond"] },
     }) };
     runtime.transport.readWorkflow = NodeSdkTransport.prototype.readWorkflow.bind({ mgmt });
     const view = await runtime.call("readWorkflow", { sessionId: "shared" }, as("alice"));
@@ -102,25 +102,31 @@ test("the Portal still offers and sends an owner answer after approval owner mas
 test("approval reads distinguish owner consent from admin management and shared writing", async () => {
     const { runtime } = runtimeWith({ enforce: true });
     let pinnedSubject = "alice";
-    const approval = { approvalId: "visit", status: "pending", owner: { by: "a person" },
-        deadlineAt: new Date(Date.now() + 172800000).toISOString() };
+    // The SDK read judged the run, branch and deadline (by PostgreSQL's clock): Web applies the viewer's access only.
+    let approval = { approvalId: "visit", status: "pending", owner: { by: "a person" },
+        deadlineAt: new Date(Date.now() + 172800000).toISOString(), mayAnswer: true, answerReason: null };
     const run = { runId: "run", mode: "live", status: "running" };
     runtime.transport.readWorkflow = async (_id, _options, context) => ({ run: { ...run, nodeExecutions: [{ approval: {
         ...approval, viewerIsPinnedOwner: context?.principal?.subject === pinnedSubject,
-    } }] }, personCommands: { operations: ["approval_respond"], restriction: null,
-        approvals: [{ approvalId: "visit", runId: "run", mayAnswer: false, reason: "No caller supplied." }] } });
-    const read = async (subject, role = "user") => (await runtime.call("readWorkflow", { sessionId: "shared" }, as(subject, role))).personCommands.approvals[0];
+    } }] }, personCommands: { operations: ["approval_respond"], restriction: null } });
+    const read = async (subject, role = "user") => {
+        const view = await runtime.call("readWorkflow", { sessionId: "shared" }, as(subject, role));
+        assert.equal(view.personCommands.approvals, undefined);
+        return view.run.nodeExecutions[0].approval;
+    };
     assert.equal((await read("alice")).mayAnswer, true);
     assert.equal((await read("ada", "admin")).mayAnswer, false);
     assert.equal((await read("bob")).mayAnswer, false);
     pinnedSubject = "previous-owner";
     assert.equal((await read("alice")).mayAnswer, false);
     pinnedSubject = "alice";
+    // Web keeps the SDK's answer: it never judges the deadline or the run on its own clock.
     approval.deadlineAt = "2020-01-01T00:00:00Z";
-    assert.equal((await read("alice")).mayAnswer, false);
-    approval.deadlineAt = new Date(Date.now() + 172800000).toISOString();
     run.stop = { reason: null };
-    assert.equal((await read("alice")).mayAnswer, false);
+    assert.equal((await read("alice")).mayAnswer, true);
+    approval = { ...approval, mayAnswer: false, answerReason: "The approval deadline has passed." };
+    assert.deepEqual(await read("alice").then(({ mayAnswer, answerReason }) => ({ mayAnswer, answerReason })),
+        { mayAnswer: false, answerReason: "The approval deadline has passed." });
 });
 
 for (const enforce of [true, false]) {
