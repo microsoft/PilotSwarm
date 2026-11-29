@@ -7,7 +7,7 @@ import {
     workflowRevisionErrorsText, workflowJoinWords, workflowVisitScope, workflowNotReachedText, workflowItemList,
 } from "../../core/src/workflow-view.js";
 import { workflowRunPickerModel } from "../../core/src/workflow-run-picker.js";
-import { workflowNodeSummary, workflowRouteTaken } from "../../core/src/workflow-node-summary.js";
+import { workflowIsRunFailureVisit, workflowNodeSummary, workflowRouteTaken } from "../../core/src/workflow-node-summary.js";
 import { workflowDecisionSummary } from "../../core/src/workflow-decision.js";
 import { workflowErrorDetailView } from "../../core/src/workflow-error-words.js";
 import { workflowOutcomeWord, workflowShortTime, workflowTimeTitle } from "../../core/src/workflow-words.js";
@@ -578,13 +578,13 @@ export function workflowNodeDetailsVisit(node, { runId, selection, branch, repla
  */
 export function WorkflowNodeSummary({ selected, nodes, select, openSession = null, runId = null, executionValues = null, onReadWholeValue = null,
     branchIndex = null, onBranch = null, onLog = null, sections = null, replay = null, visits = null, selection = null, sessionName = null, rerun = null, hideNow = false, mayAnswer = false,
-    terminalState = null, terminalOutcome = null, failure = null }) {
+    failure = null }) {
     const branch = workflowBranchChoice(selected.branches, branchIndex);
     const current = branch ? branch.execution : selected.current ?? null;
     const visit = workflowNodeDetailsVisit(selected, { runId, selection, branch, replay });
     // Review 2026-11-28 (R2): the route the visit shown took, from evidence only; ▶ in Next and "took" in the verdict.
     const taken = visit ? workflowRouteTaken(selected, visit, visits ?? selected.executions,
-        { atMs: replay?.frame?.atMs ?? null, terminalState, terminalOutcome }) : null;
+        { atMs: replay?.frame?.atMs ?? null }) : null;
     // Review UI-3: a chosen item shows its own result (its latest ended visit in that item), never another item's.
     const summary = workflowNodeSummary(selected, { execution: current, taken, mayAnswer, failure, ...(branch ? { ended: branch.ended ?? null } : {}) });
     const fact = (label, value, extra = {}) => value ? h("div", { className: "ps-wf-fact", key: label, ...extra, title: extra.title ?? undefined },
@@ -658,7 +658,9 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
                 { "data-fact": "receive-taken" }) : null,
             decision?.model ? fact("Model", decision.model, { "data-fact": "decision-model" }) : null,
             decision?.latency ? fact("Latency", decision.latency, { "data-fact": "decision-latency" }) : null),
-        io ? h(WorkflowVisitSection, { key: io.id, io, result: !result, said: verdict && io.output.semantic, runId, executionValues, onReadWholeValue, onOpenOrigin: openSession }) : null,
+        // UX C2 (ruling 19): the failed visit's sentence is the verdict line's; its Error is not said again.
+        io ? h(WorkflowVisitSection, { key: io.id, io, result: !result, said: (verdict && io.output.semantic)
+            || (!hideNow && io.output.error && io.id === current?.id && workflowIsRunFailureVisit(selected, current, failure)), runId, executionValues, onReadWholeValue, onOpenOrigin: openSession }) : null,
         result ? h("div", { className: `ps-wf-result${result.error ? " is-error" : ""}`, "data-fact": "result" },
             h("h3", null, result.label),
             h(CodeBlock, { text: result.text, language: "auto" }),

@@ -1229,9 +1229,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels: variables ? WORKFLOW_RUN_PANELS : WORKFLOW_RUN_PANELS.filter(id => id !== "variables"),
             panel, mobile, phone, side, onPanel: id => setTab({ runPanel: id }) },
             panel === "node" ? h(RunNodePanel, { controller, child: replayed ? { ...child, nodes } : child, selected, replayFrame: replayed ? frame : null,
-                // Review R2: the run's end as the moment shown has it (a replay before the end has none).
-                terminalState: (replayed ?? projection)?.status?.terminalState ?? null,
-                terminalOutcome: (replayed ?? projection)?.status?.businessOutcome ?? null,
+                // Review R2: the run's failure only once the moment shown has its end (a replay before the end has none).
                 failure: (replayed ?? projection)?.status?.terminalState ? failure : null,
                 liveBranchIndex: branchIndex, onLiveBranch: index => setBranchPick({ key: branchKey, index }),
                 visits, rerun: nodeRerun, onLog: () => { setLogScope("node"); setTab({ runPanel: "log" }); } }) : null,
@@ -1502,7 +1500,7 @@ export function useWorkflowRevisionYaml(controller, sessionId, view, model, want
  * else the node's latest visit by then; `visits` (the timeline's, as recorded) give an output recorded after that moment.
  */
 export function RunNodePanel({ controller, child, selected, onLog = null, replayFrame = null, visits = null, rerun = null,
-    liveBranchIndex = null, onLiveBranch = null, terminalState = null, terminalOutcome = null, failure = null }) {
+    liveBranchIndex = null, onLiveBranch = null, failure = null }) {
     const { sessionId, view, projection } = child;
     const sessionName = React.useCallback(id => {
         if (typeof child.sessionName === "function") return child.sessionName(id);
@@ -1546,8 +1544,6 @@ export function RunNodePanel({ controller, child, selected, onLog = null, replay
             selection: replayFrame ? null : view.selectedExecution ?? null,
             // Phase 3 I7: Re-run from here… for the visit shown.
             rerun,
-            terminalState,
-            terminalOutcome,
             failure,
             onBranch: index => {
                 if (replayFrame) setReplayPick({ key: replayKey, index });

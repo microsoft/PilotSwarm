@@ -1805,14 +1805,15 @@ function detailLines(selection, width, decisionCapability = null) {
         for (const paragraph of node.about.notes.split("\n")) for (const text of wrapped(paragraph, Math.max(20, width))) add(text);
     }
     // Fix 2 (ruling 11): the terminal a failed run ended at, with no failed step of its own, says its failure sentence.
-    const terminalFailed = failure && node.type === "terminal" && failure.stateId === selected.id && projection.flow?.status?.terminalState === selected.id;
+    // UX C2 (ruling 19): the failed step itself says the same sentence as the banner.
+    const terminalFailed = failure && failure.stateId === selected.id && (node.type === "terminal"
+        ? projection.flow?.status?.terminalState === selected.id : Boolean(failure.words) && selected.state === "failed");
     for (const text of wrapped(`Status: ${terminalFailed ? ["Failed", failure.words].filter(Boolean).join(" · ") : selected.stateLabel}`, Math.max(20, width))) add(text);
     // Review 19:27Z (rows 6, 7): "Visits: 3+" (older visits not loaded); "Outcome: ✕ limit", in the Workflow's words.
     add(`Visits: ${workflowRunsText(selected.runs, selected.partial)}`);
     const shownDecisionVisit = workflowShownExecution(node, projection.flow?.runId ?? null, projection.selectedExecution).execution;
     // Review R2: the route the visit shown took, from evidence only (workflowRouteTaken, as the Portal): ▶ in Next, "took".
-    const taken = shownDecisionVisit ? workflowRouteTaken(node, shownDecisionVisit, projection.flow?.allExecutions ?? node.executions,
-        { terminalState: projection.flow?.status?.terminalState ?? null, terminalOutcome: projection.flow?.status?.businessOutcome ?? null }) : null;
+    const taken = shownDecisionVisit ? workflowRouteTaken(node, shownDecisionVisit, projection.flow?.allExecutions ?? node.executions) : null;
     // Fix 2 (R6): a Decision's verdict for the chosen visit is its outcome; no generic Outcome row says it again.
     const decision = node.kind === "decision" ? workflowDecisionSummary(node, shownDecisionVisit, { taken }) : null;
     if (!decision || decision.outcome === "Not run") {

@@ -1583,6 +1583,33 @@ test.describe("UXP-TL-01: a phone (390 x 844, touch)", () => {
         await expect(main).toHaveAttribute("data-view", "definition");
         expect(errors).toEqual([]);
     });
+
+    // UX C2 (ruling 20): with a 64-character definition name, the name gives way; the run picker and the buttons never overlap.
+    test("UX C2 #20: a 64-character name truncates; the merged row's pickers and buttons do not overlap", async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const errors = [];
+        page.on("pageerror", collectPageErrors(errors));
+        const state = await routeSession(page, { controls: true });
+        const LONG = "hn-top-watch-with-a-name-long-enough-to-fill-the-whole-phone-row".slice(0, 64);
+        expect(LONG).toHaveLength(64);
+        state.hn.name = LONG;
+        const main = await openTab(page);
+        await viewSwitch(main, "Workflows").click();
+        await main.getByRole("table", { name: `Workflows of ${LONG}` }).getByRole("button", { name: `Open ${LONG} #2`, exact: true }).click();
+        const head = main.locator('[data-wf-chrome="definition-row"]');
+        await expect(head.locator(".ps-wf-picker.is-number")).toBeVisible();
+        const boxes = await head.evaluate((row) => [...row.querySelectorAll(":scope > *")].filter((item) => item.getBoundingClientRect().width > 0)
+            .flatMap((item) => (item.matches(".ps-wf-tab-modes") ? [...item.querySelectorAll("button")] : [item]))
+            .map((item) => { const box = item.getBoundingClientRect(); return { name: item.className, left: box.left, right: box.right, top: box.top, bottom: box.bottom }; }));
+        const overlap = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+        for (let i = 0; i < boxes.length; i += 1) {
+            for (let j = i + 1; j < boxes.length; j += 1) expect(overlap(boxes[i], boxes[j]), `${boxes[i].name} and ${boxes[j].name}`).toBe(false);
+            expect(boxes[i].right, `${boxes[i].name} inside the screen`).toBeLessThanOrEqual(390 + 0.5);
+        }
+        const face = head.locator(".ps-wf-picker.is-definition .ps-wf-picker-face-text");
+        expect(await face.evaluate((element) => element.scrollWidth > element.clientWidth + 1), "the name truncates").toBe(true);
+        expect(errors).toEqual([]);
+    });
 });
 // Review S2UI-F3: Make a copy while a Workflow of the locked definition is the session shown opens the copy, as choosing it
 // in the picker would.

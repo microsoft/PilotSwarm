@@ -45,17 +45,12 @@ test("R2: a completed run that did not advance shows no ▶ and no took", () => 
     assert.equal(taken, null);
     assert.equal(workflowNodeNext(DECISION, taken).lines.some(line => line.taken || line.text.startsWith("▶")), false);
     assert.doesNotMatch(workflowDecisionSummary(DECISION, ended, { taken }).text, /took/);
-    // The run ended at a terminal step one route names (its terminal outcome): that is the evidence, for "took" and ▶ alike.
-    const decided = { terminalState: "human", terminalOutcome: "succeeded" };
-    const end = workflowRouteTaken(DECISION, ended, [ended], decided);
+    // UX C2 (ruling 15): the run's end alone is no evidence; the terminal step's own recorded visit is, for "took" and ▶ alike.
+    const end = workflowRouteTaken(DECISION, ended, [ended, visit("h1", "human", 2, { predecessorId: "d1" })]);
     assert.equal(end, "uncertain");
     assert.match(workflowDecisionSummary(DECISION, ended, { taken: end }).text, /^Uncertain · took human \(engineering 67%, needs 80%\)/);
-    // A visit read without times is still the root's last when it is its only visit; not when another root visit exists.
-    const untimed = { id: "d1", stateId: "route", status: "completed", outcome: "uncertain" };
-    assert.equal(workflowRouteTaken(DECISION, untimed, [untimed], decided), "uncertain");
-    assert.equal(workflowRouteTaken(DECISION, untimed, [untimed, { id: "x", stateId: "fix", status: "completed" }], decided), null);
-    // A visit still running took none.
-    assert.equal(workflowRouteTaken(DECISION, { ...ended, status: "pending" }, [ended, visit("n1", "human", 2)]), null);
+    // A visit still running took none, even with a successor that names it (UX C2, ruling 16: the pending guard decides).
+    assert.equal(workflowRouteTaken(DECISION, { ...ended, status: "pending" }, [ended, visit("n1", "human", 2, { predecessorId: "d1" })]), null);
 });
 
 test("R2: in a multi-visit replay, each visit's route is its own, as the moment shown has it", () => {
@@ -125,6 +120,8 @@ test("R1: mounted replay of a looping Decision marks each visit's own route in N
         visitRow("route", 3, "b", 3, { predecessorId: "nx-work-2", arrivalRoute: "ok" }),
         visitRow("work", 4, "ok", 4, { predecessorId: "nx-route-3", arrivalRoute: "b" }),
         visitRow("route", 5, "uncertain", 5, { predecessorId: "nx-work-4", arrivalRoute: "ok" }),
+        // UX C2 (ruling 15): the terminal's own visit is the evidence of the last route.
+        visitRow("done", 6, "succeeded", 6, { predecessorId: "nx-route-5", arrivalRoute: "uncertain" }),
     ];
     const read = readModel({ graph: { revision: 1, initial: "route", states }, nodeExecutions: rows,
         run: { status: "completed", terminalState: "done", outcome: "succeeded", completedAt: t(6) } });
@@ -148,7 +145,8 @@ test("R1: mounted replay of a looping Decision marks each visit's own route in N
     assert.deepEqual(marked("nx-work-2"), ["a"]);
     assert.deepEqual(marked("nx-route-3"), []);
     assert.deepEqual(marked("nx-work-4"), ["b"], "the second visit's own route, though a and b both lead to work");
-    assert.deepEqual(marked("nx-route-5"), ["uncertain"], "the last moment shows the run's end: it moved to its terminal step");
+    assert.deepEqual(marked("nx-route-5"), [], "the run's end alone is no evidence (UX C2, ruling 15)");
+    assert.deepEqual(marked("nx-done-6"), ["uncertain"], "the terminal's own visit names the route it arrived by");
 });
 
 // Fix round 3 (ruling 1): ▶ only from recorded evidence. The successor that names the visit as its predecessor, or the
@@ -202,15 +200,35 @@ test("fix 3 R1: a run that entered its terminal step marks the route into it, fr
     const states = [{ ...SHIP_STATES[0], next: { ok: "done", redo: "review" } }, SHIP_STATES[2]];
     const review = done("review", 1, "ok", { enteredAt: t3(1), endedAt: t3(2) });
     const ended = { status: "completed", terminalState: "done", outcome: "succeeded" };
-    // The terminal's visit not loaded: the run's terminal outcome is the record that it entered done.
+    // UX C2 (ruling 15): the terminal's visit not loaded: the run's outcome proves it entered done, not by which route.
     const bare = readModel({ graph: { revision: 1, initial: "review", states }, nodeExecutions: [review], run: ended });
-    assert.deepEqual(portalMarks(bare, "review"), ["ok"]);
-    assert.deepEqual(await tuiMarks(bare, "review"), ["ok"]);
+    assert.deepEqual(portalMarks(bare, "review"), []);
+    assert.deepEqual(await tuiMarks(bare, "review"), []);
     // The terminal's visit names the visit before it.
     const entered = readModel({ graph: { revision: 1, initial: "review", states }, run: ended, nodeExecutions: [review,
         done("done", 1, "succeeded", { enteredAt: t3(3), endedAt: t3(3), predecessorId: "nx-review-1", arrivalRoute: "ok" })] });
     assert.deepEqual(portalMarks(entered, "review"), ["ok"]);
     assert.deepEqual(await tuiMarks(entered, "review"), ["ok"]);
+});
+
+// UX C2 (ruling 15): `review` has only ok → done, times out, and the catch-all terminal `done` is entered by @catchAll.
+test("UX C2 R15: a terminal entered by the catch-all marks no route, its visit missing or loaded; an ordinary terminal entry does", async () => {
+    const states = [{ id: "review", type: "script", runtime: "node", outcomes: ["ok"], next: { ok: "done" } }, { id: "done", type: "terminal", outcome: "succeeded" }];
+    const graph = { revision: 1, initial: "review", states, catchAll: "done" };
+    const ended = { status: "completed", terminalState: "done", outcome: "succeeded" };
+    const timedOut = done("review", 1, "timed_out", { enteredAt: t3(1), endedAt: t3(2), resultKind: "runtime_error" });
+    const missing = readModel({ graph, nodeExecutions: [timedOut], run: ended });
+    assert.deepEqual(portalMarks(missing, "review"), []);
+    assert.deepEqual(await tuiMarks(missing, "review"), []);
+    const caught = readModel({ graph, run: ended, nodeExecutions: [timedOut,
+        done("done", 1, "succeeded", { enteredAt: t3(3), endedAt: t3(3), predecessorId: "nx-review-1", arrivalRoute: "@catchAll", catchAll: true })] });
+    assert.deepEqual(portalMarks(caught, "review"), []);
+    assert.deepEqual(await tuiMarks(caught, "review"), []);
+    const ok = done("review", 1, "ok", { enteredAt: t3(1), endedAt: t3(2) });
+    const ordinary = readModel({ graph, run: ended, nodeExecutions: [ok,
+        done("done", 1, "succeeded", { enteredAt: t3(3), endedAt: t3(3), predecessorId: "nx-review-1", arrivalRoute: "ok" })] });
+    assert.deepEqual(portalMarks(ordinary, "review"), ["ok"]);
+    assert.deepEqual(await tuiMarks(ordinary, "review"), ["ok"]);
 });
 
 test("fix 3 R1: a recorded arrival route that names no route to the successor marks none, with no guess from the outcome", () => {

@@ -838,10 +838,12 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
 
     // Fix 3 (ruling 5): " · " between the state and its meta; in a narrow desktop pane a long ordinary re-run origin gives
     // way with an ellipsis while the start and the elapsed time stay whole, on one line.
-    test("narrow desktop at 720 px: a long re-run origin ends in an ellipsis; the start and elapsed time stay in view", async ({ page }) => {
-        await page.setViewportSize({ width: 720, height: 800 });
+    // UX C2 (ruling 17): a legal state id (64 characters at most, compiler.ts), and a pane narrow enough to force the ellipsis.
+    test("narrow desktop at 640 px: a long re-run origin ends in an ellipsis; the start and elapsed time stay in view", async ({ page }) => {
+        await page.setViewportSize({ width: 640, height: 800 });
         const errors = watchErrors(page);
-        const origin = "reconcile_the_provisioned_cluster_inventory_with_the_capacity_plan_and_notify_every_owner_of_the_change";
+        const origin = "reconcile_the_provisioned_cluster_inventory_with_the_capacity_plan_and_notify".slice(0, 64);
+        expect(origin).toHaveLength(64);
         await midnight(page, { rerunOrigin: { mode: "run_again", stateId: origin } });
         const main = await openWorkflow(page, 3);
         const status = main.locator('.ps-wf-bar.is-run [data-wf-chrome="status"]');
@@ -863,7 +865,9 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
                 return { left: rect.left, right: rect.right, width: rect.width, mid: rect.top + rect.height / 2 };
             };
             const line = parseFloat(getComputedStyle(metaEl).lineHeight) || parseFloat(getComputedStyle(metaEl).fontSize) * 1.4;
+            const pane = box(group.closest(".ps-wf-tab"));
             return {
+                groupRight: box(group).right, groupLeft: box(group).left, paneRight: pane.right, paneLeft: pane.left,
                 chipRight: chip.right, sepLeft: sep ? box(sep).left : null, sepRight: sep ? box(sep).right : null, metaLeft: box(metaEl).left,
                 metaRight: box(metaEl).right, metaHeight: box(metaEl).height, line,
                 ellipsis: getComputedStyle(link).textOverflow, cut: link.scrollWidth > link.clientWidth + 1,
@@ -878,6 +882,10 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
         for (const part of [geometry.start, geometry.took]) {
             expect(part.width, JSON.stringify(geometry)).toBeGreaterThan(0);
             expect(part.right, JSON.stringify(geometry)).toBeLessThanOrEqual(geometry.metaRight + 0.5);
+            // Inside the visible status group and the pane, not only inside the meta box.
+            expect(part.right, JSON.stringify(geometry)).toBeLessThanOrEqual(geometry.groupRight + 0.5);
+            expect(part.right, JSON.stringify(geometry)).toBeLessThanOrEqual(geometry.paneRight + 0.5);
+            expect(part.left, JSON.stringify(geometry)).toBeGreaterThanOrEqual(geometry.paneLeft - 0.5);
             expect(Math.abs(part.mid - geometry.linkMid), "one line").toBeLessThan(4);
         }
         expect(geometry.metaHeight, JSON.stringify(geometry)).toBeLessThan(geometry.line * 1.6);
@@ -1250,6 +1258,33 @@ test.describe("UX C2", () => {
 
     test.describe("a phone (390 x 844, touch)", () => {
         test.use({ hasTouch: true, isMobile: true });
+        test("ruling 18: the phone's failure sentence has its own row, whole or 2 lines, with Details and Re-run on the next", async ({ page }) => {
+            await page.setViewportSize(PHONE);
+            const errors = watchErrors(page);
+            await routeRerun(page);
+            const main = await openWorkflow(page, 2);
+            const banner = main.locator(".ps-wf-failure");
+            const line = banner.locator(":scope > .ps-wf-line.is-error");
+            const toggle = line.getByRole("button");
+            await expect(toggle).toHaveText("provision failed: provision timed out after 300 s.");
+            const shown = await banner.evaluate((element) => {
+                const box = (item) => item.getBoundingClientRect();
+                const lineEl = element.querySelector(":scope > .ps-wf-line.is-error");
+                const toggleEl = lineEl.querySelector("button");
+                const style = getComputedStyle(toggleEl);
+                return { banner: box(element), line: box(lineEl), toggle: box(toggleEl), lineHeight: parseFloat(style.lineHeight),
+                    clippedX: toggleEl.scrollWidth > toggleEl.clientWidth + 1, clippedY: toggleEl.scrollHeight > toggleEl.clientHeight + 1,
+                    details: box(element.querySelector(":scope > .ps-wf-failure-details > summary")),
+                    rerun: box(element.querySelector('[data-action="rerun-from-failure"]')) };
+            });
+            const words = JSON.stringify(shown);
+            expect(shown.line.width, `the sentence has the row ${words}`).toBeGreaterThanOrEqual(shown.banner.width - 1);
+            expect(shown.clippedX || shown.clippedY, `not clipped ${words}`).toBe(false);
+            expect(shown.toggle.height, "two lines at most").toBeLessThanOrEqual(2 * shown.lineHeight + 24 + 1);
+            for (const action of [shown.details, shown.rerun]) expect(action.top, `actions on the next row ${words}`).toBeGreaterThanOrEqual(shown.line.bottom - 1);
+            expect(errors).toEqual([]);
+        });
+
         test("ruling 7 (N10): the phone's 'Re-run as #3' is a link, as on a desktop", async ({ page }) => {
             await page.setViewportSize(PHONE);
             const errors = watchErrors(page);

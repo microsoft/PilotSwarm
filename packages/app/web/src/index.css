@@ -13581,6 +13581,14 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-tab.is-phone .ps-wf-failure-toggle { min-width: 0; max-width: 100%; }
 .ps-wf-tab.is-phone .ps-wf-failure > .ps-wf-failure-details { flex: none; padding: 0 10px 0 0; border-bottom: 0; }
 .ps-wf-tab.is-phone .ps-wf-failure > .ps-wf-failure-details[open] { flex-basis: 100%; padding: 0 10px 6px; }
+/* UX C2 (ruling 18): on a phone the sentence has its own row, in full up to 2 lines (a tap shows the rest); Details and
+   Re-run from here… go on the next row. */
+.ps-wf-tab.is-phone .ps-wf-failure > .ps-wf-line.is-error { flex: 1 1 100%; }
+.ps-wf-tab.is-phone .ps-wf-failure:not(.is-open) .ps-wf-failure-toggle {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; text-overflow: clip;
+}
+.ps-wf-tab.is-phone .ps-wf-failure > .ps-wf-failure-details { padding-left: 10px; }
+.ps-wf-tab.is-phone .ps-wf-failure > .ps-wf-rerun-button { margin: 0 10px; }
 
 /* The phone's node sheet (12): over the graph, with a visible way back. */
 .ps-wf-tab.is-mobile .ps-wf-panel.is-sheet {

@@ -5350,8 +5350,8 @@ test("r3 C02 phone: a failed Workflow's failure is one line with Details beside 
     await expect(details).toBeVisible();
     const [lineBox, detailsBox] = await Promise.all([line.boundingBox(), details.boundingBox()]);
     expect(lineBox.height).toBeLessThan(50);
-    expect(Math.abs((detailsBox.y + detailsBox.height / 2) - (lineBox.y + lineBox.height / 2))).toBeLessThan(6);
-    expect(detailsBox.x).toBeGreaterThan(lineBox.x + lineBox.width - 2);
+    // UX C2 (ruling 18): the sentence has its own row (whole, or 2 lines); Details is on the next row, under it.
+    expect(detailsBox.y).toBeGreaterThanOrEqual(lineBox.y + lineBox.height - 1);
     // Review UI2-F4: each control is itself a 44 px target (measured on the control, not its row): the line's button and
     // Details' summary, side by side, not overlapping. The graph's budget is the two header rows and this 44 px line.
     // UX C2 (ruling 9b): Details holds a closed Raw of its own; its own summary is the direct child.
@@ -5359,10 +5359,11 @@ test("r3 C02 phone: a failed Workflow's failure is one line with Details beside 
     expect(toggleBox.height).toBeGreaterThanOrEqual(44);
     expect(summaryBox.height).toBeGreaterThanOrEqual(44);
     expect(summaryBox.width).toBeGreaterThanOrEqual(44);
-    expect(summaryBox.x).toBeGreaterThanOrEqual(toggleBox.x + toggleBox.width - 0.5);
-    expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(156);
-    await expect(toggle).toHaveCSS("white-space", "nowrap");
-    await expect(toggle).toHaveCSS("text-overflow", "ellipsis");
+    expect(summaryBox.y).toBeGreaterThanOrEqual(toggleBox.y + toggleBox.height - 0.5);
+    // UX C2 (ruling 18): the actions' row adds one 44 px row to the graph's budget.
+    expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(156 + 44);
+    await expect(toggle).toHaveCSS("white-space", "normal");
+    await expect(toggle).toHaveCSS("-webkit-line-clamp", "2");
     await shot(page, "r3-c02-phone-failed");
     // A tap shows all of it (near the button's top edge: the whole 44 px is the button), and Enter folds it again; Details
     // opens under the line.

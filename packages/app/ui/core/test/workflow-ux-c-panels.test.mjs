@@ -134,6 +134,27 @@ test("ruling 11: the approval Context digest is key: value, never raw JSON", () 
     assert.equal(workflowApprovalDigest('{"pr":12,"repo":"pilotswarm"}'), "pr: 12 · repo: pilotswarm");
 });
 
+test("ruling 19: a failed script's Node verdict is the banner's sentence, said once", async () => {
+    const { workflowRunFailure } = await import("../src/workflow-owner.js");
+    const SENTENCE = "Health probe failed because the target endpoint returned HTTP 503.";
+    const error = JSON.stringify({ code: "execution_failed", message: SENTENCE });
+    const read = readModel({ graph: { revision: 1, initial: "poll", states },
+        run: { status: "failed", terminalState: "poll", outcome: null, error: JSON.stringify({ code: "execution_failed", message: SENTENCE,
+            details: { nodeExecutionId: "nx-poll-1" } }) },
+        nodeExecutions: [done("poll", 1, "execution_failed", { resultKind: "runtime_error", enteredAt: AT, endedAt: LATER, errorPreview: error })] });
+    const projection = projectWorkflow({ readModel: read });
+    const failure = workflowRunFailure(read.run, [], { graph: read.graph });
+    assert.equal(failure.headline, `poll failed: ${SENTENCE}`);
+    const node = projection.nodes.find(item => item.id === "poll");
+    assert.equal(workflowNodeNow(node, node.current, NOW, { failure }), `Failed · ${SENTENCE} · 23:36 UTC`);
+    const html = renderToStaticMarkup(h(WorkflowNodeSummary, { selected: node, nodes: projection.nodes, select() {}, runId: projection.runId,
+        visits: projection.allExecutions, failure }));
+    assert.match(html, new RegExp(`data-fact="now"[^>]*>Failed · ${SENTENCE.replace(/[.]/g, "\\.")} · `));
+    assert.equal(html.split(SENTENCE).length - 1, 1, "the sentence is said once, in the verdict");
+    // Another node's failed visit keeps its own words.
+    assert.match(workflowNodeNow({ ...node, id: "other" }, node.current, NOW, { failure }), /^Failed · execution failed/);
+});
+
 test("ruling 12: a send step's stub description that restates its head is left out", () => {
     const node = { id: "tell_parent", kind: "send", type: "messaging", mode: "send", contract: "Note@1", recipient: "parent", label: "Send · Note@1",
         runs: 0, next: { sent: "done" }, outcomes: ["sent"] };
