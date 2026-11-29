@@ -3598,10 +3598,25 @@ function baseReducer(state, action) {
                 treeFactsStats: action.treeFactsStats || null,
                 // Session workspaces: getSessionWorkspace's view, or null when unknown.
                 workspace: action.workspace || null,
+                // Keep-warm ping summary ({ pings, failed, nanoAiu, reported, truncated }), or null when unavailable; its own
+                // read (sessionStats/keepWarm) fills it after the load, so a refresh keeps the last one meanwhile.
+                keepWarm: action.keepWarm || bySessionId[action.sessionId]?.keepWarm || null,
             };
             return {
                 ...state,
                 sessionStats: { ...state.sessionStats, bySessionId },
+            };
+        }
+
+        case "sessionStats/keepWarm": {
+            const entry = state.sessionStats?.bySessionId?.[action.sessionId];
+            if (!entry) return state;
+            return {
+                ...state,
+                sessionStats: {
+                    ...state.sessionStats,
+                    bySessionId: { ...state.sessionStats.bySessionId, [action.sessionId]: { ...entry, keepWarm: action.keepWarm || null } },
+                },
             };
         }
 

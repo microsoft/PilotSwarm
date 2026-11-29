@@ -42,6 +42,9 @@ test("deployment defaults stay opt-in and credentials never enter the ConfigMap"
     assert.equal(WORKER_ENV_DEFAULTS.OTEL_EXPORTER_OTLP_ENDPOINT, "");
     assert.equal(WORKER_ENV_DEFAULTS.OTEL_TRACES_EXPORTER, "none");
     assert.equal(WORKER_ENV_DEFAULTS.PILOTSWARM_OTEL_HISTOGRAMS, "false");
+    // The Claude keep-warm heartbeat is staged off, so an older deployment map without the key still stages.
+    assert.equal(WORKER_ENV_DEFAULTS.PILOTSWARM_CLAUDE_KEEPWARM, "0");
+    assert.match(read("deploy/providers/azure/envs/template.env"), /^PILOTSWARM_CLAUDE_KEEPWARM=0$/m);
     assert.deepEqual(workerTelemetryOmittedKeys({}), [
         "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_SDK_DISABLED", "OTEL_METRICS_EXPORTER",
         "OTEL_TRACES_EXPORTER", "OTEL_LOGS_EXPORTER", "OTEL_SERVICE_NAME",
@@ -50,6 +53,7 @@ test("deployment defaults stay opt-in and credentials never enter the ConfigMap"
     ]);
     assert.deepEqual(workerTelemetryOmittedKeys({ OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector.example:4318", OTEL_RESOURCE_ATTRIBUTES: "deployment.environment.name=test" }), []);
     const env = read("deploy/providers/azure/gitops/worker/overlays/default/.env");
+    assert.match(env, /^PILOTSWARM_CLAUDE_KEEPWARM=0$/m);
     assert.doesNotMatch(env, /^OTEL_EXPORTER_OTLP_HEADERS=/m);
     assert.match(env, /^OTEL_EXPORTER_OTLP_ENDPOINT=$/m);
     assert.match(read("deploy/providers/azure/gitops/worker/base/deployment.yaml"), /configMapRef:\s+name: worker-env/);

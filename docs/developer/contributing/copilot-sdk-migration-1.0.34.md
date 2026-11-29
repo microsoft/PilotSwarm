@@ -37,6 +37,39 @@ are forwarded by identity, including headers, unknown fields and `snippy` if an
 external caller supplied it. Native GitHub Copilot, Anthropic and Responses API
 clients receive no compatibility handler.
 
+A different request handler, `ClaudeKeepWarmHandler`, exists only for the
+opt-in Claude keep-warm replay and is unrelated to the compatibility handler.
+It is attached only when `PILOTSWARM_CLAUDE_KEEPWARM` is exactly `1`, and only
+to the durable-session client of a Claude model on the GitHub Copilot client or
+on an Anthropic/WIF provider client. That client has its own pool slot,
+`claude-keepwarm\0`, so the handler never reaches another session's client. It
+is never attached to a client that needs the typed-dispatch shim (an OpenAI or
+Azure Chat Completions provider). SDK 1.0.34 hands the runtime's plain HTTP,
+streaming SSE and WebSocket model requests to a request handler, with a
+`transport` field on the request context. The heartbeat acts on HTTP only: it
+does not override `openWebSocket`, so a WebSocket connection takes the SDK's
+default pass-through forwarder and is never captured or replayed. Every request
+and response still passes through unchanged. With the variable unset, the
+keep-warm handler is never attached; a typed-dispatch client still gets the
+compatibility handler.
+
+Handler overhead, measured with this keep-warm handler's pass-through path
+(`claude-sonnet-5.5`, a prompt of about 82.6K tokens, one worker per lane, the
+same request in both lanes, flag off against flag on, 20 counted turns per lane,
+alternating 33 s apart, in WSL2): the median API call was 853 ms with the handler
+and 1,602 ms without (difference -750 ms, 95% interval -857 to -673), first output
+1,180 ms against 1,944 ms, time to the request leaving the worker the same (+7 ms),
+and worker CPU per turn 8.17 s against 8.15 s. The handler lane's heartbeat sent a
+real ping after the last turn (status 200, 83,544 tokens read), so the ping path
+was on the run. Limits: the run record does not name the commit it ran on, so it is
+not claimed as a measurement of an exact head; one session per lane; the cause of
+the slower native lane in this environment is unknown, and an earlier run on a
+Windows cloud devbox measured +24 ms, inside its noise. It claims no speed-up, only
+no overhead.
+
+The keep-warm heartbeat's behavior, caps, records and limits are described once,
+in [Keep-warm cadence](../reference/configuration.md#keep-warm-cadence-keepwarm).
+
 ### Runtime catalog and tool selection
 
 The raw runtime has a different default tool catalog from 1.0.83. It adds
