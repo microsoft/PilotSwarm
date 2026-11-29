@@ -16,6 +16,7 @@ import { errorDetail } from "./api/error-detail.js";
 import { attachWebSockets } from "./api/ws.js";
 import { createCanvasPlane } from "./api/canvas-plane.js";
 import { createLivePlane } from "./api/live-plane.js";
+import { createCompressionMiddleware } from "./compression.js";
 import { createPortalShutdown, exitOnSignals, portalHasEmbeddedWorkers, portalShutdownTimeoutMs } from "./api/shutdown.js";
 import { ARTIFACT_UPLOAD_JSON_BODY_LIMIT } from "../ui/core/src/artifact-content-type.js";
 
@@ -163,6 +164,9 @@ export async function startServer(opts = {}) {
 
     const app = express();
     app.set("trust proxy", true);
+    app.use(createCompressionMiddleware({
+        staticAssetRoot: fs.existsSync(DIST_ASSETS_DIR) ? DIST_ASSETS_DIR : null,
+    }));
     installApiCors(app, apiCorsAllowedOrigins);
     installJsonBodyLimits(app, { workspaceFileMb: Number(process.env.PORTAL_WORKSPACE_MAX_FILE_MB) });
 
@@ -392,6 +396,8 @@ export async function startServer(opts = {}) {
     const livePlane = createLivePlane({
         connection: listenConnection,
         getLive: (sessionId, topics) => runtime.getLive(sessionId, topics),
+        onSessionEventWake: ({ sessionId, maxSeq }) => runtime.notifySessionEventWake(sessionId, maxSeq),
+        onConnectionStateChange: (connected) => runtime.setLiveEventWakeConnected(connected),
     });
     runtime.livePlane = livePlane;
     livePlane.start().catch(() => { /* reconnect loop owns retries */ });
