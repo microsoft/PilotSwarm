@@ -701,7 +701,19 @@ export interface ListSessionsPageOptions {
     includeDeleted?: boolean;
     /** Restrict the page to system sessions, regular sessions, or keep both. */
     systemFilter?: "all" | "only" | "exclude";
-    /** Optional inclusive lower bound (epoch ms or Date) on `updated_at` for incremental delta sync. */
+    /**
+     * Optional inclusive lower bound (epoch ms or Date) on `updated_at` for
+     * incremental delta sync.
+     *
+     * Delta callers MUST:
+     * 1. Pass `includeDeleted: true` to receive soft-delete tombstones (`deletedAt`),
+     *    because soft deletion updates both `deleted_at` and `updated_at` and the
+     *    default `includeDeleted: false` hides deleted rows.
+     * 2. Subtract a safety overlap window (`>= 2,000 ms`, e.g. `lastCutoffMs - 2_000`)
+     *    and deduplicate by `sessionId`, because `sessions.updated_at` uses
+     *    PostgreSQL transaction-start `now()` so a transaction that started before
+     *    the cutoff and committed after it carries `updated_at < cutoff`.
+     */
     updatedAfter?: number | Date | null;
     /** When set, restrict rows to what this principal can read (viewer-scoped listing). */
     viewer?: { provider: string; subject: string; systemVisible?: boolean } | null;

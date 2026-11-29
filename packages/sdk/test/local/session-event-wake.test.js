@@ -276,4 +276,333 @@ describe("Migration 0105 and SessionEventWake", () => {
         assertEqual(batches[1][0], "burst.0");
         assertEqual(batches[2][7], "burst.39");
     });
+
+    it("serializes per-session seq allocation across concurrent transactions so out-of-order commits never drop events (I1, M10)", async () => {
+        const env = getEnv();
+        const mgmt = new PilotSwarmManagementClient({
+            store: env.store,
+            cmsSchema: env.cmsSchema,
+            duroxideSchema: env.duroxideSchema,
+            factsSchema: env.factsSchema,
+        });
+        const client = new PilotSwarmClient({
+            store: env.store,
+            cmsSchema: env.cmsSchema,
+            duroxideSchema: env.duroxideSchema,
+            factsSchema: env.factsSchema,
+        });
+        const listener = new pg.Client({ connectionString: env.store });
+        const connA = new pg.Client({ connectionString: env.store });
+        const connB = new pg.Client({ connectionString: env.store });
+
+        try {
+            await mgmt.start();
+            await client._startOnShared(mgmt._sharedClientStorage());
+            await listener.connect();
+            await connA.connect();
+            await connB.connect();
+            await listener.query("LISTEN pilotswarm_live");
+
+            listener.on("notification", (msg) => {
+                try {
+                    const parsed = JSON.parse(msg.payload || "{}");
+                    if (parsed.schema === env.cmsSchema && parsed.topic === "session.events") {
+                        client._notifySessionEvent(parsed.sessionId, parsed.data?.maxSeq ?? null);
+                    }
+                } catch {}
+            });
+            client._setLiveEventWakeConnected(true);
+
+            const catalog = mgmt._sharedClientStorage().catalog;
+            const sessionId = `wake-ooo-race-${Date.now()}`;
+            await catalog.createSession(sessionId, { model: "gpt-5.4" });
+
+            const received = [];
+            const off = client.subscribeSessionEvents(sessionId, (ev) => {
+                received.push({ seq: ev.seq, tag: ev.data?.tag });
+            });
+            await new Promise((r) => setTimeout(r, 80));
+
+            // Connection A starts a transaction, inserts first, and holds open for 100ms before COMMIT.
+            // Connection B concurrently inserts for the SAME sessionId 20ms later.
+            // Without per-session seq serialization, B commits first with seqB > seqA, advancing
+            // lastSeenSeq=seqB and permanently skipping A's event!
+            const schemaIdent = `"${env.cmsSchema.replace(/"/g, '""')}"`;
+            await connA.query("BEGIN");
+            const resA = await connA.query(
+                `INSERT INTO ${schemaIdent}.session_events (session_id, event_type, data, worker_node_id)
+                 VALUES ($1, 'assistant.message', '{"tag":"from-A"}'::jsonb, 'worker-A')
+                 RETURNING seq`,
+                [sessionId],
+            );
+
+            const connBDone = (async () => {
+                await new Promise((r) => setTimeout(r, 20));
+                const resB = await connB.query(
+                    `INSERT INTO ${schemaIdent}.session_events (session_id, event_type, data, worker_node_id)
+                     VALUES ($1, 'assistant.message', '{"tag":"from-B"}'::jsonb, 'worker-B')
+                     RETURNING seq`,
+                    [sessionId],
+                );
+                return Number(resB.rows[0].seq);
+            })();
+
+            await new Promise((r) => setTimeout(r, 100));
+            await connA.query("COMMIT");
+            const seqB = await connBDone;
+            const seqA = Number(resA.rows[0].seq);
+
+            const deadline = Date.now() + 2_000;
+            while (received.length < 2 && Date.now() < deadline) {
+                await new Promise((r) => setTimeout(r, 10));
+            }
+            await new Promise((r) => setTimeout(r, 100));
+
+            assert(seqA < seqB, `expected serialized seqA (${seqA}) < seqB (${seqB})`);
+            assertEqual(received.length, 2, `both concurrent transactions must be delivered (got ${JSON.stringify(received)})`);
+            assertEqual(received[0].tag, "from-A", "A must arrive first in monotonic seq order");
+            assertEqual(received[1].tag, "from-B", "B must arrive second in monotonic seq order");
+            assert(received[0].seq < received[1].seq, "delivered seqs must be strictly increasing");
+
+            off();
+        } finally {
+            await connA.query("ROLLBACK").catch(() => {});
+            await connA.end().catch(() => {});
+            await connB.end().catch(() => {});
+            await listener.end().catch(() => {});
+            await client.stop();
+            await mgmt.stop();
+        }
+    }, TIMEOUT);
+
+    it("guards pg_notify payload length against oversized session_ids (M6) and isolates throwing event listeners (M8)", async () => {
+        const env = getEnv();
+        const mgmt = new PilotSwarmManagementClient({
+            store: env.store,
+            cmsSchema: env.cmsSchema,
+            duroxideSchema: env.duroxideSchema,
+            factsSchema: env.factsSchema,
+        });
+        const client = new PilotSwarmClient({
+            store: env.store,
+            cmsSchema: env.cmsSchema,
+            duroxideSchema: env.duroxideSchema,
+            factsSchema: env.factsSchema,
+        });
+        const listener = new pg.Client({ connectionString: env.store });
+
+        try {
+            await mgmt.start();
+            await client._startOnShared(mgmt._sharedClientStorage());
+            await listener.connect();
+            await listener.query("LISTEN pilotswarm_live");
+            listener.on("notification", (msg) => {
+                try {
+                    const parsed = JSON.parse(msg.payload || "{}");
+                    if (parsed.schema === env.cmsSchema && parsed.topic === "session.events") {
+                        client._notifySessionEvent(parsed.sessionId, parsed.data?.maxSeq ?? null);
+                    }
+                } catch {}
+            });
+            client._setLiveEventWakeConnected(true);
+
+            const catalog = mgmt._sharedClientStorage().catalog;
+
+            // M6: Oversized 9,000-byte session_id must NOT fail INSERT INTO session_events
+            const hugeSessionId = `oversized-${"x".repeat(9000)}`;
+            await catalog.recordEvents(hugeSessionId, [
+                { eventType: "assistant.message", data: { ok: true } },
+            ], "worker-m6");
+            const hugeEvents = await catalog.getSessionEvents(hugeSessionId, 0, 10);
+            assertEqual(hugeEvents.length, 1, "oversized session_id event must be persisted without pg_notify error");
+
+            // M8: One throwing listener must not block sibling listeners or abort _poll() drain
+            const sessionId = `wake-handler-iso-${Date.now()}`;
+            await catalog.createSession(sessionId, { model: "gpt-5.4" });
+
+            const seenByFirst = [];
+            const seenBySecond = [];
+            const off1 = client.subscribeSessionEvents(sessionId, (ev) => {
+                seenByFirst.push(ev.data?.n);
+                if (ev.data?.n === 1) throw new Error("deliberate faulty subscriber");
+            });
+            const off2 = client.subscribeSessionEvents(sessionId, (ev) => {
+                seenBySecond.push(ev.data?.n);
+            });
+            await new Promise((r) => setTimeout(r, 80));
+
+            await catalog.recordEvents(sessionId, [
+                { eventType: "assistant.message", data: { n: 1 } },
+                { eventType: "assistant.message", data: { n: 2 } },
+                { eventType: "assistant.message", data: { n: 3 } },
+            ], "worker-m8");
+
+            const deadline = Date.now() + 800;
+            while (seenBySecond.length < 3 && Date.now() < deadline) {
+                await new Promise((r) => setTimeout(r, 10));
+            }
+            assertEqual(seenBySecond.join(","), "1,2,3", "healthy sibling listener must receive all 3 events immediately");
+            assertEqual(seenByFirst.join(","), "1,2,3", "drain loop must continue delivering events 2 and 3 after event 1 threw");
+
+            off1();
+            off2();
+        } finally {
+            await listener.end().catch(() => {});
+            await client.stop();
+            await mgmt.stop();
+        }
+    }, TIMEOUT);
+
+    it("measures multi-session concurrent notifying recordEvents throughput (I4) and verifies shared PG pools (M10)", async () => {
+        const env = getEnv();
+        const mgmt = new PilotSwarmManagementClient({
+            store: env.store,
+            cmsSchema: env.cmsSchema,
+            duroxideSchema: env.duroxideSchema,
+            factsSchema: env.factsSchema,
+        });
+        const client = new PilotSwarmClient({
+            store: env.store,
+            cmsSchema: env.cmsSchema,
+            duroxideSchema: env.duroxideSchema,
+            factsSchema: env.factsSchema,
+        });
+
+        try {
+            await mgmt.start();
+            await client._startOnShared(mgmt._sharedClientStorage());
+
+            // M10: Verify identical underlying pg.Pool instances on live PG16
+            const shared = mgmt._sharedClientStorage();
+            assert(shared.catalog === client._getCatalog(), "client must share exact catalog instance with mgmt");
+            assert(shared.catalog.pool && shared.catalog.pool === client._getCatalog().pool, "client and mgmt must share the same pg.Pool");
+            assert(shared.factStore === client._factStore, "client must share exact factStore instance with mgmt");
+
+            // I4: Multi-session concurrent notifying recordEvents throughput check
+            const sessionCount = 12;
+            const commitsPerSession = 10;
+            const sessionIds = Array.from({ length: sessionCount }, (_, i) => `wake-i4-${Date.now()}-${i}`);
+            for (const sid of sessionIds) {
+                await shared.catalog.createSession(sid, { model: "gpt-5.4" });
+            }
+
+            const t0 = Date.now();
+            await Promise.all(sessionIds.map(async (sid) => {
+                for (let c = 0; c < commitsPerSession; c++) {
+                    await shared.catalog.recordEvents(sid, [
+                        { eventType: "assistant.message", data: { c } },
+                    ], "worker-i4");
+                }
+            }));
+            const elapsedMs = Math.max(1, Date.now() - t0);
+            const totalCommits = sessionCount * commitsPerSession;
+            const commitsPerSec = Math.round((totalCommits * 1000) / elapsedMs);
+            console.log(`[I4] multi-session notifying commits: ${totalCommits} commits across ${sessionCount} sessions in ${elapsedMs}ms (${commitsPerSec} commits/sec)`);
+
+            const counts = await Promise.all(sessionIds.map(async (sid) => (await shared.catalog.getSessionEvents(sid, 0, 50)).length));
+            for (const count of counts) {
+                assertEqual(count, commitsPerSession, "every session must persist all concurrent events");
+            }
+
+            // Stopping client must NOT end the borrowed pg.Pool; stopping mgmt MUST end it.
+            const pool = shared.catalog.pool;
+            await client.stop();
+            assertEqual(pool.ended, false, "client.stop() must not close borrowed pg.Pool");
+            await mgmt.stop();
+            assertEqual(pool.ended, true, "mgmt.stop() must close owned pg.Pool");
+        } finally {
+            await client.stop().catch(() => {});
+            await mgmt.stop().catch(() => {});
+        }
+    }, TIMEOUT);
+
+    it("TurnEventBatcher snapshots on enqueue (M3), single-pump coalesces during slow writes (I3), replays per-event on failure (I3), and stops accepting after close (M5)", async () => {
+        // M3: Snapshot data on enqueue so caller mutation before flush cannot corrupt payload
+        const snapBatches = [];
+        const snapBatcher = new TurnEventBatcher({
+            windowMs: 15,
+            maxBatchSize: 32,
+            writeBatch: async (events) => {
+                snapBatches.push(events);
+            },
+        });
+        const mutableData = { step: 1, nested: { label: "before" } };
+        snapBatcher.enqueue({ eventType: "tool.execution_start", data: mutableData });
+        mutableData.step = 999;
+        mutableData.nested.label = "mutated";
+        await snapBatcher.flush();
+        assertEqual(snapBatches.length, 1);
+        assertEqual(snapBatches[0][0].data.step, 1, "enqueued data must be snapshotted before caller mutation");
+        assertEqual(snapBatches[0][0].data.nested.label, "before", "nested enqueued data must be deep-cloned");
+
+        // I3 (single-pump coalescing during slow DB write): while batch 1 is in flight for 90ms,
+        // 5 spaced bursts (15 events) must coalesce into 1 single follow-up write slice (total 2 writes, not 6!)
+        const pumpBatches = [];
+        let writeCount = 0;
+        const pumpBatcher = new TurnEventBatcher({
+            windowMs: 10,
+            maxBatchSize: 32,
+            maxWriteSliceSize: 128,
+            writeBatch: async (events) => {
+                writeCount += 1;
+                const callNum = writeCount;
+                pumpBatches.push(events.map((e) => e.data.id));
+                if (callNum === 1) {
+                    await new Promise((r) => setTimeout(r, 90));
+                }
+            },
+        });
+        pumpBatcher.enqueue({ eventType: "session.wait_started", data: { id: 0 } }); // triggers write #1 immediately
+        for (let wave = 0; wave < 5; wave++) {
+            await new Promise((r) => setTimeout(r, 15));
+            for (let j = 0; j < 3; j++) {
+                pumpBatcher.enqueue({ eventType: "tool.execution_start", data: { id: wave * 3 + j + 1 } });
+            }
+        }
+        await pumpBatcher.flush();
+        assertEqual(pumpBatches.length, 2, `single-pump must coalesce all in-flight arrivals into 1 follow-up slice (got ${pumpBatches.length} writes)`);
+        assertEqual(pumpBatches[1].length, 15, "all 15 events arriving during slow write must land in the single follow-up slice");
+
+        // I3 (per-event fallback on non-transient batch failure): 1 poison event must not drop its 4 valid neighbors
+        const persistedIds = [];
+        const poisonBatcher = new TurnEventBatcher({
+            windowMs: 10,
+            maxBatchSize: 32,
+            writeBatch: async (events) => {
+                if (events.some((e) => e.data.poison)) {
+                    const err = new Error("unsupported Unicode escape sequence");
+                    err.code = "22P05";
+                    throw err;
+                }
+                for (const ev of events) persistedIds.push(ev.data.id);
+            },
+        });
+        for (const item of [
+            { id: 1, poison: false },
+            { id: 2, poison: false },
+            { id: 3, poison: true },
+            { id: 4, poison: false },
+            { id: 5, poison: false },
+        ]) {
+            poisonBatcher.enqueue({ eventType: "tool.execution_start", data: item });
+        }
+        await poisonBatcher.flush();
+        assertEqual(persistedIds.join(","), "1,2,4,5", "valid neighbors of a poison event must be preserved via per-event replay");
+
+        // M5: close() flushes and prevents late enqueues from re-arming timer or writing after close
+        const lateWrites = [];
+        const closeBatcher = new TurnEventBatcher({
+            windowMs: 10,
+            maxBatchSize: 32,
+            writeBatch: async (events) => {
+                lateWrites.push(...events.map((e) => e.eventType));
+            },
+        });
+        closeBatcher.enqueue({ eventType: "before.close", data: {} });
+        await closeBatcher.close();
+        assertEqual(lateWrites.join(","), "before.close");
+        closeBatcher.enqueue({ eventType: "after.close.straggler", data: {} });
+        await new Promise((r) => setTimeout(r, 40));
+        assertEqual(lateWrites.join(","), "before.close", "enqueue after close() must not re-arm timer or write late events");
+    });
 });

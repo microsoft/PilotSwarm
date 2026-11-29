@@ -1,21 +1,31 @@
 /**
- * Migration 0105 — Session catalog delta-sync performance + statement-level
- * `session_events` pg_notify wake trigger.
+ * Migration 0105 — Session catalog delta-sync performance + serialized
+ * `session_events` `seq` ordering and statement-level `pg_notify` wake trigger.
  *
  * 1. Adds an IMMUTABLE UTC-millisecond keyset index on `sessions` matching
  *    `cms_list_sessions_page`'s `ORDER BY` and keyset cursor predicates.
  * 2. Replaces the 10-argument `cms_list_sessions_page` with an 11-argument
  *    backward-compatible successor adding `p_updated_after TIMESTAMPTZ DEFAULT NULL`
  *    (keeping all 29 output columns identical to `cms_list_sessions`).
- * 3. Installs a statement-level `AFTER INSERT` trigger on `session_events`
+ * 3. Installs a per-row `BEFORE INSERT` trigger on `session_events` that takes a
+ *    per-session transaction advisory lock (`pg_advisory_xact_lock`) before
+ *    allocating `NEW.seq` from the sequence so concurrent writers for the same
+ *    `session_id` always commit in strictly monotonic `seq` order (eliminating
+ *    out-of-order commit gaps behind `lastSeenSeq`).
+ * 4. Installs a statement-level `AFTER INSERT` trigger on `session_events`
  *    (`REFERENCING NEW TABLE AS inserted_rows FOR EACH STATEMENT`) so every
  *    writer (`cms_record_events`, `cms_turn_start`, `cms_complete_turn_writeback`,
  *    turn-control, workflow) emits one compact `pilotswarm_live` signal per
- *    `session_id` per statement with `maxSeq`.
+ *    `session_id` per statement with `maxSeq`, guarded against PostgreSQL's
+ *    8,000-byte `pg_notify` payload limit.
+ *    Note on PostgreSQL `PreCommit_Notify`: notifying commits serialize briefly
+ *    at commit time across the database (`1 / commit_latency` ceiling fleet-wide);
+ *    per-turn event batching (`TurnEventBatcher`) minimizes commit count per turn.
  */
 export function catalogAndEventWakeMigration(schema: string): string {
     const s = `"${schema.replace(/"/g, '""')}"`;
     const lit = schema.replace(/'/g, "''");
+    const qualifiedTableLit = `${s}.session_events`.replace(/'/g, "''");
     return `
 CREATE INDEX IF NOT EXISTS idx_sessions_updated_utc_ms_id
     ON ${s}.sessions (date_trunc('milliseconds', updated_at AT TIME ZONE 'UTC') DESC, session_id DESC);
@@ -159,26 +169,47 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+CREATE OR REPLACE FUNCTION ${s}.cms_order_session_event_seq()
+RETURNS TRIGGER AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(
+        hashtext('${lit}:session_events_seq'),
+        hashtext(NEW.session_id)
+    );
+    NEW.seq := nextval(pg_get_serial_sequence('${qualifiedTableLit}', 'seq'));
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_session_events_seq_order ON ${s}.session_events;
+CREATE TRIGGER trg_session_events_seq_order
+    BEFORE INSERT ON ${s}.session_events
+    FOR EACH ROW
+    EXECUTE FUNCTION ${s}.cms_order_session_event_seq();
+
 CREATE OR REPLACE FUNCTION ${s}.cms_notify_session_events()
 RETURNS TRIGGER AS $$
 DECLARE
     r RECORD;
+    v_payload TEXT;
 BEGIN
     FOR r IN
         SELECT session_id, MAX(seq) AS max_seq
         FROM inserted_rows
         GROUP BY session_id
     LOOP
-        PERFORM pg_notify(
-            'pilotswarm_live',
-            json_build_object(
+        IF octet_length(r.session_id) <= 512 THEN
+            v_payload := json_build_object(
                 'schema', '${lit}',
                 'sessionId', r.session_id,
                 'topic', 'session.events',
                 'kind', 'signal',
                 'data', json_build_object('maxSeq', r.max_seq)
-            )::text
-        );
+            )::text;
+            IF octet_length(v_payload) <= 7900 THEN
+                PERFORM pg_notify('pilotswarm_live', v_payload);
+            END IF;
+        END IF;
     END LOOP;
     RETURN NULL;
 END;

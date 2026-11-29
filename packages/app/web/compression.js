@@ -3,6 +3,8 @@ import path from "node:path";
 import zlib from "node:zlib";
 
 const DEFAULT_THRESHOLD = 1024;
+const DEFAULT_SYNC_COMPRESS_MAX_BYTES = 32 * 1024;
+const DEFAULT_MAX_COMPRESS_BYTES = 8 * 1024 * 1024;
 const DEFAULT_STATIC_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 const DEFAULT_STATIC_CACHE_MAX_ENTRIES = 256;
 
@@ -121,6 +123,16 @@ function compressBufferSync(encoding, buffer, quality) {
     return zlib.gzipSync(buffer, { level: 6 });
 }
 
+function compressBufferAsync(encoding, buffer, quality, cb) {
+    if (encoding === "br") {
+        zlib.brotliCompress(buffer, {
+            params: { [zlib.constants.BROTLI_PARAM_QUALITY]: quality },
+        }, cb);
+        return;
+    }
+    zlib.gzip(buffer, { level: 6 }, cb);
+}
+
 function toBuffer(chunk, encoding) {
     if (chunk == null) return Buffer.alloc(0);
     if (Buffer.isBuffer(chunk)) return chunk;
@@ -134,6 +146,8 @@ function toBuffer(chunk, encoding) {
  */
 export function createCompressionMiddleware({
     threshold = DEFAULT_THRESHOLD,
+    syncCompressMaxBytes = DEFAULT_SYNC_COMPRESS_MAX_BYTES,
+    maxCompressBytes = DEFAULT_MAX_COMPRESS_BYTES,
     dynamicBrotliQuality = 4,
     staticBrotliQuality = 5,
     staticAssetRoot = null,
@@ -203,18 +217,21 @@ export function createCompressionMiddleware({
             return false;
         }
         if (!stat.isFile()) return false;
+        if (hasNoTransform(res.getHeader("Cache-Control"))) return false;
 
-        if (stat.size < threshold) {
+        appendVaryAcceptEncoding(res);
+        if (stat.size < threshold || stat.size > maxCompressBytes) {
             return false;
         }
-        appendVaryAcceptEncoding(res);
         if (!encoding || req.method === "HEAD") {
             return false;
         }
 
         const weakEtag = `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
         res.setHeader("Content-Type", mime);
-        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        if (!res.getHeader("Cache-Control")) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        }
         res.setHeader("Last-Modified", stat.mtime.toUTCString());
         res.setHeader("ETag", weakEtag);
 
@@ -262,6 +279,7 @@ export function createCompressionMiddleware({
         const origWrite = res.write.bind(res);
         const origEnd = res.end.bind(res);
         const origWriteHead = res.writeHead.bind(res);
+        const origFlushHeaders = typeof res.flushHeaders === "function" ? res.flushHeaders.bind(res) : null;
 
         let decided = false;
         let passthrough = false;
@@ -311,24 +329,71 @@ export function createCompressionMiddleware({
             res.setHeader("Content-Encoding", encoding);
             applyPendingWriteHead();
             compressor = createCompressorStream(encoding, dynamicBrotliQuality);
+
+            let pausedForSocket = false;
+            let emittingCompressorDrain = false;
+            const onUnderlyingDrain = () => {
+                if (emittingCompressorDrain) return;
+                if (pausedForSocket) {
+                    pausedForSocket = false;
+                    if (compressor && !compressor.destroyed) {
+                        compressor.resume();
+                    }
+                }
+            };
+            const cleanupDrainListener = () => {
+                res.off("drain", onUnderlyingDrain);
+            };
+            res.on("drain", onUnderlyingDrain);
+
             compressor.on("data", (compressedChunk) => {
-                origWrite(compressedChunk);
+                if (!origWrite(compressedChunk) && !pausedForSocket) {
+                    pausedForSocket = true;
+                    compressor.pause();
+                }
+            });
+            compressor.on("drain", () => {
+                emittingCompressorDrain = true;
+                try {
+                    res.emit("drain");
+                } finally {
+                    emittingCompressorDrain = false;
+                }
             });
             compressor.on("end", () => {
-                origEnd();
+                cleanupDrainListener();
+                if (!res.writableEnded) origEnd();
             });
             compressor.on("error", () => {
+                cleanupDrainListener();
                 if (!res.writableEnded) origEnd();
             });
             res.once("close", () => {
+                cleanupDrainListener();
                 if (compressor && !compressor.destroyed) compressor.destroy();
             });
+
+            let writeOk = true;
             if (pendingChunks.length > 0) {
-                for (const buf of pendingChunks) compressor.write(buf);
+                for (const buf of pendingChunks) {
+                    writeOk = compressor.write(buf);
+                }
                 pendingChunks = [];
                 pendingBytes = 0;
             }
+            return writeOk;
         }
+
+        res.flushHeaders = function patchedFlushHeaders() {
+            if (!decided) {
+                const { compressible } = shouldCompressBase();
+                if (compressible && !hasRange) {
+                    appendVaryAcceptEncoding(res);
+                }
+                startPassthrough();
+            }
+            return origFlushHeaders ? origFlushHeaders() : undefined;
+        };
 
         res.writeHead = function patchedWriteHead(statusCode, statusMessage, headersObj) {
             let headers = headersObj;
@@ -384,9 +449,9 @@ export function createCompressionMiddleware({
             }
 
             if (pendingBytes >= threshold || (Number.isFinite(knownLength) && knownLength >= threshold)) {
-                startStreamingCompression();
+                const writeOk = startStreamingCompression();
                 if (cb) cb();
-                return true;
+                return writeOk;
             }
 
             if (cb) cb();
@@ -436,22 +501,52 @@ export function createCompressionMiddleware({
                 return origEnd(full, cb);
             }
 
-            // Single-shot buffered end (res.json / res.send): compress and set exact Content-Length
+            // Single-shot buffered end (res.json / res.send)
             decided = true;
-            passthrough = false;
             const rawBody = pendingChunks.length === 1
                 ? pendingChunks[0]
                 : Buffer.concat(pendingChunks, pendingBytes);
             pendingChunks = [];
             pendingBytes = 0;
 
-            const compressed = compressBufferSync(encoding, rawBody, dynamicBrotliQuality);
-            appendVaryAcceptEncoding(res);
-            weakenEtag(res);
-            res.setHeader("Content-Encoding", encoding);
-            res.setHeader("Content-Length", String(compressed.length));
-            applyPendingWriteHead();
-            return origEnd(compressed, cb);
+            if (rawBody.length > maxCompressBytes) {
+                passthrough = true;
+                appendVaryAcceptEncoding(res);
+                applyPendingWriteHead();
+                return origEnd(rawBody, cb);
+            }
+
+            passthrough = false;
+            if (rawBody.length <= syncCompressMaxBytes) {
+                const compressed = compressBufferSync(encoding, rawBody, dynamicBrotliQuality);
+                appendVaryAcceptEncoding(res);
+                weakenEtag(res);
+                res.setHeader("Content-Encoding", encoding);
+                res.setHeader("Content-Length", String(compressed.length));
+                applyPendingWriteHead();
+                return origEnd(compressed, cb);
+            }
+
+            compressBufferAsync(encoding, rawBody, dynamicBrotliQuality, (err, compressed) => {
+                if (res.destroyed || res.writableEnded) {
+                    if (cb) cb();
+                    return;
+                }
+                if (err || !compressed) {
+                    passthrough = true;
+                    appendVaryAcceptEncoding(res);
+                    applyPendingWriteHead();
+                    origEnd(rawBody, cb);
+                    return;
+                }
+                appendVaryAcceptEncoding(res);
+                weakenEtag(res);
+                res.setHeader("Content-Encoding", encoding);
+                res.setHeader("Content-Length", String(compressed.length));
+                applyPendingWriteHead();
+                origEnd(compressed, cb);
+            });
+            return res;
         };
 
         next();

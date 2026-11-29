@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DURABLE_SESSION_LATEST_VERSION } from "pilotswarm-sdk";
+import pg from "pg";
+import { SqliteProvider } from "duroxide";
+import { DURABLE_SESSION_LATEST_VERSION, PilotSwarmClient, PilotSwarmManagementClient } from "pilotswarm-sdk";
 import { NodeSdkTransport } from "../src/node-sdk-transport.js";
 
 test("NodeSdkTransport shares management storage pools with client and stops client before mgmt", async () => {
@@ -120,4 +122,68 @@ test("NodeSdkTransport.sendMessage preserves generic terminal error on failed cu
             return true;
         },
     );
+});
+
+test("NodeSdkTransport shares real pg.Pool instances across mgmt and client without premature pool close (M10)", async () => {
+    const pgUrl = process.env.DATABASE_URL;
+    if (pgUrl && /^postgres(ql)?:\/\//i.test(pgUrl)) {
+        // Full live PostgreSQL verification when DATABASE_URL is provided
+        const transport = new NodeSdkTransport({ store: pgUrl, mode: "remote" });
+        try {
+            await transport.start();
+            const shared = transport.mgmt._sharedClientStorage();
+            assert.equal(transport.client._getCatalog(), shared.catalog, "client must reuse mgmt's exact PgSessionCatalogProvider");
+            assert.ok(shared.catalog.pool instanceof pg.Pool, "catalog must hold a real pg.Pool");
+            assert.equal(transport.client._getCatalog().pool, shared.catalog.pool, "client and mgmt must share the exact same pg.Pool");
+            assert.equal(transport.client._factStore, shared.factStore, "client must reuse mgmt's exact PgFactStore");
+            const catalogPool = shared.catalog.pool;
+            const factsPool = shared.factStore?.pool ?? null;
+
+            await transport.client.stop();
+            assert.equal(catalogPool.ended, false, "client.stop() must leave borrowed catalog pg.Pool open");
+            if (factsPool) assert.equal(factsPool.ended, false, "client.stop() must leave borrowed facts pg.Pool open");
+
+            await transport.mgmt.stop();
+            assert.equal(catalogPool.ended, true, "mgmt.stop() must close owned catalog pg.Pool");
+            if (factsPool) assert.equal(factsPool.ended, true, "mgmt.stop() must close owned facts pg.Pool");
+        } finally {
+            await transport.stop().catch(() => {});
+        }
+        return;
+    }
+
+    // Offline verification with real pg.Pool + real SqliteProvider + real PilotSwarmClient._startOnShared
+    const catalogPool = new pg.Pool({ connectionString: "postgresql://127.0.0.1:1/unused", max: 2 });
+    const factsPool = new pg.Pool({ connectionString: "postgresql://127.0.0.1:1/unused", max: 2 });
+    const provider = await SqliteProvider.inMemory();
+    const sharedStorage = {
+        provider,
+        catalog: { pool: catalogPool, close: () => catalogPool.end() },
+        factStore: { pool: factsPool, close: () => factsPool.end() },
+    };
+
+    const transport = new NodeSdkTransport({ store: "sqlite::memory:", mode: "remote" });
+    transport.mgmt = Object.assign(new PilotSwarmManagementClient({ store: "sqlite::memory:" }), {
+        async start() {},
+        _sharedClientStorage() {
+            return sharedStorage;
+        },
+        async stop() {
+            await sharedStorage.catalog.close();
+            await sharedStorage.factStore.close();
+        },
+    });
+    transport._createClientInstance = (opts) => new PilotSwarmClient(opts);
+
+    await transport.start();
+    assert.equal(transport.client._getCatalog(), sharedStorage.catalog);
+    assert.equal(transport.client._getCatalog().pool, catalogPool, "real PilotSwarmClient must borrow the exact pg.Pool");
+
+    await transport.client.stop();
+    assert.equal(catalogPool.ended, false, "real PilotSwarmClient.stop() must not end borrowed pg.Pool");
+    assert.equal(factsPool.ended, false, "real PilotSwarmClient.stop() must not end borrowed facts pg.Pool");
+
+    await transport.mgmt.stop();
+    assert.equal(catalogPool.ended, true, "mgmt.stop() must close owned catalog pg.Pool");
+    assert.equal(factsPool.ended, true, "mgmt.stop() must close owned facts pg.Pool");
 });

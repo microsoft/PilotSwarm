@@ -113,6 +113,7 @@ const SYSTEM_AGENT_IDS = new Set(["pilotswarm", "sweeper", "resourcemgr", "facts
 
 const TURN_EVENT_BATCH_WINDOW_MS = 12;
 const TURN_EVENT_BATCH_MAX_SIZE = 32;
+const TURN_EVENT_BATCH_MAX_SLICE_SIZE = 128;
 const TURN_EVENT_IMMEDIATE_FLUSH_TYPES = new Set([
     "session.wait_started",
     "session.input_required_started",
@@ -121,77 +122,185 @@ const TURN_EVENT_IMMEDIATE_FLUSH_TYPES = new Set([
     "assistant.turn_end",
 ]);
 
+function snapshotEventData(data: unknown): unknown {
+    if (data === null || data === undefined || typeof data !== "object") return data;
+    try {
+        return structuredClone(data);
+    } catch {
+        try {
+            return JSON.parse(JSON.stringify(data));
+        } catch {
+            return data;
+        }
+    }
+}
+
 export interface TurnEventBatcherOptions {
     windowMs?: number;
     maxBatchSize?: number;
+    maxWriteSliceSize?: number;
     writeBatch: (events: { eventType: string; data: unknown }[]) => Promise<unknown>;
+    writeSingle?: (event: { eventType: string; data: unknown }) => Promise<unknown>;
+    onError?: (err: unknown, events: { eventType: string; data: unknown }[]) => void;
     onFlushPromise?: (promise: Promise<unknown>) => void;
 }
 
 /**
  * Per-turn coalescing batcher for durable `session_events` writes.
  *
- * Groups rapid non-terminal turn events within `windowMs` (default 12 ms) up
- * to `maxBatchSize` (default 32) into a single `recordEvents` DB round-trip
- * while chaining dispatches strictly in FIFO order so CMS `seq` monotonicity
- * is preserved. Call `await flush()` before `completeTurnWriteback` or any
- * early exit so zero buffered events race past turn completion.
+ * Snapshots event payloads on `enqueue`, groups rapid non-terminal turn events
+ * within `windowMs` (default 12 ms), and drives a single-pump writer loop so
+ * events arriving while a DB write or retry is in flight accumulate into one
+ * bounded follow-up slice (up to `maxWriteSliceSize`, default 128) instead of
+ * multiplying serial retry windows. On batch failure with `slice.length > 1`,
+ * replays the slice event-by-event so one invalid payload cannot drop valid
+ * neighbors. Call `await flush()` before recovery-path direct writes and
+ * `await close()` before `completeTurnWriteback` so no late straggler re-arms
+ * a timer or lands after `session.turn_completed`.
  */
 export class TurnEventBatcher {
     private readonly windowMs: number;
     private readonly maxBatchSize: number;
+    private readonly maxWriteSliceSize: number;
     private readonly writeBatch: (events: { eventType: string; data: unknown }[]) => Promise<unknown>;
+    private readonly writeSingle?: (event: { eventType: string; data: unknown }) => Promise<unknown>;
+    private readonly onError?: (err: unknown, events: { eventType: string; data: unknown }[]) => void;
     private readonly onFlushPromise?: (promise: Promise<unknown>) => void;
-    private buffer: { eventType: string; data: unknown }[] = [];
+    private pendingBuffer: { eventType: string; data: unknown }[] = [];
     private timer: ReturnType<typeof setTimeout> | null = null;
-    private tail: Promise<unknown> = Promise.resolve();
+    private pumpPromise: Promise<void> | null = null;
+    private flushRequested = false;
+    private immediatePending = false;
+    private closed = false;
 
     constructor(options: TurnEventBatcherOptions) {
         this.windowMs = Math.max(0, options.windowMs ?? TURN_EVENT_BATCH_WINDOW_MS);
         this.maxBatchSize = Math.max(1, options.maxBatchSize ?? TURN_EVENT_BATCH_MAX_SIZE);
+        this.maxWriteSliceSize = Math.max(
+            this.maxBatchSize,
+            options.maxWriteSliceSize ?? TURN_EVENT_BATCH_MAX_SLICE_SIZE,
+        );
         this.writeBatch = options.writeBatch;
+        this.writeSingle = options.writeSingle;
+        this.onError = options.onError;
         this.onFlushPromise = options.onFlushPromise;
     }
 
     enqueue(event: { eventType: string; data: unknown }): void {
-        this.buffer.push(event);
-        if (this.buffer.length >= this.maxBatchSize || TURN_EVENT_IMMEDIATE_FLUSH_TYPES.has(event.eventType)) {
-            this._dispatchBuffer();
+        if (this.closed) return;
+        const snapshot = {
+            eventType: event.eventType,
+            data: snapshotEventData(event.data),
+        };
+        this.pendingBuffer.push(snapshot);
+        const isImmediate = TURN_EVENT_IMMEDIATE_FLUSH_TYPES.has(snapshot.eventType);
+        if (isImmediate) {
+            this.immediatePending = true;
+        }
+        if (this.pumpPromise) {
+            // Single-pump invariant: accumulate in pendingBuffer while the active write runs.
             return;
         }
-        if (!this.timer) {
-            this.timer = setTimeout(() => {
-                this.timer = null;
-                this._dispatchBuffer();
-            }, this.windowMs);
-            (this.timer as any).unref?.();
+        if (this.pendingBuffer.length >= this.maxBatchSize || isImmediate) {
+            this._startPump();
+            return;
         }
+        this._armTimer();
     }
 
-    private _dispatchBuffer(): void {
+    private _armTimer(): void {
+        if (this.timer || this.closed) return;
+        this.timer = setTimeout(() => {
+            this.timer = null;
+            if (!this.closed && this.pendingBuffer.length > 0 && !this.pumpPromise) {
+                this._startPump();
+            }
+        }, this.windowMs);
+        (this.timer as any).unref?.();
+    }
+
+    private _startPump(): void {
         if (this.timer) {
             clearTimeout(this.timer);
             this.timer = null;
         }
-        if (this.buffer.length === 0) return;
-        const batch = this.buffer.splice(0, this.maxBatchSize);
-        const run = this.tail.then(() => this.writeBatch(batch)).catch(() => {});
-        this.tail = run;
+        if (this.pumpPromise || this.pendingBuffer.length === 0) return;
+
+        const run = (async () => {
+            try {
+                while (this.pendingBuffer.length > 0) {
+                    const slice = this.pendingBuffer.splice(0, this.maxWriteSliceSize);
+                    this.immediatePending = false;
+                    await this._writeSliceWithFallback(slice);
+                    if (this.pendingBuffer.length === 0) break;
+                    if (
+                        this.flushRequested
+                        || this.closed
+                        || this.immediatePending
+                        || this.pendingBuffer.length >= this.maxBatchSize
+                    ) {
+                        continue;
+                    }
+                    this._armTimer();
+                    break;
+                }
+            } finally {
+                this.pumpPromise = null;
+            }
+        })();
+        this.pumpPromise = run;
         this.onFlushPromise?.(run);
-        if (this.buffer.length > 0) {
-            this._dispatchBuffer();
+    }
+
+    private async _writeSliceWithFallback(slice: { eventType: string; data: unknown }[]): Promise<void> {
+        try {
+            await this.writeBatch(slice);
+        } catch (batchErr) {
+            if (slice.length <= 1) {
+                this.onError?.(batchErr, slice);
+                return;
+            }
+            for (const ev of slice) {
+                try {
+                    if (this.writeSingle) {
+                        await this.writeSingle(ev);
+                    } else {
+                        await this.writeBatch([ev]);
+                    }
+                } catch (singleErr) {
+                    this.onError?.(singleErr, [ev]);
+                }
+            }
         }
     }
 
     async flush(): Promise<void> {
-        while (this.buffer.length > 0) {
-            this._dispatchBuffer();
-            await this.tail;
+        this.flushRequested = true;
+        try {
+            while (this.pendingBuffer.length > 0 || this.pumpPromise) {
+                if (!this.pumpPromise && this.pendingBuffer.length > 0) {
+                    this._startPump();
+                }
+                if (this.pumpPromise) {
+                    await this.pumpPromise;
+                }
+            }
+        } finally {
+            this.flushRequested = false;
         }
-        await this.tail;
+    }
+
+    async close(): Promise<void> {
+        this.closed = true;
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+        await this.flush();
     }
 
     dispose(): void {
+        this.closed = true;
         if (this.timer) {
             clearTimeout(this.timer);
             this.timer = null;
@@ -2685,6 +2794,7 @@ export function registerActivities(
         let controlBridgeClosed = false;
         let activeEventBatcher: TurnEventBatcher | null = null;
         let activeDrainPendingEventWrites: (() => Promise<void>) | null = null;
+        let activeClosePendingEventWrites: (() => Promise<void>) | null = null;
         const executeTurnBody = async (): Promise<TurnResult> => {
         let session: any = null;
         let effectivePrompt = input.prompt;
@@ -4673,11 +4783,34 @@ export function registerActivities(
                 ? new TurnEventBatcher({
                     windowMs: TURN_EVENT_BATCH_WINDOW_MS,
                     maxBatchSize: TURN_EVENT_BATCH_MAX_SIZE,
-                    writeBatch: (events) => cmsRetryBestEffort(
-                        `runTurn.onEvent recordEvents (${events.length} events) session=${input.sessionId}`,
-                        () => catalog.recordEvents(input.sessionId, events, workerNodeId),
-                        (msg) => activityCtx.traceInfo(msg),
-                    ),
+                    maxWriteSliceSize: TURN_EVENT_BATCH_MAX_SLICE_SIZE,
+                    writeBatch: async (events) => {
+                        let lastErr: unknown = null;
+                        const ok = await cmsRetryBestEffort(
+                            `runTurn.onEvent recordEvents (${events.length} events) session=${input.sessionId}`,
+                            async () => {
+                                try {
+                                    await catalog.recordEvents(input.sessionId, events, workerNodeId);
+                                    return true;
+                                } catch (err) {
+                                    lastErr = err;
+                                    throw err;
+                                }
+                            },
+                            (msg) => activityCtx.traceInfo(msg),
+                        );
+                        if (ok !== true) {
+                            throw lastErr ?? new Error("recordEvents batch write failed");
+                        }
+                    },
+                    writeSingle: async (event) => {
+                        await catalog.recordEvents(input.sessionId, [event], workerNodeId);
+                    },
+                    onError: (err, events) => {
+                        activityCtx.traceInfo(
+                            `[runTurn.onEvent] dropped ${events.length} event(s) (${events.map((e) => e.eventType).join(",")}) for session=${input.sessionId}: ${(err as any)?.message ?? err}`,
+                        );
+                    },
                     onFlushPromise: trackEventWrite,
                 })
                 : null;
@@ -4686,8 +4819,14 @@ export function registerActivities(
                 const pending = pendingEventWrites.splice(0);
                 if (pending.length > 0) await Promise.allSettled(pending);
             };
+            const closePendingEventWrites = async () => {
+                if (eventBatcher) await eventBatcher.close();
+                const pending = pendingEventWrites.splice(0);
+                if (pending.length > 0) await Promise.allSettled(pending);
+            };
             activeEventBatcher = eventBatcher;
             activeDrainPendingEventWrites = drainPendingEventWrites;
+            activeClosePendingEventWrites = closePendingEventWrites;
             // The CLI's model.* trace events are recorded only while the
             // debug.enable_model_event_logging feature is on for the session
             // owner. Resolved once per turn from the in-memory feature cache.
@@ -5475,6 +5614,7 @@ export function registerActivities(
                 });
 
                 if (catalog) {
+                    await drainPendingEventWrites();
                     await cmsRetryBestEffort(
                         `runTurn.recordEvent system.message-recovery session=${input.sessionId}`,
                         () => catalog!.recordEvents(input.sessionId, [{
@@ -5558,6 +5698,7 @@ export function registerActivities(
                     activityCtx.traceInfo(`[runTurn] stored-session reset failed (non-fatal): ${err?.message ?? err}`);
                 });
 
+                await drainPendingEventWrites();
                 await recordLossyHandoffEvent(
                     catalog,
                     input.sessionId,
@@ -5657,7 +5798,7 @@ export function registerActivities(
             // larger sleep.
             if (catalog) {
                 await new Promise((resolve) => setTimeout(resolve, 100));
-                await drainPendingEventWrites();
+                await closePendingEventWrites();
                 // Deliberately do not await the live publisher here: an
                 // ephemeral database write must never extend the durable turn
                 // commit path. Its in-flight promise retains the publisher
@@ -5832,8 +5973,8 @@ export function registerActivities(
             } finally {
                 // Review S5 (#376): a bridge call still in flight after the attempt's body ends takes no further step.
                 controlBridgeClosed = true;
-                // Flush any buffered turn events and clear any pending 12ms timer on every exit/error path.
-                await activeDrainPendingEventWrites?.().catch(() => {});
+                // Flush and close any buffered turn events on every exit/error path so no timer stays armed.
+                await activeClosePendingEventWrites?.().catch(() => {});
                 activeEventBatcher?.dispose();
             }
         };

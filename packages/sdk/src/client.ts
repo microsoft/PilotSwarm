@@ -1977,15 +1977,28 @@ export class PilotSwarmSession {
     }
 
     private _dispatch(event: SessionEvent): void {
-        // Typed handlers
+        // Snapshot handler sets so re-entrant unsubscribes do not skip siblings,
+        // and isolate individual listener throws so one faulty callback never
+        // stalls sibling subscribers or aborts the _poll() drain loop.
         const typed = this.handlers.get(event.eventType);
         if (typed) {
-            for (const fn of typed) fn(event);
+            for (const fn of Array.from(typed)) {
+                try {
+                    fn(event);
+                } catch {
+                    // Isolate faulty subscriber from sibling handlers and poll drain
+                }
+            }
         }
-        // Catch-all handlers
         const catchAll = this.handlers.get(null);
         if (catchAll) {
-            for (const fn of catchAll) fn(event);
+            for (const fn of Array.from(catchAll)) {
+                try {
+                    fn(event);
+                } catch {
+                    // Isolate faulty subscriber from sibling handlers and poll drain
+                }
+            }
         }
     }
 }   
