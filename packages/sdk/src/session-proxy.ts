@@ -6889,12 +6889,23 @@ export function registerActivities(
         try {
             await startInternalClient(sdkClient);
             const orchestrationId = `session-${input.sessionId}`;
-            await assertTargetOrchestrationSupported(
+            const targetVersion = await readTargetOrchestrationVersion(
                 (sdkClient as any).duroxideClient,
                 orchestrationId,
-                input.sessionId,
-                "sendCommandToSession",
             );
+            if (isRetiredSessionOrchestrationVersion(targetVersion)) {
+                if (input.command?.cmd === "delete") {
+                    await sdkClient.deleteSession(input.sessionId);
+                    activityCtx.traceInfo(
+                        `[sendCommandToSession] deleted retired session ${input.sessionId} (${targetVersion})`,
+                    );
+                    return;
+                }
+                throw retiredSessionOrchestrationError(targetVersion!, {
+                    sessionId: input.sessionId,
+                    operation: "sendCommandToSession",
+                });
+            }
             await (sdkClient as any).duroxideClient.enqueueEvent(
                 orchestrationId,
                 "messages",

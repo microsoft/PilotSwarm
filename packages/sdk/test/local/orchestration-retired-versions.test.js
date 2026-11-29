@@ -507,6 +507,64 @@ describe("retired session orchestration versions (1.0.26..1.0.81)", () => {
                     update: { type: "completed" },
                 }),
             ).rejects.toMatchObject({ code: ORCHESTRATION_VERSION_RETIRED_CODE, statusCode: 409, version: retiredTarget.version });
+
+            // N1: orchestration-level sendCommandToSession with cmd="delete"
+            // routes retired targets to deleteSession so cleanup still works.
+            await handlers.sendCommandToSession(stubActCtx, {
+                sessionId: retiredTarget.sessionId,
+                command: { type: "cmd", cmd: "delete", id: "del-retired-1", args: { reason: "cleanup" } },
+            });
+            expect(await catalog.getSession(retiredTarget.sessionId)).toBeNull();
+
+            // N3: getSession read-time failed-status sync preserves an existing
+            // retired lastError instead of overwriting it with stale customStatus.error.
+            const targetN3 = seeded[1];
+            const originalGetStatus = mgmt._duroxideClient.getStatus.bind(mgmt._duroxideClient);
+            mgmt._duroxideClient.getStatus = async (id) => {
+                if (id === targetN3.orchId) {
+                    return {
+                        status: "Failed",
+                        customStatus: JSON.stringify({ status: "error", error: "older stale customStatus error" }),
+                    };
+                }
+                return originalGetStatus(id);
+            };
+            try {
+                const viewN3 = await mgmt.getSession(targetN3.sessionId);
+                expect(viewN3?.error).toContain(`retired orchestration version ${targetN3.version}`);
+                expect(viewN3?.error).toContain(DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH);
+                const rowAfterSync = await catalog.getSession(targetN3.sessionId);
+                expect(rowAfterSync?.lastError).toContain(`retired orchestration version ${targetN3.version}`);
+                expect(rowAfterSync?.lastError).not.toContain("older stale customStatus error");
+            } finally {
+                mgmt._duroxideClient.getStatus = originalGetStatus;
+            }
+
+            // N4: sentinel observer skips writing state="error" / session.error onto
+            // a row that was already soft-deleted before the sentinel ran.
+            const deletedSessionId = randomUUID();
+            const deletedOrchId = `session-${deletedSessionId}`;
+            await catalog.createSession(deletedSessionId, { model: FIXTURE_QUALIFIED_MODEL, owner: ALICE });
+            await catalog.updateSession(deletedSessionId, { orchestrationId: deletedOrchId, state: "idle" });
+            await catalog.softDeleteSession(deletedSessionId);
+            await duroxideClient.startOrchestrationVersioned(
+                deletedOrchId,
+                DURABLE_SESSION_ORCHESTRATION_NAME,
+                {
+                    sessionId: deletedSessionId,
+                    config: { model: FIXTURE_QUALIFIED_MODEL },
+                    sourceOrchestrationVersion: "1.0.64",
+                    iteration: 1,
+                    blobEnabled: false,
+                },
+                "1.0.64",
+            );
+            const deletedOutcome = await duroxideClient.waitForOrchestration(deletedOrchId, 30_000);
+            expect(deletedOutcome?.status).toBe("Failed");
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            expect(await catalog.getSession(deletedSessionId)).toBeNull();
+            const deletedEvents = await catalog.getSessionEvents(deletedSessionId);
+            expect(deletedEvents.filter((e) => e.eventType === "session.error")).toHaveLength(0);
         } finally {
             await worker?.stop?.();
             await mgmt?.stop?.();

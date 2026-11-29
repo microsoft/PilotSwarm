@@ -13,6 +13,7 @@
 
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import {
+    DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH,
     ORCHESTRATION_VERSION_RETIRED_CODE,
     isRetiredSessionOrchestrationVersion,
     retiredSessionOrchestrationError,
@@ -1606,6 +1607,18 @@ export class PilotSwarmManagementClient {
             latestResponseType: latestResponse?.type,
         };
 
+        const existingLastError = typeof row.lastError === "string" && row.lastError.trim()
+            ? row.lastError.trim()
+            : null;
+        const preserveRetiredLastError = Boolean(
+            existingLastError
+            && (
+                existingLastError.includes(ORCHESTRATION_VERSION_RETIRED_CODE)
+                || existingLastError.includes("retired orchestration version")
+                || existingLastError.includes(DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH)
+            ),
+        );
+
         if (shouldSyncCompletedStatus(terminalStatusInput)) {
             await this._catalog!.updateSession(sessionId, {
                 state: "completed",
@@ -1613,12 +1626,11 @@ export class PilotSwarmManagementClient {
                 waitReason: null,
             }).catch(() => {});
         } else if (shouldSyncFailedStatus(terminalStatusInput)) {
-            const failureMessage =
-                (typeof customStatus?.error === "string" && customStatus.error.trim())
+            const failureMessage = preserveRetiredLastError
+                ? existingLastError
+                : (typeof customStatus?.error === "string" && customStatus.error.trim())
                     ? customStatus.error.trim()
-                    : (typeof row.lastError === "string" && row.lastError.trim())
-                        ? row.lastError.trim()
-                        : null;
+                    : existingLastError;
             await this._catalog!.updateSession(sessionId, {
                 state: "failed",
                 waitReason: null,
@@ -1650,7 +1662,7 @@ export class PilotSwarmManagementClient {
         }
 
         const effectiveError = (liveStatus === "error" || liveStatus === "failed")
-            ? (customStatus.error ?? row.lastError ?? undefined)
+            ? (preserveRetiredLastError ? existingLastError! : (customStatus.error ?? row.lastError ?? undefined))
             : undefined;
 
         return {

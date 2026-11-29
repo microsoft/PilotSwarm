@@ -1060,6 +1060,14 @@ export class PilotSwarmWorker {
             const catalog = this._catalog;
             const nodeId = this.config.workerNodeId;
             void (async () => {
+                // N4: skip CMS writes when the session was already soft-deleted
+                // (for example, deleteSession soft-deletes before cancelling).
+                try {
+                    const existing = await catalog.getSession(sessionId);
+                    if (!existing || existing.deletedAt) return;
+                } catch {
+                    return;
+                }
                 try {
                     await catalog.updateSession(sessionId, {
                         state: "error",
