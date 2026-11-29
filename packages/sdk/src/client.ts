@@ -141,6 +141,7 @@ export class PilotSwarmClient {
     private _modelProviderTypes: ModelProviderRegistry | null = null;
     private duroxideClient: any = null;
     private sessionConfigs = new Map<string, ManagedSessionConfig>();
+    private sessionEventHandles = new Map<string, PilotSwarmSession>();
     /** parentSessionId for sub-agent sessions. */
     private parentSessionIds = new Map<string, string>();
     /** nestingLevel for sub-agent sessions. */
@@ -500,7 +501,17 @@ export class PilotSwarmClient {
 
     /** Subscribe to durable events without resuming a conversation. Works for Workflow sessions too. */
     subscribeSessionEvents(sessionId: string, handler: SessionEventHandler): () => void {
-        return new PilotSwarmSession(sessionId, this).on(handler);
+        return this._sessionEventHandle(sessionId)._on(null, event => handler(event));
+    }
+
+    /** @internal A conversational handle and event-only subscribers use the same poll and cursor. */
+    _sessionEventHandle(sessionId: string, session?: PilotSwarmSession): PilotSwarmSession {
+        let handle = this.sessionEventHandles.get(sessionId);
+        if (!handle) {
+            handle = session ?? new PilotSwarmSession(sessionId, this);
+            this.sessionEventHandles.set(sessionId, handle);
+        }
+        return handle;
     }
 
     async resumeSession(sessionId: string, config?: ManagedSessionConfig & {
@@ -648,6 +659,8 @@ export class PilotSwarmClient {
 
         // CMS: soft-delete (source of truth)
         await this._catalog.softDeleteSession(sessionId);
+        this.sessionEventHandles.get(sessionId)?._closeEventSubscriptions();
+        this.sessionEventHandles.delete(sessionId);
 
         if (existing?.sessionKind === "workflow") {
             const wfStore = this._catalog.workflowStore?.();
@@ -844,6 +857,8 @@ export class PilotSwarmClient {
     }
 
     async stop(): Promise<void> {
+        for (const handle of this.sessionEventHandles.values()) handle._closeEventSubscriptions();
+        this.sessionEventHandles.clear();
         for (const controller of [...this.activeWaitControllers]) {
             controller.abort(createAbortError("PilotSwarmClient stopped"));
         }
@@ -1651,17 +1666,14 @@ export class PilotSwarmSession {
     on(eventType: string, handler: SessionEventHandler): () => void;
     on(handler: SessionEventHandler): () => void;
     on(eventTypeOrHandler: string | SessionEventHandler, handler?: SessionEventHandler): () => void {
-        let key: string | null;
-        let fn: SessionEventHandler;
+        const handle = this.client._sessionEventHandle(this.sessionId, this);
+        return typeof eventTypeOrHandler === "function"
+            ? handle._on(null, eventTypeOrHandler)
+            : handle._on(eventTypeOrHandler, handler!);
+    }
 
-        if (typeof eventTypeOrHandler === "function") {
-            key = null;
-            fn = eventTypeOrHandler;
-        } else {
-            key = eventTypeOrHandler;
-            fn = handler!;
-        }
-
+    /** @internal */
+    _on(key: string | null, fn: SessionEventHandler): () => void {
         if (!this.handlers.has(key)) {
             this.handlers.set(key, new Set());
         }
@@ -1787,6 +1799,12 @@ export class PilotSwarmSession {
         }
     }
 
+    /** @internal */
+    _closeEventSubscriptions(): void {
+        this.handlers.clear();
+        this._stopPolling();
+    }
+
     private async _poll(): Promise<void> {
         if (this.polling) return; // prevent overlapping polls
         this.polling = true;
@@ -1798,6 +1816,7 @@ export class PilotSwarmSession {
                 200,
             );
             for (const event of events) {
+                if (this.handlers.size === 0) break;
                 this.lastSeenSeq = event.seq;
                 this._dispatch(event);
             }

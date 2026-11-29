@@ -14,6 +14,11 @@ import { appReducer, buildHistoryModel, createInitialState, createStore, PilotSw
 import { selectWorkflowViewSnapshotFor, workflowActivity, workflowLogEvents } from "../../ui/core/src/workflow-view.js";
 import { NodeSdkTransport } from "../src/node-sdk-transport.js";
 
+test("subscribeSession returns an unsubscribe before start or after stop", () => {
+    const transport = Object.assign(Object.create(NodeSdkTransport.prototype), { client: null });
+    transport.subscribeSession("not-started", () => assert.fail("Unexpected event"))();
+});
+
 const PREPARED = { ref: "release-tools/release-watch", semver: "1.0.0", packageId: "pkg-1", sha256: "a".repeat(64), model: null,
     title: "release-watch · release-tools", systemMessage: "This session coordinates one Workflow Definition.", kickoff: "Greet them." };
 
@@ -33,7 +38,7 @@ test("L37: a failing Workflow's live subscription supplies the same Log as a fre
         createdAt: new Date(Date.UTC(2026, 10, 28, 12, 0, i)).toISOString() }));
     const persisted = events.slice(0, 2);
     const getSessionEvents = async (_id, after = 0) => persisted.filter(event => event.seq > after);
-    const client = Object.assign(Object.create(PilotSwarmClient.prototype), {
+    const client = Object.assign(new PilotSwarmClient({ store: "sqlite::memory:" }), {
         _catalog: { getSession: async () => ({ sessionId, sessionKind: "workflow" }), getSessionEvents },
     });
     const transport = Object.assign(Object.create(NodeSdkTransport.prototype), { client, sessionHandles: new Map(), mgmt: { getSessionEvents } });
