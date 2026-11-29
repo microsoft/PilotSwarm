@@ -13693,7 +13693,8 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 }
 /* UX round (UX2D-F3, F5): a phone's panel tabs, its Compare pickers, the Maximize toggle and the graph's zoom, fit and
    move buttons are 44 px targets (the icons keep their size). */
-.ps-wf-tab.is-phone .ps-wf-panel-tabs button { min-height: 44px; }
+/* Review D2: each tab of a phone's sheet (Log too) is a 44 px target both ways. */
+.ps-wf-tab.is-phone .ps-wf-panel-tabs button { min-height: 44px; min-width: 44px; }
 .ps-wf-tab.is-phone .ps-wf-panel select.ps-workflow-input { min-height: 44px; }
 .ps-wf-tab.is-phone .ps-wf-tab-modes .ps-canvas-max-btn { min-width: 44px; height: 44px; }
 .ps-wf-tab.is-phone .ps-workflow-graph-controls .ps-mini-button.ps-workflow-tool-button { min-width: 44px; min-height: 44px; }
@@ -13735,9 +13736,11 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-state-pop {
   position: absolute; z-index: 8; top: 100%; left: 6px; right: 6px; display: grid; gap: 6px; justify-items: start; padding: 8px 10px;
   background: var(--ps-chrome); border: 1px solid var(--ps-border); border-radius: var(--ps-radius-sm); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  /* Review F4: long words break anywhere, and the details scroll within the room the script gives them (max-height). */
+  overflow-wrap: anywhere; overflow-y: auto; overscroll-behavior: contain; box-sizing: border-box;
 }
 .ps-wf-state-pop[hidden] { display: none; }
-.ps-wf-state-pop > p { margin: 0; }
+.ps-wf-state-pop > p { margin: 0; max-width: 100%; overflow-wrap: anywhere; }
 .ps-wf-state-pop-head { font-weight: 600; }
 .ps-wf-state-pop .ps-wf-rerun-chip { max-width: 100%; min-height: 44px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 /* Review F4: the narrow menu item stands in for the split's Run again… half (below). */
