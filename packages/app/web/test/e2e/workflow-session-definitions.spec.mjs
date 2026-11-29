@@ -1581,13 +1581,16 @@ test.describe("UXP-TL-01: a phone (390 x 844, touch)", () => {
     });
 
     // UX C2 (ruling 20): with a 64-character definition name, the name gives way; the run picker and the buttons never overlap.
-    test("UX C2 #20: a 64-character name truncates; the merged row's pickers and buttons do not overlap", async ({ page }) => {
+    // Owner bug 4 (test env, build 4.2): the 56-character demo name squeezed Back to 44 px and pushed the run picker over the
+    // full screen button; Back keeps its natural width.
+    for (const LONG of ["hn-top-watch-with-a-name-long-enough-to-fill-the-whole-phone-row".slice(0, 64),
+        "demo-very-long-workflow-definition-name-truncation-check"]) {
+    test(`UX C2 #20: a ${LONG.length}-character name truncates; the merged row's pickers and buttons do not overlap`, async ({ page }) => {
         await page.setViewportSize({ width: 390, height: 844 });
         const errors = [];
         page.on("pageerror", collectPageErrors(errors));
         const state = await routeSession(page, { controls: true });
-        const LONG = "hn-top-watch-with-a-name-long-enough-to-fill-the-whole-phone-row".slice(0, 64);
-        expect(LONG).toHaveLength(64);
+        expect([64, 56]).toContain(LONG.length);
         state.hn.name = LONG;
         const main = await openTab(page);
         await viewSwitch(main, "Workflows").click();
@@ -1604,8 +1607,17 @@ test.describe("UXP-TL-01: a phone (390 x 844, touch)", () => {
         }
         const face = head.locator(".ps-wf-picker.is-definition .ps-wf-picker-face-text");
         expect(await face.evaluate((element) => element.scrollWidth > element.clientWidth + 1), "the name truncates").toBe(true);
+        // The definition's native select (the real one, which takes the taps) shows this name and stays inside its face.
+        const native = head.locator(".ps-wf-picker.is-definition select.ps-wf-picker-native");
+        await expect(native.locator("option:checked")).toHaveText(LONG);
+        const [nativeBox, faceBox] = await Promise.all([native.boundingBox(), head.locator(".ps-wf-picker.is-definition .ps-wf-picker-face").boundingBox()]);
+        expect(nativeBox.x + nativeBox.width, "the select ends with its face").toBeLessThanOrEqual(faceBox.x + faceBox.width + 0.5);
+        const back = head.getByRole("button", { name: "Back to Workflows", exact: true });
+        expect(await back.evaluate((element) => element.getBoundingClientRect().width + 0.5 >= element.scrollWidth), "Back at its natural width").toBe(true);
+        await shot(page, `ux-c2-20-phone-header-${LONG.length}`);
         expect(errors).toEqual([]);
     });
+    }
 });
 // Review S2UI-F3: Make a copy while a Workflow of the locked definition is the session shown opens the copy, as choosing it
 // in the picker would.

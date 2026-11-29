@@ -1215,7 +1215,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             // On a phone the line is a button (Enter and Space too) that shows all of it; the status still reads it whole.
             h("p", { className: "ps-wf-line is-error", role: "status" },
                 phone ? h("button", { type: "button", className: "ps-wf-failure-toggle", "aria-expanded": failureOpen, title: failure.headline,
-                    onClick: () => setFailureOpen(open => !open) }, failure.headline) : failure.headline),
+                    // Owner bug 5: the words are clamped in a span (a button's box never takes -webkit-box in Chromium).
+                    onClick: () => setFailureOpen(open => !open) }, h("span", { className: "ps-wf-failure-toggle-text" }, failure.headline)) : failure.headline),
             h(WorkflowFailureDetails, { failure, runId, executionValues: view.executionValues ?? null,
                 onReadWholeValue: executionId => { controller.loadWorkflowExecutionValue(sessionId, { runId, executionId }).catch(() => {}); } }),
             failureRerun ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-failure",

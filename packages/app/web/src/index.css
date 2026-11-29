@@ -13601,8 +13601,10 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 /* UX C2 (ruling 18): on a phone the sentence has its own row, in full up to 2 lines (a tap shows the rest); Details and
    Re-run from here… go on the next row. */
 .ps-wf-tab.is-phone .ps-wf-failure > .ps-wf-line.is-error { flex: 1 1 100%; }
-.ps-wf-tab.is-phone .ps-wf-failure:not(.is-open) .ps-wf-failure-toggle {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; text-overflow: clip;
+.ps-wf-tab.is-phone .ps-wf-failure:not(.is-open) .ps-wf-failure-toggle { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+/* Owner bug 5 (build 4.2): the button computed display: flow-root, so its clamp did nothing; its words' span is clamped. */
+.ps-wf-tab.is-phone .ps-wf-failure:not(.is-open) .ps-wf-failure-toggle-text {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
 }
 .ps-wf-tab.is-phone .ps-wf-failure > .ps-wf-failure-details { padding-left: 10px; }
 .ps-wf-tab.is-phone .ps-wf-failure > .ps-wf-rerun-button { margin: 0 10px; }
@@ -14662,6 +14664,11 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 }
 .ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker .ps-wf-picker.is-number { min-width: var(--ps-wf-target); }
 .ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker .ps-wf-head-rest { flex: none; }
+/* Owner bug 4 (build 4.2): a long definition name gives way in the merged row: the definition takes only the room left
+   (its face ends in an ellipsis); Back, the run picker and the buttons keep their own widths. */
+.ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker > :not(.is-definition) { flex: none; }
+.ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker > .ps-wf-picker-group.is-definition { flex: 1 1 0; min-width: 0; max-width: 24em; }
+.ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker > .ps-wf-picker-group.is-definition > .ps-wf-picker { flex: 1 1 0; min-width: 0; }
 .ps-wf-tab.is-phone :is(.ps-wf-back, .ps-wf-panel-close, .ps-wf-picker-select, .ps-wf-picker-face, .ps-wf-replay-range,
   .ps-wf-tab-modes .ps-canvas-max-btn, .ps-mini-button.ps-workflow-tool-button, .ps-wf-panel-tabs button) {
   min-width: var(--ps-wf-target);
@@ -14707,6 +14714,9 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-bar-status { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; flex: 0 1 auto; }
 .ps-wf-bar-status > .ps-wf-bar-meta { flex: 0 1 auto; overflow-wrap: normal; }
 .ps-wf-bar-status > .ps-wf-bar-sep { flex: none; color: var(--ps-muted); }
+/* Owner bug 6 (build 4.2): the run picker keeps its width beside the state chip ("#3 ▾" covered "Completed" at 640 px);
+   only the meta gives way. */
+.ps-wf-bar-status > :is(.ps-wf-picker-group, .ps-wf-picker) { flex: none; }
 /* The meta's long parts (the re-run origin, "Re-run as #3") give way first, each with its own ellipsis, so the link stays
    in view and clickable however narrow the pane; the short words (rev, time, clock) keep their width. */
 :is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-bar-meta.ps-wf-bar-text { display: flex; align-items: baseline; white-space: pre; }

@@ -5683,7 +5683,8 @@ test("r3 C02 phone: a failed Workflow's failure is one line with Details beside 
     // UX C2 (ruling 18): the actions' row adds one 44 px row to the graph's budget.
     expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(156 + 44);
     await expect(toggle).toHaveCSS("white-space", "normal");
-    await expect(toggle).toHaveCSS("-webkit-line-clamp", "2");
+    // Owner bug 5: the clamp is on the words' span (a button's box ignores it in Chromium).
+    await expect(toggle.locator(".ps-wf-failure-toggle-text")).toHaveCSS("-webkit-line-clamp", "2");
     await shot(page, "r3-c02-phone-failed");
     // A tap shows all of it (near the button's top edge: the whole 44 px is the button), and Enter folds it again; Details
     // opens under the line.
