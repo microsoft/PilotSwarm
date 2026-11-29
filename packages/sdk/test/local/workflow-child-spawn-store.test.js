@@ -264,6 +264,7 @@ describe("Child Workflows store & Start function (C5, C1 race, A2, B1)", () => {
             fakeClient.parentSessionIds = new Map();
             fakeClient.nestingLevels = new Map();
             fakeClient.activeOrchestrations = new Map();
+            fakeClient.sessionEventHandles = new Map();
             fakeClient._factStore = null;
             fakeClient.duroxideClient = { cancelInstance: async (id) => { deleteOrder.push("cancel:" + id); } };
             const origSoftDelete = h.catalog.softDeleteSession.bind(h.catalog);
@@ -330,6 +331,7 @@ describe("Child Workflows store & Start function (C5, C1 race, A2, B1)", () => {
             fakeClientD2.parentSessionIds = new Map();
             fakeClientD2.nestingLevels = new Map();
             fakeClientD2.activeOrchestrations = new Map();
+            fakeClientD2.sessionEventHandles = new Map();
             fakeClientD2._factStore = null;
             fakeClientD2.duroxideClient = { cancelInstance: async () => {} };
             fakeClientD2._catalog = new Proxy(h.catalog, {
