@@ -180,6 +180,35 @@ test("the pending approval Reason uses the Workflow input colors in dark mode", 
     expect(colors.actual).toEqual(colors.expected);
 });
 
+// Review of b44 (R1): an approval node visited twice, the second visit waiting. The older visit, chosen with ‹, reads its own
+// question and answer with no Reason or buttons; the waiting visit keeps them, and nothing was sent.
+test("ruling b44 R1: an older approval visit is read-only; the waiting visit keeps its Reason and Approve and Reject", async ({ page }) => {
+    const base = model();
+    const waiting = base.run.nodeExecutions[0];
+    const first = { nodeExecutionId: "nx-consent-1", stateId: "consent", ordinal: 1, state: "completed", outcome: "approved", resultKind: "business",
+        winner: "controller", attempts: 0, kvRevision: 1,
+        approval: { ...APPROVAL, approvalId: "nx-consent-1", question: "Ship release 4.1?", contextSha256: "b".repeat(64), status: "approved", mayAnswer: false,
+            decision: { decidedAt: "2026-11-28T19:00:00Z", decidedBy: { by: "a person", name: "Ada" }, reason: null } } };
+    const second = { ...waiting, nodeExecutionId: "nx-consent-2", ordinal: 2, approval: { ...waiting.approval, approvalId: "nx-consent-2" } };
+    const { details, commands } = await openApproval(page, { ...base, run: { ...base.run, nodeExecutions: [first, second] } });
+    const question = details.locator("[data-field=approval-question]");
+    const bar = details.getByRole("group", { name: "Answer" });
+    const reason = details.getByRole("textbox", { name: "Reason (optional)" });
+    await expect(question).toContainText("Ship release 4.2 to every region?");
+    await expect(bar.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+    await details.getByRole("button", { name: "Older visit", exact: true }).click();
+    await expect(question).toHaveText("Ship release 4.1?");
+    await expect(details.locator("[data-field=approval-answered]")).toHaveText(/^Approved by a person · Ada · /);
+    await expect(bar).toHaveCount(0);
+    await expect(reason).toHaveCount(0);
+    await expect(details.getByRole("button", { name: /^(Approve|Reject)$/ })).toHaveCount(0);
+    await details.getByRole("button", { name: "Newer visit", exact: true }).click();
+    await expect(question).toContainText("Ship release 4.2 to every region?");
+    await expect(bar.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+    await expect(reason).toBeVisible();
+    expect(commands).toEqual([]);
+});
+
 test("a viewer who cannot answer sees no answer controls and a neutral due line", async ({ page }) => {
     const { details } = await openApproval(page, model({ mayAnswer: false }));
     await expect(details.locator("[data-field=approval-due]")).toHaveText("Waiting for an answer · due 21:37 PST");

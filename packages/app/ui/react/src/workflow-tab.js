@@ -476,12 +476,12 @@ export function BottomPanel({ controller, panels, panel, onPanel, mobile, phone 
 }
 
 /**
- * Ruling 5 (owner 2026-11-29): the phone sheet's Back is named for where it goes, "← Nodes" when the node was opened from the
- * Nodes list (the graph's outline stays shown under it), else "← Graph". [label, note(from)]: note it when the sheet opens.
+ * Ruling 5 (owner 2026-11-29): the phone sheet's Back is named for what it reveals: "← Nodes" while the graph shows its
+ * Nodes list, else "← Graph". [label, onOutline]: pass onOutline to the WorkflowGraph.
  */
 export function useSheetBack() {
-    const [from, setFrom] = React.useState(null);
-    return [from === "nodes" ? "← Nodes" : "← Graph", setFrom];
+    const [outline, setOutline] = React.useState(false);
+    return [outline ? "← Nodes" : "← Graph", setOutline];
 }
 
 /** The panel's tab buttons: one per panel; a second click on the shown one closes it (not on a phone, whose sheet has Back). */
@@ -727,11 +727,11 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, phone, on
     const panel = panels.includes(tab.definitionPanel) ? tab.definitionPanel : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
-    const [sheetBack, setBackFrom] = useSheetBack();
-    const select = (id, { open = false, from = null } = {}) => {
+    const [sheetBack, onOutline] = useSheetBack();
+    const select = (id, { open = false } = {}) => {
         controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } });
         // A desktop click opens the node's facts; a phone tap only selects, and a second tap opens them (12).
-        if (open || !mobile || id === view.selectedNodeId) { setBackFrom(from); setTab({ definitionPanel: "node" }); }
+        if (open || !mobile || id === view.selectedNodeId) setTab({ definitionPanel: "node" });
     };
     const onPlaces = React.useCallback(steps => controller.dispatch({ type: "ui/workflowLayout", key: `session:${sessionId}`, steps, at: Date.now() }),
         [controller, sessionId]);
@@ -791,7 +791,7 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, phone, on
                     : null) },
         h("div", { className: "ps-wf-main", hidden: mode !== "graph" || undefined },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: sessionId, viewport: view.graphView ?? null, onViewport: onGraphView,
-                places: places ?? null, onPlaces, phone, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
+                places: places ?? null, onPlaces, phone, onOutline, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
                 // No graph to draw: the line above says why; its errors are listed under it (folded while the session writes).
                 : projection && line ? (line.calm
                     ? h("details", { className: "ps-wf-errors" }, h("summary", null, "Errors so far"), h(WorkflowDiagnostics, { diagnostics: projection.diagnostics }))
@@ -1158,11 +1158,11 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const panel = WORKFLOW_RUN_PANELS.includes(tab.runPanel) ? tab.runPanel : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
-    const [sheetBack, setBackFrom] = useSheetBack();
-    const select = (id, { open = false, from = null } = {}) => {
+    const [sheetBack, onOutline] = useSheetBack();
+    const select = (id, { open = false } = {}) => {
         controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } });
         // A tap selects; a second tap on the selected node, or a desktop click, opens its details (12).
-        if (open || !mobile || id === view.selectedNodeId) { setBackFrom(from); setTab({ runPanel: "node" }); }
+        if (open || !mobile || id === view.selectedNodeId) setTab({ runPanel: "node" });
     };
     const onPlaces = React.useCallback(steps => controller.dispatch({ type: "ui/workflowLayout", key: `session:${sessionId}`, steps, at: Date.now() }),
         [controller, sessionId]);
@@ -1250,7 +1250,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 : null) },
         h("div", { className: "ps-wf-main" },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: sessionId, viewport: view.graphView ?? null, onViewport: onGraphView,
-                places: places ?? null, onPlaces, phone, mode: workflowGraphMode(displayMode, side, Boolean(panel)), lit })
+                places: places ?? null, onPlaces, phone, onOutline, mode: workflowGraphMode(displayMode, side, Boolean(panel)), lit })
                 : projection ? h(WorkflowNoGraph, { projection })
                 : h("p", { className: "ps-wf-muted" }, view.error || "Loading the Workflow…")),
         // The timeline stays with the graph (OF-S2-1).
@@ -1535,10 +1535,16 @@ export function RunNodePanel({ controller, child, selected, onLog = null, replay
     const branchIndex = replayFrame
         ? (replayPick?.key === replayKey ? replayPick.index : workflowReplayBranchIndex(selected, replayFrame))
         : liveBranchIndex;
-    const approval = !replayFrame ? workflowApprovalView(child.workflowModel ?? child.readModel, selected.current) : null;
+    // Review of b44 (R1): the approval is the visit shown's. Only the current visit's can be answered; an older one reads its
+    // question and its answer or status, with no Reason or buttons.
+    const liveBranch = workflowBranchChoice(selected.branches, liveBranchIndex);
+    const displayed = !replayFrame ? workflowNodeDetailsVisit(selected, { runId, selection: view.selectedExecution ?? null, branch: liveBranch }) : null;
+    const shownApproval = displayed ? workflowApprovalView(child.workflowModel ?? child.readModel, displayed) : null;
+    const historical = Boolean(shownApproval) && !liveBranch && displayed.id !== selected.current?.id;
+    const approval = historical ? { ...shownApproval, mayAnswer: false, readOnly: true } : shownApproval;
     // Ruling 2 (owner 2026-11-29): live, ‹ › choose the visit shown (the selected execution, as the TUI's [ ] do), never the
     // timeline. At the end of the head row, which no visit changes, so they never move under the pointer.
-    const shownVisit = !replayFrame && !workflowBranchChoice(selected.branches, liveBranchIndex) ? workflowNodeDetailsVisit(selected, { runId, selection: view.selectedExecution ?? null }) : null;
+    const shownVisit = !replayFrame && !liveBranch ? displayed : null;
     const steps = shownVisit ? workflowVisitSteps(selected, runId, shownVisit.id) : null;
     const step = (label, action, glyph, to) => h("button", { type: "button", className: "ps-mini-button", "data-action": action, "aria-label": label, title: label,
         disabled: to === undefined, onClick: () => controller.selectWorkflowExecution(sessionId, to) }, glyph);
@@ -1547,7 +1553,7 @@ export function RunNodePanel({ controller, child, selected, onLog = null, replay
             h("p", { className: "ps-wf-node-head", style: { flex: "1 1 auto", minWidth: 0 } }, h("strong", null, selected.id), ` · ${selected.label}`),
             steps ? h("span", { "data-field": "visit-nav", style: { display: "flex", gap: 4, flex: "none" } },
                 step("Older visit", "older-visit", "‹", steps.older), step("Newer visit", "newer-visit", "›", steps.newer)) : null),
-        approval ? h(WorkflowApprovalDetails, { key: selected.current?.id ?? selected.id, controller, sessionId, approval }) : null,
+        approval ? h(WorkflowApprovalDetails, { key: displayed?.id ?? selected.id, controller, sessionId, approval }) : null,
         h(WorkflowNodeSummary, {
             selected, nodes: child.nodes, runId, sessionName,
             // The approval says its own status, due time or answer (UX-A1, review R5), once.
@@ -1588,7 +1594,7 @@ export function WorkflowApprovalDetails({ controller, sessionId, approval }) {
     React.useEffect(() => { setReason(""); setMessage(null); setNeedReason(false); setSent(null); }, [approval?.approvalId, approval?.contextSha256]);
     if (!approval) return null;
     const pending = approval.status === "pending";
-    const canAnswer = pending && approval.mayAnswer === true && !sent;
+    const canAnswer = pending && approval.mayAnswer === true && !sent && approval.readOnly !== true;
     const answer = async decision => {
         if (busy || !canAnswer) return;
         // Review R1: a reject without its reason moves focus to the reason.
@@ -1625,7 +1631,7 @@ export function WorkflowApprovalDetails({ controller, sessionId, approval }) {
                     "aria-invalid": needReason || undefined, "aria-describedby": needReason ? `ps-wf-approval-need-${approval.approvalId}` : undefined,
                     style: { fontSize: "16px", minHeight: 44 }, onChange: event => { setReason(event.target.value); if (event.target.value.trim()) setNeedReason(false); } })) : null,
             needReason && canAnswer ? h("p", { id: `ps-wf-approval-need-${approval.approvalId}`, className: "ps-wf-why", role: "alert" }, "A reject needs a reason.") : null,
-            !approval.mayAnswer && pending ? h("p", { className: "ps-wf-muted" }, approval.answerReason) : null),
+            !approval.mayAnswer && pending && approval.readOnly !== true ? h("p", { className: "ps-wf-muted" }, approval.answerReason) : null),
         // A direct child of the Node panel's section, so it sticks for the whole panel, not just for this block.
         canAnswer ? h("div", { className: "ps-wf-approval-bar", "data-field": "approval-bar", role: "group", "aria-label": "Answer" },
             ["approved", "rejected"].map(decision => h("button", {

@@ -258,6 +258,11 @@ test("ruling b44 6: the revision list and its line say a person · name and the 
     await expect(two).toHaveAttribute("title", /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [A-Z][A-Za-z0-9+:-]*$/);
     await revisions.selectOption("2");
     await expect(main.locator('[data-field="author"]')).toHaveText("by a person · Affan Dar");
+    // Review R3: with Compare open, its summary line says who and when the same way; Compare's own pickers stay numbers.
+    await main.getByRole("tab", { name: "Revisions", exact: true }).click();
+    await expect(main.getByRole("region", { name: "Compare revisions", exact: true })).toBeVisible();
+    await expect(main.locator('[data-field="revision-info"]')).toHaveText(/^by a person · Affan Dar · \d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 1\.1\.0/);
+    await expect(main.locator('[data-field="revision-info"] [data-field="time"]')).toHaveAttribute("title", /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [A-Z][A-Za-z0-9+:-]*$/);
     expect(errors).toEqual([]);
 });
 
