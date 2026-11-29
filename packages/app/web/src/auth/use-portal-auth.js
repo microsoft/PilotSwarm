@@ -1,6 +1,5 @@
 import React from "react";
 import { createNoBrowserAuthProvider } from "./providers/none.js";
-import { createEntraBrowserAuthProvider } from "./providers/entra.js";
 import { createDevBrowserAuthProvider } from "./providers/dev.js";
 
 function buildInitialState(authConfig) {
@@ -19,10 +18,15 @@ function buildInitialState(authConfig) {
     };
 }
 
-function createBrowserAuthProvider(providerId) {
+async function createBrowserAuthProvider(authConfig) {
+    const providerId = authConfig?.provider;
     if (!providerId || providerId === "none") return createNoBrowserAuthProvider();
-    if (providerId === "entra") return createEntraBrowserAuthProvider();
     if (providerId === "dev") return createDevBrowserAuthProvider();
+    if (providerId === "entra") {
+        if (!authConfig?.enabled) return { _unconfigured: true };
+        const { createEntraBrowserAuthProvider } = await import("./providers/entra.js");
+        return createEntraBrowserAuthProvider();
+    }
     return null;
 }
 
@@ -136,7 +140,8 @@ export function usePortalAuth(authConfig) {
                 return;
             }
 
-            const provider = createBrowserAuthProvider(authConfig.provider);
+            const provider = await createBrowserAuthProvider(authConfig);
+            if (!active) return;
             if (!provider) {
                 providerRef.current = null;
                 if (!active) return;

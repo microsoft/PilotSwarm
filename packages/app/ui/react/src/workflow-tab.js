@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useControllerSelector } from "./use-controller-state.js";
 import {
     selectWorkflowViewSnapshotFor, workflowParentWorking, workflowReadModelView, workflowViewSnapshotEqual, formatSeconds,
-    projectWorkflow, workflowLogEvents, workflowLogWindow, workflowActivity, workflowBranchChoice, workflowBranchPickKey, workflowExecutionOfRow,
+    projectWorkflow, workflowLogEvents, workflowLogWindow, workflowLogWindowedActivity, workflowActivity, workflowBranchChoice, workflowBranchPickKey, workflowExecutionOfRow,
     workflowReplayBranchIndex, workflowReplayFrames, workflowReplayLabel, workflowSelectionAfterBranchChange,
     workflowSavedDefinitionRevision,
 } from "../../core/src/workflow-view.js";
@@ -1604,12 +1604,11 @@ function AgentNodeLog({ controller, workflowSessionId = null, node, events, runI
  * numbers the Workflows); its supplied line stays its own.
  */
 export function WorkflowLog({ events, runId, runs = null, replay = null, numberOf = null }) {
-    const all = React.useMemo(() => workflowActivity(workflowLogEvents(events, { runId, runs }), { runId: null, limit: Infinity }), [events, runId, runs]);
     const listRef = React.useRef(null);
     // Stage 2.4 (FU-26): the replay's visit is the marked line, kept in view as the replay moves. Review S2UI-F7: the Log
     // lists the lines around that visit when its line is older than the newest ones.
     const current = replay?.current ?? null;
-    const shown = React.useMemo(() => workflowLogWindow(all, current), [all, current]);
+    const shown = React.useMemo(() => workflowLogWindowedActivity(events, { runId, runs, current }), [events, runId, runs, current]);
     const rows = shown.rows;
     // Review S2UI-F7: a replayed visit whose line is older than the loaded events reads the Workflow's older events, page by
     // page, until its line is loaded or there are none left to read. It reads again only when a page added older events

@@ -2417,6 +2417,247 @@ function baseReducer(state, action) {
                 },
             };
         }
+        case "sessions/initialPageSeed": {
+            // Cold-boot fast seed from page 1 (+ optional deep-link target) while
+            // pages 2..N drain in the background. Intentionally does NOT flip
+            // listingSeen = true, prune openTerminatedIds/pinnedIds, or treat
+            // rows as newly arrived against a baseline.
+            const incoming = Array.isArray(action.sessions) ? action.sessions : [];
+            if (incoming.length === 0) return state;
+            const nowMs = Date.now();
+            const byId = { ...state.sessions.byId };
+            for (const groupRow of (state.sessions.groupRows || [])) {
+                byId[groupRow.sessionId] = state.sessions.byId[groupRow.sessionId] || groupRow;
+            }
+            for (const session of incoming) {
+                if (!session?.sessionId || isWorkflowTestBench(session)) continue;
+                const previous = byId[session.sessionId];
+                byId[session.sessionId] = retainSessionWarnings(previous, mergeDefinedSessionFields(previous, session),
+                    state.history.bySessionId.get(session.sessionId)?.events, nowMs);
+            }
+            const countedById = applyActiveDescendantCounts(byId);
+            const rowStatusById = applyRowVisualStatuses(state.sessions.byId, countedById, nowMs);
+            const mergedSessions = Object.values(rowStatusById);
+            const hasExistingOrder = Object.keys(state.sessions.orderById || {}).length > 0;
+            const initialCollapsedIds = collectDefaultCollapsedSessionIds(mergedSessions);
+            const previousCollapsedIdsExplicit = Boolean(state.sessions.collapsedIdsExplicit);
+            const {
+                orderById,
+                nextOrderOrdinal,
+            } = hasExistingOrder
+                ? assignStableSessionOrder(
+                    state.sessions.orderById,
+                    state.sessions.nextOrderOrdinal,
+                    mergedSessions,
+                )
+                : assignInitialSessionOrder(mergedSessions, state.sessions.pinnedIds);
+            const collapsedIds = previousCollapsedIdsExplicit
+                ? cloneCollapsedIds(state.sessions.collapsedIds)
+                : initialCollapsedIds;
+            const flat = buildSessionTree(
+                mergedSessions,
+                collapsedIds,
+                orderById,
+                state.sessions.pinnedIds,
+                state.sessions.manualOrder,
+                terminatedTreeOptions(state.sessions),
+            );
+            const nextSessions = {
+                ...state.sessions,
+                byId: rowStatusById,
+                collapsedIds,
+                flat,
+                orderById,
+                nextOrderOrdinal,
+            };
+            const selection = applyVisibleSessionSelection(state, nextSessions);
+            return {
+                ...state,
+                sessions: selection.sessions,
+                ui: selection.ui,
+            };
+        }
+        case "sessions/deltaLoaded": {
+            const incoming = Array.isArray(action.sessions) ? action.sessions : [];
+            if (incoming.length === 0) return state;
+            const nowMs = Date.now();
+            const deletedIds = [];
+            const upserts = [];
+            for (const session of incoming) {
+                if (!session?.sessionId) continue;
+                if (session.deletedAt != null || session.deleted === true) {
+                    if (!state.sessions.byId[session.sessionId]?.isGroup) {
+                        deletedIds.push(session.sessionId);
+                    }
+                    continue;
+                }
+                if (isWorkflowTestBench(session)) continue;
+                upserts.push(session);
+            }
+            if (deletedIds.length === 0 && upserts.length === 0) return state;
+
+            const deletedSet = new Set(deletedIds);
+            const nextMap = { ...state.sessions.byId };
+            let anyDeleted = false;
+            for (const deletedId of deletedSet) {
+                if (Object.hasOwn(nextMap, deletedId)) {
+                    delete nextMap[deletedId];
+                    anyDeleted = true;
+                }
+            }
+            for (const session of upserts) {
+                if (deletedSet.has(session.sessionId)) continue;
+                const previous = nextMap[session.sessionId];
+                nextMap[session.sessionId] = retainSessionWarnings(previous, mergeDefinedSessionFields(previous, session),
+                    state.history.bySessionId.get(session.sessionId)?.events, nowMs);
+            }
+
+            const countedById = applyActiveDescendantCounts(nextMap);
+            const rowStatusById = applyRowVisualStatuses(state.sessions.byId, countedById, nowMs);
+            let anyChanged = anyDeleted;
+            if (!anyChanged) {
+                for (const [sessionId, session] of Object.entries(rowStatusById)) {
+                    if (session !== state.sessions.byId[sessionId]) { anyChanged = true; break; }
+                }
+            }
+            if (!anyChanged) return state;
+
+            const mergedSessions = Object.values(rowStatusById);
+            const initialCollapsedIds = collectDefaultCollapsedSessionIds(mergedSessions);
+            const previousCollapsedIdsExplicit = Boolean(state.sessions.collapsedIdsExplicit);
+            const collapsedIds = previousCollapsedIdsExplicit
+                ? cloneCollapsedIds(state.sessions.collapsedIds)
+                : initialCollapsedIds;
+            const hadBaseline = state.sessions.listingSeen === true;
+            const previousDefaultCollapsedIds = hadBaseline ? collectDefaultCollapsedSessionIds(Object.values(state.sessions.byId)) : null;
+            if (previousCollapsedIdsExplicit && hadBaseline) {
+                for (const sessionId of initialCollapsedIds) {
+                    if (!previousDefaultCollapsedIds.has(sessionId)) {
+                        collapsedIds.add(sessionId);
+                    }
+                }
+            }
+            const activeId = state.sessions.activeSessionId;
+            let collapsedIdsExplicit = previousCollapsedIdsExplicit;
+            if (hadBaseline && activeId && !rowStatusById[activeId]?.isGroup
+                && initialCollapsedIds.has(activeId) && !previousDefaultCollapsedIds.has(activeId)
+                && !state.sessions.collapsedIds?.has?.(activeId)) {
+                collapsedIds.delete(activeId);
+                collapsedIdsExplicit = true;
+            }
+
+            const {
+                orderById,
+                nextOrderOrdinal,
+            } = assignStableSessionOrder(
+                state.sessions.orderById,
+                state.sessions.nextOrderOrdinal,
+                mergedSessions,
+            );
+            const survivingPins = prunePinnedIds(state.sessions.pinnedIds, rowStatusById);
+            const survivingSelected = normalizeSessionSelection(state.sessions.selectedIds, rowStatusById);
+            const openTerminatedIds = deletedIds.length > 0
+                ? pruneOpenTerminatedIds(state.sessions.openTerminatedIds, rowStatusById, { goneIds: deletedIds })
+                : state.sessions.openTerminatedIds;
+            const flat = buildSessionTree(
+                mergedSessions,
+                collapsedIds,
+                orderById,
+                survivingPins,
+                state.sessions.manualOrder,
+                { openTerminatedIds },
+            );
+
+            let history = state.history;
+            let files = state.files;
+            let orchestration = state.orchestration;
+            let executionHistory = state.executionHistory;
+            let canvas = state.canvas;
+            let outbox = state.outbox;
+            let sessionStats = state.sessionStats;
+            let ui = state.ui;
+            if (deletedIds.length > 0) {
+                const nextHistoryMap = new Map(state.history.bySessionId);
+                for (const id of deletedSet) nextHistoryMap.delete(id);
+                history = { ...state.history, bySessionId: nextHistoryMap };
+                const discardMany = (slice) => {
+                    if (!slice?.bySessionId) return slice;
+                    let touched = false;
+                    const bySessionId = { ...slice.bySessionId };
+                    for (const id of deletedSet) {
+                        if (Object.hasOwn(bySessionId, id)) {
+                            delete bySessionId[id];
+                            touched = true;
+                        }
+                    }
+                    return touched ? { ...slice, bySessionId } : slice;
+                };
+                files = discardMany(state.files);
+                orchestration = discardMany(state.orchestration);
+                executionHistory = discardMany(state.executionHistory);
+                canvas = discardMany(state.canvas);
+                outbox = discardMany(state.outbox);
+                sessionStats = discardMany(state.sessionStats);
+                const promptDraftBySession = { ...(state.ui.promptDraftBySession || {}) };
+                const promptStatusBySession = { ...(state.ui.promptStatusBySession || {}) };
+                const promptUploads = { ...(state.ui.promptUploads || {}) };
+                for (const id of deletedSet) {
+                    delete promptDraftBySession[id];
+                    delete promptStatusBySession[id];
+                    delete promptUploads[id];
+                }
+                ui = {
+                    ...state.ui,
+                    promptDraftBySession,
+                    promptStatusBySession,
+                    promptUploads,
+                    promptAttachments: (state.ui.promptAttachments || []).filter((attachment) => !deletedSet.has(attachment?.sessionId)),
+                    promptEdit: deletedSet.has(state.ui.promptEdit?.sessionId) ? null : state.ui.promptEdit,
+                };
+            }
+
+            const upsertedIds = new Set(upserts.map((row) => row.sessionId));
+            const nextGoneIds = [...new Set([
+                ...(state.sessions.goneIds || []).filter((id) => !upsertedIds.has(id)),
+                ...deletedIds,
+            ])].slice(-1000);
+            const nextActiveSessionId = deletedSet.has(state.sessions.activeSessionId)
+                ? null
+                : state.sessions.activeSessionId;
+
+            const nextSessions = {
+                ...state.sessions,
+                byId: rowStatusById,
+                goneIds: nextGoneIds,
+                collapsedIds,
+                collapsedIdsExplicit,
+                openTerminatedIds,
+                pinnedIds: survivingPins,
+                selectedIds: survivingSelected,
+                selectMode: state.sessions.selectMode && survivingSelected.length > 0,
+                flat,
+                activeSessionId: nextActiveSessionId,
+                orderById,
+                nextOrderOrdinal,
+            };
+            const baseState = {
+                ...state,
+                history,
+                files,
+                orchestration,
+                executionHistory,
+                canvas,
+                outbox,
+                sessionStats,
+                ui,
+            };
+            const selection = applyVisibleSessionSelection(baseState, nextSessions);
+            return {
+                ...baseState,
+                sessions: selection.sessions,
+                ui: selection.ui,
+            };
+        }
         case "sessions/loaded": {
             const byId = {};
             let anyChanged = false;

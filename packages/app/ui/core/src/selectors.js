@@ -3096,7 +3096,8 @@ function splashArtWidth(text) {
 const chatMessageLinesCache = new WeakMap();
 function buildChatMessageLines(message, maxWidth, options = {}) {
     if (!message || typeof message !== "object") return buildChatMessageLinesUncached(message, maxWidth, options);
-    const key = JSON.stringify([maxWidth, options]);
+    const cacheWidth = options?.tableMode === "sentinel" && !message?.splash ? 0 : maxWidth;
+    const key = JSON.stringify([cacheWidth, options]);
     let entries = chatMessageLinesCache.get(message);
     if (entries?.has(key)) return entries.get(key);
     const lines = buildChatMessageLinesUncached(message, maxWidth, options);
@@ -3149,7 +3150,7 @@ function buildChatMessageLinesUncached(message, maxWidth, options = {}) {
         // Carry raw markdown: collapsed previews never parse their hidden body.
         return [{
             kind: "assistantPreview",
-            width: maxWidth,
+            width: 120,
             text: provisional ? "Message preview" : "Agent update",
             statusText: !provisional ? "" : message?.liveTurn
                 ? (message?.text ? "Responding" : "Thinking")
@@ -3732,6 +3733,50 @@ export function selectChatLines(state, maxWidth = 80, options = {}) {
     }
     return memoize(lines.length > 0 ? lines : [{ text: "No messages yet.", color: "gray" }]);
 }
+
+export function buildTranscriptMessageEntryLines(message, sessionId, maxWidth = 120, buildOptions = { tableMode: "sentinel" }) {
+    const lines = [];
+    if (message?.kind === "native-task-group") {
+        if (buildOptions.tableMode === "sentinel") {
+            lines.push({ kind: "nativeTasks", group: message });
+        } else {
+            const labels = { starting: "Starting", running: "Running", waiting: "Waiting", completed: "Done",
+                failed: "Failed", cancelled: "Cancelled", interrupted: "Interrupted" };
+            appendChatBlockLines(lines, buildChatMessageLines({ ...message, cardTitle: "Native tasks",
+                cardTitleColor: "cyan", cardBorderColor: "cyan",
+                text: message.tasks.map(task => `[${labels[task.status] || task.status}] ${task.title}`
+                    + (task.toolCalls ? ` · ${task.toolCalls} calls` : "")
+                    + (task.error || task.result || task.preview ? `\n  ${String(task.error || task.result || task.preview).replace(/\s+/g, " ").slice(0, 240)}` : "")).join("\n\n"),
+            }, maxWidth, buildOptions));
+        }
+    } else if (message?.kind === "epoch-divider") {
+        lines.push(buildEpochDividerLine(message, maxWidth));
+    } else if (message?.kind === "regen-refused") {
+        lines.push(buildRegenRefusedLine(message, maxWidth));
+    } else if (message?.kind === "regen-failed") {
+        lines.push(buildRegenFailedLine(message, maxWidth));
+    } else if (message?.kind === "canvas-update") {
+        lines.push(buildCanvasUpdateLine(message, message.sessionId || sessionId));
+    } else if (message?.kind === "canvas-action") {
+        lines.push(buildCanvasActionLine(message));
+    } else if (message?.kind === "turn-control" || message?.kind === "turn-stop-legacy") {
+        appendChatBlockLines(lines, buildTurnControlLines(message, maxWidth, buildOptions));
+    } else {
+        const messageLines = buildChatMessageLines(message, maxWidth, buildOptions);
+        appendChatBlockLines(lines, messageLines);
+        if (buildOptions.tableMode === "sentinel" && isTranscriptUserMessage(message) && messageLines.length > 0) {
+            lines.splice(lines.length - messageLines.length, 0, {
+                kind: "groupStart",
+                group: "transcript-user-message",
+                clientMessageIds: Array.isArray(message.clientMessageIds) ? message.clientMessageIds : [],
+            });
+            lines.push({ kind: "groupEnd", group: "transcript-user-message" });
+        }
+    }
+    return lines;
+}
+
+export { shouldInsertChatSpacer, createBlankLine, flattenLineText };
 
 // An agent's message renders as a call row inside an activity run, not as a
 // person's message: wrapping it would split that run.
