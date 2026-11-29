@@ -176,7 +176,7 @@ test("the timeline's hatched band ends where the re-run starts, with the supplie
     assert.match(live, /data-field="rerun-start-marker"[^>]*title="Re-run starts"/);
     assert.doesNotMatch(live, /data-action="rerun-from-timeline"/);
     const history = bar({ index: 2, rerun: { band, button: { enabled: true, title: "Start a new Workflow that reuses the steps before this one.", open() {} } } });
-    assert.match(history, /data-action="rerun-from-timeline"[^>]*>Re-run from here…</);
+    assert.match(history, /data-action="rerun-from-timeline"[^>]*>(?:<span[^>]*>)?Re-run from here…</);
     // A run that is not a re-run has no band.
     assert.doesNotMatch(bar({ rerun: null }), /rerun-band/);
     const css = fs.readFileSync(new URL("../../../web/src/index.css", import.meta.url), "utf8");

@@ -1302,7 +1302,8 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
     // transport, in the order they are read and focused.
     const actions = h("div", { className: "ps-wf-replay-actions" },
             rerunButton ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-timeline",
-                disabled: !rerunButton.enabled, title: rerunButton.title, onClick: rerunButton.open }, "Re-run from here…") : null,
+                disabled: !rerunButton.enabled, title: rerunButton.title, onClick: rerunButton.open },
+                h("span", { className: "ps-wf-replay-action-words" }, "Re-run from here…")) : null,
             // Live while the graph is live: pressed, and (UXFD-F15) off but still focusable, its title saying why.
             h("button", { type: "button", className: `ps-mini-button ps-wf-replay-live${live && count > 0 ? " is-on" : ""}`, "data-action": "replay-live",
                 "aria-disabled": live ? "true" : undefined, "aria-pressed": live, title: live ? `Showing ${liveWord.toLowerCase()}` : `Back to ${liveWord}`,
