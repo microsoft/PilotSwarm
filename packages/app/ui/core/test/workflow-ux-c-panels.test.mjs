@@ -370,3 +370,41 @@ test("fix 2 D: the TUI's send Output keeps the payload's strings as they are; f 
     assert.match(cut.store.getState().ui.statusText, /whole input/);
     assert.doesNotMatch(selectWorkflowViewModal(cut.store.getState(), 200).detailsLines.map(line => line.text).join("\n"), /clientMessageId|exchangeId/);
 });
+
+// ── C2 fix round 3 (review of 2e5c42142) ──
+
+test("fix 3: at 120 columns the TUI's send Output wraps a long payload line and keeps every character; f says shown whole only when it is", async () => {
+    const receipt = '{"attempts":1,"clientMessageId":"workflow:c48f0f9f:run-1:nx-notify-1","contract":"Alert@1","exchangeId":"ex-1"}';
+    const long = `Deploy  window opens at 09:00 PST for the westus3 canary ring; ${"rollout steps verified ".repeat(3)}with approval ref APR-7731`;
+    const payloadPreview = JSON.stringify({ text: long });
+    assert.ok(payloadPreview.length > 120);
+    const read = (preview) => readModel({ run: { status: "running", outbox: [{ nodeExecutionId: "nx-notify-1", state: "delivered", attempts: 1,
+        contract: "Alert@1", payloadPreview: preview }] },
+        nodeExecutions: [done("notify", 1, "sent", { enteredAt: AT, endedAt: LATER, outputPreview: receipt, inputPreview: "{}" })] });
+    const whole = await tuiMount(read(payloadPreview), "notify");
+    const lines = selectWorkflowViewModal(whole.store.getState(), 120).detailsLines.map(line => line.text);
+    const start = lines.indexOf("  Output:");
+    assert.ok(start >= 0, lines.join("\n"));
+    let end = start + 1;
+    while (end < lines.length && lines[end].startsWith("    ")) end += 1;
+    const block = lines.slice(start + 1, end);
+    const squeeze = text => text.replace(/\s+/g, "");
+    const sent = JSON.stringify({ contract: "Alert@1", payload: { text: long } }, null, 2);
+    assert.equal(squeeze(block.join("")), squeeze(sent), block.join("\n"));
+    assert.match(block.join("\n"), /"Deploy {2}window/);
+    assert.match(block.join("\n"), /approval ref APR-7731"$/m);
+    for (const line of lines) assert.ok(line.length <= 116, `${line.length}: ${line}`);
+    const before = whole.reads.length;
+    await whole.controller.loadWorkflowViewExecutionValue();
+    assert.equal(whole.reads.length, before);
+    assert.equal(whole.store.getState().ui.statusText, "This send's input and Output are shown whole; there is nothing more to read");
+    // A payload preview the server cut short is not shown whole: f reads the whole input and says the message was longer.
+    const clipped = await tuiMount(read(`${payloadPreview.slice(0, 60)}…`), "notify");
+    const at = clipped.reads.length;
+    await clipped.controller.loadWorkflowViewExecutionValue();
+    const status = clipped.store.getState().ui.statusText;
+    assert.doesNotMatch(status, /shown whole/);
+    assert.match(status, /The sent message is longer than its stored preview/);
+    assert.ok(clipped.reads.slice(at).some(options => options?.executionId === "nx-notify-1"), JSON.stringify(clipped.reads));
+    assert.doesNotMatch(selectWorkflowViewModal(clipped.store.getState(), 120).detailsLines.map(line => line.text).join("\n"), /clientMessageId|exchangeId/);
+});
