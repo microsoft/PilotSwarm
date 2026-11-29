@@ -290,6 +290,18 @@ describe("I7 Task 7: rerun_plan, reused/supplied provenance and workflow_definit
                     by: { by: "a person" }, note: "checked with az postgres show" });
                 expect(typeof byState3.step2.supplied.at).toBe("string");
                 expect(JSON.stringify(byState3.step2.supplied.by)).not.toContain(OWNER.subject);
+                // UX C2 (ruling 5): the person who supplied it is named as pause and resume name them, from the users table.
+                const users = new pg.Pool(pgPoolConfig(getEnv().store));
+                try {
+                    await users.query(`INSERT INTO "${getEnv().cmsSchema.replace(/"/g, '""')}".users (provider, subject, display_name) VALUES ($1, $2, $3)
+                        ON CONFLICT (provider, subject) DO UPDATE SET display_name = EXCLUDED.display_name`, [OWNER.provider, OWNER.subject, "Ada (dev)"]);
+                } finally { await users.end(); }
+                const named = await readTool(h, src.ownerSessionId, { workflow_id: r3.workflowId });
+                const namedStep2 = named.run.nodeExecutions.find(item => item.stateId === "step2");
+                expect(namedStep2.supplied.by).toEqual({ by: "a person", name: "Ada (dev)" });
+                const namedOne = await readTool(h, src.ownerSessionId, { workflow_id: r3.workflowId, execution_id: namedStep2.nodeExecutionId });
+                expect(namedOne.execution.supplied.by).toEqual({ by: "a person", name: "Ada (dev)" });
+                expect(JSON.stringify(named.run.nodeExecutions)).not.toContain(OWNER.subject);
                 expect(view3.run.rerunOf).toMatchObject({ workflowId: src.workflowId, runId: src.runId, executionId: src.ids.step2, mode: "supply",
                     stateId: "step2", visit: 1, revision: 1, supplied: { outcome: "ok", note: "checked with az postgres show" } });
                 expect(view3.run.rerunOf.originGone).toBeUndefined();

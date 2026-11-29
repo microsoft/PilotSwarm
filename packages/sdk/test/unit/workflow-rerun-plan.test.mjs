@@ -935,6 +935,21 @@ states:
         assert.ok(codesDecide.has(expectedCode), `missing warning ${expectedCode}; got ${[...codesDecide].join(", ")}`);
     }
     assert.ok(!codesDecide.has("step_runs_again"), "decision_runs_again replaces step_runs_again for a decision step");
+    // UX C2 (ruling 7): with no number, a sentence about the source starts with a capital letter; the step re-run from asked
+    // its question "at this point", a later one "after this point".
+    const unnumbered = buildRerunWarnings({
+        sourceNumber: null, targetIr: compiled.ir, reused: partDecide.reused, dropped: partDecide.dropped, chosen: v[4], mode: "run_again",
+        changedReusedSteps: [], deliveredOutboxExecIds: new Set([v[5].nodeExecutionId]), droppedSpawnChildren: new Map(),
+        reusedSpawnNoticeChildIds: new Set(), droppedConsumedUncarriedExecIds: new Set([v[6].nodeExecutionId]), reusedApprovals: [],
+        droppedApprovals: [{ executionId: v[4].nodeExecutionId, stateId: v[4].nodeId, visit: 1, question: "Route it?" },
+            { executionId: v[8].nodeExecutionId, stateId: "approve2", visit: 1, question: "Deploy?" }],
+    });
+    for (const code of ["messages_sent", "inputs_taken"]) {
+        assert.match(unnumbered.find(w => w.code === code).message, /^The source Workflow /, code);
+    }
+    const asked = unnumbered.filter(w => w.code === "approvals_asked").map(w => w.message);
+    assert.deepEqual(asked, ["You were asked 'Route it?' at this point. The re-run asks again.",
+        "You were asked 'Deploy?' after this point. The re-run asks again."]);
 
     // Case B: chosen = send_step (triggers step_runs_again, does NOT trigger agent_memory since coder is unreachable from send_step!)
     const partSend = partitionRerunVisits(v, v[5].nodeExecutionId, "run_again");

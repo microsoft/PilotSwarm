@@ -1512,6 +1512,8 @@ export function buildRerunWarnings(input: BuildRerunWarningsInput): WorkflowReru
     } = input;
     const warnings: WorkflowRerunWarning[] = [];
     const srcLabel = sourceNumber !== null ? `#${sourceNumber}` : "the source Workflow";
+    // UX C2 (ruling 7): a sentence that starts with the source starts with a capital letter.
+    const SrcLabel = sourceNumber !== null ? srcLabel : "The source Workflow";
 
     // 1. step_runs_again / 12. decision_runs_again / 13. result_supplied
     if (mode === "supply") {
@@ -1573,7 +1575,7 @@ export function buildRerunWarnings(input: BuildRerunWarningsInput): WorkflowReru
         warnings.push({
             code: "messages_sent",
             stateId: null,
-            message: `${srcLabel} sent ${deliveredDropped.length} ${deliveredDropped.length === 1 ? "message" : "messages"} after this point. They are not taken back. The re-run may send them again.`,
+            message: `${SrcLabel} sent ${deliveredDropped.length} ${deliveredDropped.length === 1 ? "message" : "messages"} after this point. They are not taken back. The re-run may send them again.`,
             details: deliveredDropped.map(k => ({ executionId: k.nodeExecutionId, stateId: k.nodeId, visit: k.ordinal })),
         });
     }
@@ -1591,7 +1593,7 @@ export function buildRerunWarnings(input: BuildRerunWarningsInput): WorkflowReru
         warnings.push({
             code: "children_started",
             stateId: null,
-            message: `${srcLabel} started ${droppedSpawns.length} child ${droppedSpawns.length === 1 ? "Workflow" : "Workflows"} after this point: ${labels.join("; ")}. The re-run starts a new one.`,
+            message: `${SrcLabel} started ${droppedSpawns.length} child ${droppedSpawns.length === 1 ? "Workflow" : "Workflows"} after this point: ${labels.join("; ")}. The re-run starts a new one.`,
             details: droppedSpawns.map(k => {
                 const info = droppedSpawnChildren.get(k.nodeExecutionId);
                 return {
@@ -1613,7 +1615,8 @@ export function buildRerunWarnings(input: BuildRerunWarningsInput): WorkflowReru
             warnings.push({
                 code: "approvals_asked",
                 stateId: a.stateId,
-                message: `You were asked '${a.question}' after this point. The re-run asks again.`,
+                // UX C2 (ruling 7): the step re-run from asked "at this point"; a later one "after this point".
+                message: `You were asked '${a.question}' ${a.executionId === chosen.nodeExecutionId ? "at" : "after"} this point. The re-run asks again.`,
                 details: { executionId: a.executionId, stateId: a.stateId, visit: a.visit, question: a.question },
             });
         }
@@ -1625,7 +1628,7 @@ export function buildRerunWarnings(input: BuildRerunWarningsInput): WorkflowReru
         warnings.push({
             code: "inputs_taken",
             stateId: null,
-            message: `${srcLabel} received ${count} ${count === 1 ? "message" : "messages"} after this point. Send ${count === 1 ? "it" : "them"} again if the re-run needs ${count === 1 ? "it" : "them"}.`,
+            message: `${SrcLabel} received ${count} ${count === 1 ? "message" : "messages"} after this point. Send ${count === 1 ? "it" : "them"} again if the re-run needs ${count === 1 ? "it" : "them"}.`,
             details: [...droppedConsumedUncarriedExecIds],
         });
     }

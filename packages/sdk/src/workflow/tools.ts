@@ -1335,8 +1335,8 @@ async function readOverview(store: WorkflowStore, workflowSessionId: string, opt
         }
     }
     // Phase 3 I7: where reused and supplied visits came from, and this Workflow's re-runs (a store without re-runs has none).
-    const gone = selected && sections
-        ? await goneRerunOriginsOf(store, [...sections.executions.rows, ...sections.openExecutions], selected) : new Set<string>();
+    const origins = selected && sections
+        ? await rerunOriginsOf(store, [...sections.executions.rows, ...sections.openExecutions], selected) : NO_RERUN_ORIGINS;
     const reruns = typeof store.listWorkflowReruns === "function" ? await store.listWorkflowReruns(workflowSessionId) : [];
     const number = definition.sessionDefinitionId
         ? await store.sessionDefinitions.readWorkflowNumber(workflowSessionId)
@@ -1372,7 +1372,7 @@ async function readOverview(store: WorkflowStore, workflowSessionId: string, opt
         ...(options.hideTestRuns === false ? { testMode: true } : {}),
         run: selected && sections ? {
             runId: selected.runId, mode: selected.mode, status: selected.status, outcome: selected.terminalOutcome, ...runTimesView(selected),
-            ...rerunOfView(selected, gone),
+            ...rerunOfView(selected, origins.gone),
             ...(selected.pausedFrom !== null ? { pausedFrom: selected.pausedFrom, pauseSettled } : {}),
             // A graceful stop (only such a run has one): when it was accepted, its deadline, and while the run is
             // still active, whether its admitted work has settled.
@@ -1401,9 +1401,9 @@ async function readOverview(store: WorkflowStore, workflowSessionId: string, opt
             ...(agentModelsView(selected.agentModels)),
             ...(spawnChildrenList ? { spawnChildren: spawnChildrenList } : {}),
             nodeExecutions: sections.executions.rows.map(node => nodeExecutionViewOf(
-                node, sections.agents, sections.approvals, sections.decisionInference, sections.agentModels.get(node.nodeExecutionId), spawnChildrenByExec, gone)),
+                node, sections.agents, sections.approvals, sections.decisionInference, sections.agentModels.get(node.nodeExecutionId), spawnChildrenByExec, origins)),
             openExecutions: sections.openExecutions.map(node => nodeExecutionViewOf(
-                node, sections.agents, sections.approvals, sections.decisionInference, sections.agentModels.get(node.nodeExecutionId), spawnChildrenByExec, gone)),
+                node, sections.agents, sections.approvals, sections.decisionInference, sections.agentModels.get(node.nodeExecutionId), spawnChildrenByExec, origins)),
             inbox: sections.inbox.rows.map(message => inboxViewOf(message, sections.inputSenders)),
             openInbox: sections.openInbox.map(message => inboxViewOf(message, sections.inputSenders)),
             outbox: sections.outbox.rows.map(message => outboxViewOf(message, sections.intakeOutcomes)),
@@ -1743,23 +1743,41 @@ export function workflowDecisionExecutionReadSummary(node: Pick<WorkflowNodeExec
             note && jsonbSafeText(note, DECISION_READ_SUMMARY_TEXT_CHARS));
 }
 
-/** Phase 3 I7: the origin Workflows of these visits (and of a re-run's source) that were cleaned up since, for originGone. */
-async function goneRerunOriginsOf(store: WorkflowStore, nodes: readonly WorkflowNodeExecutionRow[], run?: WorkflowRunRow | null)
-    : Promise<ReadonlySet<string>> {
+/**
+ * What a read says about where re-run visits came from: the origin Workflows cleaned up since (`gone`, for originGone), and
+ * the names the portal knows the people who supplied a result by (`names`, by supplying actor; UX C2, ruling 5).
+ */
+interface RerunOrigins { gone: ReadonlySet<string>; names: ReadonlyMap<string, string> }
+const NO_RERUN_ORIGINS: RerunOrigins = { gone: new Set(), names: new Map() };
+const personKeyOf = (actor: JsonValue | undefined): string | null => (isJsonObject(actor) && actor.kind === "user"
+    && typeof actor.provider === "string" && typeof actor.subject === "string" ? `${actor.provider}\u0000${actor.subject}` : null);
+
+/** Phase 3 I7: the origins of these visits (and of a re-run's source) as a read shows them (RerunOrigins). */
+async function rerunOriginsOf(store: WorkflowStore, nodes: readonly WorkflowNodeExecutionRow[], run?: WorkflowRunRow | null)
+    : Promise<RerunOrigins> {
     const ids = [...nodes.flatMap(node => [node.reusedFromWorkflowSessionId, node.suppliedFromWorkflowSessionId]), run?.rerunOfWorkflowSessionId]
         .filter((id): id is string => typeof id === "string" && id.length > 0);
-    return ids.length ? store.listGoneSessions(ids) : new Set();
+    const people = nodes.map(node => node.suppliedActor).filter(actor => personKeyOf(actor) !== null) as JsonObject[];
+    const [gone, names] = await Promise.all([
+        ids.length ? store.listGoneSessions(ids) : new Set<string>(),
+        people.length && typeof store.readPersonDisplayNames === "function"
+            ? store.readPersonDisplayNames(people.map(actor => ({ provider: String(actor.provider), subject: String(actor.subject) })))
+            : new Map<string, string>(),
+    ]);
+    return { gone, names };
 }
 
-/** A supplied result's actor as a read shows it: who, never a person's account ids. */
 /**
  * Phase 3 I7 (design §6.4): where a visit of a re-run came from: `reused` (copied from an earlier run) and `supplied` (a
  * result given at Start, never run), each only on such a visit; `originGone` when the Workflow it came from was cleaned up.
+ * A supplied result's actor is who, as pause and resume say it ("a person" and the name the portal knows), never account ids.
  */
-function rerunProvenanceOf(node: WorkflowNodeExecutionRow, gone: ReadonlySet<string>): { [key: string]: JsonValue } {
+function rerunProvenanceOf(node: WorkflowNodeExecutionRow, origins: RerunOrigins): { [key: string]: JsonValue } {
+    const gone = origins.gone;
     const originOf = (workflowId: string | null | undefined, runId: string | null | undefined, executionId: string) => ({
         workflowId: workflowId ?? null, runId: runId ?? null, executionId, ...(workflowId && gone.has(workflowId) ? { originGone: true } : {}),
     });
+    const person = personKeyOf(node.suppliedActor);
     return {
         ...(node.reusedFromExecutionId ? { reused: {
             ...originOf(node.reusedFromWorkflowSessionId, node.reusedFromRunId, node.reusedFromExecutionId),
@@ -1767,7 +1785,7 @@ function rerunProvenanceOf(node: WorkflowNodeExecutionRow, gone: ReadonlySet<str
         } } : {}),
         ...(node.suppliedFromExecutionId ? { supplied: {
             from: originOf(node.suppliedFromWorkflowSessionId, node.suppliedFromRunId, node.suppliedFromExecutionId),
-            by: workflowActorView(node.suppliedActor), note: node.suppliedNote ?? null, at: node.suppliedAt ? node.suppliedAt.toISOString() : null,
+            by: workflowActorView(node.suppliedActor, null, person ? origins.names.get(person) ?? null : null), note: node.suppliedNote ?? null, at: node.suppliedAt ? node.suppliedAt.toISOString() : null,
         } } : {}),
     };
 }
@@ -1786,7 +1804,7 @@ function rerunOfView(run: WorkflowRunRow, gone: ReadonlySet<string>): { rerunOf?
 
 function nodeExecutionViewOf(node: WorkflowNodeExecutionRow, agents: ReadonlyMap<string, AgentVisitRead>,
     approvals: ReadonlyMap<string, JsonValue>, decisionInference: ReadonlyMap<string, WorkflowDecisionInferenceSummary[]>,
-    agentModel?: JsonValue, spawnChildren?: ReadonlyMap<string, JsonValue>, gone: ReadonlySet<string> = new Set())
+    agentModel?: JsonValue, spawnChildren?: ReadonlyMap<string, JsonValue>, origins: RerunOrigins = NO_RERUN_ORIGINS)
     : { [key: string]: JsonValue } {
     const agent = agents.get(node.nodeExecutionId);
     const inference = decisionInference.get(node.nodeExecutionId);
@@ -1816,7 +1834,7 @@ function nodeExecutionViewOf(node: WorkflowNodeExecutionRow, agents: ReadonlyMap
         ...(agent !== undefined ? { agent: agentViewOf(agent) } : {}),
         ...(agentModel !== undefined ? { agentModel } : {}),
         ...(spawnChildren?.has(node.nodeExecutionId) ? { spawnChild: spawnChildren.get(node.nodeExecutionId)! } : {}),
-        ...rerunProvenanceOf(node, gone),
+        ...rerunProvenanceOf(node, origins),
         // The visit's input as it was entered (owner 2026-11-20: a node's details show each visit's input and output), bounded
         // as its output is; an execution read (execution_id) gives it whole. Readers of the output read it under the same gate.
         inputPreview: previewJson(workflowPublicValueView(node.input), 500),
@@ -1880,9 +1898,9 @@ async function readSectionPage(store: WorkflowStore, workflowSessionId: string, 
         const [agents, agentModels] = await Promise.all([agentInvocationsOf(store, run.runId, read.rows), agentModelsOf(store, run, read.rows)]);
         const approvals = await approvalViewsOf(store, run, read.rows, viewer);
         const decisionInference = await decisionInferenceOf(store, run.runId, read.rows);
-        const gone = await goneRerunOriginsOf(store, read.rows);
+        const origins = await rerunOriginsOf(store, read.rows);
         return page(read.rows.map(node => nodeExecutionViewOf(
-            node, agents, approvals, decisionInference, agentModels.get(node.nodeExecutionId), undefined, gone)), read.nextCursor);
+            node, agents, approvals, decisionInference, agentModels.get(node.nodeExecutionId), undefined, origins)), read.nextCursor);
     }
     if (cursor.section === "outbox" && "createdAt" in after) {
         const read = await outboxPageOf(store, run, limit, after);
@@ -1944,7 +1962,7 @@ async function readExecution(store: WorkflowStore, workflowSessionId: string, ru
             ...(decisionSummary ? { decisionSummary } : {}),
             ...(node.scopeId !== ROOT_SCOPE ? { scopeId: node.scopeId, ...branchViewOf(node.scopeId) } : {}),
             enteredAt: node.enteredAt.toISOString(), completedAt: node.completedAt === null ? null : node.completedAt.toISOString(),
-            ...rerunProvenanceOf(node, await goneRerunOriginsOf(store, [node])),
+            ...rerunProvenanceOf(node, await rerunOriginsOf(store, [node])),
             input: storedValueOf(workflowPublicValueView(node.input)),
             result: executionResultOf(node),
         },
