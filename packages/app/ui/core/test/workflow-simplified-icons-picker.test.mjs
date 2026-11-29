@@ -293,7 +293,7 @@ test("r3 (390 px): on a phone a failed Workflow's failure line is a button that 
     globalThis.window = { matchMedia: query => ({ matches: query === PHONE_MEDIA_QUERY, addEventListener() {}, removeEventListener() {} }) };
     try {
         const phone = renderToStaticMarkup(React.createElement(WorkflowTab, { controller: failedTab(), mobile: true }));
-        assert.match(phone, /<p class="ps-wf-line is-error" role="status"><button type="button" class="ps-wf-failure-toggle" aria-expanded="false" title="Failed: the feed did not answer">Failed: the feed did not answer<\/button><\/p>/);
+        assert.match(phone, /<p class="ps-wf-line is-error" role="status"><button type="button" class="ps-wf-failure-toggle" aria-expanded="false" title="Failed: the feed did not answer"><span class="ps-wf-failure-toggle-text">Failed: the feed did not answer<\/span><\/button><\/p>/);
     } finally {
         if (hadWindow) globalThis.window = before; else delete globalThis.window;
     }

@@ -137,7 +137,7 @@ test.describe("phone decision graph", () => {
  * `rerunDone`: #3 is there from the start. `holdStart`: a promise each Start's answer waits for. `planFault`: a function of a
  * plan read's query giving what its answer waits for (`wait`, a promise) and whether it then fails with 502 (`fail`).
  */
-async function routeRerun(page, { rerunDone = false, decision = false, rerunOrigin = null } = {}) {
+async function routeRerun(page, { rerunDone = false, decision = false, rerunOrigin = null, failureMessage = "provision timed out after 300 s." } = {}) {
     const revision = (number, actor) => ({ definitionId: "def-pc", revision: number, valid: true, semver: `1.${number - 1}.0`, yamlSha256: `y${number}`,
         irSha256: `ir${number}`, basedOn: number > 1 ? number - 1 : null, actor, imported: false, createdAt: iso(-800_000 + number * 60_000), errorCount: 0 });
     const state = {
@@ -191,7 +191,7 @@ async function routeRerun(page, { rerunDone = false, decision = false, rerunOrig
                     row("plan", 1, { predecessorId: "nx-validate-1", enteredAt: at(3, t2), endedAt: at(5, t2), outputPreview: '{"sku":"D4s"}' }),
                     row("provision", 1, { predecessorId: "nx-plan-1", enteredAt: at(6, t2), endedAt: at(306, t2), outcome: "timed_out",
                         ...(decision ? { outcome: "uncertain", resultKind: "business" } : { resultKind: "runtime_error" }), winner: "effect",
-                        errorPreview: JSON.stringify({ code: "timed_out", message: "provision timed out after 300 s." }) }),
+                        errorPreview: JSON.stringify({ code: "timed_out", message: failureMessage }) }),
                 ],
                 inbox: [], outbox: [] },
             ...(state.supplied ? { reruns: [{ workflowId: W3, runId: `run-${W3}`, mode: "supply", fromExecutionId: "nx-provision-1", status: "completed",
@@ -223,7 +223,7 @@ async function routeRerun(page, { rerunDone = false, decision = false, rerunOrig
             { sessionId: W2, seq: 1, eventType: "workflow.started", createdAt: at(0, t2), data: { runId: `run-${W2}`, mode: "live", revision: 3,
                 definitionHash: `h-${W2}`, irSha256: "ir", name: "provision-cluster", version: "1.2.0", initial: "validate", states: STATES } },
             { sessionId: W2, seq: 2, eventType: "workflow.failed", createdAt: at(307, t2), data: { runId: `run-${W2}`, stateId: "provision", outcome: null,
-                error: { code: "timed_out", message: "provision timed out after 300 s." } } },
+                error: { code: "timed_out", message: failureMessage } } },
         ],
         [W3]: () => {
             const data = (stateId, extra = {}) => ({ runId: `run-${W3}`, nodeExecutionId: `nx-${stateId}-1`, stateId, scopeId: "root", ordinal: 1, type: "script", ...extra });
@@ -503,6 +503,77 @@ test("entry points (phone): the failure banner and the Node panel open a bottom 
     await timeline.locator('[data-action="replay-back"]').click();
     await expect(timeline).toHaveAttribute("data-mode", "history");
     await expect(main.locator('[data-action="rerun-from-timeline"]')).toHaveCount(0);
+    expect(errors).toEqual([]);
+});
+
+// Owner bug 3 (build 4.2): from Live, Step back pressed three times where the pointer rests steps back three times; Step on
+// likewise; the bar, the transport and the slider keep their boxes in Live and in history.
+for (const [label, viewport, touch] of [["desktop", DESKTOP, false], ["narrow desktop 640", { width: 640, height: 800 }, false], ["phone", PHONE, true]]) {
+    test.describe(`bug 3, ${label}`, () => {
+        test.use({ viewport, hasTouch: touch, isMobile: touch });
+        test(`bug 3 (${label}): the transport stays under the pointer between Live and history`, async ({ page }) => {
+            await routeRerun(page, { rerunDone: true });
+            const main = await openWorkflow(page, 3);
+            const bar = main.getByRole("group", { name: "Timeline" });
+            const slider = bar.getByRole("slider", { name: "Timeline position" });
+            await expect(bar).toHaveAttribute("data-mode", "live");
+            // A button's layout box is its wrapper's: the theme lifts a hovered button by a pixel.
+            const boxes = () => bar.evaluate(el => Object.fromEntries([["bar", el], ["slider", el.querySelector('input[type="range"]')],
+                ...["replay-back", "replay-play", "replay-on"].map(action => [action, el.querySelector(`[data-action="${action}"]`).closest(".ps-workflow-tool-wrap")])]
+                .map(([key, node]) => { const r = node.getBoundingClientRect(); return [key, [r.x, r.y, r.width, r.height].map(v => Math.round(v * 10) / 10)]; })));
+            const live = await boxes();
+            await shot(page, `bug3-${label.replace(/ /g, "-")}-live`);
+            const value = async () => Number(await slider.inputValue());
+            const press = async (action, earlier) => {
+                const box = await bar.locator(`[data-action="${action}"]`).boundingBox();
+                const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+                for (let i = 0; i < 3; i++) {
+                    const before = await value();
+                    if (touch) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
+                    await expect.poll(value, { timeout: 2000 }).not.toBe(before);
+                    if (earlier && i === 0) await shot(page, `bug3-${label.replace(/ /g, "-")}-history`);
+                    expect(earlier ? await value() < before : await value() > before, `${action} ${i + 1}`).toBe(true);
+                    expect(await page.evaluate(([px, py]) => document.elementFromPoint(px, py)?.closest("button")?.dataset.action ?? null, [x, y]),
+                        `${action} ${i + 1}`).toBe(action);
+                    expect(await boxes(), `${action} ${i + 1}`).toEqual(live);
+                }
+            };
+            await press("replay-back", true);
+            await expect(bar).toHaveAttribute("data-mode", "history");
+            await press("replay-on", false);
+            await expect(bar).toHaveAttribute("data-mode", "live");
+        });
+    });
+}
+
+// Owner bug 6 (build 4.2, after-bug3-640-history.png): at 640 px the run picker "#3 ▾" covered the state chip ("#3 ▾ompleted").
+// The picker and the chip keep their widths side by side; the meta (the origin first) gives way.
+test("bug 6: at 640 px with a long re-run origin the run picker never covers the state chip", async ({ page }) => {
+    await page.setViewportSize({ width: 640, height: 800 });
+    const errors = watchErrors(page);
+    const origin = "reconcile_the_provisioned_cluster_inventory_with_the_capacity_plan_and_notify".slice(0, 64);
+    await routeRerun(page, { rerunDone: true, rerunOrigin: { mode: "run_again", stateId: origin } });
+    const main = await openWorkflow(page, 3);
+    const status = main.locator('.ps-wf-bar.is-run [data-wf-chrome="status"]');
+    const chip = status.locator(".ps-wf-state");
+    await expect(chip).toHaveText("Completed");
+    await expect(status.locator('[data-wf-chrome="meta"]')).toContainText(origin.slice(0, 3));
+    const geometry = await status.evaluate((group) => {
+        const box = (element) => element.getBoundingClientRect().toJSON();
+        const chipEl = group.querySelector(".ps-wf-state");
+        // The picker's own parts (its label, face and select), not only its group's box, which may be narrower than they are.
+        const pickers = [...group.querySelectorAll(".ps-wf-picker-label, .ps-wf-picker-face, .ps-wf-picker-native")].map(box);
+        const chipBox = box(chipEl);
+        const onTop = [0.1, 0.5, 0.9].every((at) => chipEl.contains(document.elementFromPoint(chipBox.left + chipBox.width * at, chipBox.top + chipBox.height / 2)));
+        return { pickers, chip: chipBox, whole: chipEl.scrollWidth <= chipEl.clientWidth + 1, onTop };
+    });
+    const words = JSON.stringify(geometry);
+    expect(geometry.pickers.length, words).toBeGreaterThanOrEqual(2);
+    const intersect = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+    expect(geometry.pickers.some((part) => intersect(part, geometry.chip)), `the picker and the chip do not intersect ${words}`).toBe(false);
+    expect(geometry.whole, `the chip shows all its words ${words}`).toBe(true);
+    expect(geometry.onTop, `nothing covers the chip ${words}`).toBe(true);
+    await shot(page, "bug6-run-header-640");
     expect(errors).toEqual([]);
 });
 
@@ -1303,6 +1374,32 @@ test.describe("UX C2", () => {
             expect(shown.clippedX || shown.clippedY, `not clipped ${words}`).toBe(false);
             expect(shown.toggle.height, "two lines at most").toBeLessThanOrEqual(2 * shown.lineHeight + 24 + 1);
             for (const action of [shown.details, shown.rerun]) expect(action.top, `actions on the next row ${words}`).toBeGreaterThanOrEqual(shown.line.bottom - 1);
+            expect(errors).toEqual([]);
+        });
+
+        // Owner bug 5 (build 4.2): the toggle computed display: flow-root, so its 2-line clamp did nothing and an 84-character
+        // sentence took 3 lines.
+        test("bug 5: an 84-character failure sentence is 2 lines on a phone, and all of it after a tap", async ({ page }) => {
+            await page.setViewportSize(PHONE);
+            const errors = watchErrors(page);
+            const SENTENCE = "provision failed: Health probe failed because payment-gateway returned HTTP 503 now.";
+            expect(SENTENCE).toHaveLength(84);
+            await routeRerun(page, { failureMessage: SENTENCE.slice("provision failed: ".length) });
+            const main = await openWorkflow(page, 2);
+            const toggle = main.locator(".ps-wf-failure > .ps-wf-line.is-error").getByRole("button");
+            await expect(toggle).toHaveText(SENTENCE);
+            const words = () => toggle.evaluate((element) => {
+                const text = element.firstElementChild ?? element;
+                const lineHeight = parseFloat(getComputedStyle(element).lineHeight);
+                return { lines: Math.round(text.getBoundingClientRect().height / lineHeight), clipped: text.scrollHeight > text.clientHeight + 1 };
+            });
+            expect(await words()).toEqual({ lines: 2, clipped: true });
+            await shot(page, "bug5-failure-clamped-390");
+            await toggle.tap();
+            await expect(toggle).toHaveAttribute("aria-expanded", "true");
+            expect(await words()).toEqual({ lines: 3, clipped: false });
+            await expect(toggle).toHaveText(SENTENCE);
+            await shot(page, "bug5-failure-open-390");
             expect(errors).toEqual([]);
         });
 
