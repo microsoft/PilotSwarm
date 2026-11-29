@@ -13,7 +13,7 @@ import {
     workflowDrawableInput, workflowInputsShape, workflowRunInputs, workflowStartAnotherShape,
     workflowApprovalView,
 } from "../../core/src/workflow-commands.js";
-import { workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowShortTime, workflowStartModels, workflowTimeTitle, workflowUtcClock, workflowUtcTitle,
+import { workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowShortTime, workflowStartModels, workflowTimeTitle, workflowClock, workflowZoneName, workflowZoneTime,
 } from "../../core/src/workflow-words.js";
 import {
     normalizeWorkflowDecisionCapability, reconcileWorkflowDecisionOverrideSelection,
@@ -44,7 +44,7 @@ import { WorkflowGraph } from "./workflow-graph.js";
 import { workflowLifecycleAtOf } from "../../core/src/workflow-lifecycle.js";
 import {
     workflowRerunButtonState, workflowRerunCanStart, workflowRerunChip, workflowRerunChipTitle, workflowRerunDraft, workflowRerunDraftChange, workflowRerunDraftOutput,
-    workflowRerunLogRows, workflowRerunReruns, workflowRerunSelectionKey, workflowRerunSheet, workflowRerunStartRequest, workflowRerunSupplyFields,
+    workflowRerunLogRows, workflowRerunRerunLinks, workflowRerunSelectionKey, workflowRerunSheet, workflowRerunStartRequest, workflowRerunSupplyFields,
     workflowRerunTimeline,
 } from "../../core/src/workflow-rerun.js";
 import { WorkflowToolButton } from "./workflow-tool-button.js";
@@ -130,16 +130,16 @@ export function shownTimeTitle(value) {
 }
 
 /**
- * Review fixes, ruling 8: a Workflow's start as the run header, both lists and the picker say it, "17:37 UTC"
- * (workflowUtcClock); runClockTitle, its tooltip, has the date and seconds.
+ * A Workflow's start as the run header, both lists and the picker say it, "17:37 PST" (workflowClock); runClockTitle, its
+ * tooltip, has the date and seconds.
  */
 export function runClock(value) {
-    return workflowUtcClock(value);
+    return workflowClock(value);
 }
 
-/** A run clock's tooltip: "2026-11-28 17:37:04 UTC" (workflowUtcTitle). */
+/** A run clock's tooltip: "2026-11-28 17:37:04 PST" (workflowTimeTitle). */
 export function runClockTitle(value) {
-    return workflowUtcTitle(value);
+    return workflowTimeTitle(value);
 }
 
 /**
@@ -886,7 +886,8 @@ function WorkflowList({ controller, definition, byId, views, onOpen, onStart, on
                     const model = workflowChildModel(view);
                     const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
                     const times = workflowSessionClock(session, view, histories?.get?.(row.sessionId)?.events);
-                    const reason = state?.key === "failed" ? workflowRunFailure(model?.run ?? null, histories?.get?.(row.sessionId)?.events, { runId: live?.runId ?? null })?.headline ?? null : null;
+                    const reason = state?.key === "failed" ? workflowRunFailure(model?.run ?? null, histories?.get?.(row.sessionId)?.events,
+                        { runId: live?.runId ?? null, graph: model?.graph })?.headline ?? null : null;
                     // Review UI-16: a real row with cells; its action is a named button in its first cell (a click anywhere on
                     // the row does the same).
                     return h("div", { key: row.sessionId, role: "row", className: "ps-wf-list-row is-action", "data-session-id": row.sessionId,
@@ -1091,8 +1092,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const revisionWords = savedRevision !== null ? `rev ${savedRevision}` : revision !== null ? `rev ${revision}` : null;
     // Fix 2 (ruling 11): the run's one failure sentence (its read, else its own end event), shared by the banner, the Node
     // and both lists.
-    const failure = React.useMemo(() => state?.key === "failed" ? workflowRunFailure(readModel?.run ?? null, events, { runId }) : null,
-        [state?.key, readModel?.run, events, runId]);
+    const failure = React.useMemo(() => state?.key === "failed" ? workflowRunFailure(readModel?.run ?? null, events, { runId, graph: readModel?.graph }) : null,
+        [state?.key, readModel?.run, readModel?.graph, events, runId]);
     const [stopping, setStopping] = React.useState(false);
     // r3 (390 px): a phone shows the failure on one line beside Details; a tap on it shows all of it.
     const [failureOpen, setFailureOpen] = React.useState(false);
@@ -1114,7 +1115,11 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const nodeRerun = rerunnable ? { stateOf: rerunState, open: openRerun, numberOf, workflowNumber: workflow.number } : null;
     const rerunOf = readModel?.run?.rerunOf ?? null;
     const rerunChip = workflowRerunChip(rerunOf, { numberOf, phone });
-    const rerunsChip = workflowRerunReruns(readModel?.reruns, { numberOf });
+    // UX C2 (ruling 7): "Re-run as #6, #5", each number a link to that Workflow, on a desktop and a phone.
+    const rerunsLinks = workflowRerunRerunLinks(readModel?.reruns, { numberOf });
+    const rerunsChip = rerunsLinks.length ? h(React.Fragment, null, "Re-run as ", ...rerunsLinks.flatMap((item, index) => [index ? ", " : null,
+        h("button", { key: item.workflowId, type: "button", className: "ps-link-button", "data-action": "open-rerun", "data-session": item.workflowId,
+            title: `Open ${item.label}`, onClick: () => onOpen(item.workflowId) }, item.label)])) : null;
     const rerunOpenable = rerunOf && rerunOf.originGone !== true && Boolean(numberOf?.(rerunOf.workflowId));
     const rerunClass = `ps-wf-rerun-of${rerunOf?.mode === "supply" ? " is-supplied" : ""}`;
     const rerunLink = rerunChip ? h(rerunOpenable ? "button" : "span", { key: "rerun-of",
@@ -1141,6 +1146,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const has = operation => controls.find(control => control.operation === operation) ?? null;
     const pause = has("pause"), resume = has("resume"), stop = has("stop"), cancel = has("cancel");
     const panel = WORKFLOW_RUN_PANELS.includes(tab.runPanel) ? tab.runPanel : null;
+    // UX C2 (ruling 4): with the failed step's Node panel open (live), its own Re-run from here… is the one; the banner drops it.
+    const bannerRerun = failureRerun && !(panel === "node" && !frame && nodeRerun && failure?.stateId && selected?.id === failure.stateId) ? failureRerun : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
     const select = (id, { open = false } = {}) => {
@@ -1158,13 +1165,18 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     // Its words in full, for the header's tooltip: the start with its date and zone, and how long it ran.
     const headerTitle = [revisionWords, times.started !== null ? `started ${runClockTitle(times.started)}` : null,
         took ? `ran ${took}` : null].filter(Boolean).join(" · ");
+    // UX C2 (ruling 2): each part its own box, so the meta gives way in order (the re-run origin, then the start) and the
+    // elapsed time and revision never do.
+    const part = (name, words) => (words ? h("span", { key: name, "data-part": name }, words) : null);
+    const meta = joinMeta([part("rev", revisionWords), rerunLink, rerunsChip ? h("span", { key: "reruns", "data-field": "reruns" }, rerunsChip) : null,
+        part("started", started), part("took", took)]);
     return h("div", { className: "ps-wf-body", "data-session-id": sessionId },
         h("div", { className: "ps-wf-bar is-run", "data-wf-chrome": "run-row" },
             back,
             phone && !pickerInHeader ? h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }) : null,
             // A phone's second header row: the time taken joins the state ("Running · 2:45"); its start and revision move to
             // the state's tooltip and the picker's options (owner, 2026-11-06T13:43Z: relocated, not removed).
-            // Fix 2, ruling 8: the phone's state tooltip has the start in full (date, seconds, UTC) and where a re-run started.
+            // Fix 2, ruling 8: the phone's state tooltip has the start in full (date, seconds, zone) and where a re-run started.
             phone
                 ? h(StateChip, { state, time: took,
                     title: [state.title, times.started !== null ? `Started ${runClockTitle(times.started)}` : null, revisionWords,
@@ -1172,12 +1184,13 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 : null,
             phone ? (rerunLink ? h("span", { className: "ps-wf-bar-meta", "data-wf-chrome": "meta" }, rerunLink) : null)
                 // Fix 2, ruling 9: a desktop's face, picker, state and meta, is one status group that never wraps, apart from the
-                // controls: "#1 ▾ Running · rev 2 · re-run from X · 17:37 UTC · 2:00:35"; only the re-run origin gives way.
+                // controls: "#1 ▾ Running · rev 2 · re-run from X · 17:37 PST · 2:00:35"; only the re-run origin gives way.
                 : h("span", { className: "ps-wf-bar-status", "data-wf-chrome": "status" },
                     pickerInHeader ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
                     h(StateChip, { state }),
-                    h("span", { className: "ps-wf-bar-text ps-wf-bar-meta", "data-wf-chrome": "meta", title: headerTitle || undefined },
-                        ...joinMeta([revisionWords, rerunLink, rerunsChip ? h("span", { key: "reruns", "data-field": "reruns" }, rerunsChip) : null, started, took]))),
+                    // Fix 3 (ruling 5): " · " between the state and its meta, as between the meta's own parts.
+                    meta.length ? h("span", { className: "ps-wf-bar-sep", "aria-hidden": "true" }, "·") : null,
+                    h("span", { className: "ps-wf-bar-text ps-wf-bar-meta", "data-wf-chrome": "meta", title: headerTitle || undefined }, ...meta)),
             phone && rerunsChip ? h("span", { className: "ps-wf-bar-meta", "data-field": "reruns" }, rerunsChip) : null,
             child?.spawnedBy ? h("button", { type: "button", className: "ps-mini-button", "data-field": "spawned-by",
                 "data-session": child.spawnedBy.workflowId,
@@ -1207,17 +1220,16 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                     onClick: () => setFailureOpen(open => !open) }, failure.headline) : failure.headline),
             h(WorkflowFailureDetails, { failure, runId, executionValues: view.executionValues ?? null,
                 onReadWholeValue: executionId => { controller.loadWorkflowExecutionValue(sessionId, { runId, executionId }).catch(() => {}); } }),
-            failureRerun ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-failure",
+            bannerRerun ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-failure",
                 disabled: !failureRerun.enabled, title: failureRerun.title, onClick: () => openRerun(null, null) }, "Re-run from here…") : null,
-            failureRerun && !failureRerun.enabled && failureRerun.title ? h("span", { className: "ps-wf-muted ps-wf-why", "data-field": "rerun-why" }, failureRerun.title) : null) : null,
+            bannerRerun && !failureRerun.enabled && failureRerun.title ? h("span", { className: "ps-wf-muted ps-wf-why", "data-field": "rerun-why" }, failureRerun.title) : null) : null,
         readError ? h("p", { className: "ps-wf-line is-error", role: "alert" }, `This Workflow could not be read: ${readError} `,
             h("button", { type: "button", className: "ps-mini-button", onClick: () => controller.ensureWorkflowReadModel(sessionId, { force: true }) }, "Retry")) : null,
         notice ? h(WorkflowRunCommandNotice, { controller, sessionId, notice }) : null,
         h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels: variables ? WORKFLOW_RUN_PANELS : WORKFLOW_RUN_PANELS.filter(id => id !== "variables"),
             panel, mobile, phone, side, onPanel: id => setTab({ runPanel: id }) },
             panel === "node" ? h(RunNodePanel, { controller, child: replayed ? { ...child, nodes } : child, selected, replayFrame: replayed ? frame : null,
-                // Review R2: the run's end as the moment shown has it (a replay before the end has none).
-                terminalState: (replayed ?? projection)?.status?.terminalState ?? null,
+                // Review R2: the run's failure only once the moment shown has its end (a replay before the end has none).
                 failure: (replayed ?? projection)?.status?.terminalState ? failure : null,
                 liveBranchIndex: branchIndex, onLiveBranch: index => setBranchPick({ key: branchKey, index }),
                 visits, rerun: nodeRerun, onLog: () => { setLogScope("node"); setTab({ runPanel: "log" }); } }) : null,
@@ -1330,7 +1342,8 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
     };
     // Review 2026-11-28 (UX-A10): one name, Live, ended or not; Live shows the newest visit as "● Live 19:27:58 · signoff".
     const liveWord = "Live";
-    const liveWords = count ? `Live ${[workflowShortTime(frames[newest].atMs), frames[newest].stateId].filter(Boolean).join(" · ")}` : "";
+    // UX C2 (ruling 21): the Live control's one time says the reader's zone ("Live 23:21:47 PST · done").
+    const liveWords = count ? `Live ${[workflowZoneTime(frames[newest].atMs), frames[newest].stateId].filter(Boolean).join(" · ")}` : "";
     const words = count === 0 ? "No steps yet"
         : live ? liveWords
             : `${workflowReplayLabel(frames[index])} · ${newest - index} newer`;
@@ -1388,7 +1401,7 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
  * select keeps the name "Workflow" and its value. The newest Workflows' states and starts come from their read models
  * and events, read as the Workflows list reads them (the shown one by its own view).
  */
-export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, phone = false }) {
+export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, phone = false, onDefinition = null }) {
     const id = `wf-number-${React.useId().replace(/:/g, "")}`;
     const byId = useControllerSelector(controller, state => state.sessions.byId);
     const views = useControllerSelector(controller, state => state.ui.workflowViews);
@@ -1420,7 +1433,7 @@ export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, p
             words: workflowPickerOptionLabel({ number: row.number, version: workflowChildDefinitionFacts(view).version, state,
                 started: times.started !== null ? runClock(times.started) : null,
                 revision: phone ? revision : null, origin: phone ? origin : null }),
-            // Fix 2, ruling 8: the full start (date, seconds, UTC) is each option's tooltip and the face's.
+            // Fix 2, ruling 8: the full start (date, seconds, zone) is each option's tooltip and the face's.
             title: workflowPickerTitle({ number: row.number, state, revision, origin,
                 started: times.started !== null ? runClockTitle(times.started) : null,
                 took: times.took !== null ? workflowElapsedText(times.took) : null }),
@@ -1430,11 +1443,14 @@ export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, p
     // OF-S2-8 (owner, 2026-11-07T23:19Z): the picker says what it picks, "Workflow", in words beside it.
     return h(FacedPicker, { id, label: "Workflow", kind: "is-number", chrome: "run-picker", face: shown ? workflowPickerFace(shown.number) : "—", value: chosen,
         faceTitle: shown ? labels.get(shown.sessionId)?.title || null : null,
-        onChange: event => onOpen(event.target.value === "__all__" ? null : event.target.value) },
+        onChange: event => (event.target.value === "__definition__" && onDefinition ? onDefinition()
+            : onOpen(event.target.value === "__all__" ? null : event.target.value)) },
         h("optgroup", { label: workflowPickerGroupLabel(count) },
             rows.map(row => h("option", { key: row.sessionId, value: row.sessionId, title: labels.get(row.sessionId).title || undefined },
                 labels.get(row.sessionId).words))),
-        h("option", { value: "__all__" }, "All Workflows"));
+        h("option", { value: "__all__" }, "All Workflows"),
+        // UX C2 (#5): on a phone's one header row, the Definition view is in this picker.
+        onDefinition ? h("option", { value: "__definition__" }, "Definition") : null);
 }
 
 /**
@@ -1484,7 +1500,7 @@ export function useWorkflowRevisionYaml(controller, sessionId, view, model, want
  * else the node's latest visit by then; `visits` (the timeline's, as recorded) give an output recorded after that moment.
  */
 export function RunNodePanel({ controller, child, selected, onLog = null, replayFrame = null, visits = null, rerun = null,
-    liveBranchIndex = null, onLiveBranch = null, terminalState = null, failure = null }) {
+    liveBranchIndex = null, onLiveBranch = null, failure = null }) {
     const { sessionId, view, projection } = child;
     const sessionName = React.useCallback(id => {
         if (typeof child.sessionName === "function") return child.sessionName(id);
@@ -1528,7 +1544,6 @@ export function RunNodePanel({ controller, child, selected, onLog = null, replay
             selection: replayFrame ? null : view.selectedExecution ?? null,
             // Phase 3 I7: Re-run from here… for the visit shown.
             rerun,
-            terminalState,
             failure,
             onBranch: index => {
                 if (replayFrame) setReplayPick({ key: replayKey, index });
@@ -1581,7 +1596,8 @@ export function WorkflowApprovalDetails({ controller, sessionId, approval }) {
                 answered.reason ? h("span", { className: "ps-wf-muted" }, ` · ${answered.reason}`) : null) : null,
             h("p", { className: "ps-wf-approval-question", "data-field": "approval-question", style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } },
                 approval.question),
-            due && !sent ? h("p", { className: "ps-wf-muted", "data-field": "approval-due", title: workflowUtcTitle(approval.deadlineAt) ?? undefined }, due) : null,
+            // UX C2 (ruling 1): the verdict line is the strongest text after the title, never muted.
+            due && !sent ? h("p", { className: "ps-wf-status-line", "data-field": "approval-due", title: workflowTimeTitle(approval.deadlineAt) ?? undefined }, due) : null,
             canAnswer ? h("label", { className: "ps-wf-approval-reason" }, h("span", null, "Reason (optional)"),
                 h("input", { ref: reasonRef, className: "ps-workflow-input", type: "text", value: reason, maxLength: 2_000, placeholder: "Required to reject", "data-field": "approval-reason",
                     "aria-invalid": needReason || undefined, "aria-describedby": needReason ? `ps-wf-approval-need-${approval.approvalId}` : undefined,
@@ -1605,9 +1621,16 @@ export function WorkflowApprovalDetails({ controller, sessionId, approval }) {
 /** A proposal's context in one line: its first keys and short values ("change: Read this full context · secretless: …"). */
 export function workflowApprovalDigest(context) {
     if (context === null || context === undefined) return null;
+    // UX C2 (ruling 11): "key: value · key: value", never raw JSON: a JSON text is read as its value, and a nested object or
+    // list is named by its shape ("{…}", "[3 items]"); the whole JSON shows when the Context opens.
+    if (typeof context === "string" && /^\s*[{[]/.test(context)) {
+        try { return workflowApprovalDigest(JSON.parse(context)); } catch { /* not whole JSON: shown as text */ }
+    }
     if (typeof context !== "object") return String(context).slice(0, 80);
+    if (Array.isArray(context)) return `${context.length} ${context.length === 1 ? "item" : "items"}`;
     const parts = Object.entries(context).slice(0, 3).map(([key, value]) => {
-        const shown = typeof value === "string" ? value : JSON.stringify(value);
+        const shown = typeof value === "string" ? value : Array.isArray(value) ? `[${value.length} ${value.length === 1 ? "item" : "items"}]`
+            : value !== null && typeof value === "object" ? "{…}" : JSON.stringify(value);
         return `${key}: ${shown.length > 32 ? `${shown.slice(0, 31)}…` : shown}`;
     });
     const line = parts.join(" · ");
@@ -1747,7 +1770,10 @@ export function WorkflowLog({ events, runId, runs = null, replay = null, numberO
             ? "Reading older lines…" : "This visit's line is not loaded.")
         : shown.around ? h("p", { className: "ps-wf-muted", "data-log": "around" }, "Around the visit shown. Live shows the newest.")
         : null;
-    return h(React.Fragment, null, note, h("ol", { className: "ps-wf-log", "aria-label": "Workflow log", ref: listRef },
+    // UX C2 (ruling 21): the Log's times are the reader's, its zone said once, in its caption.
+    const zone = workflowZoneName(Date.now());
+    return h(React.Fragment, null, note, h("p", { className: "ps-wf-log-zone", "data-field": "log-zone" }, `Times ${zone}`),
+        h("ol", { className: "ps-wf-log", "aria-label": `Workflow log, times ${zone}`, ref: listRef },
         items.map((row, index) => {
             if (row.fold === "reused") {
                 return h("li", { key: `reused-${row.seq ?? index}`, className: "ps-wf-log-fold", "data-log": "reused" },

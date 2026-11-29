@@ -3152,6 +3152,20 @@ export class WorkflowStore {
         return new Set(ids.filter(id => !live.has(id)));
     }
 
+    /**
+     * UX C2 (ruling 5): the names the portal knows `people` by ({ provider, subject }), by "provider\0subject"; a person
+     * with no name is left out. Callers show the name only, never the sign-in identity.
+     */
+    async readPersonDisplayNames(people: ReadonlyArray<{ provider: string; subject: string }>): Promise<Map<string, string>> {
+        if (people.length === 0) return new Map();
+        const { rows } = await this.pool.query(
+            `SELECT u.provider, u.subject, u.display_name
+               FROM jsonb_to_recordset($1::jsonb) AS p(provider text, subject text)
+               JOIN ${this.t.users} u ON u.provider = p.provider AND u.subject = p.subject
+              WHERE u.display_name IS NOT NULL AND u.display_name <> ''`, [JSON.stringify(people)]);
+        return new Map(rows.map(row => [`${str(row, "provider")}\u0000${str(row, "subject")}`, str(row, "display_name")]));
+    }
+
     /** Recent re-runs created from `sourceWorkflowSessionId`, newest first (uses partial index workflow_runs_by_rerun_of_workflow). */
     async listWorkflowReruns(sourceWorkflowSessionId: string, limit = 50): Promise<Array<{
         workflowSessionId: string;

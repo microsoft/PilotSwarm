@@ -7,9 +7,10 @@ import {
     workflowRevisionErrorsText, workflowJoinWords, workflowVisitScope, workflowNotReachedText, workflowItemList,
 } from "../../core/src/workflow-view.js";
 import { workflowRunPickerModel } from "../../core/src/workflow-run-picker.js";
-import { workflowNodeSummary, workflowRouteTaken } from "../../core/src/workflow-node-summary.js";
+import { workflowIsRunFailureVisit, workflowNodeSummary, workflowRouteTaken } from "../../core/src/workflow-node-summary.js";
 import { workflowDecisionSummary } from "../../core/src/workflow-decision.js";
-import { workflowOutcomeWord, workflowShortTime, workflowTimeTitle } from "../../core/src/workflow-words.js";
+import { workflowErrorDetailView } from "../../core/src/workflow-error-words.js";
+import { workflowOutcomeWord, workflowShortTime, workflowTimeTitle, workflowZoneName } from "../../core/src/workflow-words.js";
 import { WORKFLOW_BASE_INSTRUCTIONS_CHANGED, WORKFLOW_BASE_INSTRUCTIONS_OWNER_ONLY, workflowCharsWords } from "../../core/src/workflow-agent-log.js";
 import { workflowTabButtonTip, workflowVersionCompareSides } from "../../core/src/workflow-owner.js";
 import { WorkflowToolButton } from "./workflow-tool-button.js";
@@ -173,7 +174,12 @@ export function WorkflowFailureDetails({ failure, runId = null, executionValues 
     if (!failure?.details || (failure.details === failure.words && !failure.leavesOut)) return null;
     const canRead = Boolean(failure.leavesOut && failure.executionId && runId && onReadWholeValue);
     const whole = canRead ? workflowWholeValue(workflowExecutionValue(executionValues, runId, failure.executionId)) : null;
-    return h("details", { className: "ps-wf-failure-details" }, h("summary", null, "Details"), h("pre", null, failure.details),
+    // UX C2 (ruling 9b): a readable line first, then stderr (at most 20 lines); the error as it arrived only under Raw.
+    const view = workflowErrorDetailView(failure.details);
+    return h("details", { className: "ps-wf-failure-details" }, h("summary", null, "Details"),
+        view?.line ? h("p", { className: "ps-wf-failure-detail-line", "data-field": "failure-detail-line" }, view.line) : null,
+        view?.stderr ? h("pre", { "data-field": "failure-stderr" }, view.stderr) : null,
+        h("details", { className: "ps-wf-failure-raw", "data-field": "failure-raw" }, h("summary", null, "Raw"), h("pre", null, failure.details)),
         canRead ? h("button", { type: "button", className: "ps-mini-button", "data-action": "whole-error", "data-execution": failure.executionId,
             disabled: whole?.kind === "loading", onClick: () => onReadWholeValue(failure.executionId) },
         whole && whole.kind !== "loading" ? "Show all again" : "Show all") : null,
@@ -521,7 +527,8 @@ function OlderAgentHistory({ older, agentSessionId, onOlderAgentHistory, olderAg
 export function WorkflowAgentLog({ log, failed = null, onMore = null, nodeId = null, readInstructions = null, onInstructions = null,
     onOlderAgentHistory = null, olderAgentHistoryLoading = null, onOlderVisits = null, openBodies = false, onOpenSession = null }) {
     return h("div", { className: "ps-wf-alog", "aria-label": nodeId ? `Log of node ${nodeId}` : "Agent node log" },
-        h("p", { className: "ps-wf-muted ps-wf-alog-note" }, log.note),
+        // UX C2 (ruling 21): the rows' times are the reader's; the zone is said once, here.
+        h("p", { className: "ps-wf-muted ps-wf-alog-note" }, `${log.note} · times ${workflowZoneName(Date.now())}`),
         log.groups.length ? null : h("p", { className: "ps-wf-muted" }, "Not reached"),
         log.groups.map(group => h("section", { key: group.visitId, className: "ps-wf-alog-visit", "data-visit": group.ordinal ?? undefined },
             h("h3", null, group.header, group.status ? h("span", { className: "ps-wf-alog-status" }, ` · ${group.status}`) : null),
@@ -572,13 +579,13 @@ export function workflowNodeDetailsVisit(node, { runId, selection, branch, repla
  */
 export function WorkflowNodeSummary({ selected, nodes, select, openSession = null, runId = null, executionValues = null, onReadWholeValue = null,
     branchIndex = null, onBranch = null, onLog = null, sections = null, replay = null, visits = null, selection = null, sessionName = null, rerun = null, hideNow = false, mayAnswer = false,
-    terminalState = null, failure = null }) {
+    failure = null }) {
     const branch = workflowBranchChoice(selected.branches, branchIndex);
     const current = branch ? branch.execution : selected.current ?? null;
     const visit = workflowNodeDetailsVisit(selected, { runId, selection, branch, replay });
     // Review 2026-11-28 (R2): the route the visit shown took, from evidence only; ▶ in Next and "took" in the verdict.
     const taken = visit ? workflowRouteTaken(selected, visit, visits ?? selected.executions,
-        { atMs: replay?.frame?.atMs ?? null, terminalState }) : null;
+        { atMs: replay?.frame?.atMs ?? null }) : null;
     // Review UI-3: a chosen item shows its own result (its latest ended visit in that item), never another item's.
     const summary = workflowNodeSummary(selected, { execution: current, taken, mayAnswer, failure, ...(branch ? { ended: branch.ended ?? null } : {}) });
     const fact = (label, value, extra = {}) => value ? h("div", { className: "ps-wf-fact", key: label, ...extra, title: extra.title ?? undefined },
@@ -604,7 +611,8 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
     // actions, Next, then the facts and the visit's Input ▸ and Output ▸, closed. A sentence that only repeats the head
     // ("Waits 20 s.", "Ends the Workflow: failed.") is left out, as are "Type Decision" and the message type the head names.
     const kind = selected.kind ?? selected.type;
-    const stub = kind === "wait" || (kind === "terminal" && /^Ends the Workflow: /.test(summary.what || ""));
+    // UX C2 (ruling 12): a send's "Sends a Note@1 message to the parent session." restates its head ("Send · Note@1") too.
+    const stub = kind === "wait" || kind === "send" || (kind === "terminal" && /^Ends the Workflow: /.test(summary.what || ""));
     const what = summary.what && (selected.about?.description || !stub) ? summary.what : null;
     const actions = [
         rerunState ? h("button", { key: "rerun", type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-node",
@@ -651,7 +659,9 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
                 { "data-fact": "receive-taken" }) : null,
             decision?.model ? fact("Model", decision.model, { "data-fact": "decision-model" }) : null,
             decision?.latency ? fact("Latency", decision.latency, { "data-fact": "decision-latency" }) : null),
-        io ? h(WorkflowVisitSection, { key: io.id, io, result: !result, said: verdict && io.output.semantic, runId, executionValues, onReadWholeValue, onOpenOrigin: openSession }) : null,
+        // UX C2 (ruling 19): the failed visit's sentence is the verdict line's; its Error is not said again.
+        io ? h(WorkflowVisitSection, { key: io.id, io, result: !result, said: (verdict && io.output.semantic)
+            || (!hideNow && io.output.error && io.id === current?.id && workflowIsRunFailureVisit(selected, current, failure)), runId, executionValues, onReadWholeValue, onOpenOrigin: openSession }) : null,
         result ? h("div", { className: `ps-wf-result${result.error ? " is-error" : ""}`, "data-fact": "result" },
             h("h3", null, result.label),
             h(CodeBlock, { text: result.text, language: "auto" }),

@@ -117,9 +117,10 @@ export function workflowVisitBadge(runs, partial = false) {
 }
 
 /** Review 18:45Z: an Ask's answer in its own words, as its Now line and state say it. */
-const ASK_ANSWER_WORDS = Object.freeze({ responded: "✓ answered", declined: "✕ declined", timed_out: "✕ limit" });
+// UX C2 (ruling 6): an answered Ask reads as every finished visit does, "Done · answered".
+const ASK_ANSWER_WORDS = Object.freeze({ responded: "Done · answered", declined: "✕ declined", timed_out: "✕ limit" });
 
-/** An Ask's answer: "Waiting · answer" while it waits (`pending`); "✓ answered", "✕ declined" or "✕ limit" when done; else null. */
+/** An Ask's answer: "Waiting · answer" while it waits (`pending`); "Done · answered", "✕ declined" or "✕ limit" when done; else null. */
 export function workflowAskAnswerWords(outcome, pending = false) {
     if (pending) return "Waiting · answer";
     return typeof outcome === "string" && Object.hasOwn(ASK_ANSWER_WORDS, outcome) ? ASK_ANSWER_WORDS[outcome] : null;
@@ -168,9 +169,9 @@ export function workflowItemsFraction(ok, total) {
 const msOf = value => (value instanceof Date ? value.getTime() : typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN);
 
 /**
- * A time as every Workflow screen shows it (D-W7): the local clock ("08:31:05") on the day it is, the local date and
- * clock on another day ("2026-11-06 08:31:05"), with no zone name (workflowTimeTitle, its tooltip, has it). Null when it
- * cannot be read.
+ * A time as every Workflow screen shows it (D-W7), in a stacked list: the local clock ("08:31:05") on the day it is, the
+ * local date and clock on another day ("2026-11-06 08:31:05"), with no zone name (the list says it once, workflowZoneName;
+ * workflowTimeTitle, its tooltip, has it). Null when it cannot be read.
  */
 export function workflowShortTime(value, now = Date.now()) {
     const ms = msOf(value);
@@ -189,19 +190,27 @@ export function workflowTimeTitle(value) {
     return Number.isFinite(ms) ? formatLocalTime(ms) : null;
 }
 
-/**
- * Review 2026-11-28 (UX-A7): the one clock a Workflow's status lines, header and approvals say: "05:37 UTC"
- * (workflowUtcTitle, its tooltip, has the date and seconds). Null when it cannot be read.
- */
-export function workflowUtcClock(value) {
+/** The reader's zone's short name at `value` (now by default): "PST"; a stacked list says it once ("Times PST"). */
+export function workflowZoneName(value = Date.now()) {
     const ms = msOf(value);
-    return Number.isFinite(ms) ? `${new Date(ms).toISOString().slice(11, 16)} UTC` : null;
+    const full = Number.isFinite(ms) ? formatLocalTime(ms, { clock: true }) : null;
+    return full ? full.split(" ").at(-1) : null;
 }
 
-/** A UTC clock's tooltip and an answered approval's time: "2026-11-29 05:37:25 UTC". Null when it cannot be read. */
-export function workflowUtcTitle(value) {
+/** A single time with its seconds (the Live control, a visit's header): workflowShortTime and its zone ("08:31:05 PST"). */
+export function workflowZoneTime(value, now = Date.now()) {
+    const time = workflowShortTime(value, now);
+    return time ? `${time} ${workflowZoneName(value)}` : null;
+}
+
+/**
+ * A single time in a status line, a header or an approval: the local clock and its zone, "21:37 PST" (workflowTimeTitle,
+ * its tooltip, has the date and seconds). Null when it cannot be read.
+ */
+export function workflowClock(value) {
     const ms = msOf(value);
-    return Number.isFinite(ms) ? `${new Date(ms).toISOString().slice(0, 19).replace("T", " ")} UTC` : null;
+    const full = Number.isFinite(ms) ? formatLocalTime(ms, { clock: true }) : null;
+    return full ? full.replace(/^(\d{2}:\d{2}):\d{2} /, "$1 ") : null;
 }
 
 /** OF-S2-7: a context tier in words. */

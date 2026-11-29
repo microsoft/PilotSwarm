@@ -6,7 +6,7 @@
  * here for JSON syntax, size and depth only (R2-S4): Start's own 422 says what does not match the schema. Pure.
  */
 import { randomUuid } from "./random-id.js";
-import { workflowDuration, workflowOutcomeWord, workflowShortTime } from "./workflow-words.js";
+import { workflowDuration, workflowOutcomeWord, workflowZoneTime } from "./workflow-words.js";
 import { formatLocalTime } from "./formatting.js";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -409,7 +409,8 @@ export function workflowRerunSheet(plan, { draft = null, name = null, sourceNumb
             carried,
         },
         problems: revision.fits === false ? (Array.isArray(revision.problems) ? revision.problems : []).map(item => item?.message).filter(text) : [],
-        warnings: (Array.isArray(plan?.warnings) ? plan.warnings : []).map(item => item?.message).filter(text),
+        // UX C2 (ruling 7): the supplied step's "does not run" is the effect line's; it is not said again as a warning.
+        warnings: (Array.isArray(plan?.warnings) ? plan.warnings : []).filter(item => item?.code !== "result_supplied").map(item => item?.message).filter(text),
         start: `Start ${next}`,
     };
 }
@@ -439,15 +440,24 @@ export function workflowRerunChipTitle(rerunOf, { numberOf = null } = {}) {
 
 /** The re-runs of a Workflow (view.reruns) by number: "Re-run as #3" ("Re-run as #3, #4"); null when none is numbered. Pure. */
 export function workflowRerunReruns(reruns, { numberOf = null } = {}) {
-    const numbers = (Array.isArray(reruns) ? reruns : []).map(item => numbered(numberOf, item?.workflowId)).filter(Boolean);
+    const numbers = workflowRerunRerunLinks(reruns, { numberOf }).map(item => item.label);
     return numbers.length ? `Re-run as ${numbers.join(", ")}` : null;
 }
 
+/** UX C2 (ruling 7): each numbered re-run of a Workflow as a link: [{ workflowId, label: "#3" }], in workflowRerunReruns' order. Pure. */
+export function workflowRerunRerunLinks(reruns, { numberOf = null } = {}) {
+    return (Array.isArray(reruns) ? reruns : []).map(item => ({ workflowId: text(item?.workflowId), label: numbered(numberOf, item?.workflowId) }))
+        .filter(item => item.workflowId && item.label);
+}
+
+/** UX C2 (ruling 5): who supplied a result, as pause and resume say who: "by a person · Ada", "by this session", "by the system". */
 const actorWords = actor => {
     if (!isRecord(actor)) return null;
-    if (actor.kind === "agent" || actor.by === "this session" || actor.by === "another session") return "an agent";
+    if (actor.by === "this session") return "by this session";
+    if (actor.kind === "agent" || actor.by === "another session") return "by another session";
+    if (actor.kind === "system" || actor.by === "system") return text(actor.name) ? `by the system · ${actor.name.trim()}` : "by the system";
     const name = text(actor.name) ?? text(actor.displayName) ?? text(actor.display);
-    return name ?? (actor.kind === "user" || actor.by === "a person" ? "a person" : "the system");
+    return name ? `by a person · ${name}` : "by a person";
 };
 
 /**
@@ -463,9 +473,10 @@ export function workflowVisitProvenance(visit, { numberOf = null, workflowNumber
         const origin = isRecord(supplied.from) ? supplied.from : {};
         const from = numbered(numberOf, origin.workflowId);
         const by = actorWords(supplied.by);
-        const at = text(supplied.at) ? workflowShortTime(supplied.at, now) : null;
+        const at = text(supplied.at) ? workflowZoneTime(supplied.at, now) : null;
         const gone = origin.originGone === true;
-        return { kind: "supplied", head: [`✎ Supplied in ${here} (did not run)`, by ? `by ${by}` : null, at].filter(Boolean).join(" · "),
+        // UX C2 (ruling 5): "Supplied in #5 · by a person · Ada"; "did not run" is the Visits line's, the reason the verdict's.
+        return { kind: "supplied", head: [`✎ Supplied in ${here}`, by, at].filter(Boolean).join(" · "),
             reason: text(supplied.note), origin: `Replaced ${from ? `${from}'s` : "the earlier Workflow's"} visit`,
             workflowId: text(origin.workflowId), executionId: text(origin.executionId), open: gone ? null : `Open in ${from ?? "the earlier Workflow"}`, gone };
     }
@@ -474,7 +485,7 @@ export function workflowVisitProvenance(visit, { numberOf = null, workflowNumber
         const from = numbered(numberOf, reused.workflowId);
         const entered = Date.parse(visit.enteredAt ?? "");
         const ended = Date.parse(visit.endedAt ?? visit.completedAt ?? "");
-        const ran = Number.isFinite(entered) ? `ran ${workflowShortTime(entered, now)}` : null;
+        const ran = Number.isFinite(entered) ? `ran ${workflowZoneTime(entered, now)}` : null;
         const took = Number.isFinite(entered) && Number.isFinite(ended) && ended >= entered ? `took ${workflowDuration(ended - entered)}` : null;
         const gone = reused.originGone === true;
         return { kind: "reused", head: [`Reused from ${from ?? "an earlier Workflow"}`, ran, took].filter(Boolean).join(" · "), reason: null, origin: null,

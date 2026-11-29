@@ -7,7 +7,7 @@
  */
 import { workflowNodeResult } from "./workflow-node-summary.js";
 import { workflowVisitProvenance } from "./workflow-rerun.js";
-import { workflowRunsText, workflowShortTime, workflowTimeTitle } from "./workflow-words.js";
+import { workflowRunsText, workflowShortTime, workflowTimeTitle, workflowZoneName } from "./workflow-words.js";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const msOf = value => (typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN);
@@ -107,8 +107,26 @@ export function workflowSendReceiptPreview(preview, node) {
     return JSON.stringify(kept);
 }
 
+/**
+ * UX C2 (ruling 9a): what a send step sent, as its Output: its contract and its payload, never the envelope (ids, attempts,
+ * delivery time). Null when the read has neither.
+ */
+function sentOutput(node, full) {
+    const contract = typeof full.outbox?.contract === "string" ? full.outbox.contract : typeof node?.contract === "string" ? node.contract : null;
+    const payload = typeof full.outbox?.payloadPreview === "string" ? workflowVisitValueText(full.outbox.payloadPreview) : null;
+    if (!contract && !payload) return null;
+    // A payload cut short stays cut ("…"); Show all would read the envelope, so it is not offered.
+    if (payload?.truncated) return { text: `${JSON.stringify({ contract }, null, 2).slice(0, -2)},\n  "payload": ${payload.text}`, truncated: false };
+    return { text: JSON.stringify({ ...(contract ? { contract } : {}), ...(payload ? { payload: JSON.parse(payload.text) } : {}) }, null, 2), truncated: false };
+}
+
 /** Its output as recorded (`full`, ended): { kind, label, text, truncated, summary, semantic, error, executionId }. */
 function outputOf(node, full) {
+    if (workflowIsSendNode(node) && full.resultKind !== "runtime_error") {
+        const sent = sentOutput(node, full);
+        if (sent) return { kind: "output", label: WORKFLOW_VISIT_WORDS.output, text: sent.text, truncated: sent.truncated, summary: false,
+            semantic: false, error: false, executionId: full.id };
+    }
     const plain = node?.notReached ? { ...node, notReached: undefined } : node;
     const decision = node?.kind === "decision" || node?.type === "decision";
     // A Decision's semantic result and an error in words, as the node's result says them (workflowNodeResult).
@@ -138,7 +156,7 @@ function outputOf(node, full) {
  * item instead of the count). `input`: { text, truncated } as formatted JSON, or null when the read shown has none.
  * `output`: its recorded output as formatted JSON, a Decision's semantic result, or its error in words ({ kind: output,
  * error, none or pending, label, text, truncated, summary, semantic, error, executionId }), with `recordedAfter` ("Recorded
- * 2026-11-20 15:13:33 UTC, after this point") when a replay shows a moment before the visit ended. Null without a visit.
+ * 2026-11-20 15:13:33 PST, after this point") when a replay shows a moment before the visit ended. Null without a visit.
  * `provenance` (Phase 3 I7): where a re-run's reused or supplied visit came from (workflowVisitProvenance; `numberOf` and
  * `workflowNumber` number the Workflows), null for a visit that ran here.
  */
@@ -155,8 +173,11 @@ export function workflowVisitIo(node, visit, { recorded = null, atMs = null, now
     const count = !place && ordinal !== null && runs !== null && runs >= ordinal ? ` of ${workflowRunsText(runs, Boolean(node.partial))}` : "";
     const entered = clock(visit.enteredAt);
     const endedAt = ended && !after ? clock(full.endedAt ?? full.completedAt) : null;
-    const header = [ordinal === null ? "This visit" : `Visit ${ordinal}${count}`, place, entered ? `entered ${entered}` : null,
-        ended && !after ? (endedAt ? `ended ${endedAt}` : "ended") : "running"].filter(Boolean).join(" · ");
+    // UX C2 (ruling 21): its times are the reader's, the zone said once, after the last one ("entered 15:13:30 · ended
+    // 15:13:33 PST").
+    const zone = workflowZoneName(msOf(full.endedAt ?? full.completedAt ?? visit.enteredAt));
+    const header = [ordinal === null ? "This visit" : `Visit ${ordinal}${count}`, place, entered ? `entered ${entered}${endedAt ? "" : ` ${zone}`}` : null,
+        ended && !after ? (endedAt ? `ended ${endedAt} ${zone}` : "ended") : "running"].filter(Boolean).join(" · ");
     const output = ended ? outputOf(node, full)
         : { kind: "pending", label: WORKFLOW_VISIT_WORDS.output, text: WORKFLOW_VISIT_WORDS.running, truncated: false, executionId: full.id };
     const input = workflowVisitValueText(visit.inputPreview ?? full.inputPreview);

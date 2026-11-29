@@ -988,12 +988,12 @@ describe("workflow parallel time limits: the controller", () => {
                 completedAt: fanRow.completedAt.toISOString() });
             expect(view.run.nodeExecutions.find(node => node.nodeExecutionId === cut.nodeExecutionId)).toMatchObject({ winner: "join_timeout" });
             // J1c: a branch state names the state before it and says when it ended; a root state other than a parallel one
-            // has neither.
+            // has no completedAt. UX A fix 3 (ruling 1): a root state names the state before it too.
             expect(view.run.nodeExecutions.find(node => node.nodeExecutionId === at(0, "done"))).toMatchObject({
                 predecessorId: at(0, "work"), completedAt: (await h.store.readNodeExecution(at(0, "done"))).completedAt.toISOString() });
             expect(view.run.nodeExecutions.find(node => node.nodeExecutionId === at(0, "work"))).toMatchObject({ predecessorId: fan });
             const lateRow = view.run.nodeExecutions.find(node => node.stateId === "late");
-            expect([lateRow?.completedAt, lateRow?.predecessorId]).toEqual([undefined, undefined]);
+            expect([lateRow?.completedAt, lateRow?.predecessorId]).toEqual([undefined, fan]);
         } finally {
             await h.stop();
         }

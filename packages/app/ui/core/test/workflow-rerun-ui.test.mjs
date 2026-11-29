@@ -191,7 +191,8 @@ test("R2-S6: carried messages are listed inside the collapsed Reused disclosure"
     const sheet = workflowRerunSheet(carried, { draft: workflowRerunDraft(carried, { mint }), sourceNumber: 2, nextNumber: 3 });
     assert.deepEqual(sheet.reused, { summary: "Reused: 2 steps", lines: ["validate · 1 visit", "plan · 1 visit"], carried: "Carried inputs: 2 (Ack@1, Note@1)" });
     assert.equal(workflowRerunSheet(plan(), { draft: workflowRerunDraft(plan(), { mint }), sourceNumber: 2, nextNumber: 3 }).reused.carried, null);
-    assert.deepEqual(sheet.warnings, ["provision · visit 1 does not run. Its result is supplied as 'provisioned'."]);
+    // UX C2 (ruling 7): the supplied step's "does not run" is the effect line's only, not a warning again.
+    assert.deepEqual(sheet.warnings, []);
 });
 
 // ─── 5. M6 outcome-only plan reads; R2-S4 local checks; Start's 422 problems ────────────────────────────────────────
@@ -455,11 +456,13 @@ test("the graph and the Node panel tell a reused visit from a supplied one, neve
         ["supplied", "Supplied (provisioned)", "✎"]);
     assert.equal(node("configure").card.provenance, undefined);
     const supplied = workflowVisitIo(node("provision"), node("provision").current, { numberOf, workflowNumber: 3, now: Date.parse(T(10)) });
-    assert.deepEqual(supplied.provenance, { kind: "supplied", head: "✎ Supplied in #3 (did not run) · by Affan Dar · 09:05:00",
+    // UX C2 (rulings 5 and 21): who, as pause and resume say who; "did not run" is the Visits line's; the time says the reader's
+    // zone (this file runs in UTC).
+    assert.deepEqual(supplied.provenance, { kind: "supplied", head: "✎ Supplied in #3 · by a person · Affan Dar · 09:05:00 UTC",
         reason: "Server pg1 finished provisioning in Azure after timeout.", origin: "Replaced #2's visit", workflowId: "wf-2", executionId: "nx-provision-src",
         open: "Open in #2", gone: false });
     const reused = workflowVisitIo(node("validate"), node("validate").current, { numberOf, workflowNumber: 3, now: Date.parse(T(10)) });
-    assert.deepEqual(reused.provenance, { kind: "reused", head: "Reused from #2 · ran 09:00:00 · took 1 min", reason: null, origin: null,
+    assert.deepEqual(reused.provenance, { kind: "reused", head: "Reused from #2 · ran 09:00:00 UTC · took 1 min", reason: null, origin: null,
         workflowId: "wf-2", executionId: "nx-validate-src", open: "Open in #2", gone: false });
     assert.equal(workflowVisitIo(node("configure"), node("configure").current).provenance, null);
     // A swept origin cannot be opened.

@@ -6,19 +6,19 @@
  * said twice. Pure: `now` only decides whether a time shows its date.
  */
 import { shortSessionId } from "./formatting.js";
-import { compareWorkflowVisitRank, formatSeconds, workflowReplayFrames, workflowVisitScope, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind, workflowSenderText } from "./workflow-view.js";
+import { compareWorkflowVisitRank, formatSeconds, workflowDoneWords, workflowEndWords, workflowVisitScope, workflowAgentSessionMode, workflowAgentTask, workflowAgentTools, workflowAgentToolsTitle, workflowRouteKind, workflowSenderText } from "./workflow-view.js";
 import { workflowErrorLeavesOut, workflowServerErrorWords } from "./workflow-error-words.js";
 import { workflowDecisionSummary } from "./workflow-decision.js";
-import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowUtcClock, workflowUtcTitle } from "./workflow-words.js";
+import { workflowAskAnswerWords, workflowDuration, workflowErrorRouteWords, workflowFailureDetail, workflowOutcomeWord, workflowRunsText, workflowClock, workflowTimeTitle } from "./workflow-words.js";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const text = value => (typeof value === "string" && value.trim() ? value.trim() : null);
 const timeOf = value => (typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN);
 
-/** A time as a node's status line says it (review 2026-11-28, UX-A7): "05:37 UTC" (workflowUtcClock). */
+/** A time as a node's status line says it: the reader's clock and zone, "21:37 PST" (workflowClock). */
 export function workflowNodeClock(value, now = Date.now()) {
     const ms = timeOf(value);
-    return Number.isFinite(ms) ? workflowUtcClock(ms) : null;
+    return Number.isFinite(ms) ? workflowClock(ms) : null;
 }
 
 /**
@@ -26,7 +26,7 @@ export function workflowNodeClock(value, now = Date.now()) {
  * anyone else (or a replay) reads a neutral line.
  */
 export function workflowApprovalWaiting(deadline, { mayAnswer = false } = {}) {
-    const due = deadline ? workflowUtcClock(deadline) : null;
+    const due = deadline ? workflowClock(deadline) : null;
     return mayAnswer ? line("Waiting for you", due ? `due ${due}` : null, "You or the session can answer")
         : line("Waiting for an answer", due ? `due ${due}` : null);
 }
@@ -42,8 +42,8 @@ export function workflowApprovalBy(actor) {
 }
 
 /**
- * Review R5: an ended approval, in one line: { verdict: "Approved", rest: "by a person · Ada · 19:33 UTC", title, reason }.
- * Null while it waits. Its time's full UTC is the title.
+ * Review R5: an ended approval, in one line: { verdict: "Approved", rest: "by a person · Ada · 19:33 PST", title, reason }.
+ * Null while it waits. Its full time is the title.
  */
 export function workflowApprovalAnswered(approval) {
     if (!isRecord(approval) || !text(approval.status) || approval.status === "pending") return null;
@@ -51,8 +51,8 @@ export function workflowApprovalAnswered(approval) {
         ?? approval.status.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
     const decision = isRecord(approval.decision) ? approval.decision : null;
     const at = decision?.decidedAt ?? null;
-    return { verdict, rest: line(workflowApprovalBy(decision?.decidedBy), at ? workflowUtcClock(at) : null),
-        title: at ? workflowUtcTitle(at) : null, reason: text(decision?.reason) };
+    return { verdict, rest: line(workflowApprovalBy(decision?.decidedBy), at ? workflowClock(at) : null),
+        title: at ? workflowTimeTitle(at) : null, reason: text(decision?.reason) };
 }
 
 /** A duration (workflowDuration): "820 ms", "4 s", "2 min 5 s", "1 h 3 min". */
@@ -162,16 +162,15 @@ function lastEnded(node, execution, ended = undefined) {
     return done.reduce((best, item) => (!best || compareWorkflowVisitRank(item, best) > 0 ? item : best), null);
 }
 
-/** Words joined as a Workflow value is: "Running · since 17:40 UTC · due 17:41 UTC" (an empty part is left out). */
+/** Words joined as a Workflow value is: "Running · since 17:40 PST · due 17:41 PST" (an empty part is left out). */
 const line = (...parts) => parts.filter(Boolean).join(" · ");
 
 /**
- * Review fixes, ruling 8: the status line's tooltip, its times in full UTC ("since 2026-11-28 17:40:04 UTC · due …"), or
- * null when it says no time.
+ * The status line's tooltip, its times in full ("since 2026-11-28 17:40:04 PST · due …"), or null when it says no time.
  */
 export function workflowNodeNowTitle(node, execution) {
     if (!execution || node?.notReached) return null;
-    const full = value => (value ? workflowUtcTitle(value) : null);
+    const full = value => (value ? workflowTimeTitle(value) : null);
     if (execution.status === "pending") {
         const due = execution.deadline ?? (node?.kind === "approval" ? execution.approval?.deadlineAt ?? null : null);
         return line(execution.enteredAt ? `since ${full(execution.enteredAt)}` : null, due ? `${node?.kind === "wait" ? "until" : "due"} ${full(due)}` : null) || null;
@@ -181,8 +180,18 @@ export function workflowNodeNowTitle(node, execution) {
 }
 
 /**
+ * UX C2 (ruling 19): whether `execution` is the visit that failed the run (`failure`, workflowRunFailure's), so its verdict
+ * is the run's failure sentence: a failed visit of the failed step, the very visit when the failure names one. Pure.
+ */
+export function workflowIsRunFailureVisit(node, execution, failure) {
+    if (!isRecord(failure) || !text(failure.words) || !isRecord(execution) || execution.resultKind !== "runtime_error") return false;
+    if (failure.stateId !== node?.id) return false;
+    return !text(failure.executionId) || failure.executionId === execution.id || failure.executionId === execution.nodeExecutionId;
+}
+
+/**
  * Where the node is now, in one line (OF-S2-2 part 2): its state in one word, then its one fact and its times: "Running ·
- * since 17:40 UTC · due 17:41 UTC", "Done · produced · 17:40:04", "Failed · time limit · 17:40:04". A failure's words are
+ * since 17:40 PST · due 17:41 PST", "Done · produced · 17:40:04", "Failed · time limit · 17:40:04". A failure's words are
  * the result's (workflowNodeResult), never said twice.
  */
 export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer = false, failure = null } = {}) {
@@ -211,8 +220,11 @@ export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer =
         }
     }
     const ended = execution.endedAt ? at(execution.endedAt) : null;
+    // UX C2 (ruling 5): a supplied result did not run: "Supplied · <outcome> · <why>", its reason said here only.
+    if (isRecord(execution.supplied)) return line("Supplied", text(execution.outcome) ? workflowOutcomeWord(execution.outcome) : null, text(execution.supplied.note));
     // Fix 2 (ruling 11): the terminal a failed run ended at, with no failed step of its own, says the run's failure sentence.
-    if (node.type === "terminal") return failure?.stateId === node.id ? line("Failed", failure.words, ended) : line("Reached", ended);
+    // UX C2 (ruling 6): an end state reached is "Done" ("Failed", "Canceled" by its outcome), never "Reached".
+    if (node.type === "terminal") return failure?.stateId === node.id ? line("Failed", failure.words, ended) : line(workflowEndWords(node.outcome), ended);
     // Review R5: an answered approval says its verdict, who and when, never "Done · approved".
     const answered = node.kind === "approval" && execution.resultKind !== "runtime_error"
         ? workflowApprovalAnswered(execution.approval ?? (text(execution.outcome) ? { status: execution.outcome, decision: null } : null)) : null;
@@ -220,12 +232,14 @@ export function workflowNodeNow(node, execution, now = Date.now(), { mayAnswer =
     if (node.kind === "request" && workflowAskAnswerWords(execution.outcome)) return line(workflowAskAnswerWords(execution.outcome), ended);
     if (execution.resultKind === "runtime_error") {
         if (execution.outcome === "cancelled" || execution.outcome === "stopped") return line("Canceled", ended);
+        // UX C2 (ruling 19): the visit that failed the run says the run's one failure sentence, as the banner and lists do.
+        if (workflowIsRunFailureVisit(node, execution, failure)) return line("Failed", failure.words, ended);
         // The shortest reason; with no error words, what happened to its action.
         const reason = workflowFailureDetail(execution.outcome);
-        const action = !execution.outcome && !workflowServerErrorWords(execution) && execution.effectStatus ? `action ${execution.effectStatus}` : null;
+        const action = !execution.outcome && !workflowServerErrorWords(execution, "errorPreview", node.type) && execution.effectStatus ? `action ${execution.effectStatus}` : null;
         return line("Failed", action ?? reason, ended);
     }
-    return line("Done", execution.outcome ? workflowOutcomeWord(execution.outcome) : null, ended);
+    return line(workflowDoneWords(node, execution.outcome), ended);
 }
 
 /** How often the node ran, in numbers (OF-S2-2 part 2): "4 · last 4 s at 17:42:01"; "126+" when older runs are not loaded. */
@@ -233,6 +247,8 @@ export function workflowNodeRuns(node, execution, now = Date.now()) {
     const count = Number.isSafeInteger(node?.runs) ? node.runs : 0;
     if (!count) return null;
     const runs = workflowRunsText(count, Boolean(node.partial));
+    // UX C2 (ruling 5): a supplied result did not run, so it has no duration.
+    if (isRecord(execution?.supplied)) return `${runs} · did not run`;
     // A run at work: its start is in Now.
     if (execution?.status === "pending" || !execution?.enteredAt || !execution?.endedAt) return runs;
     const took = workflowNodeDuration(timeOf(execution.endedAt) - timeOf(execution.enteredAt));
@@ -260,7 +276,7 @@ export function workflowNodeResult(node, execution, { ended: itemEnded = undefin
         // In plain words (workflowErrorWords), the same sentence as the banner and the lists; the error's code is in the whole
         // error, read on request (review of 3b8103ae3, ruling 11). Review UI-D7: words that leave out recorded detail are a
         // summary, and the whole error stays readable (`truncated`, `summary`).
-        const words = workflowServerErrorWords(ended);
+        const words = workflowServerErrorWords(ended, "errorPreview", node?.type ?? null);
         const leavesOut = words ? workflowErrorLeavesOut(ended.errorPreview, words) : false;
         const value = words ? { text: words, truncated: leavesOut,
             ...(leavesOut ? { summary: true } : {}) }
@@ -313,16 +329,16 @@ export function workflowNodeNext(node, taken = null) {
 }
 
 /**
- * Review 2026-11-28 (R2; round 2 R1): the route `visit` took, from evidence only, or null. The evidence is a recorded
- * successor in the same run and scope: the visit that names it as its predecessor, else the next visit entered in that
- * scope (one that names no other predecessor and was not a catch-all's or a branch's entry). The route is the one the
- * successor records it arrived by (`arrivalRoute`), else the visit's outcome when it is among the routes to that step,
- * else the only route to it. The run's terminal step (`terminalState`, the ended run's, as the moment shown has it) is
- * evidence only for the root's last visit, and only when it names another step with no visit of its own: an unrouted
- * failure ends the run naming the failed step itself, which is no route. A visit still running took none. `visits`: the
- * run's loaded visits; `atMs`: the moment the timeline shows, when a later visit had not been entered yet. Pure.
+ * Review 2026-11-28 (R2; fix rounds 2 and 3, ruling 1): the route `visit` took, from recorded evidence only, or null.
+ * - Only a recorded successor visit: the one that names it as its predecessor (`predecessorId`, stored for every visit,
+ *   a terminal's too) in the same run and scope, unless that successor was a catch-all's or a branch's entry, which no
+ *   route leads to. UX C2 (ruling 15): a run's outcome proves a terminal was entered, not by which route (a catch-all
+ *   terminal is entered by @catchAll), so until the terminal's own visit is loaded there is no ▶.
+ * The route is the one the successor records it arrived by (`arrivalRoute`); a recorded route that no label to that step
+ * names is no route. Without one, the visit's outcome when it is among the routes to that step, else the only route to
+ * it. A visit still running took none. `visits`: the run's loaded visits; `atMs`: the moment the timeline shows. Pure.
  */
-export function workflowRouteTaken(node, visit, visits, { atMs = null, terminalState = null } = {}) {
+export function workflowRouteTaken(node, visit, visits, { atMs = null } = {}) {
     if (!isRecord(node) || !isRecord(node.next) || !isRecord(visit) || typeof visit.id !== "string") return null;
     if (visit.status === "pending" || visit.status === "running") return null;
     const by = Number.isFinite(atMs) ? atMs : Infinity;
@@ -331,23 +347,12 @@ export function workflowRouteTaken(node, visit, visits, { atMs = null, terminalS
     const all = (Array.isArray(visits) ? visits : []).filter(item => isRecord(item) && typeof item.id === "string"
         && item.id !== visit.id && typeof item.stateId === "string" && sameRun(item) && !(timeOf(item.enteredAt) > by));
     const others = all.filter(item => workflowVisitScope(item) === scope);
-    const entry = item => item.catchAll !== true && item.arrivalRoute !== WORKFLOW_CATCH_ALL_ROUTE && item.arrivalRoute !== WORKFLOW_BRANCH_ROUTE;
-    let next = others.find(item => item.predecessorId === visit.id && entry(item)) ?? null;
-    if (!next) {
-        const frames = workflowReplayFrames([visit, ...others]);
-        const at = frames.findIndex(frame => frame.nodeExecutionId === visit.id);
-        const byId = new Map(others.map(item => [item.id, item]));
-        const later = at < 0 ? undefined : frames.slice(at + 1).map(frame => byId.get(frame.nodeExecutionId)).find(Boolean);
-        next = later && entry(later) && (typeof later.predecessorId !== "string" || later.predecessorId === visit.id) ? later : null;
-        // A visit with no recorded times has no frame: it is the root's last only when it is the root's only visit.
-        const last = at >= 0 ? !later : others.length === 0;
-        // An unrouted failure ends the run naming the failed step itself (controller finishRun): no route out of it.
-        if (last && scope === "root" && typeof terminalState === "string" && terminalState
-            && terminalState !== visit.stateId && !all.some(item => item.stateId === terminalState)) next = { stateId: terminalState };
-    }
+    const named = others.find(item => item.predecessorId === visit.id) ?? null;
+    const next = named && named.catchAll !== true && named.arrivalRoute !== WORKFLOW_CATCH_ALL_ROUTE && named.arrivalRoute !== WORKFLOW_BRANCH_ROUTE
+        ? named : null;
     if (!next) return null;
     const labels = Object.entries(node.next).filter(([, target]) => target === next.stateId).map(([label]) => label);
-    if (typeof next.arrivalRoute === "string" && labels.includes(next.arrivalRoute)) return next.arrivalRoute;
+    if (typeof next.arrivalRoute === "string") return labels.includes(next.arrivalRoute) ? next.arrivalRoute : null;
     if (typeof visit.outcome === "string" && labels.includes(visit.outcome)) return visit.outcome;
     return labels.length === 1 ? labels[0] : null;
 }

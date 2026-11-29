@@ -137,7 +137,7 @@ test.describe("phone decision graph", () => {
  * `rerunDone`: #3 is there from the start. `holdStart`: a promise each Start's answer waits for. `planFault`: a function of a
  * plan read's query giving what its answer waits for (`wait`, a promise) and whether it then fails with 502 (`fail`).
  */
-async function routeRerun(page, { rerunDone = false, decision = false } = {}) {
+async function routeRerun(page, { rerunDone = false, decision = false, rerunOrigin = null } = {}) {
     const revision = (number, actor) => ({ definitionId: "def-pc", revision: number, valid: true, semver: `1.${number - 1}.0`, yamlSha256: `y${number}`,
         irSha256: `ir${number}`, basedOn: number > 1 ? number - 1 : null, actor, imported: false, createdAt: iso(-800_000 + number * 60_000), errorCount: 0 });
     const state = {
@@ -201,7 +201,8 @@ async function routeRerun(page, { rerunDone = false, decision = false } = {}) {
             return { ...base(W3), runs: [{ runId: `run-${W3}`, mode: "live", status: "completed", revision: 3, outcome: "succeeded" }],
                 run: { runId: `run-${W3}`, mode: "live", status: "completed", outcome: "succeeded", terminalState: "done", output: null, error: null,
                     kvRevision: 1, kv: "{}", inputs: { server: "pg1" },
-                    rerunOf: { workflowId: W2, runId: `run-${W2}`, executionId: "nx-provision-1", mode: "supply", stateId: "provision", visit: 1, revision: 3 },
+                    rerunOf: { workflowId: W2, runId: `run-${W2}`, executionId: "nx-provision-1", mode: "supply", stateId: "provision", visit: 1, revision: 3,
+                        ...rerunOrigin },
                     nodeExecutions: [
                         row("validate", 1, { enteredAt: at(1, t2), endedAt: at(2, t2), outputPreview: '{"ok":true}',
                             reused: { workflowId: W2, runId: `run-${W2}`, executionId: "nx-validate-1", reusedAt: at(0, t3) } }),
@@ -705,11 +706,15 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
         expect(Math.abs(marker.x + marker.width / 2 - (bandBox.x + bandBox.width))).toBeLessThan(3);
         await shot(page, `rerun-three-${viewport.width}`);
 
-        // The Node panel: the supplied visit did not run, who gave it, and why (the Reason callout); Open in #2.
+        // The Node panel: the supplied visit did not run, who gave it, and why; Open in #2. UX C2 (ruling 5): "did not run"
+        // is the Visits line (no duration), the reason is said once, in the verdict line, and the person is named.
         const panel = await inspect(main, "provision", phone);
         const origin = panel.locator('[data-field="visit-provenance"][data-provenance="supplied"]');
-        await expect(origin.locator(".ps-wf-provenance-head")).toHaveText(/^✎ Supplied in #3 \(did not run\) · by Affan Dar · /);
-        await expect(origin.locator('[data-field="supplied-reason"]')).toHaveText(`Reason ${WHY}`);
+        await expect(origin.locator(".ps-wf-provenance-head")).toHaveText(/^✎ Supplied in #3 · by a person · Affan Dar · \d{2}:\d{2}:\d{2} [A-Z][A-Za-z0-9+:-]*$/);
+        await expect(origin.locator('[data-field="supplied-reason"]')).toHaveCount(0);
+        await expect(panel.locator('[data-fact="now"]')).toHaveText(`Supplied · provisioned · ${WHY}`);
+        await expect(panel.locator('[data-fact="runs"] strong')).toHaveText("1 · did not run");
+        await expect(panel.getByText(WHY, { exact: false })).toHaveCount(1);
         await expect(origin.locator('[data-action="open-rerun-origin"]')).toHaveText("Open in #2");
         await shot(page, `rerun-three-node-${viewport.width}`);
         if (phone) await main.getByRole("button", { name: "← Graph", exact: true }).click();
@@ -772,17 +777,18 @@ async function openFailureSheet(page) {
         retry: failed.locator('[data-action="rerun-retry"]') };
 }
 
-// Fix 2, rulings 8 and 9: the run header across UTC midnight in a browser whose zone is not UTC (Los Angeles: 18:30 the day
-// before). A desktop's face is one status group on one line, apart from the controls, even in a narrow pane; a phone's is
-// compact ("#3", "Completed · 2:00:35") and its full words (the start with its UTC date, the rev, where it re-ran from) are
-// the state's tooltip and the picker's face and option tooltips.
+// Fix 2, rulings 8 and 9; UX C2 ruling 21: the run header across UTC midnight in a browser in Los Angeles reads the local
+// time and zone (18:30 PST the day before; owner decision local-time-20261104). A desktop's face is one status group on one
+// line, apart from the controls, even in a narrow pane; a phone's is compact ("#3", "Completed · 2:00:35") and its full words
+// (the start with its local date and zone, the rev, where it re-ran from) are the state's tooltip and the picker's face and
+// option tooltips.
 test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
     test.use({ timezoneId: "America/Los_Angeles" });
     const STARTED = "2026-11-29T02:30:05.000Z";
     const ENDED = "2026-11-29T04:30:40.000Z";
-    const FULL = "started 2026-11-29 02:30:05 UTC";
-    const midnight = async (page) => {
-        await routeRerun(page, { rerunDone: true });
+    const FULL = "started 2026-11-28 18:30:05 PST";
+    const midnight = async (page, options = {}) => {
+        await routeRerun(page, { rerunDone: true, ...options });
         await page.route(`**/api/v1/**/sessions/${W3}/events**`, (route) => route.fulfill({ json: { ok: true, result: [
             { sessionId: W3, seq: 1, eventType: "workflow.started", createdAt: STARTED, data: { runId: `run-${W3}`, mode: "live", revision: 3,
                 definitionHash: `h-${W3}`, irSha256: "ir", name: "provision-cluster", version: "1.2.0", initial: "validate", states: STATES } },
@@ -796,7 +802,7 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
     });
 
     for (const width of [1280, 720]) {
-        test(`desktop at ${width} px: one status group, its text and tooltips in UTC, the controls apart`, async ({ page }) => {
+        test(`desktop at ${width} px: one status group, its text and tooltips in the local zone, the controls apart`, async ({ page }) => {
             await page.setViewportSize({ width, height: 800 });
             const errors = watchErrors(page);
             await midnight(page);
@@ -805,12 +811,12 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
             const status = bar.locator('[data-wf-chrome="status"]');
             await expect(status.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#3");
             await expect(status.locator(".ps-wf-state")).toHaveText("Completed");
-            await expect(status.locator('[data-wf-chrome="meta"]')).toHaveText("rev 3 · re-run · supplied provision · 02:30 UTC · 2:00:35");
+            await expect(status.locator('[data-wf-chrome="meta"]')).toHaveText("rev 3 · re-run · supplied provision · 18:30 PST · 2:00:35");
             await expect(status.locator('[data-wf-chrome="meta"]')).toHaveAttribute("title", `rev 3 · ${FULL} · ran 2:00:35`);
             const select = status.getByRole("combobox", { name: "Workflow", exact: true });
             await expect(select).toHaveAttribute("title", `#3 · Completed · rev 3 · re-run · supplied provision · ${FULL} · ran 2:00:35`);
             await expect(select.locator(`option[value="${W3}"]`)).toHaveAttribute("title", `#3 · Completed · rev 3 · re-run · supplied provision · ${FULL} · ran 2:00:35`);
-            await expect(select.locator(`option[value="${W3}"]`)).toHaveText(/^#3 · 1\.2\.0 · Completed · 02:30 UTC$/);
+            await expect(select.locator(`option[value="${W3}"]`)).toHaveText(/^#3 · 1\.2\.0 · Completed · 18:30 PST$/);
             // One line: the group's parts share a row, nothing in it wraps, and it stays clear of the controls.
             const box = await status.boundingBox();
             const parts = [status.locator(".ps-wf-picker.is-number"), status.locator(".ps-wf-state"), status.locator('[data-wf-chrome="meta"]')];
@@ -831,6 +837,63 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
         });
     }
 
+    // Fix 3 (ruling 5): " · " between the state and its meta; in a narrow desktop pane a long ordinary re-run origin gives
+    // way with an ellipsis while the start and the elapsed time stay whole, on one line.
+    // UX C2 (ruling 17): a legal state id (64 characters at most, compiler.ts), and a pane narrow enough to force the ellipsis.
+    test("narrow desktop at 640 px: a long re-run origin ends in an ellipsis; the start and elapsed time stay in view", async ({ page }) => {
+        await page.setViewportSize({ width: 640, height: 800 });
+        const errors = watchErrors(page);
+        const origin = "reconcile_the_provisioned_cluster_inventory_with_the_capacity_plan_and_notify".slice(0, 64);
+        expect(origin).toHaveLength(64);
+        await midnight(page, { rerunOrigin: { mode: "run_again", stateId: origin } });
+        const main = await openWorkflow(page, 3);
+        const status = main.locator('.ps-wf-bar.is-run [data-wf-chrome="status"]');
+        const meta = status.locator('[data-wf-chrome="meta"]');
+        await expect(meta).toHaveText(`rev 3 · re-run from ${origin} · 18:30 PST · 2:00:35`);
+        await expect(status.locator(".ps-wf-bar-sep")).toHaveText("·");
+        const geometry = await status.evaluate((group) => {
+            const box = (element) => element.getBoundingClientRect();
+            const chip = box(group.querySelector(".ps-wf-state"));
+            const sep = group.querySelector(".ps-wf-bar-sep");
+            const metaEl = group.querySelector('[data-wf-chrome="meta"]');
+            const link = metaEl.querySelector('[data-field="rerun-of"]');
+            const text = (pattern) => {
+                // UX C2 (ruling 2): the start and the elapsed time are each their own part (a span), no longer bare text.
+                const node = [...metaEl.childNodes].find(item => pattern.test(item.textContent));
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                const rect = range.getBoundingClientRect();
+                return { left: rect.left, right: rect.right, width: rect.width, mid: rect.top + rect.height / 2 };
+            };
+            const line = parseFloat(getComputedStyle(metaEl).lineHeight) || parseFloat(getComputedStyle(metaEl).fontSize) * 1.4;
+            const pane = box(group.closest(".ps-wf-tab"));
+            return {
+                groupRight: box(group).right, groupLeft: box(group).left, paneRight: pane.right, paneLeft: pane.left,
+                chipRight: chip.right, sepLeft: sep ? box(sep).left : null, sepRight: sep ? box(sep).right : null, metaLeft: box(metaEl).left,
+                metaRight: box(metaEl).right, metaHeight: box(metaEl).height, line,
+                ellipsis: getComputedStyle(link).textOverflow, cut: link.scrollWidth > link.clientWidth + 1,
+                start: text(/18:30 PST/), took: text(/2:00:35/), linkMid: box(link).top + box(link).height / 2,
+            };
+        });
+        expect(geometry.sepLeft, "a separator between the state and its meta").not.toBeNull();
+        expect(geometry.sepLeft).toBeGreaterThanOrEqual(geometry.chipRight);
+        expect(geometry.sepRight).toBeLessThanOrEqual(geometry.metaLeft);
+        expect(geometry.ellipsis).toBe("ellipsis");
+        expect(geometry.cut, "the origin gives way").toBe(true);
+        for (const part of [geometry.start, geometry.took]) {
+            expect(part.width, JSON.stringify(geometry)).toBeGreaterThan(0);
+            expect(part.right, JSON.stringify(geometry)).toBeLessThanOrEqual(geometry.metaRight + 0.5);
+            // Inside the visible status group and the pane, not only inside the meta box.
+            expect(part.right, JSON.stringify(geometry)).toBeLessThanOrEqual(geometry.groupRight + 0.5);
+            expect(part.right, JSON.stringify(geometry)).toBeLessThanOrEqual(geometry.paneRight + 0.5);
+            expect(part.left, JSON.stringify(geometry)).toBeGreaterThanOrEqual(geometry.paneLeft - 0.5);
+            expect(Math.abs(part.mid - geometry.linkMid), "one line").toBeLessThan(4);
+        }
+        expect(geometry.metaHeight, JSON.stringify(geometry)).toBeLessThan(geometry.line * 1.6);
+        await shot(page, "fix3-r5-header-720-long-origin");
+        expect(errors).toEqual([]);
+    });
+
     test.describe("a phone (390 x 844, touch)", () => {
         test.use({ hasTouch: true, isMobile: true });
         test("phone at 390 px: the compact face, its words in the tooltips and options", async ({ page }) => {
@@ -842,12 +905,12 @@ test.describe("fix 2, rulings 8 and 9: the run header in Los Angeles", () => {
             await expect(face.locator(".ps-wf-picker-face")).toHaveText("#3");
             const chip = main.locator(".ps-wf-bar.is-run .ps-wf-state");
             await expect(chip).toHaveText("Completed · 2:00:35");
-            await expect(chip).toHaveAttribute("title", /Started 2026-11-29 02:30:05 UTC · rev 3 · re-run · supplied provision$/);
+            await expect(chip).toHaveAttribute("title", /Started 2026-11-28 18:30:05 PST · rev 3 · re-run · supplied provision$/);
             await expect(main.locator('.ps-wf-bar.is-run [data-wf-chrome="meta"]')).toHaveText("re-run");
             const select = main.getByRole("combobox", { name: "Workflow", exact: true });
             await expect(select).toHaveAttribute("title", `#3 · Completed · rev 3 · re-run · supplied provision · ${FULL} · ran 2:00:35`);
             const option = select.locator(`option[value="${W3}"]`);
-            await expect(option).toHaveText("#3 · 1.2.0 · Completed · 02:30 UTC · rev 3 · re-run · supplied provision");
+            await expect(option).toHaveText("#3 · 1.2.0 · Completed · 18:30 PST · rev 3 · re-run · supplied provision");
             await expect(option).toHaveAttribute("title", `#3 · Completed · rev 3 · re-run · supplied provision · ${FULL} · ran 2:00:35`);
             const chipSize = await oneLine(chip);
             expect(chipSize.wraps, "the chip is not cut").toBe(false);
@@ -1075,9 +1138,10 @@ for (const themeId of ["workspace-dark", "github-light"]) {
             // Review 2026-11-28 (UX-A6): the re-run origin is a link in the meta line, not a chip.
             ".ps-wf-rerun-of.is-supplied",
             ".ps-wf-provenance.is-supplied .ps-wf-provenance-head",
-            '[data-field="supplied-reason"]',
+            // UX C2 (ruling 5): the reason is in the verdict line now, not a Reason row.
+            '.ps-wf-node [data-fact="now"]',
         ]);
-        for (const selector of ['[data-reused="true"]', '[data-supplied="true"]', ".ps-wf-rerun-of", ".ps-wf-provenance-head", "supplied-reason"]) {
+        for (const selector of ['[data-reused="true"]', '[data-supplied="true"]', ".ps-wf-rerun-of", ".ps-wf-provenance-head", '[data-fact="now"]']) {
             expect(measured.some((item) => item.selector.includes(selector)), `${themeId}: measured ${selector}`).toBe(true);
         }
         expect(measured.filter((item) => item.ratio < 4.5), `${themeId}: under 4.5:1`).toEqual([]);
@@ -1093,3 +1157,152 @@ for (const themeId of ["workspace-dark", "github-light"]) {
         expect(errors).toEqual([]);
     });
 }
+
+// UX C2 (Impeccable re-review of build 4): the Node panel, the failure banner, the run header and the re-run sheet.
+test.describe("UX C2", () => {
+    const style = (locator) => locator.evaluate((element) => {
+        const css = getComputedStyle(element);
+        const probe = document.createElement("span");
+        probe.style.color = "var(--ps-foreground)";
+        element.closest(".ps-wf-tab").appendChild(probe);
+        const foreground = getComputedStyle(probe).color;
+        probe.remove();
+        return { color: css.color, weight: Number(css.fontWeight), size: parseFloat(css.fontSize), foreground };
+    });
+
+    test("ruling 1: the verdict line is the strongest text after the title; the visit header is plain, muted and smaller", async ({ page }) => {
+        await page.setViewportSize(DESKTOP);
+        const errors = watchErrors(page);
+        await routeRerun(page);
+        const main = await openWorkflow(page, 2);
+        const panel = await inspect(main, "plan", false);
+        const verdict = await style(panel.locator('[data-fact="now"]'));
+        const head = await style(panel.locator('[data-field="visit-head"]'));
+        expect(verdict.color, "the verdict is the foreground colour, not muted").toBe(verdict.foreground);
+        expect(verdict.weight).toBeGreaterThanOrEqual(600);
+        expect(head.color, "the visit header is muted").not.toBe(head.foreground);
+        expect(head.weight).toBeLessThan(verdict.weight);
+        expect(head.size).toBeLessThan(verdict.size);
+        expect(head.size).toBeGreaterThanOrEqual(11);
+        expect(errors).toEqual([]);
+    });
+
+    test("ruling 4: with the failed step's Node panel open, only the panel offers Re-run from here…", async ({ page }) => {
+        await page.setViewportSize(DESKTOP);
+        const errors = watchErrors(page);
+        await routeRerun(page);
+        const main = await openWorkflow(page, 2);
+        const banner = main.locator('[data-action="rerun-from-failure"]');
+        await expect(banner).toBeVisible();
+        const panel = await inspect(main, "provision", false);
+        await expect(panel.locator('[data-action="rerun-from-node"]')).toBeVisible();
+        await expect(banner).toHaveCount(0);
+        await expect(main.locator(".ps-wf-failure")).toBeVisible();
+        // Another node's panel: the banner keeps its button.
+        await inspect(main, "plan", false);
+        await expect(banner).toBeVisible();
+        expect(errors).toEqual([]);
+    });
+
+    // The review's case (#4: no re-run words, the meta 5 px wider than its pane: 180 px in 175 px), then a re-run whose origin is long.
+    for (const [number, short, rerunDone] of [[2, 5, false], [3, 60, true]]) test(`ruling 2: in the default three-pane layout Run again never covers the state or the elapsed time (#${number})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const errors = watchErrors(page);
+        await routeRerun(page, { rerunDone });
+        const squeeze = async (status, short) => status.evaluate((group, by) => {
+            const meta = group.querySelector('[data-wf-chrome="meta"]');
+            meta.style.maxWidth = `${meta.scrollWidth - by}px`;
+            const box = (element) => element.getBoundingClientRect();
+            const rectOf = (pattern) => {
+                const node = [...meta.childNodes].find((item) => pattern.test(item.textContent.trim()));
+                if (!node) return null;
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                return { rect: range.getBoundingClientRect(), cut: node.nodeType === 1 && node.scrollWidth > node.clientWidth + 1 };
+            };
+            const controls = group.closest(".ps-wf-bar").querySelector('[data-wf-chrome="controls"]');
+            return { meta: box(meta), took: rectOf(/^(run )?\d+:\d{2}$/), started: rectOf(/^\d{2}:\d{2} [A-Z][A-Za-z0-9+:-]*$/), origin: rectOf(/^re-run/), reruns: rectOf(/^Re-run as/),
+                chip: box(group.querySelector(".ps-wf-state")), controls: box(controls) };
+        }, short);
+        const apart = (a, b) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
+        {
+            const main = await openWorkflow(page, number);
+            const status = main.locator('.ps-wf-bar.is-run [data-wf-chrome="status"]');
+            const shown = await squeeze(status, short);
+            const words = JSON.stringify(shown);
+            expect(shown.took, words).not.toBeNull();
+            expect(shown.took.cut, words).toBe(false);
+            expect(shown.took.rect.right, `#${number}: the elapsed time is whole ${words}`).toBeLessThanOrEqual(shown.meta.right + 0.5);
+            expect(apart(shown.chip, shown.controls), "the state is clear of the controls").toBe(true);
+            expect(apart(shown.took.rect, shown.controls), "the elapsed time is clear of the controls").toBe(true);
+            // What gave way: the re-run words first (#3's origin, #2's "Re-run as #3"), never the elapsed time.
+            if (number === 3) expect(shown.origin.cut, `the re-run origin is cut first ${words}`).toBe(true);
+            else expect(shown.started.cut, `the start time gives way ${words}`).toBe(true);
+        }
+        expect(errors).toEqual([]);
+    });
+
+    test("ruling 5 (N7): the sheet says 'does not run' once; its radio rows are at least 24 px and the whole row is the target", async ({ page }) => {
+        await page.setViewportSize(DESKTOP);
+        const errors = watchErrors(page);
+        await routeRerun(page);
+        const main = await openWorkflow(page, 2);
+        await main.locator('[data-action="rerun-from-failure"]').click();
+        const sheet = sheetOf(page);
+        await sheet.getByRole("radio", { name: "Supply this step's result and go on", exact: true }).check();
+        await sheet.locator('[data-field="rerun-outcome"]').selectOption("provisioned");
+        await expect(sheet.locator('[data-field="rerun-effect"]')).toContainText("does not run");
+        expect(((await sheet.innerText()).match(/does not run/g) ?? []).length).toBe(1);
+        for (const row of await sheet.locator(".ps-wf-choice").all()) {
+            expect((await row.boundingBox()).height).toBeGreaterThanOrEqual(24 - 0.01);
+        }
+        const run = sheet.locator(".ps-wf-choice", { has: page.getByRole("radio", { name: "Run this step again", exact: true }) });
+        const box = await run.boundingBox();
+        await page.mouse.click(box.x + box.width - 4, box.y + box.height / 2);
+        await expect(sheet.getByRole("radio", { name: "Run this step again", exact: true })).toBeChecked();
+        expect(errors.filter((item) => !item.includes("422"))).toEqual([]);
+    });
+
+    test.describe("a phone (390 x 844, touch)", () => {
+        test.use({ hasTouch: true, isMobile: true });
+        test("ruling 18: the phone's failure sentence has its own row, whole or 2 lines, with Details and Re-run on the next", async ({ page }) => {
+            await page.setViewportSize(PHONE);
+            const errors = watchErrors(page);
+            await routeRerun(page);
+            const main = await openWorkflow(page, 2);
+            const banner = main.locator(".ps-wf-failure");
+            const line = banner.locator(":scope > .ps-wf-line.is-error");
+            const toggle = line.getByRole("button");
+            await expect(toggle).toHaveText("provision failed: provision timed out after 300 s.");
+            const shown = await banner.evaluate((element) => {
+                const box = (item) => item.getBoundingClientRect();
+                const lineEl = element.querySelector(":scope > .ps-wf-line.is-error");
+                const toggleEl = lineEl.querySelector("button");
+                const style = getComputedStyle(toggleEl);
+                return { banner: box(element), line: box(lineEl), toggle: box(toggleEl), lineHeight: parseFloat(style.lineHeight),
+                    clippedX: toggleEl.scrollWidth > toggleEl.clientWidth + 1, clippedY: toggleEl.scrollHeight > toggleEl.clientHeight + 1,
+                    details: box(element.querySelector(":scope > .ps-wf-failure-details > summary")),
+                    rerun: box(element.querySelector('[data-action="rerun-from-failure"]')) };
+            });
+            const words = JSON.stringify(shown);
+            expect(shown.line.width, `the sentence has the row ${words}`).toBeGreaterThanOrEqual(shown.banner.width - 1);
+            expect(shown.clippedX || shown.clippedY, `not clipped ${words}`).toBe(false);
+            expect(shown.toggle.height, "two lines at most").toBeLessThanOrEqual(2 * shown.lineHeight + 24 + 1);
+            for (const action of [shown.details, shown.rerun]) expect(action.top, `actions on the next row ${words}`).toBeGreaterThanOrEqual(shown.line.bottom - 1);
+            expect(errors).toEqual([]);
+        });
+
+        test("ruling 7 (N10): the phone's 'Re-run as #3' is a link, as on a desktop", async ({ page }) => {
+            await page.setViewportSize(PHONE);
+            const errors = watchErrors(page);
+            await routeRerun(page, { rerunDone: true });
+            const main = await openWorkflow(page, 2);
+            const reruns = main.locator('[data-field="reruns"]').filter({ visible: true });
+            await expect(reruns).toHaveText("Re-run as #3");
+            const link = reruns.getByRole("button", { name: "#3", exact: true });
+            await link.click();
+            await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible();
+            expect(errors).toEqual([]);
+        });
+    });
+});

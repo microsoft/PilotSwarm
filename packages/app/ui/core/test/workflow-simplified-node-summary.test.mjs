@@ -60,7 +60,8 @@ test("Now, Runs and the last result say where the node is, how often it ran and 
     assert.equal(workflowNodeNow(node, node.current, NOW), "Running · since 17:43 UTC · due 17:44 UTC");
     assert.equal(workflowNodeRuns(node, node.current, NOW), "3");
     const ended = node.executions.find(item => item.ordinal === 2);
-    assert.equal(workflowNodeNow(node, ended, NOW), "Done · produced · 17:42 UTC");
+    // UX C2 (ruling 6): "produced" is its only route, so it is not said.
+    assert.equal(workflowNodeNow(node, ended, NOW), "Done · 17:42 UTC");
     assert.equal(workflowNodeRuns(node, ended, NOW), "3 · last 4 s at 17:42 UTC");
     assert.equal(workflowNodeRuns({ ...node, partial: true }, ended, NOW), "3+ · last 4 s at 17:42 UTC");
     // The last result is the latest ended visit's own value, as text: the fact, not only "produced".

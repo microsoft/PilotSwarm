@@ -31,9 +31,9 @@ test("the frames are the visits' entries in the order they ran, each in words", 
     const frames = workflowReplayFrames(projection.allExecutions);
     assert.deepEqual(frames.map(frame => [frame.stateId, frame.ordinal]), [["poll", 1], ["pause", 1], ["poll", 2], ["notify", 1], ["await_ack", 1]]);
     assert.equal(frames[2].atMs, Date.parse(T(2)));
-    // OF-S2-2 part 2: the local time without its zone (the clock on the same day), the node's run, its item.
-    assert.match(workflowReplayLabel(frames[2]), /^(\d{4}-\d{2}-\d{2} )?15:02:00 · poll visit 2$/);
-    assert.match(workflowReplayLabel({ ...frames[2], branchIndex: 2 }), /^(\d{4}-\d{2}-\d{2} )?15:02:00 · poll visit 2 · item 3$/);
+    // OF-S2-2 part 2: the time with the reader's zone (UX C2, ruling 21; this file runs in UTC), the node's run, its item.
+    assert.match(workflowReplayLabel(frames[2]), /^(\d{4}-\d{2}-\d{2} )?15:02:00 UTC · poll visit 2$/);
+    assert.match(workflowReplayLabel({ ...frames[2], branchIndex: 2 }), /^(\d{4}-\d{2}-\d{2} )?15:02:00 UTC · poll visit 2 · item 3$/);
     // A visit with no entry time is not a frame.
     assert.deepEqual(workflowReplayFrames([{ id: "x", stateId: "poll" }, null]), []);
     assert.equal(workflowLastMoment(projection.allExecutions), Date.parse(T(4)));

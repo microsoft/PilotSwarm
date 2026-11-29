@@ -107,20 +107,21 @@ test("the dimmed line under the row: who, when without seconds, version, newest,
     const info = html.slice(html.lastIndexOf("<div", html.indexOf('data-field="revision-info"')));
     const line = info.slice(0, info.indexOf("</div>") + 6);
     const words = line.replace(/<[^>]+>/g, "");
-    assert.match(words, /^by the session · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} · version 1\.0\.0 · newest · not valid$/);
+    // UX C2 (ruling 21): the one time says the reader's zone.
+    assert.match(words, /^by the session · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 1\.0\.0 · newest · not valid$/);
     assert.match(line, /<span data-field="not-valid" class="ps-wf-info-error">not valid<\/span>/, "not valid keeps the danger colour");
     assert.match(line, /class="ps-wf-line is-quiet ps-wf-info"/);
     // An older revision chosen: its own author and version, no "newest".
     const older = render({ view: "definition", sessionDefinitionId: "def-hn", sessionRevision: 2 });
     assert.match(older, /<span class="ps-wf-picker-face-text">2<\/span>/);
-    assert.match(older.replace(/<[^>]+>/g, ""), /by Ada Admin · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} · version 1\.1\.0(?! · newest)/);
+    assert.match(older.replace(/<[^>]+>/g, ""), /by Ada Admin · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 1\.1\.0(?! · newest)/);
     // A package's definition: the name alone on the face, its package words on the line.
     const locked = render({ view: "definition", sessionDefinitionId: "def-pkg" });
     assert.match(header(locked), /<span class="ps-wf-picker-face-text">loop-lab\/health-loop<\/span>/);
     // (Make a copy follows once a read says the person may change the session's definitions: the browser specs.)
     const lockedLine = locked.slice(locked.lastIndexOf("<div", locked.indexOf('data-field="revision-info"')));
     assert.match(lockedLine.slice(0, lockedLine.indexOf("</div>")).replace(/<[^>]+>/g, ""),
-        /^by Ada Admin · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} · version 0\.2\.0 · newest · from loop-lab 0\.2\.0 · locked$/);
+        /^by Ada Admin · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} [A-Z][A-Za-z0-9+:-]* · version 0\.2\.0 · newest · from loop-lab 0\.2\.0 · locked$/);
     assert.match(locked, /data-field="revision-info" data-session-definition="locked"/);
 });
 

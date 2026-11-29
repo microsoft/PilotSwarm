@@ -167,14 +167,15 @@ test("a chosen branch's details say that branch's status and last outcome; the s
     assert.deepEqual(prepare.branches.choices.map(choice => [choice.index, choice.status.stateLabel, choice.lastOutcome]), [
         [0, "Failed · crashed", { outcome: "crashed", resultKind: "runtime_error" }],
         [1, "Running", null],
-        [2, "Done · ready", { outcome: "ready", resultKind: "business" }],
+        // UX C2 (ruling 6): its only outcome route is not said again.
+        [2, "Done", { outcome: "ready", resultKind: "business" }],
     ]);
     assert.equal(prepare.branches.defaultIndex, 1, "the first branch where it runs");
     const html = index => details(projection, "prepare", { branchIndex: index, onBranch() {} });
     // The picker lists every branch; the details' own values (each a <strong>) are the chosen branch's only.
     const valuesMention = (markup, word) => new RegExp(`<strong>[^<]*${word}[^<]*</strong>`).test(markup);
     const ready = html(2);
-    assert.ok(ready.includes("<span>Status</span><strong>Done · ready</strong>"), ready);
+    assert.ok(ready.includes("<span>Status</span><strong>Done</strong>"), ready);
     assert.ok(ready.includes("<span>Last outcome</span><strong>ready</strong>"), ready);
     assert.ok(ready.includes("<span>All branches</span><strong>1 ok · 1 failed · 1 running</strong>"), ready);
     assert.ok(ready.includes("<span>Visits, all branches</span>"), ready);

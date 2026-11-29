@@ -157,15 +157,15 @@ const SCRIPT_ERROR_LEAD = /^the script stopped with an error:\s*/;
 /**
  * FU-19: a failed visit's (or run's) words: the server's (`errorWords`, made from the whole stored error), else read from
  * its error preview (workflowErrorWords) for a read or an event of an earlier build. `preview` names the field the
- * preview is in (`errorPreview` for a visit, `error` for a run). Null when nothing says.
+ * preview is in (`errorPreview` for a visit, `error` for a run). `nodeType`: the definition's type of the step that failed,
+ * when the caller knows it. Null when nothing says.
  */
-export function workflowServerErrorWords(item, preview = "errorPreview") {
+export function workflowServerErrorWords(item, preview = "errorPreview", nodeType = null) {
     if (!isRecord(item)) return null;
-    // An earlier server's words began "the script stopped with an error: "; one error says one string (UX-A7). Fix 2
-    // (ruling 10): that lead is dropped only from a script's error: execution_failed with the script's exit code or stderr.
+    // An earlier server's words began "the script stopped with an error: "; one error says one string (UX-A7). Fix 3
+    // (ruling 3): that lead is dropped only when the definition says the step is a script; an error's shape is no proof.
     const said = text(item.errorWords);
-    const parts = said && SCRIPT_ERROR_LEAD.test(said) ? workflowErrorParts(item[preview]) : null;
-    if (parts?.code === "execution_failed" && (parts.exitCode !== null || parts.stderr !== null)) {
+    if (said && nodeType === "script" && SCRIPT_ERROR_LEAD.test(said)) {
         return text(said.replace(SCRIPT_ERROR_LEAD, "")) ?? workflowErrorWords(item[preview]);
     }
     return said ?? workflowErrorWords(item[preview]);
@@ -174,4 +174,20 @@ export function workflowServerErrorWords(item, preview = "errorPreview") {
 /** The error as it arrived, for a folded Details block: indented JSON when it is whole JSON, else its text. Null for none. */
 export function workflowErrorDetails(value) {
     return workflowErrorParts(value)?.raw ?? null;
+}
+
+/** UX C2 (ruling 9b): the most stderr lines a failure's Details shows; the rest is in Raw. */
+export const WORKFLOW_ERROR_STDERR_LINES = 20;
+
+/**
+ * UX C2 (ruling 9b): a failure's Details as people read it: `line` "code · message · exit code 1", `stderr` (at most
+ * WORKFLOW_ERROR_STDERR_LINES lines, "…" when there were more) and `raw`, the error as it arrived. Null for none. Pure.
+ */
+export function workflowErrorDetailView(value) {
+    const parts = workflowErrorParts(value);
+    if (!parts) return null;
+    const line = [parts.code, parts.message, parts.exitCode !== null ? `exit code ${parts.exitCode}` : null].filter(Boolean).join(" · ") || null;
+    const lines = parts.stderr ? parts.stderr.split("\n") : [];
+    const stderr = lines.length > WORKFLOW_ERROR_STDERR_LINES ? [...lines.slice(0, WORKFLOW_ERROR_STDERR_LINES), "…"].join("\n") : parts.stderr;
+    return { line, stderr, raw: parts.raw };
 }

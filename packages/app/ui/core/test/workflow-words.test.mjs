@@ -125,7 +125,8 @@ test("the cards: two rows, no type word, no 'Done by its agent', 'in the loaded 
     // The full words stay in the title (the tooltip, and the description screen readers read): the type and the state.
     assert.match(html.send_joke, /title="send_joke · Send · DadJoke@1 · Done · sent, queued at recipient · Ran 3 times"/);
     // OF-S2-7: an agent node's title ends with the model it uses (its session's, not loaded here).
-    assert.match(html.generate_joke, /title="generate_joke · Agent · Done · generated · Ran 3 times · Model: from the session"/);
+    // UX C2 (ruling 6): "generated" is its only route, so it is not said.
+    assert.match(html.generate_joke, /title="generate_joke · Agent · Done · Ran 3 times · Model: from the session"/);
     assert.match(html.generate_joke, /aria-label="Inspect generate_joke"/);
     assert.match(html.pause, /class="ps-workflow-node-visits" title="Ran 3 times"/);
 });
@@ -208,7 +209,7 @@ test("an error route reads with the edges' error mark; a failure's detail names 
 
 test("review 18:45Z: an Ask's answer in its own words: Waiting · answer, then ✓ answered, ✕ declined or ✕ limit", () => {
     assert.equal(workflowAskAnswerWords(null, true), "Waiting · answer");
-    assert.deepEqual(["responded", "declined", "timed_out"].map(outcome => workflowAskAnswerWords(outcome)), ["✓ answered", "✕ declined", "✕ limit"]);
+    assert.deepEqual(["responded", "declined", "timed_out"].map(outcome => workflowAskAnswerWords(outcome)), ["Done · answered", "✕ declined", "✕ limit"]);
     assert.equal(workflowAskAnswerWords("other"), null);
 });
 

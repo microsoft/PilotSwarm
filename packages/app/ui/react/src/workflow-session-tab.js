@@ -19,7 +19,7 @@ import { workflowLifecycleAtOf } from "../../core/src/workflow-lifecycle.js";
 import { workflowRerunNumbers } from "../../core/src/workflow-rerun.js";
 import { WorkflowToolButton } from "./workflow-tool-button.js";
 import { PHONE_MEDIA_QUERY, useMediaQuery } from "./use-media-query.js";
-import { WORKFLOW_RUN_STATE_WORDS, workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowStartModels } from "../../core/src/workflow-words.js";
+import { WORKFLOW_RUN_STATE_WORDS, workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowStartModels, workflowZoneTime } from "../../core/src/workflow-words.js";
 import {
     BottomPanel, DecisionAvailabilityNotice, Dialog, FacedPicker, LIST_READ_LIMIT, NodeFacts, StartDialog, StateChip, WorkflowNumberPicker, WorkflowRunView, WorkflowStage, revisionLine, runClock, runClockTitle, shownTime, shownTimeTitle,
     workflowGraphMode,
@@ -125,7 +125,11 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
     const headerDecisionModels = workflowStartModels(shownRead?.value?.graph?.states, { decision })
         .filter(entry => entry.kind === "decision");
     const decisionBlocked = headerDecisionModels.some(entry => entry.available !== true);
-    const rest = h("span", { className: "ps-wf-head-rest" },
+    // UX C2 (#5): a phone showing a Workflow has one compact row: ← Workflows, the definition and the run picker, full screen.
+    // The Definition | Workflows switch moves into the run picker ("Definition", "All Workflows").
+    const phoneRun = phone && !onDefinition && Boolean(workflow);
+    const backToList = () => chooseDefinition(definition.definitionId, "workflows");
+    const rest = phoneRun ? null : h("span", { className: "ps-wf-head-rest" },
         onDefinition ? h(SessionRevisionPicker, { definition, revision,
             onChoose: number => setTab({ sessionRevision: number === definition.currentRevision ? "newest" : number }) }) : null,
         h("div", { className: "ps-wf-switch is-icons", role: "group", "aria-label": "Definition or Workflows" },
@@ -140,7 +144,8 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
                 "aria-pressed": yaml, tipAbove: true,
                 onClick: () => setTab({ sessionYaml: !yaml }) }),
             // Review 2026-11-28 (UX-A14): Compare needs two revisions; with one it is not shown.
-            definition.revisions.length > 1 || compare ? h(WorkflowToolButton, { label: "Compare", glyph: "compare", title: "compare any two revisions side by side", "aria-pressed": compare,
+            // UX C2 (ruling 13): never with one revision, even when Compare was left open on another definition.
+            definition.revisions.length > 1 ? h(WorkflowToolButton, { label: "Compare", glyph: "compare", title: "compare any two revisions side by side", "aria-pressed": compare,
                 tipAbove: true, onClick: () => setTab({ definitionPanel: compare ? null : "revisions" }) }) : null,
             // Start… asks the Definition view to open the Start form (as Start… in the Workflows view does).
             h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start",
@@ -151,9 +156,12 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
     return h("section", { className: `ps-wf-tab${mobile ? " is-mobile" : ""}${phone ? " is-phone" : ""}`, "aria-label": "Workflow", "data-view": view,
         "data-definition": definition.name, "data-definition-id": definition.definitionId, "data-revision": revision ?? undefined,
         "data-session-definitions": "true" },
-        h("header", { className: `ps-wf-tab-head is-pickers${wraps ? " is-two-lines" : ""}${phone && !onDefinition && workflow ? " has-run-picker" : ""}`, "data-wf-chrome": "definition-row" },
+        h("header", { className: `ps-wf-tab-head is-pickers${wraps ? " is-two-lines" : ""}${phoneRun ? " has-run-picker" : ""}`, "data-wf-chrome": "definition-row" },
+            phoneRun ? h("button", { type: "button", className: "ps-link-button ps-wf-back", "data-action": "back-to-workflows",
+                "aria-label": "Back to Workflows", title: "Back to Workflows", onClick: backToList }, "← Workflows") : null,
             h(SessionDefinitionPicker, { definitions, chosen: definition, onChoose: chooseDefinition }),
-            phone && !onDefinition && workflow ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, phone }) : null,
+            phoneRun ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, phone,
+                onDefinition: () => setTab({ view: "definition" }) }) : null,
             wraps ? modes : null,
             rest,
             wraps ? null : modes),
@@ -252,7 +260,8 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
         setTab({ definitionStart: false });
         if (start.enabled && !decisionBlocked) setStarting(true);
     }, [tab.definitionStart, read?.phase, start.enabled, decisionBlocked]);
-    const panels = WORKFLOW_DEFINITION_PANELS;
+    // UX C2 (ruling 13): Compare (the Revisions panel) needs two revisions; with one it is not offered.
+    const panels = definition.revisions.length > 1 ? WORKFLOW_DEFINITION_PANELS : WORKFLOW_DEFINITION_PANELS.filter(id => id !== "revisions");
     const panel = panels.includes(tab.definitionPanel) ? tab.definitionPanel : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
@@ -367,7 +376,8 @@ function SessionRevisionPicker({ definition, revision, onChoose }) {
 function SessionRevisionInfo({ definition, revision, lastTest = null, locked = false, update = null, mayChange = false, packageBusy = null, onCopy, onUseNewer,
     remove = null }) {
     const created = definition.revisions.find(item => item.revision === revision)?.createdAt ?? null;
-    const parts = sessionRevisionInfoWords(definition, revision, { time: created ? shownTime(created) : null, timeTitle: created ? shownTimeTitle(created) : null });
+    // UX C2 (ruling 21): the header line's one time says the reader's zone.
+    const parts = sessionRevisionInfoWords(definition, revision, { time: created ? workflowZoneTime(created) : null, timeTitle: created ? shownTimeTitle(created) : null });
     const items = [];
     const dot = () => items.push(h("span", { key: `dot${items.length}`, className: "ps-wf-info-dot", "aria-hidden": "true" }, " · "));
     for (const part of parts) {
@@ -631,7 +641,8 @@ function SessionWorkflowList({ controller, definition, byId, views, onOpen, onSt
                     const model = workflowChildModel(view);
                     const live = Array.isArray(model?.runs) ? model.runs.find(run => run?.mode === "live") ?? null : null;
                     const times = workflowSessionClock(session, view, histories?.get?.(row.sessionId)?.events);
-                    const reason = state?.key === "failed" ? workflowRunFailure(model?.run ?? null, histories?.get?.(row.sessionId)?.events, { runId: live?.runId ?? null })?.headline ?? null : null;
+                    const reason = state?.key === "failed" ? workflowRunFailure(model?.run ?? null, histories?.get?.(row.sessionId)?.events,
+                        { runId: live?.runId ?? null, graph: model?.graph })?.headline ?? null : null;
                     const startedAt = times.started !== null ? times.started : row.createdAt ?? null;
                     const started = startedAt !== null ? runClock(startedAt) : null;
                     return h("div", { key: row.sessionId, role: "row", className: "ps-wf-list-row is-action", "data-session-id": row.sessionId,
@@ -679,8 +690,9 @@ function SessionRunView({ controller, ownerId, definition, workflow, tab, setTab
         onClick: () => setAgain(true) });
     return h(React.Fragment, null,
         // Review 2026-11-28 (UX-A6): Back joins the Workflow's own row (two rows of chrome, not four).
+        // UX C2 (#5): a phone's Back is in the tab's one header row.
         h(WorkflowRunView, { controller, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen, nodeStateId, sessionRevision: revision, extraActions,
-            rerun, pickerInHeader: phone, back: h("button", { type: "button", className: "ps-link-button ps-wf-back", "data-action": "back-to-workflows",
+            rerun, pickerInHeader: phone, back: phone ? null : h("button", { type: "button", className: "ps-link-button ps-wf-back", "data-action": "back-to-workflows",
                 "aria-label": "Back to Workflows", title: "Back to Workflows", onClick: onBack }, "← Workflows") }),
         again ? h(StartDialog, { controller, sessionId: definition.definitionId, name: definition.name, number: nextNumber,
             source: { number: workflow.number, inputs: workflowRunInputs(workflowChildModel(view)) },

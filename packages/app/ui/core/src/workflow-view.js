@@ -14,7 +14,7 @@
 import { formatLocalTime } from "./formatting.js";
 import { workflowDecisionInferenceEvidence, workflowDecisionModel, workflowDecisionOutputSummary } from "./workflow-decision.js";
 import { WORKFLOW_RUN_STATE_WORDS, workflowAgentModel, workflowSpawnedModels, workflowErrorRouteWords, workflowAskAnswerWords, workflowReasonShown,
-    workflowDuration, workflowFailureDetail, workflowNodeCardWords, workflowOutcomeWord, workflowRunStateWord, workflowShortTime, workflowTimeTitle, workflowVisitBadge,
+    workflowDuration, workflowFailureDetail, workflowNodeCardWords, workflowOutcomeWord, workflowRunStateWord, workflowShortTime, workflowTimeTitle, workflowZoneTime, workflowVisitBadge,
 } from "./workflow-words.js";
 import { workflowRerunCardWords, workflowVisitProvenance } from "./workflow-rerun.js";
 
@@ -1028,16 +1028,33 @@ export function workflowRunStatus({ run = null, events = [], runId = null, readM
  * A node's ended run in the Workflow's words (OF-S2-2 part 2): its state in one word, then what happened ("Done ·
  * received"). A sent message says it was queued at its recipient, never that it was read (accepted vs delivered).
  */
-const outcomeText = (kind, outcome, named = false) => {
+const outcomeText = (node, kind, outcome, named = false) => {
     if (kind === "receive" && outcome === "elapsed") return "Done · elapsed, no message";
     if (kind === "send" && outcome === "sent") return "Done · sent, queued at recipient";
     if (kind === "parallel" && outcome === "joined") return "Done · joined, all ok";
     // A parallel step with named branches says "branch" where a For each says "item".
     if (kind === "parallel" && outcome === "blocked") return named ? "Done · blocked, a branch failed" : "Done · blocked, an item failed";
-    // Review 18:45Z: an Ask's answer in its own words ("✓ answered", "✕ declined").
+    // Review 18:45Z: an Ask's answer in its own words ("Done · answered", "✕ declined").
     if (kind === "request" && workflowAskAnswerWords(outcome)) return workflowAskAnswerWords(outcome);
-    return outcome ? `Done · ${workflowOutcomeWord(outcome)}` : "Done";
+    return workflowDoneWords(node, outcome);
 };
+
+/**
+ * UX C2 (ruling 6): a finished visit, one pattern on every screen: "Done · <route>"; just "Done" when the route is "done" or
+ * the step has no other route to take (its only outcome route). Pure.
+ */
+export function workflowDoneWords(node, outcome) {
+    if (typeof outcome !== "string" || !outcome || outcome === "done") return "Done";
+    const routes = Object.keys(isRecord(node?.next) ? node.next : {}).filter(label => workflowRouteKind(node, label) === "outcome");
+    return routes.length === 1 && routes[0] === outcome ? "Done" : `Done · ${workflowOutcomeWord(outcome)}`;
+}
+
+/** UX C2 (ruling 6): an end state reached, as its outcome says: "Failed", "Canceled", else "Done" (with "blocked" said). Pure. */
+export function workflowEndWords(outcome) {
+    if (outcome === "failed") return "Failed";
+    if (outcome === "cancelled") return "Canceled";
+    return outcome === "blocked" ? "Done · blocked" : "Done";
+}
 
 /**
  * A node's visit at work, in the Workflow's words: "Running", "Waiting · answer", "Sending". Review 18:45Z (R9): a message
@@ -1146,7 +1163,7 @@ function visitStatus(node, execution, run) {
     }
     if (node.type === "terminal") {
         return { ...ended, outcome: node.outcome, state: node.outcome === "failed" ? "failed" : node.outcome === "cancelled" ? "cancelled" : "done",
-            phase: "done", stateLabel: `Reached · ${workflowOutcomeWord(node.outcome)}` };
+            phase: "done", stateLabel: workflowEndWords(node.outcome) };
     }
     // A join of the first k (owner decision join-k-of-n) says how many it took; a join blocked at its time limit says so
     // (J1b, Q3: k could no longer happen by then).
@@ -1159,9 +1176,9 @@ function visitStatus(node, execution, run) {
     }
     const named = Array.isArray(node.namedBranches);
     if (atLimit && execution.resultKind === "business") {
-        return { ...ended, state: "done", phase: "done", stateLabel: `${outcomeText(kind, execution.outcome, named)}${atLimit}` };
+        return { ...ended, state: "done", phase: "done", stateLabel: `${outcomeText(node, kind, execution.outcome, named)}${atLimit}` };
     }
-    if (execution.resultKind === "business") return { ...ended, state: "done", phase: "done", stateLabel: outcomeText(kind, execution.outcome, named) };
+    if (execution.resultKind === "business") return { ...ended, state: "done", phase: "done", stateLabel: outcomeText(node, kind, execution.outcome, named) };
     return { ...ended, state: "done", phase: "unclassified", stateLabel: "Done · outcome not recorded" };
 }
 
@@ -2480,7 +2497,8 @@ export function workflowLastMoment(executions) {
  */
 export function workflowReplayLabel(frame) {
     if (!frame) return "";
-    const at = workflowShortTime(frame.atMs);
+    // UX C2 (ruling 21): the timeline's one time says the reader's zone.
+    const at = workflowZoneTime(frame.atMs);
     const visit = frame.ordinal !== null ? `${frame.stateId} visit ${frame.ordinal}` : frame.stateId;
     const branch = typeof frame.branchName === "string" && frame.branchName ? `branch ${frame.branchName}`
         : frame.branchIndex !== null ? `item ${frame.branchIndex + 1}` : null;

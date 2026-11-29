@@ -16,7 +16,7 @@ import { compareWorkflowVisitRank, workflowEventText } from "./workflow-view.js"
 import { workflowDuration, workflowFailureDetail, workflowModelWords, workflowOutcomeWord, workflowShortTime, workflowSpawnedModels } from "./workflow-words.js";
 import { sha256Hex } from "./sha256.js";
 
-// The Log keeps its seconds clock (rows a second apart stay ordered); status lines say "HH:MM UTC" (review 2026-11-28, UX-A7).
+// The Log keeps its seconds clock (rows a second apart stay ordered); status lines say "HH:MM <zone>".
 const logClock = (value, now) => { const ms = typeof value === "number" ? value : Date.parse(value); return Number.isFinite(ms) ? workflowShortTime(ms, now) : null; };
 
 /** How many visits the Log shows before "Show older visits"; how long a text is before it folds. */

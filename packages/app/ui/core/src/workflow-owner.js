@@ -291,8 +291,10 @@ export function workflowStateOf(session, view = null, events = null) {
     const status = live || full ? full?.status ?? live.status : null;
     const ended = ["completed", "failed", "cancelled", "stopped"].includes(status);
     // Fix 2, ruling 7: the run's own end event, loaded before the read model or the row says it ended, ends the chip and
-    // stops the clock (workflowSessionClock) from the same observation.
-    const endEvent = status && !ended ? workflowRunEndEvent(events, live?.runId ?? full?.runId ?? null) : null;
+    // stops the clock (workflowSessionClock) from the same observation. Fix 3, ruling 2: before the read, the run is the
+    // one its history started live; history that names no known run is never used.
+    const runId = workflowLiveRunId(live?.runId ?? full?.runId ?? null, events);
+    const endEvent = !ended ? workflowRunEndEvent(events, runId) : null;
     const rowEnded = status && !ended && !endEvent ? rowEndedAfterRead(session, view) : null;
     if (endEvent) {
         key = stateFromStatus(endEvent.status);
@@ -304,7 +306,7 @@ export function workflowStateOf(session, view = null, events = null) {
         outcome = text(full?.outcome) ?? text(live?.outcome);
     }
     if (!key) key = stateFromRow(session);
-    if (key === "failed") reason = workflowRunFailure(full, events, { runId: live?.runId ?? full?.runId ?? null })?.headline ?? null;
+    if (key === "failed") reason = workflowRunFailure(full, events, { runId, graph: model?.graph })?.headline ?? null;
     const words = STATE_WORDS[key];
     const label = key === "completed" && outcome && outcome !== "succeeded" ? `${words.label} · ${outcome}` : words.label;
     const tone = key === "completed" && outcome && outcome !== "succeeded" ? (outcome === "failed" ? "failed" : "waiting") : words.tone;
@@ -323,8 +325,10 @@ export function workflowStateOf(session, view = null, events = null) {
  * "at poll: …". Null when nothing says. Review of 3b8103ae3 (ruling 11): every screen passes the run's events, so a
  * terminal-only failure reads the same sentence (its end event's summary) in the banner, both lists and the TUI.
  */
-export function workflowFailure(run, { itemOf = null, summary = null, events = null } = {}) {
+export function workflowFailure(run, { itemOf = null, summary = null, events = null, graph = null } = {}) {
     if (!isRecord(run) || run.status !== "failed") return null;
+    // Fix 3 (ruling 3): the definition's type of a step (the read's graph), for the legacy script lead.
+    const typeOf = stateId => (Array.isArray(graph?.states) ? graph.states.find(state => isRecord(state) && state.id === stateId)?.type ?? null : null);
     if (summary === null && events) summary = workflowFailedSummary(events, text(run.runId));
     const envelope = jsonRecord(run.error);
     const causeId = text(envelope?.details?.nodeExecutionId);
@@ -334,7 +338,7 @@ export function workflowFailure(run, { itemOf = null, summary = null, events = n
     // Owner, 2026-11-06T14:35Z (F6): a run that a failure route took to a failed terminal has no error of its own, and its
     // terminal's name and outcome say nothing ("failed failed"). Never repeat them: the error of the execution that took
     // the failure route says why; else the terminal's summary; else "Ended at <terminal> (<outcome>)".
-    const runWords = workflowServerErrorWords(run, "error");
+    const runWords = workflowServerErrorWords(run, "error", typeOf(terminal ?? text(cause?.stateId)));
     const routed = !cause && terminal && !runWords ? failureRouteCause(rows, terminal) : null;
     if (routed) cause = routed;
     if (!routed && !causeId && terminal && !runWords) {
@@ -343,7 +347,7 @@ export function workflowFailure(run, { itemOf = null, summary = null, events = n
     }
     const stateId = (routed ? text(routed.stateId) : null) ?? terminal ?? text(cause?.stateId);
     // FU-19: the server's words when the read or event has them, else read from the preview.
-    const causeWords = cause ? workflowServerErrorWords(cause) : null;
+    const causeWords = cause ? workflowServerErrorWords(cause, "errorPreview", typeOf(text(cause.stateId))) : null;
     const source = causeWords ? cause.errorPreview : run.error;
     const words = causeWords ?? runWords;
     const item = !cause ? null : typeof itemOf === "function" ? itemOf(cause)
@@ -407,18 +411,33 @@ function failureRouteCause(rows, terminal) {
  * Fix 2 (ruling 11): a run's one failure (workflowFailure), for the banner, the Node and both lists: the run's read when
  * it says the run failed, else the run's own loaded `workflow.failed` event (its terminal, outcome, masked error, words
  * and summary). `runId` names the run (a list's live run); never another run's event. Null when neither says.
+ * Fix 3 (ruling 4): before the read says failed, the end event is read onto the same run's read: its loaded visits stay,
+ * and a failed step's own `workflow.state_failed` event stands in for a visit not read yet, so the causal visit's words
+ * are the sentence, as they are once the read catches up. An end event with its error at the top level (a re-run's
+ * divergence: code, message, details) says that message. `graph`: the read's, for the steps' types.
  */
-export function workflowRunFailure(run, events = null, { runId = null } = {}) {
+export function workflowRunFailure(run, events = null, { runId = null, graph = null } = {}) {
     if (isRecord(run) && run.mode === "test") run = null;
     const id = text(runId) ?? (isRecord(run) ? text(run.runId) : null);
-    if (isRecord(run) && run.status === "failed" && (!id || run.runId === id)) return workflowFailure(run, { events });
+    if (isRecord(run) && run.status === "failed" && (!id || run.runId === id)) return workflowFailure(run, { events, graph });
     const list = id && Array.isArray(events) ? events : [];
     for (let at = list.length - 1; at >= 0; at -= 1) {
         const data = list[at]?.eventType === "workflow.failed" && isRecord(list[at].data) && list[at].data.runId === id ? list[at].data : null;
         if (!data) continue;
-        return workflowFailure({ runId: id, status: "failed", terminalState: text(data.stateId), outcome: text(data.outcome),
-            ...(typeof data.error === "string" ? { error: data.error } : {}), ...(text(data.errorWords) ? { errorWords: data.errorWords } : {}) },
-        { summary: text(data.summary) });
+        const same = isRecord(run) && run.runId === id ? run : null;
+        const rows = new Map((Array.isArray(same?.nodeExecutions) ? same.nodeExecutions : []).filter(isRecord).map(row => [row.nodeExecutionId, row]));
+        for (const event of list) {
+            const step = event?.eventType === "workflow.state_failed" && isRecord(event.data) && event.data.runId === id ? event.data : null;
+            const row = step && text(step.nodeExecutionId) ? rows.get(step.nodeExecutionId) ?? null : null;
+            if (!step || !text(step.nodeExecutionId) || (row?.state === "completed" && row.resultKind === "runtime_error")) continue;
+            rows.set(step.nodeExecutionId, { ...row, nodeExecutionId: step.nodeExecutionId, stateId: text(step.stateId) ?? row?.stateId, state: "completed",
+                resultKind: "runtime_error", outcome: text(step.outcome), errorPreview: step.error, errorWords: text(step.errorWords) ?? undefined });
+        }
+        const error = typeof data.error === "string" ? data.error
+            : text(data.message) ? { code: text(data.code), message: data.message, ...(isRecord(data.details) ? { details: data.details } : {}) } : null;
+        return workflowFailure({ ...(same ?? {}), runId: id, status: "failed", terminalState: text(data.stateId), outcome: text(data.outcome),
+            nodeExecutions: [...rows.values()], error, errorWords: text(data.errorWords) ?? undefined },
+        { summary: text(data.summary), graph });
     }
     return null;
 }
@@ -1153,10 +1172,25 @@ export function workflowSessionClock(session, view, events = null, now = Date.no
     const live = Array.isArray(model?.runs) ? model.runs.find(run => isRecord(run) && run.mode === "live") ?? null : null;
     const full = liveRunModel(model);
     const run = full && (!live || full.runId === live.runId) ? full : live;
-    const runId = live?.runId ?? run?.runId ?? null;
+    // Fix 3, ruling 2: the run the chip reads (workflowStateOf); with none known, its history is not used.
+    const runId = workflowLiveRunId(live?.runId ?? run?.runId ?? null, events);
     const key = session ? workflowStateOf(session, view, events)?.key ?? null : null;
     const chipEnded = ["completed", "failed", "canceled", "stopped"].includes(key);
-    return workflowRunTimes(events, runId, now, run, { ended: chipEnded });
+    return workflowRunTimes(runId ? events : null, runId, now, run, { ended: chipEnded });
+}
+
+/**
+ * Fix 3, ruling 2: a Workflow child's live run id: the read's (`known`), else the run its history recorded starting live
+ * (its last `workflow.started` that is not a test's); null when neither says. Pure.
+ */
+function workflowLiveRunId(known, events) {
+    if (text(known)) return known;
+    const list = Array.isArray(events) ? events : [];
+    for (let at = list.length - 1; at >= 0; at -= 1) {
+        const data = list[at]?.eventType === "workflow.started" && isRecord(list[at].data) ? list[at].data : null;
+        if (data && data.mode !== "test" && text(data.runId)) return data.runId;
+    }
+    return null;
 }
 
 /**
@@ -1194,7 +1228,7 @@ export function workflowPickerOptionLabel({ number, version = null, state = null
 
 /**
  * Fix 2, rulings 8 and 9: a Workflow's words in full, for the picker's face and option tooltips (and a phone's state):
- * "#1 · Running · rev 2 · re-run from X · started 2026-11-28 17:37:05 UTC · ran 2:00:35". `started`: already formatted.
+ * "#1 · Running · rev 2 · re-run from X · started 2026-11-28 17:37:05 PST · ran 2:00:35". `started`: already formatted.
  */
 export function workflowPickerTitle({ number, state = null, revision = null, origin = null, started = null, took = null }) {
     return [Number.isSafeInteger(number) ? `#${number}` : null, text(state), Number.isSafeInteger(revision) ? `rev ${revision}` : null,

@@ -1,6 +1,6 @@
 import { workflowNodeSessionTitle, workflowRunFailure } from "./workflow-owner.js";
 import { WORKFLOW_STATE_MARKS, workflowFailureDetail, workflowItemsFraction, workflowOutcomeWord, workflowRunStateWord, workflowRunsText,
-    workflowSessionModel } from "./workflow-words.js";
+    workflowSessionModel, workflowZoneName } from "./workflow-words.js";
 import {
     layoutWorkflowGraph, workflowReadModelView, compactWorkflowExecutions, formatSeconds, projectWorkflow, workflowAgentBindingRows,
     workflowAgentSessionMode, workflowAgentTools, workflowAgentTask, workflowExecutionResult, workflowExecutionValue,
@@ -1784,7 +1784,7 @@ function detailLines(selection, width, decisionCapability = null) {
     if (status?.detail && !projection.flow?.ending && status.phase !== "unverified") add(`! ${status.detail}`, "yellow");
     // Review UI-D10: a failed Workflow's failure first, in the portal's plain words (workflowFailure), wrapped.
     const shownRun = projection.runReadModel?.run ?? null;
-    const failure = shownRun && shownRun.mode !== "test" ? workflowRunFailure(shownRun, projection.events) : null;
+    const failure = shownRun && shownRun.mode !== "test" ? workflowRunFailure(shownRun, projection.events, { graph: projection.runReadModel?.graph }) : null;
     if (failure) for (const text of wrapped(failure.headline, Math.max(20, width))) add(text, "red");
     // Why the shown run ended (owner decision q14), wrapped: it is read whole.
     if (projection.flow?.ending) for (const text of wrapped(projection.flow.ending.text, Math.max(20, width))) add(text, "yellow");
@@ -1805,14 +1805,15 @@ function detailLines(selection, width, decisionCapability = null) {
         for (const paragraph of node.about.notes.split("\n")) for (const text of wrapped(paragraph, Math.max(20, width))) add(text);
     }
     // Fix 2 (ruling 11): the terminal a failed run ended at, with no failed step of its own, says its failure sentence.
-    const terminalFailed = failure && node.type === "terminal" && failure.stateId === selected.id && projection.flow?.status?.terminalState === selected.id;
+    // UX C2 (ruling 19): the failed step itself says the same sentence as the banner.
+    const terminalFailed = failure && failure.stateId === selected.id && (node.type === "terminal"
+        ? projection.flow?.status?.terminalState === selected.id : Boolean(failure.words) && selected.state === "failed");
     for (const text of wrapped(`Status: ${terminalFailed ? ["Failed", failure.words].filter(Boolean).join(" · ") : selected.stateLabel}`, Math.max(20, width))) add(text);
     // Review 19:27Z (rows 6, 7): "Visits: 3+" (older visits not loaded); "Outcome: ✕ limit", in the Workflow's words.
     add(`Visits: ${workflowRunsText(selected.runs, selected.partial)}`);
     const shownDecisionVisit = workflowShownExecution(node, projection.flow?.runId ?? null, projection.selectedExecution).execution;
     // Review R2: the route the visit shown took, from evidence only (workflowRouteTaken, as the Portal): ▶ in Next, "took".
-    const taken = shownDecisionVisit ? workflowRouteTaken(node, shownDecisionVisit, projection.flow?.allExecutions ?? node.executions,
-        { terminalState: projection.flow?.status?.terminalState ?? null }) : null;
+    const taken = shownDecisionVisit ? workflowRouteTaken(node, shownDecisionVisit, projection.flow?.allExecutions ?? node.executions) : null;
     // Fix 2 (R6): a Decision's verdict for the chosen visit is its outcome; no generic Outcome row says it again.
     const decision = node.kind === "decision" ? workflowDecisionSummary(node, shownDecisionVisit, { taken }) : null;
     if (!decision || decision.outcome === "Not run") {
@@ -1959,7 +1960,8 @@ function detailLines(selection, width, decisionCapability = null) {
     const activity = shownVisit?.id && projection.flow?.bound
         ? workflowActivity(projection.events, { runId: projection.flow.runId, nodeExecutionId: shownVisit.id, limit: ACTIVITY_ROWS }) : [];
     if (activity.length) {
-        add("Activity of this visit · newest first:", "cyan");
+        // UX C2 (ruling 21): the rows' times are the terminal machine's; the zone is said once, in the heading.
+        add(`Activity of this visit · newest first · times ${workflowZoneName(Date.now())}:`, "cyan");
         for (const row of activity) {
             add(`  ${row.at ? `${row.at} · ` : ""}${row.what}${row.who ? ` · by ${row.who}` : ""}`, row.level === "error" ? "red" : row.level === "warning" ? "yellow" : "white");
         }

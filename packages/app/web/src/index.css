@@ -13582,6 +13582,14 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-tab.is-phone .ps-wf-failure-toggle { min-width: 0; max-width: 100%; }
 .ps-wf-tab.is-phone .ps-wf-failure > .ps-wf-failure-details { flex: none; padding: 0 10px 0 0; border-bottom: 0; }
 .ps-wf-tab.is-phone .ps-wf-failure > .ps-wf-failure-details[open] { flex-basis: 100%; padding: 0 10px 6px; }
+/* UX C2 (ruling 18): on a phone the sentence has its own row, in full up to 2 lines (a tap shows the rest); Details and
+   Re-run from here… go on the next row. */
+.ps-wf-tab.is-phone .ps-wf-failure > .ps-wf-line.is-error { flex: 1 1 100%; }
+.ps-wf-tab.is-phone .ps-wf-failure:not(.is-open) .ps-wf-failure-toggle {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; text-overflow: clip;
+}
+.ps-wf-tab.is-phone .ps-wf-failure > .ps-wf-failure-details { padding-left: 10px; }
+.ps-wf-tab.is-phone .ps-wf-failure > .ps-wf-rerun-button { margin: 0 10px; }
 
 /* The phone's node sheet (12): over the graph, with a visible way back. */
 .ps-wf-tab.is-mobile .ps-wf-panel.is-sheet {
@@ -13719,6 +13727,9 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-choice > span { display: grid; gap: 2px; }
 .ps-wf-choice small { color: var(--ps-muted); }
 .ps-wf-choice.is-disabled { opacity: 0.55; cursor: default; }
+/* UX C2 (rulings 5 and 14): a dialog's radio row is the target, at least 24 px on a desktop (44 px on a phone, below). */
+.ps-wf-dialog .ps-wf-choice { min-height: 24px; box-sizing: border-box; align-items: center; }
+.ps-wf-dialog .ps-wf-choice > input[type="radio"] { width: 16px; height: 16px; margin: 0; }
 
 /* Workflow Simplified (10): node look. An icon per type, the Start marker on the first node, ends as rings in their
    outcome's colour (filled once reached), status on the border, nodes not reached dimmed, no separate join bar. */
@@ -14630,6 +14641,13 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 
 /* ux-a: Workflow panel content (review 2026-11-28, stream A). Sizes use stream B's tokens --ps-wf-target and --ps-wf-text-xs. */
 .ps-wf-status-line { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+/* UX C2 (ruling 1): the verdict line is the strongest text after the title; the visit header is plain, muted and smaller. */
+.ps-wf-status-line, .ps-wf-verdict:not(.is-error) { color: var(--ps-foreground); }
+.ps-wf-verdict { font-weight: 600; }
+.ps-wf-verdict { margin: 0; overflow-wrap: anywhere; }
+.ps-wf-tab .ps-wf-visit-head { color: var(--ps-muted); font-weight: 400; font-size: var(--ps-wf-text-xs); }
+/* UX C2 (ruling 21): the Log says the reader's zone once, on one small line. */
+.ps-wf-log-zone { margin: 0; color: var(--ps-muted); font-size: var(--ps-wf-text-xs); text-align: right; }
 .ps-wf-node-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .ps-wf-io { margin: 0; }
 .ps-wf-io > summary, .ps-wf-io.is-empty { display: flex; align-items: baseline; gap: 8px; min-width: 0; cursor: pointer; }
@@ -14650,7 +14668,7 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-approval-reason > input { flex: 1 1 auto; min-width: 0; }
 .ps-wf-approval-context > summary { display: flex; align-items: baseline; gap: 8px; min-width: 0; cursor: pointer; }
 .ps-wf-approval-context[open] > summary .ps-wf-io-digest { display: none; }
-/* Ruling 9: the run bar's face is one line ("#1 ▾ Running · rev 2 · re-run from X · 17:37 UTC · 2:00:35"): the meta cuts
+/* Ruling 9: the run bar's face is one line ("#1 ▾ Running · rev 2 · re-run from X · 17:37 PST · 2:00:35"): the meta cuts
    with an ellipsis (its tooltip has it all); the controls, if the pane is narrow, move below it. */
 .ps-wf-bar-meta { display: inline-block; min-width: 0; color: var(--ps-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ps-wf-bar.is-run > .ps-wf-bar-meta { flex: 1 1 8em; overflow-wrap: normal; }
@@ -14658,11 +14676,16 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
    pane moves the controls below it, and only the re-run origin gives way. */
 .ps-wf-bar-status { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; flex: 0 1 auto; }
 .ps-wf-bar-status > .ps-wf-bar-meta { flex: 0 1 auto; overflow-wrap: normal; }
+.ps-wf-bar-status > .ps-wf-bar-sep { flex: none; color: var(--ps-muted); }
 /* The meta's long parts (the re-run origin, "Re-run as #3") give way first, each with its own ellipsis, so the link stays
    in view and clickable however narrow the pane; the short words (rev, time, clock) keep their width. */
 :is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-bar-meta.ps-wf-bar-text { display: flex; align-items: baseline; white-space: pre; }
 :is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-bar-meta.ps-wf-bar-text > * { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-state { white-space: nowrap; flex: none; }
+/* UX C2 (ruling 2): the origin gives way first, then the start time; the revision and the elapsed time stay whole. */
+:is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-bar-meta.ps-wf-bar-text > :is([data-field="rerun-of"], [data-field="reruns"]) { flex-shrink: 100; }
+:is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-bar-meta.ps-wf-bar-text > [data-part="started"] { flex-shrink: 1; min-width: 0; }
+:is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-bar-meta.ps-wf-bar-text > :is([data-part="rev"], [data-part="took"]) { flex: none; min-width: 0; }
 .ps-wf-bar-meta .ps-link-button { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }
 .ps-wf-bar-meta .ps-wf-rerun-of.is-supplied { color: var(--ps-wf-supplied, #ffa657); }
 .ps-wf-bar.is-run .ps-mini-button.ps-workflow-tool-button { min-width: var(--ps-wf-target); min-height: var(--ps-wf-target); }

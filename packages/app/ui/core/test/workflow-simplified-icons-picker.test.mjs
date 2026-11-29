@@ -143,6 +143,29 @@ test("fix 2 R7: the state chip and the clock end on one run-scoped observation, 
     assert.equal(workflowElapsedText(workflowSessionClock(child("completed", at(800)), caught, replay, later).took), "7:22");
 });
 
+test("fix 3 R2: history before the read: the chip and the clock read the run's own end, never Running beside a stopped clock", () => {
+    const at = seconds => new Date(Date.UTC(2026, 10, 28, 19, 20, 0) + seconds * 1000).toISOString();
+    const later = Date.parse(at(60));
+    // The session row still says running, and no read model has arrived yet (what WorkflowRunView and the lists pass).
+    const row = { sessionId: "wf-1", parentSessionId: "owner", sessionKind: "workflow", status: "running", updatedAt: at(1),
+        workflowRun: { status: "running" }, title: "Workflow: flow" };
+    const view = {};
+    const history = [
+        { eventType: "workflow.started", createdAt: at(0), data: { runId: "run-1", mode: "live", name: "flow" } },
+        { eventType: "workflow.failed", createdAt: at(3), data: { runId: "run-1", stateId: "poll", outcome: null,
+            error: JSON.stringify({ code: "timed_out", message: "poll timed out." }) } },
+    ];
+    const chip = workflowStateOf(row, view, history);
+    const clock = workflowSessionClock(row, view, history, later);
+    assert.equal(chip.key, "failed");
+    assert.equal(workflowElapsedText(clock.took), "0:03");
+    // History that names no live run it started (another run's end, a test's start): neither the chip nor the clock use it.
+    for (const other of [[history[1]], [{ ...history[0], data: { ...history[0].data, mode: "test" } }, history[1]]]) {
+        assert.equal(workflowStateOf(row, view, other).key, "running");
+        assert.equal(workflowSessionClock(row, view, other, later).took, null);
+    }
+});
+
 test("each icon button of the Workflow tab has its explanation, for a tooltip that reads 'name — explanation'", () => {
     assert.equal(workflowTabButtonTip("pause"), "no new node starts; started nodes finish");
     assert.equal(workflowTabButtonTip("start", { number: 8 }), "start Workflow #8 from this definition");
@@ -218,7 +241,8 @@ test("the Workflow tab's header and toolbar buttons are named icons with tooltip
     // Owner, 2026-11-07T00:03Z: each Workflow's version follows its number.
     assert.match(html, /<optgroup label="2 Workflows"><option value="wf-2"[^>]*>#2 · 1\.0\.0 · Failed<\/option><option value="wf-1"[^>]*>#1 · 1\.0\.0 · Running<\/option><\/optgroup><option value="__all__">All Workflows<\/option>/);
     // Desktop keeps its meta line.
-    assert.match(html, /<span class="ps-wf-bar-text ps-wf-bar-meta"[^>]*>rev 1<\/span>/);
+    // UX C2 (ruling 2): each meta part is its own box.
+    assert.match(html, /<span class="ps-wf-bar-text ps-wf-bar-meta"[^>]*><span data-part="rev">rev 1<\/span><\/span>/);
 });
 
 // Owner, 2026-11-06T19:40Z (F7): in full screen the portal hands the tab's header a framed Exit full screen (a Workflow tool
@@ -249,7 +273,7 @@ test("on a phone the Workflow tab has no meta line: the state carries the time t
         globalThis.window = { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) };
         const tablet = renderToStaticMarkup(React.createElement(WorkflowTab, { controller: mountTab(), mobile: true }));
         assert.match(tablet, /^<section class="ps-wf-tab is-mobile"/);
-        assert.match(tablet, /<span class="ps-wf-bar-text ps-wf-bar-meta"[^>]*>rev 1<\/span>/);
+        assert.match(tablet, /<span class="ps-wf-bar-text ps-wf-bar-meta"[^>]*><span data-part="rev">rev 1<\/span><\/span>/);
     } finally {
         if (hadWindow) globalThis.window = before; else delete globalThis.window;
     }
