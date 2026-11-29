@@ -15,10 +15,11 @@ every save is a new revision, and a Workflow runs the revision it started with.
 
 | Operation | Arguments | Result |
 |---|---|---|
-| `list` | none | Your definitions, each with its `definition_id` and current revision; under `canStart`, the package definitions you may start: every one your owner can see, those your agent suggests first (`suggested`; `newerVersion` when there is one). |
-| `read` | `name` or `definition_id`, `revision?` (default the newest) | Its YAML, errors and the Workflows started from it. |
+| `list` | `include_deleted?` | Definitions with revisions and Workflows (`number` = Portal #). `canStart` lists visible package definitions, suggestions first. |
+| `read` | `name` or `definition_id`, `revision?` (default newest) | Same summaries (`errorCount`, `lastTest` when tested), plus YAML and diagnostics. |
 | `save` | `name`, `yaml`; to change one, `definition_id` and `expected_revision` | The next revision, with its errors. |
 | `start` | `name` or `definition_id`, `revision?` (default the newest valid), `inputs`, `vars?`, `workspace?`, `notify_on_completion?` (default true), `agent_models?`, `decision_models?`, `update?`, `key?` | A new Workflow from that revision, or the original one for a repeated key. |
+| `delete` | `name` or `definition_id`, `operation_id?` | Delete an own def (refused for package defs, active runs, or active `spawn` refs). |
 | `test` | `name` or `definition_id`, `revision?`, `inputs`, `vars?`, `fixtures`, `agent_models?`, `decision_models?`, `expect?`, `test_id?` | A test report. |
 | `card` | `name` (`<package>/<name>`) | A package definition's interface card. |
 
@@ -54,13 +55,10 @@ every save is a new revision, and a Workflow runs the revision it started with.
   without a record; `"none"` keeps neither. Every node shares it; one writer;
   nodes cannot change it. Real-agent tests use `"none"`.
 - Start checks literal `callTool("name", ...)` names against the grant it
-  captures. A missing, excluded or ambiguous tool refuses the start
-  (`WORKFLOW_TOOLS_UNAVAILABLE`) before a Workflow is created. Attach or
-  enable the named tool, then start again.
-- Dynamic names (`callTool(variable, ...)`), indirect calls and source
-  that cannot be analyzed are not checked statically (Start warns about
-  dynamic or unanalyzed direct calls); every actual call is checked at run
-  time. Static checks do not predict which branches run.
+  captures. Missing/excluded/ambiguous tools refuse Start
+  (`WORKFLOW_TOOLS_UNAVAILABLE`); attach or enable them first.
+- Dynamic/indirect `callTool` names are unchecked at Start (Start warns);
+  every actual call is checked at run time.
 - Scripts may call `draw_canvas`, `update_canvas`, `show_canvas`, `read_canvas`
   and `canvas_kv`, not `publish_canvas_app` or `find_canvas_app`. Pass
   `session_id: "parent"` (or an ancestor): a Workflow has no canvas. `slot` is
@@ -84,6 +82,7 @@ every save is a new revision, and a Workflow runs the revision it started with.
 - To run a change, start the new revision and tell the person it is a new
   Workflow of that revision, not an update of the running one.
   The old Workflow runs until it is stopped: ask the person whether to stop it.
+- Re-run from a step (rerun_from, rerun_plan): call load_skill with name workflow-rerun.
 - `notify_on_completion`: true when you must handle the result; false when
   the person only needs to look at the Workflow.
 - Decision gate: Save/Start require an eligible Cluster Decision Default; overrides cannot bypass it (`WORKFLOW_DECISION_MODEL_UNAVAILABLE`).
@@ -137,9 +136,8 @@ A fixture is `{ operation?, tool or state, arguments?, visit?, response:
   nodes are refused. No live provider call, provider budget charge, or
   inference. No fallback: an unavailable/stale default refuses the test. A
   missing or mismatched fixture leaves the call unanswered.
-- A test send returns `{ mocked: true, interceptionId, recipientSessionId,
-  contract, value }`, not a live receipt. Use defaults for receipt fields
-  (e.g. `${input.exchangeId ?? null}`) or the binding fails.
+- Test sends return `{ mocked: true, interceptionId, recipientSessionId,
+  contract, value }`; default receipt fields (`${input.exchangeId ?? null}`).
 - `kind: error` takes `{ code, message }` (a runtime code such as
   `execution_failed`), or `kind: cancel`; a receive takes only success.
 
@@ -173,7 +171,7 @@ the answer; no later notification. If still running, read again by `test_id`.
 
 ## update_workflow
 
-`workflow_id`, `operation`, `operation_id` (a new one for each change; a
+`workflow_id`, `operation`, `operation_id` (new for each change; a
 retry reuses it) and the operation's arguments. It controls a Workflow's
 run; to change or start a definition, use `workflow_definition`.
 
@@ -181,57 +179,57 @@ run; to change or start a definition, use `workflow_definition`.
 |---|---|---|
 | `set_vars` | `set?`, `delete?`, `expected_kv_revision`, `run_id?` | One atomic KV change. |
 | `pause`, `resume`, `cancel` | `reason?`, `run_id?` | Run control. |
-| `stop` | `reason?`, `grace_seconds?` (0 to 3,600, default 60), `run_id?` | Admits nothing new; admitted work settles; then the run ends `stopped`. |
+| `stop` | `reason?`, `grace_seconds?` (0 to 3,600, default 60), `run_id?` | Admits nothing new; admitted work settles; ends `stopped`. |
 | `recover` | `run_id?` | Ends or starts a run that `read_workflow` shows as `needsRecovery`. |
+| `approval_respond` | `run_id`, `approval_id`, `context_sha256`, `decision` (`approved`/`rejected`), `reason?` (to reject) | As the owner; first answer wins. |
 
 - `set_vars`: `set` (`{ key: JSON value }`) and `delete` (keys) make one
-  atomic change; `null` is a value, and deleting is explicit. A step that
-  starts later reads the variables as `context.kv` or `${kv.key}`; a
-  running step keeps the values it started with.
-- `pause`: no new step starts; work already started finishes and keeps its
+  atomic change (`null` is a value). A later step reads them as
+  `context.kv` or `${kv.key}`; a running step keeps its values.
+- `pause`: no new step starts; started work finishes and keeps its
   result. `cancel`: a run that has not begun ends at once; otherwise
-  `read_workflow` shows when it has ended.
+  `read_workflow` shows when it ends.
 - `recover`: a run whose controller stopped without ending it fails
   (`controller_ended`; its parent is told); a run accepted but never
   started starts; otherwise nothing changes.
-- A repeated `operation_id` returns the original receipt; reusing it for
-  another request is refused. A receipt shows the run as the command was
-  accepted; `read_workflow` shows it now.
+- A repeated `operation_id` returns its first receipt; reusing it for
+  another request is refused. A receipt shows the run when accepted;
+  `read_workflow` shows it now.
 
 ## read_workflow
 
-`workflow_id`, `run_id?` (default live run),
-`include_yaml?`, `limit?`, `cursor?` (a `run.pages` nextCursor: older
-rows), `execution_id?` (its whole input and result). Shows the graph, runs, a
-run's rows (below), KV, stop, `agent.childSessionId`, branches. It is how
-you follow a run (`workflow-authoring`, Follow a run): use it, not `list_sessions`, for a workflow's status.
+`workflow_id`, `run_id?` (default live), `include_yaml?`, `limit?`, `cursor?`,
+`execution_id?`. Shows `number` (Portal #), graph, runs (`createdAt`,
+`finishedAt`), steps (`agent.childSessionId`, `agentModel` per visit),
+KV, stop, branches and approvals (`mayAnswer`). It is how you follow a run (`workflow-authoring`,
+Follow a run): use it, not `list_sessions`, for a workflow's status.
 
 Each section of a run (step executions, inbox, outbox) holds its newest
 rows, oldest first; open rows are listed apart however old. `limit` sets
-the rows per page (default 200 executions, 50 inputs, 50 sent messages);
-give a section's `run.pages` `nextCursor` back as `cursor` for its next, older page. Separate reads, each alone: `execution_id` (with
-`run_id`: one step execution's whole input and output or error), `kv_revision` (that
-revision of the variables; with `kv_key`, one variable whole),
+rows per page (default 200 executions, 50 inputs, 50 messages);
+pass a section's `run.pages` `nextCursor` as `cursor` for older rows. Separate reads, each alone: `execution_id` (with
+`run_id`: one step execution's whole input and output or error), `kv_revision`
+(variables at that revision and masked `kv.change` (`by`, `at`) if recorded;
+`kv_key`: one value),
 `agent_versions` (the agent versions publishing would lock now),
 `definition_revision` (one revision's YAML, hash and diagnostics) and
 `step_input` (`{ state, input? }`: an agent step's input fields and where
 each comes from; with `input`, the draft's YAML with only those inputs
-changed). While a run is paused it shows `pausedFrom` and `pauseSettled`. A
-delivered message was accepted by its recipient, not necessarily read.
+changed). A paused run shows `pausedFrom` and `pauseSettled`. A
+delivered message was accepted, not necessarily read.
 
 ## send_workflow_input
 
 `workflow_id`, `contract` (`Name@version`, a message type a receive state
 accepts), `payload` (valid for its schema), `correlation?` (equal to the
-receive's `correlate` values), `run_id?` (default the live run),
+receive's `correlate` values), `run_id?` (default live run),
 `ttl_seconds?` (1 to 86,400, the default), `operation_id`. The input is
 saved once per `operation_id`. A receive state that waits takes it now;
 otherwise it stays, in order, until a receive state takes it or its time
 passes, even if a receive elapsed first. You may send to the Workflows you
 created, and to your user's when your session is that user's; a receive may
-require a sender. The receipt: `messageId`, `requestSha256`,
-`payloadSha256`, `acceptedAt`, `expiresAt` and `claimedBy` (the receive
-state that took it, or null).
+require a sender. Receipt: `messageId`, `requestSha256`, `payloadSha256`, `acceptedAt`,
+`expiresAt`, `claimedBy`.
 
 ## respond_session_request
 
@@ -295,23 +293,24 @@ Start/read include `delegated` (`workflow.tools_delegated`, `workflow.agent_tool
 
 ## child_workflows
 
-Workflow scripts (`callTool("child_workflows", ...)`) and direct agent steps only; `WORKFLOW_NOT_FOUND` outside own children. Ops: `list` (`status`: `active`|`ended`|`all`, `definition?`, `limit` 1-100, `cursor`), `read` (`workflow_id`), `stop` (`workflow_id`, `operation_id`, `grace_seconds?`, `reason?`), `cancel` (`workflow_id`, `operation_id`, `reason?`).
+Workflow scripts (`callTool("child_workflows", ...)`) and direct agent steps only; `WORKFLOW_NOT_FOUND` outside own children. Ops: `list` (`status`: `active`|`ended`|`all`, `definition?`, `limit` 1-100, `cursor`), `read` (`workflow_id`, `full_output?`: whole output, also of a cleaned-up child), `stop` (`workflow_id`, `operation_id`, `grace_seconds?`, `reason?`), `cancel` (`workflow_id`, `operation_id`, `reason?`).
 
 ## Refusals you can fix
 
 | Code | Meaning |
 |---|---|
 | `DEFINITION_INVALID` | The revision has compile errors; read `diagnostics`. |
+| `DEFINITION_IN_USE` | An active Workflow runs it or a `spawn` state names it. Never stop/cancel on your own; ask first or wait. |
 | `WORKFLOW_TOOLS_UNAVAILABLE` | A literal script call needs a tool the captured grant lacks. Read the named state/tool; attach the missing tool. Nothing started. |
 | `REVISION_STALE` | Another save won. Read the newest revision and redo your change. |
 | `SEMVER_IMMUTABLE`, `DEFINITION_IMMUTABLE` | A Workflow keeps its revision; it never changes. Save a new revision with `workflow_definition`, then start it. |
 | `OPERATION_CONFLICT` | The `operation_id` belongs to another request. |
 | `LIVE_RUN_EXISTS` | This Workflow already has its live run. To run the definition again, `start` it again: each start is a new Workflow. |
-| `WORKFLOW_YAML_TOO_LARGE`, `REVISION_LIMIT` | YAML exceeds 256 KiB or the definition has 1,000 revisions. Nothing saved; shorten YAML or report the limit. |
+| `WORKFLOW_YAML_TOO_LARGE`, `REVISION_LIMIT` | YAML exceeds 256 KiB or the definition has 1,000 revisions. Nothing saved. |
 | `KV_REVISION_CONFLICT` | Read `kvRevision` again. |
 | `WORKFLOW_INPUT_INVALID`, `INPUT_INVALID` | Inputs or a payload do not match the schema; read the field errors. |
 | `WORKFLOW_STORE_UNAVAILABLE` | The store cannot be reached or has no room now; try once more, then report the error as given. |
-| `WORKFLOW_PARENT_CONTEXT_UNAVAILABLE` | A script revision's only tool grant could not be handed over; nothing started. Retry Start once; if refused again, tell the person. |
+| `WORKFLOW_PARENT_CONTEXT_UNAVAILABLE` | The script tool grant could not be handed over; nothing started. Retry Start once, then tell the person. |
 | `AGENT_UNAVAILABLE` | Publication could not pin a named agent. |
 | `CONTRACT_MISMATCH` | The state is not exactly its agent's workflow interface; read `problems`. |
-| `FORBIDDEN`, `WORKFLOW_NOT_FOUND` | `update_workflow` and `read_workflow` take only this session's Workflows: those started from its definitions, by you or the person. A person changes theirs in the Workflow tab. |
+| `FORBIDDEN`, `WORKFLOW_NOT_FOUND` | `update_workflow` and `read_workflow` take this session's Workflows and their child Workflows, at any depth; an agent step only reads its own. A person changes theirs in the Workflow tab. |

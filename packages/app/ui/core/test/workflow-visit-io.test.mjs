@@ -23,6 +23,7 @@ import {
     WORKFLOW_VISIT_WORDS, workflowDetailsVisit, workflowRecordedVisit, workflowVisitIo, workflowVisitValueText, workflowWholeInput,
 } from "../src/workflow-visit-io.js";
 import { RunNodePanel } from "../../react/src/workflow-tab.js";
+import { WorkflowVisitSection } from "../../react/src/workflow-visit-io.js";
 import { RUN, done, readModel, row } from "./workflow-fixtures.mjs";
 
 process.env.TZ = "UTC";
@@ -76,7 +77,7 @@ test("the visit shown follows the timeline: the replayed visit on its node, else
     assert.equal(later.output.recordedAfter, null);
     // Pause, the replayed node: its own visit.
     assert.equal(shown(1, "pause").id, "nx-pause-1");
-    assert.equal(shown(1, "pause").output.text, WORKFLOW_VISIT_WORDS.noOutput);
+    assert.equal(shown(1, "pause").output.text, "null", "a recorded JSON null is shown as null (R3)");
     // Step on: poll's second visit, its own input and output, never the first visit's.
     const two = shown(2);
     assert.equal(two.header, "Visit 2 of 2 · entered 15:00:40 · running");
@@ -287,4 +288,21 @@ test("the TUI's [ ] show each visit's input beside its output, in the portal's w
     assert.ok(lines.includes("  Input · 511 bytes:"), lines.join("\n"));
     assert.ok(!lines.includes("  Input: only the start is shown · f reads all"), lines.join("\n"));
     assert.ok(!lines.some(line => line.includes("No value yet")), lines.join("\n"));
+});
+
+// Review R3 (fix 2): a recorded JSON null business result is a result, shown as null in the Portal as in the TUI; a visit
+// with no recorded preview still has no output.
+test("R3: a recorded JSON null is shown as null on both surfaces; no preview is no output", async () => {
+    const io = preview => workflowVisitIo({ id: "check", kind: "script" }, { id: "nx-check", status: "completed", resultKind: "business",
+        ...(preview === undefined ? {} : { outputPreview: preview }), enteredAt: "2026-11-28T19:31:29.000Z", endedAt: "2026-11-28T19:31:30.000Z" });
+    assert.deepEqual([io("null").output.kind, io("null").output.text], ["output", "null"]);
+    assert.deepEqual([io(undefined).output.kind, io(undefined).output.text], ["none", WORKFLOW_VISIT_WORDS.noOutput]);
+    const html = renderToStaticMarkup(React.createElement(WorkflowVisitSection, { io: io("null") }));
+    assert.match(html, />null</);
+    const h = harness(readModel({ nodeExecutions: [done("poll", 1, "changed", { inputPreview: "{}", outputPreview: "null" })] }));
+    await h.controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
+    await settle();
+    h.store.dispatch({ type: "ui/modal", modal: { ...h.store.getState().ui.modal, selectedNodeId: "poll" } });
+    const lines = details(h.store).join("\n");
+    assert.match(lines, /^  Output: null$/m, lines);
 });

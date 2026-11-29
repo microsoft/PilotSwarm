@@ -16,6 +16,7 @@ import { workflowDecisionInferenceEvidence, workflowDecisionModel, workflowDecis
 import { WORKFLOW_RUN_STATE_WORDS, workflowAgentModel, workflowSpawnedModels, workflowErrorRouteWords, workflowAskAnswerWords, workflowReasonShown,
     workflowDuration, workflowFailureDetail, workflowNodeCardWords, workflowOutcomeWord, workflowRunStateWord, workflowShortTime, workflowTimeTitle, workflowVisitBadge,
 } from "./workflow-words.js";
+import { workflowRerunCardWords, workflowVisitProvenance } from "./workflow-rerun.js";
 
 // Agent and parallel states and stopped runs are read here as every other state and status is.
 const STATE_TYPES = new Set(["script", "wait", "approval", "messaging", "agent", "parallel", "decision", "spawn", "terminal"]);
@@ -308,7 +309,11 @@ function workflowNodeCard(view, node, context) {
     const badge = words.badge ?? (view.itemCounts ? null : workflowVisitBadge(view.runs, view.partial));
     // A For each at work says how many of its items succeeded, as its card does ("Running · 1/2 items").
     if (kind === "parallel" && view.stateLabel === "Running" && /^\d+\/\d+ ok$/.test(words.fact ?? "")) view.stateLabel = `Running · ${words.fact}`;
-    const title = [node.id, view.label, view.stateLabel, badge ? badge.title : null, view.model ? view.model.text : null].filter(Boolean).join(" · ");
+    // Phase 3 I7: a visit a re-run reused or was supplied says so, never as one that ran here.
+    const rerun = view.pending ? null : workflowRerunCardWords(view.current, { numberOf: context.numberOf });
+    const title = [node.id, view.label, view.stateLabel, rerun ? rerun.title : null, badge ? badge.title : null, view.model ? view.model.text : null]
+        .filter(Boolean).join(" · ");
+    if (rerun) return { ...words, fact: rerun.fact, mark: rerun.mark ?? words.mark, row2: true, provenance: rerun.provenance, badge, title };
     return { ...words, badge, title };
 }
 
@@ -805,6 +810,32 @@ function branchOfScope(scopeId) {
 }
 
 /**
+ * Composite visit rank `[parallelOrdinal, ordinal]` for an execution (I8): `parallelOrdinal` is the enclosing
+ * parallel execution's ordinal (from `executions`, or stamped `execution.parallelOrdinal` from `projectWorkflow`),
+ * or `0` for root-scope visits. Keeps visits monotonically ordered even when an outer loop re-enters a parallel
+ * state and resets per-scope `ordinal` to `1`. Pure.
+ */
+export function workflowVisitRank(execution, executions = null) {
+    const parallelId = execution?.branch?.parallelNodeExecutionId
+        ?? branchOfScope(execution?.scopeId)?.parallelNodeExecutionId
+        ?? null;
+    let parallelOrdinal = 0;
+    if (parallelId) {
+        const parent = Array.isArray(executions) ? executions.find(item => item?.id === parallelId) : null;
+        if (Number.isSafeInteger(parent?.ordinal)) parallelOrdinal = parent.ordinal;
+        else if (Number.isSafeInteger(execution?.parallelOrdinal)) parallelOrdinal = execution.parallelOrdinal;
+    }
+    return [parallelOrdinal, Number.isSafeInteger(execution?.ordinal) ? execution.ordinal : 0];
+}
+
+/** Ascending comparator over composite visit rank `[parallelOrdinal, ordinal]` (I8). Pure. */
+export function compareWorkflowVisitRank(a, b, executions = null) {
+    const [pa, oa] = workflowVisitRank(a, executions);
+    const [pb, ob] = workflowVisitRank(b, executions);
+    return (pa - pb) || (oa - ob);
+}
+
+/**
  * A visit as a state event tells it. Re-check RC-3: an event that names its scope keeps it, and a branch scope gives the
  * visit its branch as a read row would, so a visit known only from live events is grouped with its own branch; a
  * completion that names none takes its start's (they are one visit: collectExecutions merges them by node execution).
@@ -843,7 +874,7 @@ export function workflowExecutionOfRow(row) {
     }
     const decisionInference = workflowDecisionInferenceEvidence(
         row.decisionInference ?? row.inferenceOperations ?? row.inferenceOperation ?? row.inference ?? row);
-    const decisionSummary = workflowDecisionOutputSummary(row.decisionSummary);
+    const decisionSummary = workflowDecisionOutputSummary(row.decisionSummary, isRecord(row.supplied));
     return { id: row.nodeExecutionId, stateId: row.stateId, ordinal: Number.isSafeInteger(row.ordinal) ? row.ordinal : undefined,
         status: row.state, outcome: text(row.outcome), resultKind: row.resultKind ?? undefined, outputPreview: row.outputPreview,
         errorPreview: row.errorPreview, errorWords: text(row.errorWords) ?? undefined, winner: text(row.winner),
@@ -860,7 +891,10 @@ export function workflowExecutionOfRow(row) {
         agent: isRecord(row.agent) && typeof row.agent.childSessionId === "string" ? row.agent : undefined,
         spawnChild: isRecord(row.spawnChild) && typeof row.spawnChild.workflowId === "string" ? row.spawnChild : undefined,
         scopeId: text(row.scopeId), branch: isRecord(row.branch) ? row.branch : undefined,
-        branches: Number.isSafeInteger(row.branches) ? row.branches : undefined };
+        branches: Number.isSafeInteger(row.branches) ? row.branches : undefined,
+        // Phase 3 I7: a re-run's visit copied from an earlier run, or given at Start (never ran); only on such a visit.
+        ...(isRecord(row.reused) ? { reused: row.reused } : {}),
+        ...(isRecord(row.supplied) ? { supplied: row.supplied } : {}) };
 }
 
 function collectExecutions(events, runId, run, overlay) {
@@ -907,6 +941,7 @@ function collectExecutions(events, runId, run, overlay) {
         for (const message of run.inbox) {
             const found = message.claimedBy ? executions.get(message.claimedBy) : null;
             if (found) found.inbox = { messageId: message.messageId, contract: message.contract, senderSessionId: message.senderSessionId,
+                ...definedOnly({ sender: message.sender }),
                 acceptedAt: message.acceptedAt, claimedAt: message.claimedAt, payloadPreview: message.payloadPreview };
         }
     }
@@ -1223,7 +1258,7 @@ function visitScopes(list, parallelVisit) {
 
 function nodeView(node, executions, context) {
     const kind = workflowKind(node);
-    const list = executions.filter(item => item.stateId === node.id).sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
+    const list = executions.filter(item => item.stateId === node.id).sort((a, b) => compareWorkflowVisitRank(a, b));
     // R2-UI-4: visit numbers count within a scope (the root, or one branch of one parallel visit). Each scope's pending
     // visit is stale only against an ended visit of the same scope, and a branch step says its branches' state in the
     // parallel step's shown visit: running while any of them runs, else its latest ended visit there.
@@ -1302,6 +1337,9 @@ function nodeView(node, executions, context) {
         description: [...describeWorkflowExecution(node, pending || latestDone, context.sessionName), ...branchProgressLines(node, pending || latestDone, context),
             ...(notReachedView ? [workflowNotReachedText(notReachedView)] : [])],
         ...(node.type === "parallel" ? { evidence: workflowBranchEvidence(context.executions, context.states, pending || latestDone, context.complete, node) } : {}),
+        // Phase 3 I7: where the shown visit came from when a re-run reused or was supplied it (workflowVisitProvenance).
+        ...(!pending && latestDone && (latestDone.reused || latestDone.supplied)
+            ? { provenance: workflowVisitProvenance(latestDone, { numberOf: context.numberOf }) } : {}),
     };
     view.card = workflowNodeCard(view, node, context);
     // Owner batch 7 (H2): a parallel step's branch box and join bar; a branch step's visit in each branch, for its picker.
@@ -1346,7 +1384,7 @@ function agentPinSource(shared, run, bound, active) {
  * (epoch milliseconds) decides only whether a waiting reply has expired.
  */
 export function projectWorkflow({ definition = null, readModel = null, workflowModel = null, selectedRunId = null, events = [], readModelAfterSeq = null,
-    olderHistory = null, now = Date.now(), asOf = null, sessionName = null, sessionModel = null } = {}) {
+    olderHistory = null, now = Date.now(), asOf = null, sessionName = null, sessionModel = null, numberOf = null } = {}) {
     const model = readModel ? projectWorkflowReadModel(readModel, { older: olderHistory, now }) : null;
     const wide = model || !workflowModel ? null : projectWorkflowReadModel(workflowModel, { now });
     // The workflow-wide source: the selection's own model, else another selection's model that projects.
@@ -1384,6 +1422,18 @@ export function projectWorkflow({ definition = null, readModel = null, workflowM
         collected.executions = collected.executions.map(item => (isRecord(item.branch) && branchNames.has(item.stateId)
             ? { ...item, branch: { ...item.branch, name: branchNames.get(item.stateId) } } : item));
     }
+    // I8: stamp each branch execution with its enclosing parallel execution's ordinal so downstream views
+    // (AgentNodeLog, workflowNodeSummary) rank visits by [parallelOrdinal, ordinal] across outer-loop re-entries.
+    const parallelOrdinals = new Map(collected.executions
+        .filter(item => typeof item?.id === "string" && Number.isSafeInteger(item.ordinal) && !isRecord(item.branch))
+        .map(item => [item.id, item.ordinal]));
+    if (parallelOrdinals.size) {
+        collected.executions = collected.executions.map(item => {
+            const parentId = item?.branch?.parallelNodeExecutionId ?? branchOfScope(item?.scopeId)?.parallelNodeExecutionId ?? null;
+            const parentOrd = parentId ? parallelOrdinals.get(parentId) : undefined;
+            return Number.isSafeInteger(parentOrd) ? { ...item, parallelOrdinal: parentOrd } : item;
+        });
+    }
     const { ignoredEvents, ignoredRows } = collected;
     // Stage 2.4 (the replay): the visits as they stood at `asOf` (epoch milliseconds); every visit loaded stays in allExecutions.
     const replaying = Number.isFinite(asOf) && collected.executions.length > 0;
@@ -1415,6 +1465,8 @@ export function projectWorkflow({ definition = null, readModel = null, workflowM
         terminalState: bound && !(replaying && status.terminalState === null && asOf < workflowLastMoment(collected.executions))
             ? status.terminalState ?? run?.terminalState ?? null : null,
         complete: Boolean(run && bound && run.history.complete), stateless: !bound && runId ? "Not shown on the graph" : undefined, sessionName,
+        // Phase 3 I7: a Workflow's number by its id, for the words of a re-run's reused and supplied visits ("Reused from #2").
+        numberOf: typeof numberOf === "function" ? numberOf : null,
         // Every open row is listed (R2-UI-7): the branches running now are all known even when older history is not loaded.
         openComplete: Boolean(run && bound && run.history.openComplete),
         pins: agentPinSource(shared, run, bound, active),
@@ -2028,7 +2080,10 @@ const parsedJson = value => {
 /** Who acted, from an event's actor record, in plain words; null when the event names nobody. Pure. */
 export function workflowActorText(actor) {
     if (!isRecord(actor)) return null;
-    if (actor.kind === "user") return text(actor.displayName) ?? text(actor.email) ?? text(actor.subject) ?? "a person";
+    if (actor.by === "a person") return text(actor.name) ?? "a person";
+    if (actor.by === "this session" || actor.by === "another session") return "an agent";
+    if (actor.by === "system") return text(actor.name) ?? "the system";
+    if (actor.kind === "user") return text(actor.display) ?? text(actor.displayName) ?? "a person";
     // Review 18:45Z: no raw session id where a person reads it.
     if (actor.kind === "agent") return "an agent";
     if (actor.kind === "system") return text(actor.name) ?? "the system";
@@ -2209,6 +2264,19 @@ const WORKFLOW_EVENT_TEXT = {
         },
     },
     "workflow.state_cancelled": { short: data => ({ text: `⊘ ${nodeOf(data)} canceled`, level: "warning" }) },
+    // Phase 3 I7 (design §7.2): a re-run's visit copied from an earlier run (the Log folds these), and the one given at Start.
+    "workflow.state_reused": {
+        short: data => ({ text: `✓ ${nodeOf(data)}${Number.isSafeInteger(data.ordinal) && data.ordinal > 1 ? ` · visit ${data.ordinal}` : ""} reused` }),
+    },
+    "workflow.state_supplied": {
+        short: data => {
+            // The event records a person by account ids only: a name when it has one, never the ids.
+            const who = isRecord(data.by) && data.by.kind === "user"
+                ? text(data.by.displayName) ?? text(data.by.name) ?? text(data.by.email) ?? "a person" : workflowActorText(data.by);
+            return { text: `✎ ${nodeOf(data)} · visit ${Number.isSafeInteger(data.ordinal) ? data.ordinal : "?"} supplied → ${text(data.outcome) ?? "?"}`
+                + `${who ? ` by ${who}` : ""}${filled(data.note) ? ` (“${clipped(data.note.replace(/\s+/g, " ").trim(), 120)}”)` : ""}`, level: "warning" };
+        },
+    },
     "workflow.agent_spawned": {
         // session: continue (owner decision agent-node-continue-20261106): a later visit's prompt goes to the same session.
         // Review 18:45Z: the agent node Log's own words, with the node first; no raw session id.
@@ -2312,7 +2380,9 @@ export function workflowReplayFrames(executions) {
             ordinal: Number.isSafeInteger(item.ordinal) ? item.ordinal : null,
             branchIndex: isRecord(item.branch) && Number.isSafeInteger(item.branch.index) ? item.branch.index : null,
             // A visit in a named branch, its branch's name.
-            branchName: isRecord(item.branch) && typeof item.branch.name === "string" && item.branch.name ? item.branch.name : null }))
+            branchName: isRecord(item.branch) && typeof item.branch.name === "string" && item.branch.name ? item.branch.name : null,
+            // Phase 3 I7: a re-run's reused or supplied visit (the timeline's band).
+            ...(isRecord(item.supplied) ? { supplied: true } : isRecord(item.reused) ? { reused: true } : {}) }))
         .sort((a, b) => a.atMs - b.atMs || (a.ordinal ?? 0) - (b.ordinal ?? 0) || a.nodeExecutionId.localeCompare(b.nodeExecutionId));
 }
 
@@ -2420,7 +2490,10 @@ export function workflowActivity(events, { runId = null, nodeExecutionId = null,
         rows.push({ seq: Number.isSafeInteger(event.seq) ? event.seq : null, at: workflowShortTime(event.createdAt), atTitle: workflowTimeTitle(event.createdAt), what: line.text,
             who: workflowActorText(data.actor), level: line.level ?? "info", ...(line.title ? { title: line.title } : {}),
             // Stage 2.4: the visit a line is about (the replay moves to it, and it to the replay's visit).
-            eventType: event.eventType, nodeExecutionId: typeof data.nodeExecutionId === "string" ? data.nodeExecutionId : null });
+            eventType: event.eventType, nodeExecutionId: typeof data.nodeExecutionId === "string" ? data.nodeExecutionId : null,
+            // Phase 3 I7: the Workflow a reused visit came from, for the Log's folded row (workflowRerunLogRows).
+            ...(event.eventType === "workflow.state_reused" && isRecord(data.reusedFrom) && text(data.reusedFrom.workflowId)
+                ? { reusedFrom: data.reusedFrom.workflowId } : {}) });
     }
     return rows.reverse().slice(0, Math.max(0, limit));
 }

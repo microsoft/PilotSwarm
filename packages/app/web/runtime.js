@@ -1,5 +1,5 @@
 import { NodeSdkTransport } from "pilotswarm/host";
-import { systemSessionSharingError, workflowReaderView } from "pilotswarm-sdk";
+import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView } from "pilotswarm-sdk";
 import { adminCanAccessResource, adminCapabilities, ADMIN_SCOPE_POLICY_VERSION, getOperation, isOwnerOnlyArtifact, normalizeCanvasSlot, CANVAS_SLOT_ERROR } from "pilotswarm-sdk/api";
 import { projectFleetAccounting, projectUserAccounting, projectAgentWorkerState, projectWorker } from "pilotswarm-sdk/api";
 import {
@@ -32,6 +32,33 @@ function packageSelectorParams(params, opts = {}) {
 
 function normalizeParams(params) {
     return params && typeof params === "object" ? params : {};
+}
+
+/**
+ * Phase 3 I7 (OQ2, owner decision 27 Nov): a re-run plan as a caller who can read the session but not start its Workflows
+ * reads it: the revision's fit only ({ target, source, fits }), never its problems or changed reused steps, the supply
+ * contract, a supply preview, the carried messages or a grant, and allowed: false. Each field is chosen here (review H2), so
+ * nothing derived from them is kept either: in supply mode the first step (runs.first, the supplied outcome's route) is null and
+ * agent_memory (which steps that route reaches) is left out of the warnings, as is changed_reused_step everywhere.
+ */
+function rerunPlanForReader(read) {
+    const plan = read?.rerunPlan;
+    if (!plan || typeof plan !== "object" || Array.isArray(plan)) return read;
+    const supply = plan.mode === "supply";
+    const hidden = new Set(supply ? ["changed_reused_step", "agent_memory"] : ["changed_reused_step"]);
+    return { ...read, rerunPlan: {
+        of: plan.of ?? null,
+        from: plan.from ?? null,
+        mode: plan.mode ?? null,
+        modesAvailable: Array.isArray(plan.modesAvailable) ? plan.modesAvailable : [],
+        revision: { target: plan.revision?.target ?? null, source: plan.revision?.source ?? null, fits: plan.revision?.fits ?? null },
+        reused: plan.reused ?? null,
+        runs: { first: supply ? null : plan.runs?.first ?? null },
+        dropped: Array.isArray(plan.dropped) ? plan.dropped : [],
+        warnings: Array.isArray(plan.warnings) ? plan.warnings.filter((warning) => !hidden.has(warning?.code)) : [],
+        allowed: false,
+        blockedReason: "Only the owner or an admin can start a Workflow.",
+    } };
 }
 
 function clampInteger(value, defaultValue, min, max) {
@@ -124,7 +151,8 @@ function requireUserPrincipal(authContext, methodName) {
 // readWorkflow is content-bearing (a run's outputs, KV, executions and
 // message previews, and the definition's revisions), so every one of its
 // selectors is gated whatever the switch says (adversarial review SF-1).
-const ENFORCED_NEW_METHODS = new Set(["updateWorkflow", "readWorkflow", "listSessionWorkflowDefinitions", "readSessionWorkflowDefinition",
+const ENFORCED_NEW_METHODS = new Set(["updateWorkflow", "sendWorkflowInput", "readWorkflow", "listSessionWorkflowDefinitions", "readSessionWorkflowDefinition",
+    "readSessionWorkflowCard",
     "saveSessionWorkflowDefinition", "startSessionWorkflowDefinition", "deleteSessionWorkflowDefinition",
     // Stage 2.3: a person's Make a copy and newer package version.
     "copySessionWorkflowDefinition", "updateSessionWorkflowPackage"]);
@@ -850,39 +878,30 @@ export class PortalRuntime {
                     const viewer = this._workflowCommandViewer(gate.snapshot, isAdmin);
                     if (!viewer.allowed) throw forbiddenError(`${viewer.reason ?? "You cannot change this workflow."} Its versions' YAML is for those who can.`);
                 }
-                const read = await this.transport.readWorkflow(safeParams.sessionId, readOptions);
+                // Re-run grants and pinned approval ownership are evaluated against the signed-in caller.
+                const read = await this.transport.readWorkflow(safeParams.sessionId, readOptions,
+                    { principal: owner ? { provider: owner.provider, subject: owner.subject, displayName: owner.displayName ?? null } : null });
                 const viewer = this._workflowCommandViewer(gate.snapshot, isAdmin);
+                if (readOptions.rerunPlan !== undefined && !viewer.allowed) return rerunPlanForReader(read);
                 const readerView = viewer.allowed ? read : workflowReaderView(read);
                 if (!readerView || typeof readerView !== "object" || Array.isArray(readerView)) return readerView;
                 // Review SF-D4: whether this viewer may read the Workflow's owner-only files (its whole base instructions),
                 // on every Workflow read, whether or not the deployment takes a person's workflow commands; the portal shows
                 // the owner-only summary otherwise. The file stays gated on each read of it.
-                const overview = !["cursor", "executionId", "kvRevision", "kvKey", "agentVersions", "definitionRevision", "stepInput"]
+                const overview = !["cursor", "executionId", "kvRevision", "kvKey", "agentVersions", "definitionRevision", "stepInput", "rerunPlan"]
                     .some((key) => readOptions[key] !== undefined);
                 const view = overview
                     ? { ...readerView, ownerOnlyArtifacts: { readable: this._ownerOnlyArtifactsReadable(gate?.snapshot ?? null, isAdmin) } }
                     : readerView;
-                if (!view.personCommands || typeof view.personCommands !== "object") return view;
-                const { draft, ...personCommands } = view.personCommands;
-                const approvalRows = new Map([...(view.run?.nodeExecutions ?? []), ...(view.run?.openExecutions ?? [])]
-                    .filter((execution) => execution?.approval?.approvalId).map((execution) => [execution.approval.approvalId, execution.approval]));
-                const approvals = (personCommands.approvals ?? []).map((command) => {
-                    const approval = approvalRows.get(command.approvalId);
-                    let reason = null;
-                    if (!personCommands.operations?.includes("approval_respond") || personCommands.restriction) {
-                        reason = "This Workflow does not accept a person's approval answer.";
-                    } else if (!viewer.allowed || gate.snapshot?.viewerIsOwner !== true || !owner
-                        || approval?.owner?.provider !== owner.provider || approval?.owner?.subject !== owner.subject) {
-                        reason = "Only the pinned owner, while still the Workflow's owner, can answer.";
-                    } else if (view.run?.mode !== "live" || view.run?.stop || !["admitted", "running", "paused"].includes(view.run?.status)
-                        || approval?.status !== "pending") reason = "This approval no longer accepts a new answer.";
-                    else if (!Number.isFinite(Date.parse(approval.deadlineAt)) || Date.parse(approval.deadlineAt) <= Date.now()) {
-                        reason = "The approval deadline has passed.";
-                    }
-                    return { ...command, mayAnswer: reason === null, reason };
-                });
-                return { ...view, personCommands: { ...personCommands, ...(Array.isArray(personCommands.approvals) ? { approvals } : {}),
-                    ...(viewer.allowed && draft !== undefined ? { draft } : {}), viewer } };
+                // The SDK's answer rules (workflowApprovalAnswers) on each approval row, for this viewer's access only: the owner
+                // who may change the Workflow. The SDK read already judged the run, branch and deadline by PostgreSQL's clock;
+                // this only lowers its answer.
+                const commands = view.personCommands && typeof view.personCommands === "object" ? view.personCommands : null;
+                workflowApprovalAnswers(view, { callerIsOwner: viewer.allowed && gate.snapshot?.viewerIsOwner === true,
+                    ...(commands ? { acceptsAnswer: commands.operations?.includes("approval_respond") === true && !commands.restriction } : {}) });
+                if (!commands) return view;
+                const { draft, ...personCommands } = commands;
+                return { ...view, personCommands: { ...personCommands, ...(viewer.allowed && draft !== undefined ? { draft } : {}), viewer } };
             }
             // Workflow: a person's command, after the session:manage gate
             // above, which is enforced for it even while the ownership switch is off. The actor is the signed-in caller,
@@ -905,40 +924,76 @@ export class PortalRuntime {
                 const { yaml: _yaml, ...revision } = reader.revision;
                 return { ...reader, revision, viewer };
             }
+            case "readSessionWorkflowCard":
+                return this.transport.readSessionWorkflowCard(safeParams.sessionId, { name: safeParams.name });
+            case "readWorkflowSkills":
+                return this.transport.readWorkflowSkills(
+                    safeParams.name !== undefined && safeParams.name !== null ? { name: safeParams.name } : {},
+                );
+            case "validateWorkflowDefinition":
+                return this.transport.validateWorkflowDefinition(safeParams.yaml);
             case "saveSessionWorkflowDefinition":
                 return this.transport.saveSessionWorkflowDefinition(safeParams.sessionId, { name: safeParams.name, yaml: safeParams.yaml,
                     definitionId: safeParams.definitionId ?? null, expectedRevision: safeParams.expectedRevision ?? null, operationId: safeParams.operationId },
-                    { principal: owner ? { provider: owner.provider, subject: owner.subject, displayName: owner.displayName ?? owner.email ?? null } : null });
+                    { principal: owner ? { provider: owner.provider, subject: owner.subject, displayName: owner.displayName ?? owner.email ?? null } : null,
+                        ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}) });
             case "startSessionWorkflowDefinition":
-                return this.transport.startSessionWorkflowDefinition(safeParams.sessionId, { definitionId: safeParams.definitionId,
+                return this.transport.startSessionWorkflowDefinition(safeParams.sessionId, {
+                    ...(safeParams.definitionId !== undefined ? { definitionId: safeParams.definitionId } : {}),
+                    ...(safeParams.name !== undefined ? { name: safeParams.name } : {}),
                     revision: safeParams.revision ?? null, runAgainOf: safeParams.runAgainOf ?? null, inputs: safeParams.inputs ?? {},
                     vars: safeParams.vars ?? null, notifyParent: safeParams.notifyParent !== false, operationId: safeParams.operationId,
                     ...(safeParams.key !== undefined ? { key: safeParams.key } : {}),
                     ...(Object.hasOwn(safeParams, "workspace") ? { workspace: safeParams.workspace } : {}),
                     // OF-S2-7: agent node models chosen at start (the SDK checks them against the revision and the owning session's catalog).
                     ...(safeParams.agentModels !== undefined && safeParams.agentModels !== null ? { agentModels: safeParams.agentModels } : {}),
-                    ...(safeParams.decisionModels !== undefined && safeParams.decisionModels !== null ? { decisionModels: safeParams.decisionModels } : {}) },
-                    { principal: owner ? { provider: owner.provider, subject: owner.subject } : null });
+                    ...(safeParams.decisionModels !== undefined && safeParams.decisionModels !== null ? { decisionModels: safeParams.decisionModels } : {}),
+                    // Phase 3 I7: a re-run from a step, and whether an MCP server sent it (OQ5: it never reuses an answered approval).
+                    ...(safeParams.rerunFrom !== undefined && safeParams.rerunFrom !== null ? { rerunFrom: safeParams.rerunFrom, viaMcp: Boolean(safeParams.viaMcp) } : {}) },
+                    { principal: owner ? { provider: owner.provider, subject: owner.subject } : null,
+                        ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}) });
             case "deleteSessionWorkflowDefinition":
-                return this.transport.deleteSessionWorkflowDefinition(safeParams.sessionId, { definitionId: safeParams.definitionId,
+                return this.transport.deleteSessionWorkflowDefinition(safeParams.sessionId, {
+                    ...(safeParams.definitionId !== undefined ? { definitionId: safeParams.definitionId } : {}),
+                    ...(safeParams.name !== undefined ? { name: safeParams.name } : {}),
                     operationId: safeParams.operationId },
-                    { principal: owner ? { provider: owner.provider, subject: owner.subject, displayName: owner.displayName ?? null } : null });
+                    { principal: owner ? { provider: owner.provider, subject: owner.subject, displayName: owner.displayName ?? null } : null,
+                        ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}) });
             // Stage 2.3: a person's Make a copy of a package's locked definition, and its package's newer version for the next
             // Workflow, after the session:manage gate above.
             case "copySessionWorkflowDefinition":
-                return this.transport.copySessionWorkflowDefinition(safeParams.sessionId, { definitionId: safeParams.definitionId,
+                return this.transport.copySessionWorkflowDefinition(safeParams.sessionId, {
+                    ...(safeParams.definitionId !== undefined ? { definitionId: safeParams.definitionId } : {}),
+                    ...(safeParams.name !== undefined ? { name: safeParams.name } : {}),
                     revision: safeParams.revision ?? null, operationId: safeParams.operationId },
-                    { principal: owner ? { provider: owner.provider, subject: owner.subject, displayName: owner.displayName ?? owner.email ?? null } : null });
+                    { principal: owner ? { provider: owner.provider, subject: owner.subject, displayName: owner.displayName ?? owner.email ?? null } : null,
+                        ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}) });
             case "updateSessionWorkflowPackage":
-                return this.transport.updateSessionWorkflowPackage(safeParams.sessionId, { definitionId: safeParams.definitionId,
+                return this.transport.updateSessionWorkflowPackage(safeParams.sessionId, {
+                    ...(safeParams.definitionId !== undefined ? { definitionId: safeParams.definitionId } : {}),
+                    ...(safeParams.name !== undefined ? { name: safeParams.name } : {}),
                     operationId: safeParams.operationId },
-                    { principal: owner ? { provider: owner.provider, subject: owner.subject, displayName: owner.displayName ?? null } : null });
+                    { principal: owner ? { provider: owner.provider, subject: owner.subject, displayName: owner.displayName ?? null } : null,
+                        ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}) });
             case "updateWorkflow":
                 // The session the command comes from, when the caller names one: a definition operation from inside a Workflow
                 // is refused (review SF-2).
                 return this.transport.updateWorkflow(safeParams.sessionId, safeParams.command,
                     { principal: owner ? { provider: owner.provider, subject: owner.subject } : null,
                         ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}) });
+            case "sendWorkflowInput": {
+                const input = {
+                    contract: safeParams.contract,
+                    ...(Object.hasOwn(safeParams, "payload") ? { payload: safeParams.payload } : {}),
+                    ...(safeParams.correlation !== undefined ? { correlation: safeParams.correlation } : {}),
+                    operationId: safeParams.operationId,
+                    ...(safeParams.ttlSeconds !== undefined ? { ttlSeconds: safeParams.ttlSeconds } : {}),
+                    ...(safeParams.runId !== undefined ? { runId: safeParams.runId } : {}),
+                };
+                return this.transport.sendWorkflowInput(safeParams.sessionId, input,
+                    { principal: owner ? { provider: owner.provider, subject: owner.subject } : null,
+                        ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}) });
+            }
             // Session workspaces: the wait for the answer holds this request,
             // so the caller's timeout is bounded like the other long waits.
             case "setSessionWorkspace":
@@ -1177,6 +1232,7 @@ export class PortalRuntime {
                     groupId: safeParams.groupId,
                     owner,
                     visibility: normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
+                    ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}),
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }
