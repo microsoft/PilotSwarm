@@ -1189,11 +1189,11 @@ test.describe("UX C2", () => {
         expect(errors).toEqual([]);
     });
 
-    test("ruling 2: in the default three-pane layout Run again never covers the state or the elapsed time", async ({ page }) => {
+    // The review's case (#4: no re-run words, the meta 5 px wider than its pane: 180 px in 175 px), then a re-run whose origin is long.
+    for (const [number, short, rerunDone] of [[2, 5, false], [3, 60, true]]) test(`ruling 2: in the default three-pane layout Run again never covers the state or the elapsed time (#${number})`, async ({ page }) => {
         await page.setViewportSize({ width: 1440, height: 900 });
         const errors = watchErrors(page);
-        await routeRerun(page, { rerunDone: true });
-        // The review's case: the meta wants 5 px more than its pane gives (180 px in 175 px); and a re-run whose origin is long.
+        await routeRerun(page, { rerunDone });
         const squeeze = async (status, short) => status.evaluate((group, by) => {
             const meta = group.querySelector('[data-wf-chrome="meta"]');
             meta.style.maxWidth = `${meta.scrollWidth - by}px`;
@@ -1210,7 +1210,7 @@ test.describe("UX C2", () => {
                 chip: box(group.querySelector(".ps-wf-state")), controls: box(controls) };
         }, short);
         const apart = (a, b) => a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
-        for (const [number, short] of [[2, 5], [3, 60]]) {
+        {
             const main = await openWorkflow(page, number);
             const status = main.locator('.ps-wf-bar.is-run [data-wf-chrome="status"]');
             const shown = await squeeze(status, short);
@@ -1222,7 +1222,7 @@ test.describe("UX C2", () => {
             expect(apart(shown.took.rect, shown.controls), "the elapsed time is clear of the controls").toBe(true);
             // What gave way: the re-run words first (#3's origin, #2's "Re-run as #3"), never the elapsed time.
             if (number === 3) expect(shown.origin.cut, `the re-run origin is cut first ${words}`).toBe(true);
-            else expect(shown.reruns.cut || shown.started.cut, `the re-runs or the start time give way ${words}`).toBe(true);
+            else expect(shown.started.cut, `the start time gives way ${words}`).toBe(true);
         }
         expect(errors).toEqual([]);
     });

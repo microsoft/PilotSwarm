@@ -3304,7 +3304,8 @@ const liveCaption = async (page, seconds, stateId) => {
             .formatToParts(new Date(ms)).map(part => [part.type, part.value]));
         return `${parts.hour}:${parts.minute}:${parts.second}`;
     }, Date.parse(replayAt(seconds)));
-    return new RegExp(`^Live (\\d{4}-\\d{2}-\\d{2} )?${clock} · ${stateId}$`);
+    // UX C2 (ruling 10): the Live control's one time says UTC.
+    return new RegExp(`^Live (\\d{4}-\\d{2}-\\d{2} )?${clock} UTC · ${stateId}$`);
 };
 /** How the graph lights a step or an edge: [data-lit, data-lit-age, data-current] (null where absent). */
 const litOf = async (locator) => [await locator.getAttribute("data-lit"), await locator.getAttribute("data-lit-age"), await locator.getAttribute("data-current")];
@@ -5353,7 +5354,8 @@ test("r3 C02 phone: a failed Workflow's failure is one line with Details beside 
     expect(detailsBox.x).toBeGreaterThan(lineBox.x + lineBox.width - 2);
     // Review UI2-F4: each control is itself a 44 px target (measured on the control, not its row): the line's button and
     // Details' summary, side by side, not overlapping. The graph's budget is the two header rows and this 44 px line.
-    const [toggleBox, summaryBox] = await Promise.all([toggle.boundingBox(), details.locator("summary").boundingBox()]);
+    // UX C2 (ruling 9b): Details holds a closed Raw of its own; its own summary is the direct child.
+    const [toggleBox, summaryBox] = await Promise.all([toggle.boundingBox(), details.locator(":scope > summary").boundingBox()]);
     expect(toggleBox.height).toBeGreaterThanOrEqual(44);
     expect(summaryBox.height).toBeGreaterThanOrEqual(44);
     expect(summaryBox.width).toBeGreaterThanOrEqual(44);
@@ -5372,7 +5374,7 @@ test("r3 C02 phone: a failed Workflow's failure is one line with Details beside 
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await page.keyboard.press(" ");
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await details.locator("summary").click({ position: { x: 10, y: 41 } });
+    await details.locator(":scope > summary").click({ position: { x: 10, y: 41 } });
     await expect(details).toHaveAttribute("open", "");
     expect((await details.boundingBox()).y).toBeGreaterThanOrEqual((await line.boundingBox()).y + (await line.boundingBox()).height - 1);
     expect(errors).toEqual([]);
@@ -6013,7 +6015,8 @@ test("OF-S2-2: node cards are two crisp rows with their words in the tooltip; er
     await expect(graph.getByRole("button", { name: "Inspect generate_joke", exact: true })).toHaveAttribute("title",
         // OF-S2-7: an agent node's tooltip ends with the model it uses; with no spawn record for its visit, the session's model
         // as it is now (review OF7-R8, 786679ab line: "from the session · now …").
-        "generate_joke · Agent · Done · generated · Ran 3 times · Model: from the session · now test:test-model");
+        // UX C2 (ruling 6): "generated" is its only route.
+        "generate_joke · Agent · Done · Ran 3 times · Model: from the session · now test:test-model");
     await expect(node("pause").locator(".ps-workflow-node-visits")).toHaveAttribute("title", "Ran 3 times");
     // The runtime-error routes: one red "✕ error" label, every outcome in its title and in its description.
     const error = graph.locator('.ps-workflow-edge[data-from="generate_joke"][data-to="done"]');
@@ -6164,7 +6167,8 @@ test("agent node: the Node panel says what it does and the Log shows its session
     await expect(first.locator('[data-kind="result"]')).toContainText("produced · {\"fact\":\"PostgreSQL keeps old row versions (MVCC).\"}");
     await expect(first.locator('[data-kind="workflow"]').first()).toContainText("● fact started");
     await expect(visits.nth(0).locator('[data-kind="agent"]')).toContainText("Looking for a fact I have not given yet.");
-    await expect(log.locator(".ps-wf-alog-note")).toHaveText("Prompt: what the agent got · Agent: what it did");
+    // UX C2 (ruling 10): the Log says its times are UTC once.
+    await expect(log.locator(".ps-wf-alog-note")).toHaveText("Prompt: what the agent got · Agent: what it did · times UTC");
     // The base instructions (finding 8): a folded row before the prompt; opened, it reads the whole text kept on the Workflow.
     const baseRow = first.locator(".ps-wf-alog-base");
     await expect(baseRow.locator("summary")).toHaveText("48k chars");
