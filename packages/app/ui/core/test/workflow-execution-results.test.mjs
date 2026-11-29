@@ -215,8 +215,9 @@ test("a runtime error is that visit's own, with its code; a preview the read cut
     lines = details(h.store);
     assert.ok(lines.some(line => line.startsWith("  Output: {\"text\":\"xxx")));
     assert.ok(lines.includes("  Only the start is shown · f reads all"));
-    // The state's label and its history still name the later visit's error; this visit's result line does not.
-    assert.ok(lines.includes("Status: Failed · limit"), lines.join("\n"));
+    // UX C2 fix 1 (A): the chosen visit's Status is its own; the history still names the later visit's error.
+    assert.ok(lines.includes("Status: Done · changed"), lines.join("\n"));
+    assert.ok(lines.includes("  visit 3 · ✕ limit"), lines.join("\n"));
     assert.ok(!lines.some(line => line.startsWith("  Error")), "the later visit's error is not shown for this one");
 });
 

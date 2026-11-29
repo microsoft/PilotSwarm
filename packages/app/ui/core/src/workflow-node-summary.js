@@ -125,6 +125,19 @@ export function workflowNodeWhat(node) {
 }
 
 /**
+ * What a node does, as its details show it (Portal and TUI alike): workflowNodeWhat, unless it only repeats the head
+ * ("Waits 20 s.", "Sends a Note@1 message to …", "Ends the Workflow: failed."; review UX-A2, UX C2 ruling 12). An authored
+ * description is always kept. Null when nothing is left to say.
+ */
+export function workflowNodeWhatShown(node) {
+    const what = workflowNodeWhat(node);
+    if (!what || text(node?.about?.description)) return what;
+    const kind = node?.kind ?? (node?.type === "messaging" ? node.mode : node?.type);
+    const stub = kind === "wait" || kind === "send" || (kind === "terminal" && /^Ends the Workflow: /.test(what));
+    return stub ? null : what;
+}
+
+/**
  * A result preview as people read it (owner: "the fact text, not only 'produced'"): a string as itself; an object with
  * one text field as that text; a few plain fields as "name: value" lines; anything else as indented JSON. A preview that
  * was cut short is shown as it arrived and says so. Null for no value.
@@ -181,12 +194,13 @@ export function workflowNodeNowTitle(node, execution) {
 
 /**
  * UX C2 (ruling 19): whether `execution` is the visit that failed the run (`failure`, workflowRunFailure's), so its verdict
- * is the run's failure sentence: a failed visit of the failed step, the very visit when the failure names one. Pure.
+ * is the run's failure sentence: only the visit the run's error names as its cause (`causeExecutionId`); a failure that
+ * names none (an execution limit before the next visit) stays the run's own. Pure.
  */
 export function workflowIsRunFailureVisit(node, execution, failure) {
     if (!isRecord(failure) || !text(failure.words) || !isRecord(execution) || execution.resultKind !== "runtime_error") return false;
-    if (failure.stateId !== node?.id) return false;
-    return !text(failure.executionId) || failure.executionId === execution.id || failure.executionId === execution.nodeExecutionId;
+    const cause = text(failure.causeExecutionId);
+    return failure.stateId === node?.id && Boolean(cause) && (cause === execution.id || cause === execution.nodeExecutionId);
 }
 
 /**

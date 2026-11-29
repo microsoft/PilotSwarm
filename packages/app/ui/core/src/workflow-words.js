@@ -197,6 +197,28 @@ export function workflowZoneName(value = Date.now()) {
     return full ? full.split(" ").at(-1) : null;
 }
 
+/**
+ * UX C2 fix 1 (E): how a stacked list says its rows' zone: `caption` (the one zone, said once) when every row's instant has
+ * the same zone, else `each` (every row says its own; a DST change in the list). Instants that cannot be read are skipped;
+ * with none, today's zone. Pure but for the reader's zone.
+ */
+export function workflowRowsZone(instants) {
+    const zones = new Set((Array.isArray(instants) ? instants : []).map(value => (value === null || value === undefined ? null : workflowZoneName(value))).filter(Boolean));
+    if (zones.size > 1) return { caption: null, each: true };
+    return { caption: zones.size ? [...zones][0] : workflowZoneName(Date.now()), each: false };
+}
+
+/**
+ * UX C2 fix 1 (E): the same for rows that carry their full time as a tooltip (workflowTimeTitle, which ends with the zone):
+ * { caption, zoneOf(row) }: `caption` the one zone, else null and zoneOf gives each row its own ("" when its list says it).
+ */
+export function workflowTitledRowsZone(rows) {
+    const zoneOf = row => (typeof row?.atTitle === "string" && row.atTitle ? row.atTitle.split(" ").at(-1) : null);
+    const zones = new Set((Array.isArray(rows) ? rows : []).map(zoneOf).filter(Boolean));
+    const caption = zones.size > 1 ? null : zones.size ? [...zones][0] : workflowZoneName(Date.now());
+    return { caption, zoneOf: row => (caption ? "" : zoneOf(row) ?? "") };
+}
+
 /** A single time with its seconds (the Live control, a visit's header): workflowShortTime and its zone ("08:31:05 PST"). */
 export function workflowZoneTime(value, now = Date.now()) {
     const time = workflowShortTime(value, now);

@@ -13,7 +13,7 @@ import {
     workflowDrawableInput, workflowInputsShape, workflowRunInputs, workflowStartAnotherShape,
     workflowApprovalView,
 } from "../../core/src/workflow-commands.js";
-import { workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowShortTime, workflowStartModels, workflowTimeTitle, workflowClock, workflowZoneName, workflowZoneTime,
+import { workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowShortTime, workflowStartModels, workflowTimeTitle, workflowClock, workflowTitledRowsZone, workflowZoneTime,
 } from "../../core/src/workflow-words.js";
 import {
     normalizeWorkflowDecisionCapability, reconcileWorkflowDecisionOverrideSelection,
@@ -1146,8 +1146,6 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const has = operation => controls.find(control => control.operation === operation) ?? null;
     const pause = has("pause"), resume = has("resume"), stop = has("stop"), cancel = has("cancel");
     const panel = WORKFLOW_RUN_PANELS.includes(tab.runPanel) ? tab.runPanel : null;
-    // UX C2 (ruling 4): with the failed step's Node panel open (live), its own Re-run from here… is the one; the banner drops it.
-    const bannerRerun = failureRerun && !(panel === "node" && !frame && nodeRerun && failure?.stateId && selected?.id === failure.stateId) ? failureRerun : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
     const select = (id, { open = false } = {}) => {
@@ -1220,9 +1218,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                     onClick: () => setFailureOpen(open => !open) }, failure.headline) : failure.headline),
             h(WorkflowFailureDetails, { failure, runId, executionValues: view.executionValues ?? null,
                 onReadWholeValue: executionId => { controller.loadWorkflowExecutionValue(sessionId, { runId, executionId }).catch(() => {}); } }),
-            bannerRerun ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-failure",
+            failureRerun ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-failure",
                 disabled: !failureRerun.enabled, title: failureRerun.title, onClick: () => openRerun(null, null) }, "Re-run from here…") : null,
-            bannerRerun && !failureRerun.enabled && failureRerun.title ? h("span", { className: "ps-wf-muted ps-wf-why", "data-field": "rerun-why" }, failureRerun.title) : null) : null,
+            failureRerun && !failureRerun.enabled && failureRerun.title ? h("span", { className: "ps-wf-muted ps-wf-why", "data-field": "rerun-why" }, failureRerun.title) : null) : null,
         readError ? h("p", { className: "ps-wf-line is-error", role: "alert" }, `This Workflow could not be read: ${readError} `,
             h("button", { type: "button", className: "ps-mini-button", onClick: () => controller.ensureWorkflowReadModel(sessionId, { force: true }) }, "Retry")) : null,
         notice ? h(WorkflowRunCommandNotice, { controller, sessionId, notice }) : null,
@@ -1770,15 +1768,17 @@ export function WorkflowLog({ events, runId, runs = null, replay = null, numberO
             ? "Reading older lines…" : "This visit's line is not loaded.")
         : shown.around ? h("p", { className: "ps-wf-muted", "data-log": "around" }, "Around the visit shown. Live shows the newest.")
         : null;
-    // UX C2 (ruling 21): the Log's times are the reader's, its zone said once, in its caption.
-    const zone = workflowZoneName(Date.now());
-    return h(React.Fragment, null, note, h("p", { className: "ps-wf-log-zone", "data-field": "log-zone" }, `Times ${zone}`),
-        h("ol", { className: "ps-wf-log", "aria-label": `Workflow log, times ${zone}`, ref: listRef },
+    // UX C2 (ruling 21; fix 1 E): the Log's times are the reader's; the zone is said once, in its caption, when every row
+    // shown shares it; across a DST change each row says its own.
+    const { caption: zone, zoneOf } = workflowTitledRowsZone(items);
+    const timeOf = row => [row.at, zoneOf(row)].filter(Boolean).join(" ");
+    return h(React.Fragment, null, note, zone ? h("p", { className: "ps-wf-log-zone", "data-field": "log-zone" }, `Times ${zone}`) : null,
+        h("ol", { className: "ps-wf-log", "aria-label": zone ? `Workflow log, times ${zone}` : "Workflow log", ref: listRef },
         items.map((row, index) => {
             if (row.fold === "reused") {
                 return h("li", { key: `reused-${row.seq ?? index}`, className: "ps-wf-log-fold", "data-log": "reused" },
                     h("details", null,
-                        h("summary", null, row.at ? h("time", { title: row.atTitle ?? undefined }, row.at) : null, h("span", null, row.what)),
+                        h("summary", null, row.at ? h("time", { title: row.atTitle ?? undefined }, timeOf(row)) : null, h("span", null, row.what)),
                         h("ol", { className: "ps-wf-log" }, row.rows.map((item, at) => h("li", { key: item.seq ?? at }, h("span", null, item.what))))));
             }
             const id = visit(row);
@@ -1786,7 +1786,7 @@ export function WorkflowLog({ events, runId, runs = null, replay = null, numberO
             const text = `${row.what}${row.who ? ` · ${row.who}` : ""}`;
             return h("li", { key: row.seq ?? index, "data-level": row.level, className: isCurrent ? "is-current" : undefined,
                 "aria-current": isCurrent ? "step" : undefined, title: row.title ?? undefined },
-                row.at ? h("time", { title: row.atTitle ?? undefined }, row.at) : null,
+                row.at ? h("time", { title: row.atTitle ?? undefined }, timeOf(row)) : null,
                 id !== null ? logVisitLine(text, h("button", { type: "button", className: "ps-link-button", "data-action": "replay-visit", "data-visit": id,
                     "aria-label": text, title: "Show the graph as it was when this began", onClick: () => replay.onVisit(id) }, logVisitNode(text) ?? text))
                     : h("span", null, text));

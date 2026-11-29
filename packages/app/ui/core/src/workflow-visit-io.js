@@ -109,9 +109,10 @@ export function workflowSendReceiptPreview(preview, node) {
 
 /**
  * UX C2 (ruling 9a): what a send step sent, as its Output: its contract and its payload, never the envelope (ids, attempts,
- * delivery time). Null when the read has neither.
+ * delivery time). Null when the read has neither, or for a node that is not a send. The Portal and the TUI both use it.
  */
-function sentOutput(node, full) {
+export function workflowSendOutput(node, full) {
+    if (!workflowIsSendNode(node) || !isRecord(full)) return null;
     const contract = typeof full.outbox?.contract === "string" ? full.outbox.contract : typeof node?.contract === "string" ? node.contract : null;
     const payload = typeof full.outbox?.payloadPreview === "string" ? workflowVisitValueText(full.outbox.payloadPreview) : null;
     if (!contract && !payload) return null;
@@ -123,7 +124,7 @@ function sentOutput(node, full) {
 /** Its output as recorded (`full`, ended): { kind, label, text, truncated, summary, semantic, error, executionId }. */
 function outputOf(node, full) {
     if (workflowIsSendNode(node) && full.resultKind !== "runtime_error") {
-        const sent = sentOutput(node, full);
+        const sent = workflowSendOutput(node, full);
         if (sent) return { kind: "output", label: WORKFLOW_VISIT_WORDS.output, text: sent.text, truncated: sent.truncated, summary: false,
             semantic: false, error: false, executionId: full.id };
     }
@@ -175,9 +176,13 @@ export function workflowVisitIo(node, visit, { recorded = null, atMs = null, now
     const endedAt = ended && !after ? clock(full.endedAt ?? full.completedAt) : null;
     // UX C2 (ruling 21): its times are the reader's, the zone said once, after the last one ("entered 15:13:30 · ended
     // 15:13:33 PST").
-    const zone = workflowZoneName(msOf(full.endedAt ?? full.completedAt ?? visit.enteredAt));
-    const header = [ordinal === null ? "This visit" : `Visit ${ordinal}${count}`, place, entered ? `entered ${entered}${endedAt ? "" : ` ${zone}`}` : null,
-        ended && !after ? (endedAt ? `ended ${endedAt} ${zone}` : "ended") : "running"].filter(Boolean).join(" · ");
+    // UX C2 fix 1 (E): each time in the zone in force at that instant; said once only when both share it (DST changes it).
+    const enteredZone = entered ? workflowZoneName(msOf(visit.enteredAt)) : null;
+    const endedZone = endedAt ? workflowZoneName(msOf(full.endedAt ?? full.completedAt)) : null;
+    const oneZone = !endedAt || !entered || enteredZone === endedZone;
+    const header = [ordinal === null ? "This visit" : `Visit ${ordinal}${count}`, place,
+        entered ? `entered ${entered}${endedAt && oneZone ? "" : ` ${enteredZone}`}` : null,
+        ended && !after ? (endedAt ? `ended ${endedAt} ${endedZone}` : "ended") : "running"].filter(Boolean).join(" · ");
     const output = ended ? outputOf(node, full)
         : { kind: "pending", label: WORKFLOW_VISIT_WORDS.output, text: WORKFLOW_VISIT_WORDS.running, truncated: false, executionId: full.id };
     const input = workflowVisitValueText(visit.inputPreview ?? full.inputPreview);

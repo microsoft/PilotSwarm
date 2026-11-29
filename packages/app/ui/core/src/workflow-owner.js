@@ -359,6 +359,8 @@ export function workflowFailure(run, { itemOf = null, summary = null, events = n
     const executionId = source === cause?.errorPreview ? text(cause?.nodeExecutionId) ?? text(cause?.id) : null;
     return {
         stateId, item, words, details: workflowErrorDetails(source), leavesOut: workflowErrorLeavesOut(source, words), executionId,
+        // UX C2 fix 2 (A): the visit the run's error names as its cause, only when it names one (never a guess).
+        causeExecutionId: causeId,
         headline: `${stateId ? `${stateId} failed` : "Failed"}${item ? ` · item ${item}` : ""}${words ? `: ${words}` : ""}`,
         reason: `${where ? `at ${where}` : ""}${where && words ? ": " : ""}${words ?? ""}`,
     };

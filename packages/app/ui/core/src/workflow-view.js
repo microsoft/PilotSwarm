@@ -1135,6 +1135,11 @@ export function describeWorkflowExecution(node, execution, sessionName = null) {
     return lines;
 }
 
+/** UX C2 fix 1 (A): one visit's own state as the graph and the TUI say it (visitStatus's label); `run` the run's status. */
+export function workflowVisitStateLabel(node, execution, run) {
+    return isRecord(execution) ? visitStatus(node, execution, isRecord(run) ? run : { ended: false, phase: "running" }).stateLabel : null;
+}
+
 /**
  * One visit's state as the graph says it (`run`, the shown run's status): a pending visit while the run runs, is paused,
  * is not certain or ended first; an ended visit by its result. { state, phase, stateLabel, outcome, resultKind }; a
@@ -1320,7 +1325,8 @@ function nodeView(node, executions, context) {
         }
     } else if (reachedByRun) {
         state = node.outcome === "failed" ? "failed" : node.outcome === "cancelled" ? "cancelled" : "done";
-        phase = "done"; outcome = node.outcome; resultKind = "business"; stateLabel = `Reached · ${workflowOutcomeWord(node.outcome)}`;
+        // UX C2 fix 1 (G, ruling 6): an end the run reached says its end word ("Done"), as a loaded visit does.
+        phase = "done"; outcome = node.outcome; resultKind = "business"; stateLabel = workflowEndWords(node.outcome);
     }
     // Workflow Simplified (W5, usability finding 1): a node several items reached says how its items went, with nouns, and is
     // red when any item failed; never the colour of whichever item ended last. An item canceled as intended (a join that

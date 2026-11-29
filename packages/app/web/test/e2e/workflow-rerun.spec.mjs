@@ -1187,20 +1187,34 @@ test.describe("UX C2", () => {
         expect(errors).toEqual([]);
     });
 
-    test("ruling 4: with the failed step's Node panel open, only the panel offers Re-run from here…", async ({ page }) => {
-        await page.setViewportSize(DESKTOP);
+    test("fix 1 F: the start keeps its whole width until the re-run origin is at its minimum, and only then gives way", async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
         const errors = watchErrors(page);
-        await routeRerun(page);
-        const main = await openWorkflow(page, 2);
-        const banner = main.locator('[data-action="rerun-from-failure"]');
-        await expect(banner).toBeVisible();
-        const panel = await inspect(main, "provision", false);
-        await expect(panel.locator('[data-action="rerun-from-node"]')).toBeVisible();
-        await expect(banner).toHaveCount(0);
-        await expect(main.locator(".ps-wf-failure")).toBeVisible();
-        // Another node's panel: the banner keeps its button.
-        await inspect(main, "plan", false);
-        await expect(banner).toBeVisible();
+        await routeRerun(page, { rerunDone: true });
+        const main = await openWorkflow(page, 3);
+        const status = main.locator('.ps-wf-bar.is-run [data-wf-chrome="status"]');
+        const squeeze = (where) => status.evaluate((group, where) => {
+            const meta = group.querySelector('[data-wf-chrome="meta"]');
+            const origin = meta.querySelector('[data-field="rerun-of"]');
+            const start = meta.querySelector('[data-part="started"]');
+            // The whole widths, nothing given way: each part at its own width, the meta free of its pane.
+            meta.style.maxWidth = "none";
+            meta.style.flex = "none";
+            meta.style.width = "max-content";
+            const whole = { meta: meta.getBoundingClientRect().width, origin: origin.getBoundingClientRect().width, start: start.getBoundingClientRect().width };
+            const min = parseFloat(getComputedStyle(origin).minWidth);
+            const room = whole.origin - min;
+            // `where`: the share of the origin's room taken away (below 1: before its minimum; above 1: past it).
+            meta.style.width = `${whole.meta - room * where}px`;
+            return { room, min, whole, meta: meta.getBoundingClientRect().width, origin: origin.getBoundingClientRect().width, start: start.getBoundingClientRect().width };
+        }, where);
+        const before = await squeeze(0.8);
+        expect(before.room, JSON.stringify(before)).toBeGreaterThan(20);
+        expect(before.origin, JSON.stringify(before)).toBeGreaterThan(before.min + 1);
+        expect(before.start, `before the origin's minimum the start keeps its whole width ${JSON.stringify(before)}`).toBe(before.whole.start);
+        const past = await squeeze(1.5);
+        expect(Math.abs(past.origin - past.min), `past it the origin is at its minimum ${JSON.stringify(past)}`).toBeLessThanOrEqual(0.5);
+        expect(past.start, `and only then the start gives way ${JSON.stringify(past)}`).toBeLessThan(past.whole.start - 1);
         expect(errors).toEqual([]);
     });
 

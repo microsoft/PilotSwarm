@@ -1,17 +1,19 @@
 import { workflowNodeSessionTitle, workflowRunFailure } from "./workflow-owner.js";
 import { WORKFLOW_STATE_MARKS, workflowFailureDetail, workflowItemsFraction, workflowOutcomeWord, workflowRunStateWord, workflowRunsText,
-    workflowSessionModel, workflowZoneName } from "./workflow-words.js";
+    workflowSessionModel, workflowTitledRowsZone } from "./workflow-words.js";
 import {
     layoutWorkflowGraph, workflowReadModelView, compactWorkflowExecutions, formatSeconds, projectWorkflow, workflowAgentBindingRows,
     workflowAgentSessionMode, workflowAgentTools, workflowAgentTask, workflowExecutionResult, workflowExecutionValue,
     workflowKvApplied, workflowKvCompare, workflowKvSnapshot, workflowRouteKind, workflowRunRows, workflowShownExecution,
     workflowActivity, workflowSessionSubtree, workflowVisitEnding, workflowWholeValue, workflowBranchNumber, workflowItemList,
-    workflowJoinWords,
+    workflowJoinWords, workflowVisitStateLabel,
 } from "./workflow-view.js";
 import { workflowRunPickerModel } from "./workflow-run-picker.js";
-import { workflowFirstSentence, workflowNodeNext, workflowNodeWhat, workflowRouteTaken } from "./workflow-node-summary.js";
+import { workflowFirstSentence, workflowIsRunFailureVisit, workflowNodeNext, workflowNodeRuns, workflowNodeWhatShown, workflowRouteTaken } from "./workflow-node-summary.js";
+import { workflowRerunNumbers, workflowVisitProvenance } from "./workflow-rerun.js";
+import { sessionDefinitionOfWorkflow, sessionDefinitionsModel } from "./workflow-session-definitions.js";
 import { workflowDecisionDefinition } from "./workflow-decision.js";
-import { WORKFLOW_VISIT_WORDS, workflowSendReceiptPreview, workflowVisitValueText, workflowWholeInput } from "./workflow-visit-io.js";
+import { WORKFLOW_VISIT_WORDS, workflowSendOutput, workflowSendReceiptPreview, workflowVisitValueText, workflowWholeInput } from "./workflow-visit-io.js";
 import {
     normalizeWorkflowDecisionCapability, reconcileWorkflowDecisionOverrideSelection, workflowDecisionOverrideMap,
     workflowDecisionStartModels, workflowDecisionSummary, workflowDecisionUnavailableText,
@@ -134,8 +136,11 @@ function valueText(value) {
  * What the portal's workflow pane shows for one session, from the state the controller loaded: its definition, node
  * views (the projection), status and read problems. Pure; never throws.
  */
-export function workflowSessionProjection({ session = null, events = EMPTY_EVENTS, view = {}, sessionsById = null } = {}) {
+export function workflowSessionProjection({ session = null, events = EMPTY_EVENTS, view = {}, sessionsById = null, definitions = null } = {}) {
     const safeView = view && typeof view === "object" ? view : {};
+    // UX C2 fix 2 (C): the Workflows' numbers, from its owner's definitions when they are loaded (the portal's numbering).
+    const owned = Array.isArray(definitions) ? sessionDefinitionOfWorkflow(sessionDefinitionsModel(definitions), session?.sessionId) : null;
+    const numbering = owned?.workflow ? { numberOf: workflowRerunNumbers(owned.definition), workflowNumber: owned.workflow.number } : null;
     const list = Array.isArray(events) ? events : EMPTY_EVENTS;
     const { readModel, readModelAfterSeq, workflowModel, error, selectedRunId } = workflowReadModelView(safeView);
     // Review 19:27Z: the TUI has no tooltips, so a session is named by its title (as loaded here), never by its id.
@@ -179,7 +184,7 @@ export function workflowSessionProjection({ session = null, events = EMPTY_EVENT
     const testResponder = flow ? workflowTestResponder(readModel, runCommand) : null;
     return {
         definition, nodes, flow, status, runPicker, sessionName, runControls, runCommand: flow ? runCommand : null, runNotice, runVariables,
-        runReadModel: flow ? readModel ?? null : null,
+        runReadModel: flow ? readModel ?? null : null, numbering,
         draftEditor, draftBuffer, draftEdit, publication, testControls, testResponder, definitionModel: flow ? readModel ?? workflowModel ?? null : null,
         // The execution whose own result a person chose ({ runId, stateId, executionId }; it applies only to that run and state).
         selectedExecution: isPlainRecord(safeView.selectedExecution) ? safeView.selectedExecution : null,
@@ -328,6 +333,7 @@ export function workflowViewProjectionFor(state, sessionId) {
         events: history?.events || EMPTY_EVENTS,
         view: state?.ui?.workflowViews?.[sessionId] || {},
         sessionsById: state?.sessions?.byId ?? null,
+        definitions: state?.ui?.sessionDefinitions?.[session?.parentSessionId]?.items ?? null,
     });
 }
 
@@ -1590,7 +1596,7 @@ function wholeInputLines(entry) {
  * shows nothing in its place; and the read's cut is named. f reads that visit's whole input and value (mock M10), shown
  * below it for exactly that run and visit. Entries { text, color, indent }.
  */
-function executionResultLines(node, projection) {
+function executionResultLines(node, projection, { failure = null } = {}) {
     const executions = Array.isArray(node.executions) ? node.executions : [];
     const runId = projection.flow?.runId ?? null;
     const shown = workflowShownExecution(node, runId, projection.selectedExecution);
@@ -1608,6 +1614,7 @@ function executionResultLines(node, projection) {
     const lines = [{ text: `Result of ${visit} · ${shown.chosen ? "chosen" : "latest"}${keys}${keys && node.where ? " · all items" : ""}`, color: "cyan", indent: "" }];
     const result = workflowExecutionResult(execution);
     const decision = node.kind === "decision" ? workflowDecisionSummary(node, execution) : null;
+    const sent = result.kind === "pending" || result.kind === "error" ? null : workflowSendOutput(node, execution);
     const shownText = value => (typeof value === "string" ? value : valueText(value)).replace(/\s+/g, " ").trim();
     // Owner 2026-11-20: the visit's input beside its output, in the portal's words (WORKFLOW_VISIT_WORDS).
     const input = typeof execution.inputPreview === "string" ? execution.inputPreview : null;
@@ -1616,21 +1623,28 @@ function executionResultLines(node, projection) {
         color: input === null ? "gray" : "white", indent: "  " });
     if (result.kind === "pending") lines.push({ text: "No result yet", color: "yellow", indent: "  " });
     else if (result.kind === "error") {
-        // Review R6: a Decision's failure is its verdict line, said once above.
-        if (!decision) {
+        // Review R6: a Decision's failure is its verdict line, said once above. UX C2 fix 1 (A): so is the run's failure on
+        // the visit that failed the run (Status).
+        if (!decision && !workflowIsRunFailureVisit(node, execution, failure)) {
             const detail = result.code ? workflowFailureDetail(result.code) : result.effectStatus ? `action ${result.effectStatus}` : null;
             lines.push({ text: `Error${detail ? ` · ${detail}` : ""}: ${result.value === null ? "no error text" : shownText(result.value)}`,
                 color: "red", indent: "  " });
         }
+    } else if (sent) {
+        // UX C2 (ruling 9a; fixes 1 and 2 D): a send's Output is what it sent, the Portal's JSON (workflowSendOutput) line by
+        // line, its strings as they are; never its envelope.
+        lines.push({ text: `${WORKFLOW_VISIT_WORDS.output}:`, color: "white", indent: "  " },
+            ...sent.text.split("\n").map(text => ({ text, color: "white", indent: "    ", clip: true })));
     } else if (result.kind === "output") {
         // Review R6: a Decision's verdict is the details' one line; it is not said again here.
         if (!decision) lines.push({ text: `${WORKFLOW_VISIT_WORDS.output}: ${shownText(workflowSendReceiptPreview(result.value, node))}`,
             color: "white", indent: "  " });
     }
     else lines.push({ text: "No output", color: "gray", indent: "  " });
-    const needsWhole = decision ? decision.needsWholeValue : result.truncated;
+    // A send's whole value would be its envelope: f does not read it for the Output.
+    const needsWhole = decision ? decision.needsWholeValue : sent ? false : result.truncated;
     const entry = typeof execution.id === "string" ? workflowExecutionValue(projection.executionValues, runId, execution.id) : null;
-    const whole = (!decision || needsWhole) && result.kind !== "pending" ? entry : null;
+    const whole = (!decision || needsWhole) && result.kind !== "pending" && !sent ? entry : null;
     if (needsWhole && !whole) lines.push({ text: decision ? "Decision summary cut short · f reads all"
         : "Only the start is shown · f reads all", color: "gray", indent: "  " });
     if (inputCut && !entry) lines.push({ text: `${WORKFLOW_VISIT_WORDS.input}: only the start is shown · f reads all`, color: "gray", indent: "  " });
@@ -1798,34 +1812,47 @@ function detailLines(selection, width, decisionCapability = null) {
     const node = selected.node;
     add(`${selected.id} · ${selected.label}${selected.initial ? " · start" : ""}`, "cyan", { bold: true });
     // What it does, in one sentence (finding 7), as the portal's Node panel says it.
-    const what = workflowNodeWhat(node);
+    // UX C2 (ruling 12; fix 1 H): a sentence that only repeats the head is left out, as in the Portal.
+    const what = workflowNodeWhatShown(node);
     if (what) for (const text of wrapped(what, Math.max(20, width))) add(text);
     if (node.about?.notes) {
         add("Notes:", "cyan");
         for (const paragraph of node.about.notes.split("\n")) for (const text of wrapped(paragraph, Math.max(20, width))) add(text);
     }
+    const shownPick = workflowShownExecution(node, projection.flow?.runId ?? null, projection.selectedExecution);
+    const shownDecisionVisit = shownPick.execution;
     // Fix 2 (ruling 11): the terminal a failed run ended at, with no failed step of its own, says its failure sentence.
-    // UX C2 (ruling 19): the failed step itself says the same sentence as the banner.
-    const terminalFailed = failure && failure.stateId === selected.id && (node.type === "terminal"
-        ? projection.flow?.status?.terminalState === selected.id : Boolean(failure.words) && selected.state === "failed");
-    for (const text of wrapped(`Status: ${terminalFailed ? ["Failed", failure.words].filter(Boolean).join(" · ") : selected.stateLabel}`, Math.max(20, width))) add(text);
+    // UX C2 (ruling 19; fix 1 A): the visit that failed the run says the banner's sentence; another visit of the step says
+    // its own status.
+    const terminalFailed = Boolean(failure) && node.type === "terminal" && failure.stateId === selected.id && projection.flow?.status?.terminalState === selected.id;
+    const failedVisit = Boolean(failure) && node.type !== "terminal" && workflowIsRunFailureVisit(node, shownDecisionVisit, failure);
+    const supplied = shownDecisionVisit?.supplied && typeof shownDecisionVisit.supplied === "object" ? workflowVisitProvenance(shownDecisionVisit, projection.numbering ?? {}) : null;
+    const statusText = terminalFailed || failedVisit ? ["Failed", failure.words].filter(Boolean).join(" · ")
+        : shownPick.chosen && shownDecisionVisit ? workflowVisitStateLabel(node, shownDecisionVisit, projection.flow?.status) ?? selected.stateLabel
+        : selected.stateLabel;
+    for (const text of wrapped(`Status: ${statusText}`, Math.max(20, width))) add(text);
     // Review 19:27Z (rows 6, 7): "Visits: 3+" (older visits not loaded); "Outcome: ✕ limit", in the Workflow's words.
-    add(`Visits: ${workflowRunsText(selected.runs, selected.partial)}`);
-    const shownDecisionVisit = workflowShownExecution(node, projection.flow?.runId ?? null, projection.selectedExecution).execution;
+    // UX C2 (ruling 3; fix 1 C): a supplied visit did not run, and says who supplied it, as the Portal does.
+    add(`Visits: ${supplied ? workflowNodeRuns(node, shownDecisionVisit) ?? workflowRunsText(selected.runs, selected.partial) : workflowRunsText(selected.runs, selected.partial)}`);
+    if (supplied) for (const text of wrapped(supplied.head, Math.max(20, width))) add(text, "gray");
     // Review R2: the route the visit shown took, from evidence only (workflowRouteTaken, as the Portal): ▶ in Next, "took".
     const taken = shownDecisionVisit ? workflowRouteTaken(node, shownDecisionVisit, projection.flow?.allExecutions ?? node.executions) : null;
     // Fix 2 (R6): a Decision's verdict for the chosen visit is its outcome; no generic Outcome row says it again.
     const decision = node.kind === "decision" ? workflowDecisionSummary(node, shownDecisionVisit, { taken }) : null;
     if (!decision || decision.outcome === "Not run") {
-        add(`Outcome: ${node.outcome ? node.resultKind === "runtime_error" ? visitResultWords(node, node.kind) : workflowOutcomeWord(node.outcome) : "not recorded"}`);
+        // UX C2 fix 1 (A): a chosen visit's own outcome, not the step's latest.
+        const of = shownPick.chosen && shownDecisionVisit ? shownDecisionVisit : node;
+        add(`Outcome: ${of.outcome ? of.resultKind === "runtime_error" ? visitResultWords(of, node.kind) : workflowOutcomeWord(of.outcome) : "not recorded"}`);
     }
     // Why the visit the details show ended (owner decision q14; mock M14 "Inspect cancellation").
+    // UX C2 fix 1 (A): on the visit that failed the run, an ending that only says its failure again (Status says it) is left out.
     const ending = workflowVisitEnding(shownDecisionVisit);
-    if (ending) for (const text of wrapped(`Why it ended: ${ending.text}`, Math.max(20, width))) add(text);
+    if (ending && !(failedVisit && ending.text.includes(failure.words))) for (const text of wrapped(`Why it ended: ${ending.text}`, Math.max(20, width))) add(text);
     if (decision) {
         // Review UX-A3, R6: the Portal's one verdict line, once, in the same words (workflowDecisionSummary), the model's
         // short name and the call's latency.
-        for (const text of wrapped(`Decision: ${decision.text}`, Math.max(20, width))) add(text, "cyan");
+        // UX C2 fix 1 (A): on the visit that failed the run, Status already says the failure; it is not said again.
+        if (!(failedVisit && decision.failure)) for (const text of wrapped(`Decision: ${decision.text}`, Math.max(20, width))) add(text, "cyan");
         if (decision.model) add(`Model: ${decision.model}`);
         if (decision.latency) add(`Latency: ${decision.latency}`);
         if (decision.warning) add(`! ${decision.warning}`, "yellow");
@@ -1944,8 +1971,9 @@ function detailLines(selection, width, decisionCapability = null) {
         add("No child session is listed for it yet.", "gray");
     }
     // One visit's own result: the visit chosen with [ ] for exactly this run and state, else the latest.
-    for (const line of executionResultLines(node, projection)) {
-        for (const text of wrapped(line.text, Math.max(20, width), line.indent)) add(text, line.color);
+    for (const line of executionResultLines(node, projection, { failure })) {
+        if (line.clip) add(`${line.indent}${line.text}`, line.color);
+        else for (const text of wrapped(line.text, Math.max(20, width), line.indent)) add(text, line.color);
     }
     if (node.type === "terminal" && projection.flow?.status?.terminalState === selected.id) {
         const runValue = projection.flow.error ?? projection.flow.output;
@@ -1960,10 +1988,12 @@ function detailLines(selection, width, decisionCapability = null) {
     const activity = shownVisit?.id && projection.flow?.bound
         ? workflowActivity(projection.events, { runId: projection.flow.runId, nodeExecutionId: shownVisit.id, limit: ACTIVITY_ROWS }) : [];
     if (activity.length) {
-        // UX C2 (ruling 21): the rows' times are the terminal machine's; the zone is said once, in the heading.
-        add(`Activity of this visit · newest first · times ${workflowZoneName(Date.now())}:`, "cyan");
+        // UX C2 (ruling 21; fix 1 E): the rows' times are the terminal machine's; the zone is said once, in the heading, when
+        // every row shares it; across a DST change each row says its own.
+        const { caption: zone, zoneOf } = workflowTitledRowsZone(activity);
+        add(`Activity of this visit · newest first${zone ? ` · times ${zone}` : ""}:`, "cyan");
         for (const row of activity) {
-            add(`  ${row.at ? `${row.at} · ` : ""}${row.what}${row.who ? ` · by ${row.who}` : ""}`, row.level === "error" ? "red" : row.level === "warning" ? "yellow" : "white");
+            add(`  ${row.at ? `${[row.at, zoneOf(row)].filter(Boolean).join(" ")} · ` : ""}${row.what}${row.who ? ` · by ${row.who}` : ""}`, row.level === "error" ? "red" : row.level === "warning" ? "yellow" : "white");
         }
     }
     // The shown run's older history: o reads its next, older page (the read model holds its newest rows and open ones).

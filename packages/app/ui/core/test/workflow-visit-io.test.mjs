@@ -377,8 +377,9 @@ test("R3: the TUI trims only a send step's proven receipt", async () => {
     await settle();
     h.store.dispatch({ type: "ui/modal", modal: { ...h.store.getState().ui.modal, selectedNodeId: "notify" } });
     let lines = details(h.store).join("\n");
-    assert.ok(lines.includes('"recipientKind":"agent"'), lines);
-    for (const leak of ["ex-1", "nx-1", "payloadSha256"]) assert.ok(!lines.includes(leak), `${leak}\n${lines}`);
+    // UX C2 fix 1 (D, ruling 9a): a send's Output is what it sent (its contract; no payload loaded here), never the receipt.
+    assert.match(lines, /^ {2}Output:\n {4}\{\n {6}"contract": "Alert@1"\n {4}\}$/m, lines);
+    for (const leak of ["ex-1", "nx-1", "payloadSha256", "recipientKind", "attempts"]) assert.ok(!lines.includes(leak), `${leak}\n${lines}`);
     h.store.dispatch({ type: "ui/modal", modal: { ...h.store.getState().ui.modal, selectedNodeId: "poll" } });
     lines = details(h.store).join("\n");
     assert.ok(lines.includes('"exchangeId":"customer-ex"') && lines.includes('"note":null'), lines);
