@@ -1237,7 +1237,7 @@ const viewerContrast = (page) => page.evaluate(() => {
     const TEXT = [".ps-wf-picker-label", ".ps-wf-picker-face-text", '[data-field="revision-info"] > .ps-wf-info-text > span', ".ps-workflow-node-name",
         ".ps-workflow-node-meta", ".ps-workflow-node-start > span", ".ps-wf-what", ".ps-wf-fact span", ".ps-wf-fact strong", ".ps-wf-more > summary",
         ".ps-wf-sample-note", ".ps-wf-code span[class^='ps-code-']", ".ps-workflow-yaml-paint span[class^='ps-code-']", ".ps-wf-panel-tabs button",
-        ".ps-wf-line.is-error", ".ps-wf-bar-text", ".ps-wf-last-test.is-failed", ".ps-wf-list-reason", ".ps-wf-result.is-error pre",
+        ".ps-wf-line.is-error", ".ps-wf-bar-text", ".ps-wf-last-test.is-failed", ".ps-wf-list-reason", ".ps-wf-result.is-error pre", ".ps-wf-status-line",
         '.ps-wf-alog-row[data-level="error"]', '.ps-wf-log li[data-level="error"]', ".ps-wf-code-inline span[class^='ps-code-']"];
     for (const element of tab.querySelectorAll(TEXT.join(", "))) {
         if (!visible(element) || !(element.textContent || "").trim()) continue;
@@ -1362,21 +1362,17 @@ for (const theme of listThemes()) {
         await list.getByRole("button", { name: "Open hn-top-watch #1", exact: true }).click();
         await expect(main.locator(`.ps-wf-body[data-session-id="${W1}"]`)).toBeVisible();
         await main.getByRole("group", { name: "Workflow graph" }).getByRole("button", { name: "Inspect poll", exact: true }).click();
-        await expect(main.locator(".ps-wf-result.is-error pre")).toBeVisible();
+        // UX C2 (ruling 19): the failed visit's sentence is its verdict line, said once (no Error block repeats it).
+        await expect(main.locator('.ps-wf-node [data-fact="now"]')).toHaveText(/^Failed · the feed did not answer/);
         await page.mouse.move(2, 400);
         const result = await viewerContrast(page);
         if (SHOTS) await main.screenshot({ path: path.join(SHOTS, `fui-f2-result-${theme.id}.png`) });
-        // win95: the error result sits in a white well (read while the Node panel shows it; the Log replaces the panel).
-        if (theme.id === "win95") {
-            const well = await main.locator(".ps-wf-result.is-error pre").evaluate(element => getComputedStyle(element).backgroundColor);
-            expect(well, "win95: the error result is a white well").toBe("rgb(255, 255, 255)");
-        }
         await main.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab", { name: "Log", exact: true }).click();
         await expect(main.locator('.ps-wf-log li[data-level="error"]').first()).toBeVisible();
         const log = await viewerContrast(page);
         if (SHOTS) await main.screenshot({ path: path.join(SHOTS, `fui-f2-log-${theme.id}.png`) });
         const all = [...definition, ...listed, ...result, ...log];
-        for (const selector of [".ps-wf-last-test.is-failed", ".ps-wf-list-reason", ".ps-wf-result.is-error pre", '.ps-wf-log li[data-level="error"]']) {
+        for (const selector of [".ps-wf-last-test.is-failed", ".ps-wf-list-reason", ".ps-wf-status-line", '.ps-wf-log li[data-level="error"]']) {
             expect(all.some(item => item.selectors?.includes(selector)), `${theme.id}: measured ${selector}`).toBe(true);
         }
         const low = all.filter(item => item.ratio < item.min);
