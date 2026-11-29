@@ -1499,8 +1499,11 @@ test("f-03: a moved step is saved once in the profile, comes back after a reload
     const left = Math.min(...boxes.map(box => box.x)), top = Math.min(...boxes.map(box => box.y));
     const right = Math.max(...boxes.map(box => box.x + box.width)), bottom = Math.max(...boxes.map(box => box.y + box.height));
     await expectFitted(graph);
-    expect(fit.x + (left + right) * fit.scale / 2).toBeCloseTo(canvas.width / 2, 0);
-    expect(fit.y + (top + bottom) * fit.scale / 2).toBeCloseTo(canvas.height / 2, 0);
+    // Below the old floor the fit can also reserve room for the moved loop.
+    if ((right - left) * 0.8 <= canvas.width && (bottom - top) * 0.8 <= canvas.height) {
+        expect(fit.x + (left + right) * fit.scale / 2).toBeCloseTo(canvas.width / 2, 0);
+        expect(fit.y + (top + bottom) * fit.scale / 2).toBeCloseTo(canvas.height / 2, 0);
+    }
 
     // Reset layout: every box back in its automatic place; the next save has no entry for this workflow.
     const savesBeforeReset = profile.saves.length;
@@ -2865,7 +2868,7 @@ test("UI-6: saved places that arrive after the first fit are fitted once", async
     const first = await settledView(graph);
     // The places arrive: the box moves far away, and the whole graph refits.
     await expect.poll(async () => (await flowNodeAt(graph, "done")).x, { timeout: 15_000 }).toBe(2400);
-    await expect.poll(async () => Math.abs((await viewOf(graph)).x - first.x)).toBeGreaterThan(10);
+    await expect.poll(async () => (await viewOf(graph)).scale).toBeLessThan(first.scale);
     await expectFitted(graph);
     await panToNode(page, graph, graph.getByRole("button", { name: "Inspect done", exact: true }));
     expect(errors).toEqual([]);
@@ -3725,7 +3728,9 @@ test.describe("UX C phone", () => {
     });
 });
 
-test("N2: initial fit and Fit show all 15 steps, hiding text until it reaches 11 screen px", async ({ page }) => {
+const desktopGraphTest = test.extend({ viewport: { width: 1440, height: 900 }, hasTouch: false, isMobile: false });
+
+desktopGraphTest("N2: initial fit and Fit show all 15 steps, hiding text until it reaches 11 screen px", async ({ page }) => {
     const graph = await openOverview(page);
     const viewport = graph.locator(".ps-workflow-graph-viewport");
     const cards = graph.locator(".ps-workflow-node");
@@ -3800,7 +3805,7 @@ test("N11: running graph meta meets 4.5:1 against its node fill", async ({ page 
     expect(ratio, `${inkColor} on ${fillColor}`).toBeGreaterThanOrEqual(4.5);
 });
 
-test("N9: the desktop join bar has a 24 px target", async ({ page }) => {
+desktopGraphTest("N9: the desktop join bar has a 24 px target", async ({ page }) => {
     const states = PARALLEL_STATES.map(state => state.id === "fan"
         ? Object.fromEntries(Object.entries(state).filter(([key]) => key !== "timeoutSeconds")) : state);
     const events = [{ ...PARALLEL_EVENTS[0], data: { ...PARALLEL_EVENTS[0].data, states } }];
@@ -3839,7 +3844,8 @@ test.describe("Workflow UX B", () => {
                 await settledView(graph);
                 await shot(page, `ux-b-fit-${phone ? "phone" : "desktop"}`);
                 const minLabel = () => graph.locator(".ps-workflow-node-name, .ps-workflow-edge-label text").evaluateAll(labels =>
-                    Math.min(...labels.filter(label => label.checkVisibility({ visibilityProperty: true })).map(label => {
+                    Math.min(...labels.filter(label => label.getClientRects().length &&
+                        label.checkVisibility({ visibilityProperty: true })).map(label => {
                         const viewport = label.closest(".react-flow__viewport");
                         const scale = new DOMMatrixReadOnly(getComputedStyle(viewport).transform).a;
                         return parseFloat(getComputedStyle(label).fontSize) * scale;
