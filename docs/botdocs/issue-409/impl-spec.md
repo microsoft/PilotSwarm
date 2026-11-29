@@ -41,5 +41,5 @@ orphan claim) and the reasons.
 ## Out of scope
 
 - No change to locks, transactions, session rows, error codes, migrations, the
-  Web API, MCP, TUI or the portal. The only retry change is step 3.
+  Web API, MCP or the portal. The only retry change is step 3.
 - The orphan claim row itself stays (see the design's follow-up).
