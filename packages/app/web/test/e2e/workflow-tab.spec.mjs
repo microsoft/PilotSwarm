@@ -3315,8 +3315,20 @@ for (const [label, viewport, touch] of [["desktop", { width: 1440, height: 900 }
             if (touch) await end.tap(); else await end.click();
             await expect(end).toHaveAttribute("aria-pressed", "true");
             await expect(end).toHaveAttribute("data-current", "true");
-            // The state line shows from the label size up.
+            // At Fit no graph text is under 11 screen px (bug 1's floor): a reached end's state line waits for the label size.
             const flow = graph.locator(".ps-workflow-flow");
+            const textSizes = () => graph.locator(".react-flow__viewport *").evaluateAll(elements => elements.flatMap(el => {
+                const text = [...el.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+                const { width, height } = el.getBoundingClientRect();
+                if (!text || !width || !height || !el.checkVisibility({ visibilityProperty: true })) return [];
+                const scale = new DOMMatrixReadOnly(getComputedStyle(el.closest(".react-flow__viewport")).transform).a;
+                return [{ text: el.textContent.trim(), px: parseFloat(getComputedStyle(el).fontSize) * scale }];
+            }));
+            if (await flow.getAttribute("data-hide-labels") !== null) {
+                expect((await textSizes()).filter(item => item.px < 10.99)).toEqual([]);
+                await expect(end.locator(".ps-workflow-node-meta.is-state")).toBeHidden();
+            }
+            // The state line shows from the label size up.
             for (let i = 0; i < 12 && await flow.getAttribute("data-hide-labels") !== null; i++) {
                 await graph.getByRole("button", { name: "Zoom in" }).click();
                 await settledView(graph);

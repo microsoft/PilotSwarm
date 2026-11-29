@@ -14538,6 +14538,7 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-workflow-flow[data-hide-labels] :is(.ps-workflow-node-text > :not(:first-child), .ps-workflow-node-row > :not(.ps-workflow-node-name),
   .ps-workflow-node-start > span, .ps-workflow-group-label,
   .ps-workflow-group-counts, .ps-workflow-join-rule, .ps-workflow-join-limit, .ps-workflow-edge-label) { display: none; }
+.ps-workflow-flow[data-hide-labels] .ps-workflow-node.is-terminal.is-reached .ps-workflow-node-meta.is-state { display: none; }
 .ps-workflow-flow[data-hide-labels] .ps-workflow-node { padding-block: 0; }
 .ps-workflow-flow[data-hide-labels] .ps-workflow-node-text { max-width: 100%; }
 .ps-workflow-flow[data-hide-labels] .ps-workflow-node .ps-workflow-node-name {
