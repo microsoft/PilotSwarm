@@ -13493,14 +13493,29 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 /* Stage 2.4 (FU-26): the replay under a Workflow's graph, and the Log line of the visit it shows. */
 .ps-wf-replay {
   flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+  container: ps-wf-replay / inline-size;
   padding: 4px 10px;
   border-top: 1px solid var(--ps-border);
 }
-.ps-wf-replay-range { flex: 1 1 140px; min-width: 100px; margin: 0; accent-color: var(--ps-accent); }
+/* Owner bug 3 (build 4.2): Step back, Play, Step on and the slider never move or resize between Live and history. One
+   row: the transport, the slider, and a slot sized by the bar alone (never by its words) for the Live chip, or the moment,
+   Re-run from here… and Live. Too narrow for that, or on a phone: two rows in every mode, the transport at the bottom. */
+.ps-wf-replay-row {
+  display: grid;
+  grid-template-columns: auto auto auto minmax(100px, 1fr) minmax(0, 30em);
+  align-items: center;
+  gap: 6px;
+}
+.ps-wf-replay-slot { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+.ps-wf-replay-slot > * { flex: none; }
+.ps-wf-replay .ps-wf-replay-slot > .ps-wf-replay-label { flex: 1 1 0; }
+.ps-wf-replay-slot > :is(.ps-wf-replay-live.is-on, .ps-wf-why) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@container ps-wf-replay (max-width: 480px) {
+  .ps-wf-replay-row { grid-template-columns: auto auto auto minmax(60px, 1fr); }
+  .ps-wf-replay-row > .ps-wf-replay-slot { grid-row: 1; grid-column: 1 / -1; }
+  .ps-wf-replay-row > :not(.ps-wf-replay-slot) { grid-row: 2; }
+}
+.ps-wf-replay-range { width: 100%; min-width: 0; margin: 0; accent-color: var(--ps-accent); }
 .ps-wf-replay-label { color: var(--ps-muted); min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 /* UXP-TL-04: the words beside the slider have a width of their own, so the slider's length (and its thumb's place) never
    changes with them ("· 7 newer" is longer than "· 4 newer"); words longer than it end in an ellipsis (the slider's value
@@ -13529,11 +13544,12 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
      definition's Make a copy and Use it for the next Workflow are 44 px targets on a phone. */
   .ps-wf-replay .ps-mini-button,
   .ps-wf-replay .ps-mini-button.ps-workflow-tool-button { min-width: 44px; min-height: 44px; }
-  /* Owner 2026-11-09 (the timeline, R10): one compact row on a phone; the words give way, the slider keeps 60 px. */
-  .ps-wf-replay { flex-wrap: nowrap; gap: 4px; padding: 2px 6px; }
-  .ps-wf-replay > * { flex: none; }
-  .ps-wf-replay .ps-wf-replay-range { flex: 1 1 60px; min-width: 60px; }
-  .ps-wf-replay .ps-wf-replay-label { flex: 0 1 34%; width: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+  /* Owner bug 3: a phone's timeline is two rows in every mode; the transport and the slider are the bottom row, nearest the
+     thumb; the words give way, the slider keeps 60 px. */
+  .ps-wf-replay { padding: 2px 6px; }
+  .ps-wf-replay-row { grid-template-columns: auto auto auto minmax(60px, 1fr); gap: 4px; }
+  .ps-wf-replay-row > .ps-wf-replay-slot { grid-row: 1; grid-column: 1 / -1; gap: 4px; }
+  .ps-wf-replay-row > :not(.ps-wf-replay-slot) { grid-row: 2; }
   .ps-wf-replay-older-long { display: none; }
   .ps-wf-replay-older-short { display: inline; }
   .ps-wf-info .ps-link-button,
@@ -13841,6 +13857,10 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   background: transparent;
   overflow: visible;
   text-align: center;
+  /* Owner bug 2 (build 4.2): the end's box (and the outline a lit or current end draws) holds its ring, name and state. */
+  height: auto;
+  min-height: 100%;
+  padding-bottom: 4px;
   --ps-end: var(--ps-wf-end-succeeded, var(--ps-success));
 }
 .ps-workflow-node.is-terminal[data-outcome="blocked"] { --ps-end: var(--ps-wf-end-blocked, var(--ps-warning)); }
@@ -14463,7 +14483,7 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-log-fold > details > summary { color: var(--ps-muted); cursor: pointer; }
 .ps-wf-log-fold > details > summary > time { margin-right: 8px; }
 .ps-wf-log-fold > details > .ps-wf-log { margin: 4px 0 0 1.5em; color: var(--ps-muted); }
-.ps-wf-replay > .ps-wf-replay-track { position: relative; display: flex; flex: 1 1 140px; align-items: center; min-width: 100px; }
+.ps-wf-replay-row > .ps-wf-replay-track { position: relative; display: flex; align-items: center; min-width: 0; }
 .ps-wf-replay-track > .ps-wf-replay-range { position: relative; flex: 1 1 auto; min-width: 0; }
 .ps-wf-replay-band {
   position: absolute;
@@ -14480,9 +14500,6 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-replay-start { position: absolute; top: 50%; transform: translate(-50%, -50%); background: var(--ps-wf-supplied, #ffa657); pointer-events: none; }
 .ps-wf-replay-supplied { width: 10px; height: 10px; border-radius: 50%; }
 .ps-wf-replay-start { width: 2px; height: 18px; margin-left: 8px; }
-@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
-  .ps-wf-replay > .ps-wf-replay-track { flex: 1 1 60px; min-width: 60px; }
-}
 
 /* Workflow type scale and phone graph controls. */
 .ps-wf-tab, .ps-wf-dialog, .ps-workflow-graph {
@@ -14514,8 +14531,22 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-workflow-graph :is(.ps-workflow-node-name, .ps-workflow-node-id, .ps-workflow-node-notes, .ps-workflow-node-meta,
   .ps-workflow-node-visits, .ps-workflow-node-start > span, .ps-workflow-group-label, .ps-workflow-group-counts,
   .ps-workflow-join, .ps-workflow-edge-label text) { font-size: var(--ps-wf-graph-text); }
-.ps-workflow-flow[data-hide-labels] :is(.ps-workflow-node-text, .ps-workflow-node-start > span, .ps-workflow-group-label,
+/* Owner bug 1 (build 4.2): below the 11 px label size each step keeps its name, one line, counter-scaled to 11 screen px;
+   only the lines under it (id, notes, visits, state) and the other graph words are hidden. */
+.ps-workflow-flow[data-hide-labels] :is(.ps-workflow-node-text > :not(:first-child), .ps-workflow-node-row > :not(.ps-workflow-node-name),
+  .ps-workflow-node-start > span, .ps-workflow-group-label,
   .ps-workflow-group-counts, .ps-workflow-join-rule, .ps-workflow-join-limit, .ps-workflow-edge-label) { display: none; }
+.ps-workflow-flow[data-hide-labels] .ps-workflow-node { padding-block: 0; }
+.ps-workflow-flow[data-hide-labels] .ps-workflow-node-text { max-width: 100%; }
+.ps-workflow-flow[data-hide-labels] .ps-workflow-node .ps-workflow-node-name {
+  display: block;
+  max-width: 100%;
+  font-size: calc(11px / var(--ps-wf-graph-zoom));
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .ps-workflow-flow[data-hide-labels] .ps-workflow-join { align-content: center; }
 .ps-workflow-flow[data-hide-labels] .ps-workflow-join-bar { display: block; margin: 0; }
 .ps-workflow-graph:not(.is-phone) .ps-workflow-flow .ps-workflow-join { position: relative; }
@@ -14631,7 +14662,6 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 }
 .ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker .ps-wf-picker.is-number { min-width: var(--ps-wf-target); }
 .ps-wf-tab.is-phone .ps-wf-tab-head.has-run-picker .ps-wf-head-rest { flex: none; }
-.ps-wf-tab.is-phone .ps-wf-replay > .ps-wf-replay-track { flex: 1 1 96px; min-width: 84px; }
 .ps-wf-tab.is-phone :is(.ps-wf-back, .ps-wf-panel-close, .ps-wf-picker-select, .ps-wf-picker-face, .ps-wf-replay-range,
   .ps-wf-tab-modes .ps-canvas-max-btn, .ps-mini-button.ps-workflow-tool-button, .ps-wf-panel-tabs button) {
   min-width: var(--ps-wf-target);
@@ -14712,7 +14742,6 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   /* Ruling 10: every checkbox and radio label in a Workflow dialog (Start, Run again, Re-run, Stop) is a 44 px target. */
   .ps-wf-dialog .ps-wf-check, .ps-wf-dialog .ps-wf-choice { min-height: var(--ps-wf-target); box-sizing: border-box; align-items: center; }
   .ps-wf-dialog .ps-wf-choice > input[type="radio"] { width: 20px; height: 20px; margin: 0; }
-  .ps-wf-replay > .ps-wf-replay-live { flex: 0 1 auto; max-width: 40%; }
   /* Item 14: on a phone the revision meta wraps beside Delete; it is never cut ("version …"). */
   .ps-wf-line.ps-wf-info.has-remove > .ps-wf-info-text { overflow: visible; text-overflow: clip; white-space: normal; }
 }

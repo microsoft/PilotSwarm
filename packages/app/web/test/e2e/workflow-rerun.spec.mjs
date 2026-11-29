@@ -506,6 +506,46 @@ test("entry points (phone): the failure banner and the Node panel open a bottom 
     expect(errors).toEqual([]);
 });
 
+// Owner bug 3 (build 4.2): from Live, Step back pressed three times where the pointer rests steps back three times; Step on
+// likewise; the bar, the transport and the slider keep their boxes in Live and in history.
+for (const [label, viewport, touch] of [["desktop", DESKTOP, false], ["narrow desktop 640", { width: 640, height: 800 }, false], ["phone", PHONE, true]]) {
+    test.describe(`bug 3, ${label}`, () => {
+        test.use({ viewport, hasTouch: touch, isMobile: touch });
+        test(`bug 3 (${label}): the transport stays under the pointer between Live and history`, async ({ page }) => {
+            await routeRerun(page, { rerunDone: true });
+            const main = await openWorkflow(page, 3);
+            const bar = main.getByRole("group", { name: "Timeline" });
+            const slider = bar.getByRole("slider", { name: "Timeline position" });
+            await expect(bar).toHaveAttribute("data-mode", "live");
+            // A button's layout box is its wrapper's: the theme lifts a hovered button by a pixel.
+            const boxes = () => bar.evaluate(el => Object.fromEntries([["bar", el], ["slider", el.querySelector('input[type="range"]')],
+                ...["replay-back", "replay-play", "replay-on"].map(action => [action, el.querySelector(`[data-action="${action}"]`).closest(".ps-workflow-tool-wrap")])]
+                .map(([key, node]) => { const r = node.getBoundingClientRect(); return [key, [r.x, r.y, r.width, r.height].map(v => Math.round(v * 10) / 10)]; })));
+            const live = await boxes();
+            await shot(page, `bug3-${label.replace(/ /g, "-")}-live`);
+            const value = async () => Number(await slider.inputValue());
+            const press = async (action, earlier) => {
+                const box = await bar.locator(`[data-action="${action}"]`).boundingBox();
+                const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+                for (let i = 0; i < 3; i++) {
+                    const before = await value();
+                    if (touch) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
+                    await expect.poll(value, { timeout: 2000 }).not.toBe(before);
+                    if (earlier && i === 0) await shot(page, `bug3-${label.replace(/ /g, "-")}-history`);
+                    expect(earlier ? await value() < before : await value() > before, `${action} ${i + 1}`).toBe(true);
+                    expect(await page.evaluate(([px, py]) => document.elementFromPoint(px, py)?.closest("button")?.dataset.action ?? null, [x, y]),
+                        `${action} ${i + 1}`).toBe(action);
+                    expect(await boxes(), `${action} ${i + 1}`).toEqual(live);
+                }
+            };
+            await press("replay-back", true);
+            await expect(bar).toHaveAttribute("data-mode", "history");
+            await press("replay-on", false);
+            await expect(bar).toHaveAttribute("data-mode", "live");
+        });
+    });
+}
+
 test("the header caret opens the right plan for a failure or a selected node", async ({ page }) => {
     await page.setViewportSize(DESKTOP);
     const errors = watchErrors(page);

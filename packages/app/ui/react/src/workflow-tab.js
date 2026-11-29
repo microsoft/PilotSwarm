@@ -1361,8 +1361,10 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
             style: { left: at(frames[band.end].atMs) } }),
         range) : range;
     const rerunButton = !live && rerun?.button ? rerun.button : null;
+    // Owner bug 3 (build 4.2): the transport and the slider keep their place in Live and in history; what differs between
+    // the two (the moment, Re-run from here…, Live) is in one slot whose width does not depend on its content.
     return h("div", { className: "ps-wf-replay", role: "group", "aria-label": "Timeline", "data-replaying": live ? "false" : "true",
-        "data-mode": count === 0 ? "empty" : live ? "live" : "history" },
+        "data-mode": count === 0 ? "empty" : live ? "live" : "history" }, h("div", { className: "ps-wf-replay-row" },
         h(WorkflowToolButton, { label: "Step back", glyph: "step-back", "data-action": "replay-back", disabled: count < 2 || (position <= 0 && !onOlder),
             title: live ? "Show the visit before the newest" : "Show the visit before", onClick: () => onGo(position - 1) }),
         playing
@@ -1373,8 +1375,9 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
             title: !live && timelineVisitAt(frames, index + 1) === null ? `Back to ${liveWord}` : "Show the next visit", onClick: () => onGo(index + 1) }),
         h("label", { htmlFor: id, className: "ps-sr-only" }, "Timeline position"),
         track,
+        h("span", { className: "ps-wf-replay-slot" },
         live && count > 0 ? null : h("span", { className: "ps-wf-replay-label", title: count === 0 ? undefined
-            : workflowTimeTitle(frames[index].atMs) ?? undefined }, words),
+            : [words, workflowTimeTitle(frames[index].atMs)].filter(Boolean).join("\n") }, words),
         band ? h("span", { className: "ps-sr-only", "data-field": "rerun-band-words" }, band.label) : null,
         rerunButton ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-timeline",
             disabled: !rerunButton.enabled, title: rerunButton.title, onClick: rerunButton.open }, "Re-run from here…") : null,
@@ -1389,7 +1392,7 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
         // On a phone the row stays one line: the button reads "Older" (its name is the same).
         onOlder ? h("button", { type: "button", className: "ps-mini-button", "data-action": "replay-older", "aria-label": "Load older visits", onClick: onOlder },
             h("span", { className: "ps-wf-replay-older-long" }, "Load older visits"), h("span", { className: "ps-wf-replay-older-short", "aria-hidden": "true" }, "Older"))
-            : null);
+            : null)));
 }
 
 /**
