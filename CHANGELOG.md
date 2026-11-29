@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+**Upgrade: deploy the portal.** No migration and no orchestration version.
+
+- Portal: the Workflow timeline is one row again. Latest (or Live) sits at the
+  right end of the replay controls instead of on a line of its own, and Re-run
+  from here… sits just before it. The row never wraps, so Step back, Play and
+  Step on stay in place. A timeline narrower than 560 px shows neither Re-run
+  from here… nor Load older visits: Step back loads older visits itself, and the
+  header's Re-run options offer the visit shown.
+
 ## 0.8.20 — 2026-11-29
 
 **Upgrade: stop every worker, the portal and the MCP server, deploy, then start

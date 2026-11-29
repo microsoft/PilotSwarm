@@ -980,11 +980,13 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const onOlder = projection && !projection.historyComplete && typeof controller.loadOlderWorkflowHistory === "function"
         ? () => controller.loadOlderWorkflowHistory(sessionId, { restart: Boolean(projection.historyStale) }).catch(() => {}) : null;
     // UXP-TL-04: a Step back from the oldest visit loaded while older ones exist loads them first, then shows the one before:
-    // page after page older than the oldest page read (continueOlder), until one began before it, or none is left.
+    // page after page older than the oldest page read (continueOlder), until one began before it, or none is left. Stale
+    // history is read again from its start first, as Load older visits does (a narrow timeline shows no Load older visits).
     const [stepBackFrom, setStepBackFrom] = React.useState(null);
-    const loadBefore = React.useCallback(async (beforeMs) => {
+    const loadBefore = React.useCallback(async (beforeMs, stale = false) => {
         for (let page = 0; page < TIMELINE_OLDER_PAGES_MAX; page += 1) {
-            const result = await controller.loadOlderWorkflowHistory(sessionId, { continueOlder: true }).catch(() => null);
+            const result = await controller.loadOlderWorkflowHistory(sessionId, stale && page === 0 ? { restart: true } : { continueOlder: true })
+                .catch(() => null);
             const rows = controller.getState().ui.workflowViews?.[sessionId]?.olderHistory?.sections?.executions?.items;
             if (Array.isArray(rows) && rows.some(row => Date.parse(row?.enteredAt ?? "") < beforeMs)) return;
             if (!result?.ok || !result.rows) return;
@@ -1005,7 +1007,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             setPlaying(false);
             setStepBackFrom(null);
             if (index < 0) {
-                if (onOlder && frames.length) { setStepBackFrom(frames[0].nodeExecutionId); loadBefore(frames[0].atMs); }
+                if (onOlder && frames.length) { setStepBackFrom(frames[0].nodeExecutionId); loadBefore(frames[0].atMs, Boolean(projection?.historyStale)); }
                 return;
             }
             goTo(index);
@@ -1181,7 +1183,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 : projection ? h(WorkflowNoGraph, { projection })
                 : h("p", { className: "ps-wf-muted" }, view.error || "Loading the Workflow…")),
         // The timeline stays with the graph (OF-S2-1).
-        graph && replay ? h(ReplayBar, { ...replay, rerun: replayRerun, phone }) : null),
+        graph && replay ? h(ReplayBar, { ...replay, rerun: replayRerun }) : null),
         stopping ? h(StopDialog, { controller, sessionId, runId: runControls?.runId ?? runId, title: `${definition.name} #${number}`, stop, cancel,
             onClose: () => setStopping(false) }) : null,
         rerunFrom && rerunnable ? h(RerunDialog, { controller, ownerId: rerunnable.ownerId, definitionId: rerunnable.definitionId, name: definition.name,
@@ -1261,7 +1263,7 @@ export function timelineVisitAt(frames, index) {
  * the right end; Live has nothing to play. With no visit yet every control is off ("No steps yet"). The Log's line for the
  * visit shown is marked, and a click on a visit's line shows it.
  */
-export function ReplayBar({ frames, index, playing, ended = false, startMs = null, onGo, onPlay, onPause, onOlder = null, rerun = null, phone = false }) {
+export function ReplayBar({ frames, index, playing, ended = false, startMs = null, onGo, onPlay, onPause, onOlder = null, rerun = null }) {
     const id = `wf-replay-${React.useId().replace(/:/g, "")}`;
     const count = frames.length;
     const newest = count - 1;
@@ -1297,38 +1299,35 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
             style: { left: at(frames[band.end].atMs) } }),
         range) : range;
     const rerunButton = !live && rerun?.button ? rerun.button : null;
-    // Owner 2026-11-28: Re-run from here…, Live (Latest) and Load older visits sit in a row above the transport, so Step back,
-    // Play and Step on never move when history adds Re-run from here…. A phone keeps one row (CSS), the actions after the
-    // transport, in the order they are read and focused.
-    const actions = h("div", { className: "ps-wf-replay-actions" },
-            rerunButton ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-timeline",
-                disabled: !rerunButton.enabled, title: rerunButton.title, onClick: rerunButton.open },
-                h("span", { className: "ps-wf-replay-action-words" }, "Re-run from here…")) : null,
-            // Live while the graph is live: pressed, and (UXFD-F15) off but still focusable, its title saying why.
-            h("button", { type: "button", className: `ps-mini-button ps-wf-replay-live${live && count > 0 ? " is-on" : ""}`, "data-action": "replay-live",
-                "aria-disabled": live ? "true" : undefined, "aria-pressed": live, title: live ? `Showing ${liveWord.toLowerCase()}` : `Back to ${liveWord}`,
-                onClick: () => { if (!live) onGo(null); } }, liveWord),
-            // On a phone the row stays one line: the button reads "Older" (its name is the same).
-            onOlder ? h("button", { type: "button", className: "ps-mini-button", "data-action": "replay-older", "aria-label": "Load older visits", onClick: onOlder },
-                h("span", { className: "ps-wf-replay-older-long" }, "Load older visits"), h("span", { className: "ps-wf-replay-older-short", "aria-hidden": "true" }, "Older"))
-                : null);
-    const transport = h("div", { className: "ps-wf-replay-transport" },
-            h(WorkflowToolButton, { label: "Step back", glyph: "step-back", "data-action": "replay-back", disabled: count < 2 || (position <= 0 && !onOlder),
-                title: live ? "Show the visit before the newest" : "Show the visit before", onClick: () => onGo(position - 1) }),
-            playing
-                ? h(WorkflowToolButton, { label: "Pause", glyph: "pause", "data-action": "replay-pause", title: "Pause", onClick: onPause })
-                : h(WorkflowToolButton, { label: "Play", glyph: "resume", "data-action": "replay-play", disabled: live,
-                    title: live ? TIMELINE_PLAY_LIVE_TITLE : `Show each visit in turn, then ${liveWord}`, onClick: onPlay }),
-            h(WorkflowToolButton, { label: "Step on", glyph: "step-on", "data-action": "replay-on", disabled: live,
-                title: !live && timelineVisitAt(frames, index + 1) === null ? `Back to ${liveWord}` : "Show the next visit", onClick: () => onGo(index + 1) }),
-            h("label", { htmlFor: id, className: "ps-sr-only" }, "Timeline position"),
-            track,
-            h("span", { className: "ps-wf-replay-label", title: count === 0 ? undefined
-                : workflowTimeTitle(frames[live ? newest : index].atMs) ?? undefined }, words),
-            band ? h("span", { className: "ps-sr-only", "data-field": "rerun-band-words" }, band.label) : null);
+    // Owner 2026-11-29: the timeline is one row that never wraps, on every layout. Step back, Play and Step on are at its
+    // left end and never move; Latest (Live) is at its right end; Re-run from here… (history) and Load older visits sit
+    // just before Latest, and the slider gives way to them.
     return h("div", { className: "ps-wf-replay", role: "group", "aria-label": "Timeline", "data-replaying": live ? "false" : "true",
         "data-mode": count === 0 ? "empty" : live ? "live" : "history" },
-        phone ? transport : actions, phone ? actions : transport);
+        h(WorkflowToolButton, { label: "Step back", glyph: "step-back", "data-action": "replay-back", disabled: count < 2 || (position <= 0 && !onOlder),
+            title: live ? "Show the visit before the newest" : "Show the visit before", onClick: () => onGo(position - 1) }),
+        playing
+            ? h(WorkflowToolButton, { label: "Pause", glyph: "pause", "data-action": "replay-pause", title: "Pause", onClick: onPause })
+            : h(WorkflowToolButton, { label: "Play", glyph: "resume", "data-action": "replay-play", disabled: live,
+                title: live ? TIMELINE_PLAY_LIVE_TITLE : `Show each visit in turn, then ${liveWord}`, onClick: onPlay }),
+        h(WorkflowToolButton, { label: "Step on", glyph: "step-on", "data-action": "replay-on", disabled: live,
+            title: !live && timelineVisitAt(frames, index + 1) === null ? `Back to ${liveWord}` : "Show the next visit", onClick: () => onGo(index + 1) }),
+        h("label", { htmlFor: id, className: "ps-sr-only" }, "Timeline position"),
+        track,
+        h("span", { className: "ps-wf-replay-label", title: count === 0 ? undefined
+            : workflowTimeTitle(frames[live ? newest : index].atMs) ?? undefined }, words),
+        band ? h("span", { className: "ps-sr-only", "data-field": "rerun-band-words" }, band.label) : null,
+        // On a phone the row stays one line: the button reads "Older" (its name is the same).
+        onOlder ? h("button", { type: "button", className: "ps-mini-button ps-wf-replay-action", "data-action": "replay-older", "aria-label": "Load older visits", onClick: onOlder },
+            h("span", { className: "ps-wf-replay-older-long" }, "Load older visits"), h("span", { className: "ps-wf-replay-older-short", "aria-hidden": "true" }, "Older"))
+            : null,
+        rerunButton ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button ps-wf-replay-action", "data-action": "rerun-from-timeline",
+            disabled: !rerunButton.enabled, title: rerunButton.title, onClick: rerunButton.open },
+            h("span", { className: "ps-wf-replay-action-words" }, "Re-run from here…")) : null,
+        // Live while the graph is live: pressed, and (UXFD-F15) off but still focusable, its title saying why.
+        h("button", { type: "button", className: `ps-mini-button ps-wf-replay-live${live && count > 0 ? " is-on" : ""}`, "data-action": "replay-live",
+            "aria-disabled": live ? "true" : undefined, "aria-pressed": live, title: live ? `Showing ${liveWord.toLowerCase()}` : `Back to ${liveWord}`,
+            onClick: () => { if (!live) onGo(null); } }, liveWord));
 }
 
 /**
