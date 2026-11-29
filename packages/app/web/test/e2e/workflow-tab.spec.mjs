@@ -2449,8 +2449,20 @@ const sameView = (a, b) => {
     expect(Math.abs(a.y - b.y)).toBeLessThan(1);
     expect(Math.abs(a.scale - b.scale)).toBeLessThan(0.001);
 };
+/** Owner bug 7: Fit's readability floor (a 66 px card holds an 11 px name line with 2 px above and below). */
+const FIT_READABLE_ZOOM = (11 * 1.15 + 4) / 66;
 async function expectFitted(graph) {
     const area = await graph.boundingBox();
+    // Bug 7: a graph too big to show whole above the floor is fitted at the floor around the step that matters.
+    if ((await viewOf(graph)).scale < FIT_READABLE_ZOOM + 0.0005) {
+        expect((await viewOf(graph)).scale).toBeCloseTo(FIT_READABLE_ZOOM, 3);
+        const whole = await graph.locator(".ps-workflow-node").evaluateAll((cards, [left, top, right, bottom]) => cards.filter(card => {
+            const box = card.getBoundingClientRect();
+            return box.left >= left - 1 && box.right <= right + 1 && box.top >= top - 1 && box.bottom <= bottom + 1;
+        }).length, [area.x, area.y, area.x + area.width, area.y + area.height]);
+        expect(whole, "a step in view at the floor").toBeGreaterThan(0);
+        return;
+    }
     for (const node of await graph.locator(".ps-workflow-node").all()) {
         const box = await node.boundingBox();
         expect(box.x).toBeGreaterThanOrEqual(area.x - 1);
