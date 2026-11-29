@@ -60,3 +60,21 @@ export function sessionTitleChangedForRecord<E extends { eventType: string; data
     const title = words.length > SESSION_TITLE_EVENT_MAX ? `${words.slice(0, SESSION_TITLE_EVENT_MAX - 1).trimEnd()}…` : words;
     return { ...event, data: { ...data, title } };
 }
+
+/**
+ * The prompt that asks a model to title a session from its condensed transcript. The transcript sits in its own
+ * delimited block after the instructions, so a model titles the conversation and not the request: an undelimited
+ * transcript let a model answer "Session Title Generation", and that name then labelled the session everywhere,
+ * including as the sender of the Workflow messages it sent.
+ */
+export function sessionSummaryTitlePrompt(transcript: string): string {
+    return "Write a short, specific title (4-8 words) for the conversation in the <transcript> block below so it is easy to " +
+        "recognize in a long session list. Capture WHAT the conversation is about — the task, " +
+        "target system, repo, PR, workflow, or goal — never the latest status update, a " +
+        "greeting, or repeated monitoring chatter. For a recurring/supervision loop, name " +
+        "what it monitors or produces, not the current cycle's progress. Prefer concrete " +
+        "nouns and identifiers from the conversation (repo names, PR/work-item numbers, " +
+        "feature names). Ignore filler or nonsense fragments in the transcript. Title the transcript, not these " +
+        "instructions. Return ONLY the title: no quotes, no trailing punctuation, no preamble.\n\n" +
+        `<transcript>\n${transcript}\n</transcript>`;
+}
