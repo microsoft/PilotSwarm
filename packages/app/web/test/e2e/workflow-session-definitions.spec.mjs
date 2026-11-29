@@ -807,7 +807,9 @@ test.describe("FUI-F1: a session's definition on a phone held sideways (844 x 39
         await routeSession(page);
         const main = await openTab(page);
         await main.getByRole("combobox", { name: "Revision", exact: true }).selectOption("2");
-        await target(main.locator('[data-field="latest-workflow"] [data-action="delete"]'), "Delete…");
+        // A phone's Delete… is in the compact header's second row (owner, 2026-11-29), not on the latest-workflow line.
+        await expect(main.locator('[data-field="latest-workflow"]')).toBeVisible();
+        await target(main.locator('.ps-wf-bar.is-def-actions [data-action="delete"]'), "Delete…");
         await main.locator('.ps-wf-head-actions [data-action="start"]').click();
         const start = page.getByRole("dialog", { name: "Start hn-top-watch", exact: true });
         await expect(start).toBeVisible();
@@ -893,6 +895,10 @@ test("UX2D-F3, F4, F5: at 390 px the panel tabs, Compare pickers, dialog buttons
     await expect(controls.first()).toBeVisible();
     expect(await controls.count()).toBeGreaterThan(2);
     for (const button of await controls.all()) await target(button, `graph control ${await button.getAttribute("aria-label")}`);
+    // A phone has no row of panel tabs (owner, 2026-11-29): Panes opens the sheet, whose tabs are the panels.
+    const panes = main.getByRole("button", { name: "Panes", exact: true });
+    await target(panes, "Panes");
+    await panes.click();
     const tabs = main.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab");
     for (const tab of await tabs.all()) await target(tab, `panel tab ${await tab.textContent()}`);
     await main.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab", { name: "Revisions", exact: true }).click();
@@ -1000,32 +1006,36 @@ test("OF-S2-8: at 1440 px Definition, Rev, the view icons, YAML, Compare and Sta
     expect(errors).toEqual([]);
 });
 
-test("OF-S2-8: at 390 px the row wraps to two lines, Definition with full screen, then Rev, the icons and Start…; not valid stays in view", async ({ page }) => {
+// Owner 2026-11-29: a phone's compact header replaces the two wrapped lines: the pickers (their words are their names), the
+// view icons and full screen in one row; YAML, Compare, Start…, Delete… and Panes in the row under it.
+test("OF-S2-8: at 390 px the compact header: Definition, Rev, the icons and full screen; then Start… in the row under it; not valid stays in view", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
     await routeSession(page);
     const main = await openTab(page);
     const parts = await headParts(main, { phone: true });
+    parts.start = main.locator('.ps-wf-bar.is-def-actions [data-action="start"]');
     await expect(parts.revisionFace).toHaveText("3");
+    // The labels are the pickers' names, not shown.
+    await expect(parts.definitionLabel).toHaveCSS("position", "absolute");
+    await expect(parts.revLabel).toHaveCSS("position", "absolute");
     const boxes = {};
-    for (const name of ["definitionLabel", "definitionFace", "maximize", "revLabel", "revisionFace", "icons", "start"]) boxes[name] = await parts[name].boundingBox();
-    // First line: Definition and full screen.
-    expect(Math.abs(centerY(boxes.maximize) - centerY(boxes.definitionFace))).toBeLessThanOrEqual(4);
-    expect(Math.abs(centerY(boxes.definitionLabel) - centerY(boxes.definitionFace))).toBeLessThanOrEqual(4);
-    // Second line: Rev, the icons and Start…, below the first.
-    for (const name of ["revLabel", "revisionFace", "icons", "start"]) {
-        expect(boxes[name].y, `${name} on the second line`).toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
-        expect(Math.abs(centerY(boxes[name]) - centerY(boxes.revisionFace)), `${name} on one line with Rev`).toBeLessThanOrEqual(4);
+    for (const name of ["definitionFace", "maximize", "revisionFace", "icons", "start"]) boxes[name] = await parts[name].boundingBox();
+    // First row: Definition, Rev, the icons and full screen, in that order.
+    const order = ["definitionFace", "revisionFace", "icons", "maximize"];
+    for (let index = 1; index < order.length; index += 1) {
+        expect(boxes[order[index]].x, `${order[index]} after ${order[index - 1]}`).toBeGreaterThan(boxes[order[index - 1]].x);
+        expect(Math.abs(centerY(boxes[order[index]]) - centerY(boxes.definitionFace)), `${order[index]} on the first row`).toBeLessThanOrEqual(4);
     }
-    // The boxes keep their size: the definition's name is not cut to make room, and every target is 44 px.
-    expect(boxes.definitionFace.width).toBeGreaterThan(200);
+    // Start… in the row under it.
+    expect(boxes.start.y).toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
     for (const name of ["definitionFace", "revisionFace", "start", "maximize"]) expect(boxes[name].height, name).toBeGreaterThanOrEqual(44 - 0.01);
-    for (const box of [boxes.definitionFace, boxes.revisionFace, boxes.start, boxes.maximize]) expect(box.x + box.width).toBeLessThanOrEqual(390);
-    // Two lines only.
-    const head = await parts.head.boundingBox();
-    expect(head.height).toBeLessThan(2 * 44 + 30);
-    // "not valid" is on the line under the row, wholly in view.
+    for (const box of Object.values(boxes)) expect(box.x + box.width).toBeLessThanOrEqual(390);
+    // One row each.
+    expect((await parts.head.boundingBox()).height).toBeLessThan(44 + 16);
+    expect((await main.locator(".ps-wf-bar.is-def-actions").boundingBox()).height).toBeLessThan(44 + 16);
+    // "not valid" is on the line under the rows, wholly in view.
     const notValid = parts.info.locator('[data-field="not-valid"]');
     await expect(notValid).toBeVisible();
     const box = await notValid.boundingBox();
@@ -1471,7 +1481,8 @@ test("UX2D-F12: at 390 px the Workflows list wraps nothing, and the run bar's pi
     // The run bar: the pill keeps the time whole.
     await list.getByRole("button", { name: "Open hn-top-watch #2", exact: true }).click();
     const pill = main.locator(".ps-wf-bar.is-run .ps-wf-state");
-    await expect(pill).toHaveText(/^Running · 2:03:\d{2}$/);
+    // A phone's compact chip (owner, 2026-11-29): a shape, the word, the time.
+    await expect(pill).toHaveText(/^●Running 2:03:\d{2}$/);
     const time = pill.locator(".ps-wf-state-time");
     const [pillBox, timeBox] = [await pill.boundingBox(), await time.boundingBox()];
     expect(timeBox.width).toBeGreaterThan(20);
@@ -1505,14 +1516,20 @@ test.describe("UXP-TL-01: a phone (390 x 844, touch)", () => {
         const buttons = ["Pause", "Stop…", "Run again…"].map((name) => bar.getByRole("button", { name, exact: true }));
         for (const button of buttons) await expect(button).toBeVisible();
         const chip = bar.locator(".ps-wf-state");
-        await expect(chip).toHaveText(/^Running · 2:03:\d{2}$/);
+        // A phone's compact chip (owner, 2026-11-29): a shape, the word, the time.
+        await expect(chip).toHaveText(/^●Running 2:03:\d{2}$/);
         await expect(chip.locator(".ps-wf-state-label")).toHaveText("Running");
+        // The inset pane (374 px, under about 380) shows the shape and the time; the word is read and in the tooltip, never cut.
+        await expect(chip.locator(".ps-wf-state-label")).toHaveCSS("position", "absolute");
+        await expect(chip.locator(".ps-wf-state-glyph")).toBeVisible();
+        await expect(chip).toHaveAttribute("title", /^Running/);
         const cut = (locator) => locator.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
-        for (const part of [chip, chip.locator(".ps-wf-state-label"), chip.locator(".ps-wf-state-time")]) {
+        for (const part of [chip, chip.locator(".ps-wf-state-time")]) {
             const size = await cut(part);
             expect(size.scroll, `not cut: ${JSON.stringify(size)}`).toBeLessThanOrEqual(size.client + 1);
         }
-        const face = bar.locator(".ps-wf-picker.is-number");
+        // The Workflow picker is in the header's first row on a phone (owner, 2026-11-29).
+        const face = main.locator(".ps-wf-tab-head .ps-wf-picker.is-number");
         const boxes = [await face.boundingBox(), await chip.boundingBox(), ...await Promise.all(buttons.map((button) => button.boundingBox()))];
         for (const box of boxes) expect(box.x + box.width, "inside the screen").toBeLessThanOrEqual(390 + 0.5);
         const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
