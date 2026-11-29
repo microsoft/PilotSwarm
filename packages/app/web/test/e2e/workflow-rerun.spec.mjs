@@ -1062,6 +1062,12 @@ for (const themeId of ["workspace-dark", "github-light"]) {
         const main = await openWorkflow(page, 3);
         await expect(page.locator("html")).toHaveAttribute("data-ps-theme", themeId);
         await inspect(main, "provision", false);
+        const graph = main.getByRole("group", { name: "Workflow graph" });
+        const reused = graph.locator('.ps-workflow-node[data-reused="true"] .ps-workflow-node-meta.is-state').first();
+        for (let i = 0; i < 8 && !await reused.isVisible(); i++) {
+            await graph.getByRole("button", { name: "Zoom in", exact: true }).click();
+        }
+        await expect(reused).toBeVisible();
         await page.mouse.move(2, 400);
         const measured = await contrasts(page, [
             '.ps-workflow-node[data-reused="true"] .ps-workflow-node-meta.is-state',

@@ -13342,6 +13342,7 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-list-row.is-action:hover,
 .ps-wf-list-row.is-action:focus-within { background: var(--ps-highlight-background); }
 .ps-wf-list-number { font-weight: 700; }
+.ps-wf-tab:not(.is-phone) :is(.ps-wf-list-number button, button[data-action="view-latest"]) { min-height: 24px; }
 .ps-wf-list-state { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
 .ps-wf-list-reason { color: var(--ps-wf-danger-text, var(--ps-danger)); font-size: 0.9em; overflow-wrap: anywhere; }
 .ps-wf-list-version { min-width: 0; overflow-wrap: anywhere; }
@@ -14479,7 +14480,8 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
   --ps-wf-text-heading: 15px;
   --ps-wf-text-subheading: 13px;
   --ps-wf-target: 44px;
-  --ps-wf-graph-text: 14px; /* 11.2 screen px at the graph's 0.8 minimum zoom. */
+  --ps-wf-graph-text: 14px;
+  --ps-wf-graph-zoom: 1;
 }
 .ps-wf-tab { font-size: max(var(--ps-wf-text-sm), var(--ps-font-size-dense, 13px)); }
 .ps-wf-tab :is(.ps-wf-state, .ps-wf-list-row.is-head, .ps-wf-alog-head, .ps-wf-label),
@@ -14501,6 +14503,23 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-workflow-graph :is(.ps-workflow-node-name, .ps-workflow-node-id, .ps-workflow-node-notes, .ps-workflow-node-meta,
   .ps-workflow-node-visits, .ps-workflow-node-start > span, .ps-workflow-group-label, .ps-workflow-group-counts,
   .ps-workflow-join, .ps-workflow-edge-label text) { font-size: var(--ps-wf-graph-text); }
+.ps-workflow-flow[data-hide-labels] :is(.ps-workflow-node-text, .ps-workflow-node-start > span, .ps-workflow-group-label,
+  .ps-workflow-group-counts, .ps-workflow-join-rule, .ps-workflow-join-limit, .ps-workflow-edge-label) { display: none; }
+.ps-workflow-flow[data-hide-labels] .ps-workflow-join { align-content: center; }
+.ps-workflow-flow[data-hide-labels] .ps-workflow-join-bar { display: block; margin: 0; }
+.ps-workflow-graph:not(.is-phone) .ps-workflow-flow .ps-workflow-join { position: relative; }
+.ps-workflow-graph:not(.is-phone) .ps-workflow-flow .ps-workflow-join::before {
+  /* Leave the next rank (64 graph px away) and the start of the outgoing edge free. */
+  --join-slop: clamp(0px, calc((25px / var(--ps-wf-graph-zoom) - var(--join-layout-height)) / 2), 63px);
+  --join-edge: calc(3px / var(--ps-wf-graph-zoom));
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--join-slop)) 0;
+  clip-path: polygon(0 0, 100% 0, 100% 100%,
+    calc(50% + var(--join-edge)) 100%, calc(50% + var(--join-edge)) calc(100% - var(--join-slop)),
+    calc(50% - var(--join-edge)) calc(100% - var(--join-slop)), calc(50% - var(--join-edge)) 100%, 0 100%);
+}
+.ps-workflow-node.is-running :is(.ps-workflow-node-id, .ps-workflow-node-notes, .ps-workflow-node-meta) { color: var(--ps-foreground); }
 .ps-workflow-graph .ps-workflow-node-visits { border: 0; border-radius: 0; padding: 0; }
 .ps-workflow-graph .ps-workflow-node-start { pointer-events: none; }
 .ps-workflow-graph .ps-workflow-node .ps-workflow-node-icon,
