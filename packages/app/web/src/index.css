@@ -13621,15 +13621,6 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-tab.is-phone .ps-wf-tab-head > .ps-wf-picker-group.is-definition { flex: 1 1 auto; min-width: 0; }
 .ps-wf-tab.is-phone .ps-wf-picker-group.is-definition > .ps-wf-picker { flex: 1 1 auto; max-width: none; }
 .ps-wf-tab.is-phone .ps-wf-picker-group.is-definition .ps-wf-picker-face { width: 100%; }
-/* OF-S2-8 (owner, 2026-11-07T23:19Z): on a phone the Definition view's row wraps to two lines rather than shrink the
-   pickers: Definition and full screen, then Rev, the view icons, YAML, Compare and Start…. */
-.ps-wf-tab.is-phone .ps-wf-tab-head.is-two-lines { flex-wrap: wrap; }
-.ps-wf-tab.is-phone .ps-wf-tab-head.is-two-lines > .ps-wf-head-rest { flex: 1 1 100%; gap: 6px; }
-/* UXFD-F11: from 700 px wide (a phone held sideways), the row fits on one line. */
-@media (min-width: 700px) {
-  .ps-wf-tab.is-phone .ps-wf-tab-head.is-two-lines { flex-wrap: nowrap; }
-  .ps-wf-tab.is-phone .ps-wf-tab-head.is-two-lines > .ps-wf-head-rest { flex: 0 1 auto; min-width: 0; }
-}
 /* UXFD-F10: on a phone the YAML box scrolls inside a capped height, and the editor's bar stays at the top of the tab.
    UXP-GEM-04: the chat's editor too (SessionYamlEditor: .ps-wf-session-editor, its bar .ps-wf-bar.is-yaml, then the box, each a
    child of it), not only the stage-1 draft editor. */
@@ -13717,18 +13708,40 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-tab.is-compact .ps-wf-tab-head .ps-wf-picker-label {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
-.ps-wf-tab.is-compact .ps-wf-tab-head > .ps-wf-picker-group:not(.is-definition) { flex: none; }
-.ps-wf-tab.is-compact .ps-wf-picker-group.is-definition > .ps-wf-picker.is-faced.is-definition { min-width: 44px; }
+/* Review F3: each picker keeps a 44 px target, and the Workflow picker's face gives way with an ellipsis ("#9999/99…"; its
+   tooltip and options say it whole), so no picker spills into its neighbour. */
+/* The Definition picker gives way; the Workflow (or Rev) picker keeps its face whole up to the room the row's other parts
+   leave it (‹, the Definition picker's 44 px, the view icons, maximize, the gaps and padding), then ends in an ellipsis. */
+.ps-wf-tab.is-compact .ps-wf-tab-head > .ps-wf-picker-group { flex: 0 0 auto; min-width: 44px; max-width: calc(100cqw - 248px); }
+.ps-wf-tab.is-compact .ps-wf-tab-head > .ps-wf-picker-group.is-definition { flex: 1 1 auto; min-width: 44px; max-width: none; }
+.ps-wf-tab.is-compact .ps-wf-tab-head > .ps-wf-picker,
+.ps-wf-tab.is-compact .ps-wf-tab-head > .ps-wf-picker-group > .ps-wf-picker.is-faced { flex: 1 1 auto; min-width: 44px; max-width: 100%; }
+.ps-wf-tab.is-compact .ps-wf-tab-head > .ps-wf-picker-group > .ps-wf-picker.is-faced > .ps-wf-picker-face { width: 100%; min-width: 0; }
 .ps-wf-tab.is-compact .ps-wf-tab-head .ps-wf-picker-face { padding-inline: 8px; gap: 4px; }
 .ps-wf-tab.is-compact .ps-wf-head-rest { flex: none; gap: 4px; }
 .ps-wf-tab.is-compact .ps-wf-tab-head .ps-wf-switch { gap: 0; }
 .ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact,
 .ps-wf-tab.is-compact .ps-wf-bar.is-def-actions { flex-wrap: nowrap; gap: 4px; padding: 2px 6px; min-height: 48px; box-sizing: border-box; }
-.ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact > .ps-wf-state { flex: 0 1 auto; min-width: 0; max-width: none; }
-.ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact > .ps-wf-rerun-chip,
-.ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact > [data-field="spawned-by"] {
-  flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+/* Review F4, F6: the state is a 44 px button around the chip; its time never gives way (the word does, then hides). Its
+   details (the whole state, the start, the revision and the lineage) open under the row. */
+.ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact { position: relative; }
+.ps-wf-state-wrap { display: inline-flex; flex: 0 1 auto; min-width: 0; }
+.ps-wf-state-button {
+  display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; max-width: 100%; padding: 0; margin: 0;
+  border: 0; background: none; color: inherit; font: inherit; cursor: pointer;
 }
+.ps-wf-state-button > .ps-wf-state { max-width: 100%; min-width: 0; }
+.ps-wf-state-button:focus-visible { outline: 2px solid var(--ps-accent); outline-offset: 1px; border-radius: 999px; }
+.ps-wf-state-pop {
+  position: absolute; z-index: 8; top: 100%; left: 6px; right: 6px; display: grid; gap: 6px; justify-items: start; padding: 8px 10px;
+  background: var(--ps-chrome); border: 1px solid var(--ps-border); border-radius: var(--ps-radius-sm); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.ps-wf-state-pop[hidden] { display: none; }
+.ps-wf-state-pop > p { margin: 0; }
+.ps-wf-state-pop-head { font-weight: 600; }
+.ps-wf-state-pop .ps-wf-rerun-chip { max-width: 100%; min-height: 44px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+/* Review F4: the narrow menu item stands in for the split's Run again… half (below). */
+.ps-wf-run-again-item { display: none; }
 .ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact > .ps-wf-bar-actions { flex: none; gap: 4px; margin-left: auto; }
 .ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-head-actions { flex: none; gap: 4px; }
 .ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-panes { margin-left: auto; }
@@ -13752,13 +13765,20 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-wf-tab-head.is-compact .ps-wf-picker-face { padding-inline: 6px; }
 }
 @container wf-compact (max-width: 339.98px) {
-  .ps-wf-tab.is-compact .ps-wf-tab-head.is-compact { gap: 3px; padding-inline: 4px; }
+  .ps-wf-tab.is-compact .ps-wf-tab-head.is-compact { gap: 2px; padding-inline: 4px; }
+  .ps-wf-tab.is-compact .ps-wf-tab-head.is-compact .ps-wf-picker-face { padding-inline: 4px; gap: 2px; }
+  .ps-wf-tab.is-compact .ps-wf-tab-head > .ps-wf-picker-group { max-width: calc(100cqw - 236px); }
+  /* Review F4: a 320 px phone's run row keeps every action and the time: Re-run is its menu, which also offers Run again…. */
+  .ps-wf-bar.is-compact .ps-wf-run-again.is-split > .ps-workflow-tool-wrap:has([data-action="run-again-dialog"]) { display: none; }
+  .ps-wf-bar.is-compact .ps-wf-run-again.is-split [data-action="run-again-menu"] { border-radius: var(--ps-radius-sm); }
+  .ps-wf-bar.is-compact .ps-wf-run-again-item { display: flex; }
 }
 /* Phone (owner, 2026-11-29): in Live the Live (Latest) button says it, so the words beside the slider show only in history. */
-.ps-wf-tab.is-phone .ps-wf-replay[data-mode="live"] > .ps-wf-replay-label { display: none; }
-/* Phone: the graph's controls are one slim strip at its bottom-right edge, and the definition's notes open beside it. */
-.ps-workflow-graph-controls.is-strip { flex-direction: column; gap: 2px; padding: 2px; }
-.ps-workflow-definition-notes.is-popover { top: auto; left: auto; right: 72px; bottom: 15px; max-width: min(320px, calc(100% - 84px)); max-height: 50%; }
+/* Review F2: the words keep their slot (hidden, not removed), so the slider keeps one length in Live and in history. */
+.ps-wf-tab.is-phone .ps-wf-replay[data-mode="live"] > .ps-wf-replay-label { visibility: hidden; }
+/* Phone: the graph's controls are one horizontal strip at its bottom-right corner, and the definition's notes open above it. */
+.ps-workflow-graph-controls.is-strip { flex-direction: row; gap: 2px; padding: 2px; }
+.ps-workflow-definition-notes.is-popover { top: auto; left: auto; right: 15px; bottom: 72px; max-width: min(320px, calc(100% - 30px)); max-height: 50%; }
 /* UX2D-F4: a Workflow dialog is portalled out of the tab, so its phone sizes are its own: every button (Start, Cancel,
    Delete, Keep it, Stop, Keep running), its Close and a link such as Add are 44 px targets. Final review FUI-F1: on a
    phone held sideways too. */

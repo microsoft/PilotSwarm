@@ -1122,6 +1122,8 @@ export function workflowTabButtonTip(kind, { name = null, number = null, revisio
     switch (kind) {
         case "definition": return "the definition's graph";
         case "workflows": return "every Workflow started from this definition";
+        // The phone's compact header (2026-11-29): ‹, named "Back to Workflows".
+        case "back": return "the list of this definition's Workflows";
         case "start": return `start Workflow${which} from this definition`;
         case "start-another": return `ask the session to start ${text(name) ?? "this definition"}${which} from this definition`;
         case "yaml": return "show the definition's YAML instead of its graph";
