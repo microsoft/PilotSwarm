@@ -484,6 +484,23 @@ test("entry points (phone): the failure banner and the Node panel open a bottom 
     expect(errors).toEqual([]);
 });
 
+// Owner 2026-11-28: the mobile layout (920 px or less), not only a phone, re-runs from the header's Re-run options.
+test("entry points (mobile layout, 800 px): the timeline offers no Re-run from here…; the header's Re-run options offer the visit shown", async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 900 });
+    const errors = watchErrors(page);
+    await routeRerun(page);
+    const main = await openWorkflow(page, 2);
+    const timeline = main.getByRole("group", { name: "Timeline" });
+    await timeline.locator('[data-action="replay-back"]').click();
+    await expect(timeline).toHaveAttribute("data-mode", "history");
+    await expect(main.locator('[data-action="rerun-from-timeline"]')).toHaveCount(0);
+    await main.locator('[data-action="run-again-menu"]').click();
+    const item = main.getByRole("menu", { name: "Re-run options" }).locator('[data-action="run-again-rerun"]');
+    await expect(item).toHaveText(/^Re-run from \S+ · visit \d+…/);
+    await expect(item).toHaveAttribute("aria-disabled", "false");
+    expect(errors).toEqual([]);
+});
+
 test("the header caret opens the right plan for a failure or a selected node", async ({ page }) => {
     await page.setViewportSize(DESKTOP);
     const errors = watchErrors(page);
