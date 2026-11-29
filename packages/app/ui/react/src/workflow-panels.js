@@ -7,10 +7,10 @@ import {
     workflowRevisionErrorsText, workflowJoinWords, workflowVisitScope, workflowNotReachedText, workflowItemList,
 } from "../../core/src/workflow-view.js";
 import { workflowRunPickerModel } from "../../core/src/workflow-run-picker.js";
-import { workflowIsRunFailureVisit, workflowNodeSummary, workflowRouteTaken } from "../../core/src/workflow-node-summary.js";
+import { workflowIsRunFailureVisit, workflowNodeSummary, workflowNodeWhatShown, workflowRouteTaken } from "../../core/src/workflow-node-summary.js";
 import { workflowDecisionSummary } from "../../core/src/workflow-decision.js";
 import { workflowErrorDetailView } from "../../core/src/workflow-error-words.js";
-import { workflowOutcomeWord, workflowShortTime, workflowTimeTitle, workflowZoneName } from "../../core/src/workflow-words.js";
+import { workflowOutcomeWord, workflowShortTime, workflowTimeTitle } from "../../core/src/workflow-words.js";
 import { WORKFLOW_BASE_INSTRUCTIONS_CHANGED, WORKFLOW_BASE_INSTRUCTIONS_OWNER_ONLY, workflowCharsWords } from "../../core/src/workflow-agent-log.js";
 import { workflowTabButtonTip, workflowVersionCompareSides } from "../../core/src/workflow-owner.js";
 import { WorkflowToolButton } from "./workflow-tool-button.js";
@@ -527,8 +527,9 @@ function OlderAgentHistory({ older, agentSessionId, onOlderAgentHistory, olderAg
 export function WorkflowAgentLog({ log, failed = null, onMore = null, nodeId = null, readInstructions = null, onInstructions = null,
     onOlderAgentHistory = null, olderAgentHistoryLoading = null, onOlderVisits = null, openBodies = false, onOpenSession = null }) {
     return h("div", { className: "ps-wf-alog", "aria-label": nodeId ? `Log of node ${nodeId}` : "Agent node log" },
-        // UX C2 (ruling 21): the rows' times are the reader's; the zone is said once, here.
-        h("p", { className: "ps-wf-muted ps-wf-alog-note" }, `${log.note} · times ${workflowZoneName(Date.now())}`),
+        // UX C2 (ruling 21; fix 1 E): the rows' times are the reader's; their zone is said once here when they share one,
+        // else each row says its own.
+        h("p", { className: "ps-wf-muted ps-wf-alog-note" }, log.zone ? `${log.note} · times ${log.zone}` : log.note),
         log.groups.length ? null : h("p", { className: "ps-wf-muted" }, "Not reached"),
         log.groups.map(group => h("section", { key: group.visitId, className: "ps-wf-alog-visit", "data-visit": group.ordinal ?? undefined },
             h("h3", null, group.header, group.status ? h("span", { className: "ps-wf-alog-status" }, ` · ${group.status}`) : null),
@@ -610,10 +611,8 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
     // Review 2026-11-28 (UX-A2): every kind reads in one order: the head (RunNodePanel), one status or verdict line, the
     // actions, Next, then the facts and the visit's Input ▸ and Output ▸, closed. A sentence that only repeats the head
     // ("Waits 20 s.", "Ends the Workflow: failed.") is left out, as are "Type Decision" and the message type the head names.
-    const kind = selected.kind ?? selected.type;
-    // UX C2 (ruling 12): a send's "Sends a Note@1 message to the parent session." restates its head ("Send · Note@1") too.
-    const stub = kind === "wait" || kind === "send" || (kind === "terminal" && /^Ends the Workflow: /.test(summary.what || ""));
-    const what = summary.what && (selected.about?.description || !stub) ? summary.what : null;
+    // UX C2 (ruling 12): one filter for the Portal and the TUI (workflowNodeWhatShown).
+    const what = summary.what ? workflowNodeWhatShown(selected) : null;
     const actions = [
         rerunState ? h("button", { key: "rerun", type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-node",
             "data-execution": visit.id, disabled: !rerunState.enabled, title: rerunState.title, onClick: () => rerun.open(visit.id, rerunState.mode) },

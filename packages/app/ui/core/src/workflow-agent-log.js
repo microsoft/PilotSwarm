@@ -13,7 +13,8 @@
  */
 import { callText, firstCallLine } from "./chat-activity.js";
 import { compareWorkflowVisitRank, workflowEventText } from "./workflow-view.js";
-import { workflowDuration, workflowFailureDetail, workflowModelWords, workflowOutcomeWord, workflowShortTime, workflowSpawnedModels } from "./workflow-words.js";
+import { workflowDuration, workflowFailureDetail, workflowModelWords, workflowOutcomeWord, workflowRowsZone, workflowShortTime, workflowSpawnedModels,
+    workflowZoneName } from "./workflow-words.js";
 import { sha256Hex } from "./sha256.js";
 
 // The Log keeps its seconds clock (rows a second apart stay ordered); status lines say "HH:MM <zone>".
@@ -471,6 +472,21 @@ export function workflowAgentNodeLog({ node, events = [], agentSessions = new Ma
             older: workflowAgentLogOlder(covered.get(agentSessionId)),
             rows: rows.map(row => ({ ...row, time: row.at === null ? null : logClock(row.at, now) })) }] : [];
     });
+    // UX C2 fix 1 (E): the rows' zone is said once (`zone`) only when every time shown has the same one; across a DST change
+    // each time says its own.
+    const startOf = group => visitById.get(group.visitId)?.enteredAt ?? null;
+    const instants = [...groups.flatMap(group => [startOf(group), ...group.rows.map(row => row.at)]), ...earlier.flatMap(part => part.rows.map(row => row.at))];
+    const zones = workflowRowsZone(instants);
+    if (zones.each) {
+        const withZone = row => (row.at === null || row.time === null ? row : { ...row, time: `${row.time} ${workflowZoneName(row.at)}` });
+        for (const group of groups) {
+            group.rows = group.rows.map(withZone);
+            const start = startOf(group);
+            // The header ends with the visit's start time when it has one.
+            if (start && logClock(start, now)) group.header = `${group.header} ${workflowZoneName(start)}`;
+        }
+        for (const part of earlier) part.rows = part.rows.map(withZone);
+    }
     // `more`: older visits are loaded but not shown ("Show older visits"); `partial`: the run's loaded history has no older ones.
-    return { groups, earlier, more: all.length > visits.length, partial: Boolean(node?.partial), loading, note: WORKFLOW_AGENT_LOG_NOTE };
+    return { groups, earlier, more: all.length > visits.length, partial: Boolean(node?.partial), loading, note: WORKFLOW_AGENT_LOG_NOTE, zone: zones.caption };
 }

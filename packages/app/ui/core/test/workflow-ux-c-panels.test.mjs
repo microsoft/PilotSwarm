@@ -19,6 +19,8 @@ import { ReplayBar, WorkflowLog, workflowApprovalDigest } from "../../react/src/
 import { WorkflowFailureDetails, WorkflowNodeSummary } from "../../react/src/workflow-panels.js";
 import { WorkflowVisitSection } from "../../react/src/workflow-visit-io.js";
 import { done, readModel, states } from "./workflow-fixtures.mjs";
+import { workflowAgentNodeLog } from "../src/workflow-agent-log.js";
+import { PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore, selectWorkflowViewModal } from "../src/index.js";
 
 // Not UTC on purpose: every Workflow time is in the reader's own zone (ruling 21, owner decision local-time-20261104).
 process.env.TZ = "America/Los_Angeles";
@@ -161,4 +163,157 @@ test("ruling 12: a send step's stub description that restates its head is left o
     assert.doesNotMatch(html, /Sends a Note@1 message/);
     const described = { ...node, about: { description: "Tells the parent the review is ready." } };
     assert.match(renderToStaticMarkup(h(WorkflowNodeSummary, { selected: described, nodes: [described], select() {} })), /Tells the parent the review is ready\./);
+});
+
+// ── C2 fix round 1 (review of e309ddbb8) ──
+
+/** The TUI's mounted details of `stateId` (its lines' text), with `view` merged into the Workflow view (a chosen visit). */
+async function tuiDetails(read, stateId, { view = {}, events = [] } = {}) {
+    const transport = { getSessionEventsBefore: async () => [], readWorkflow: async () => read };
+    const store = createStore(appReducer, createInitialState({ mode: "local" }));
+    const controller = new PilotSwarmUiController({ store, transport });
+    store.dispatch({ type: "sessions/loaded", sessions: [
+        { sessionId: "owner", title: "Owner", status: "idle" },
+        { sessionId: "wf", title: "Workflow: probe", status: read.run.status, sessionKind: "workflow", parentSessionId: "owner" },
+    ] });
+    store.dispatch({ type: "sessions/selected", sessionId: "wf" });
+    store.dispatch({ type: "history/set", sessionId: "wf", history: buildHistoryModel(events) });
+    store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { readModel: read, readModelRunId: null, ...view } });
+    await controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
+    store.dispatch({ type: "ui/modal", modal: { ...store.getState().ui.modal, selectedNodeId: stateId, detailsScroll: 0 } });
+    return selectWorkflowViewModal(store.getState(), 200).detailsLines.map(line => line.text).join("\n");
+}
+const chosen = (stateId, executionId) => ({ view: { selectedExecution: { runId: "run-1", stateId, executionId } } });
+const SENTENCE = "Health probe failed because the target endpoint returned HTTP 503.";
+const count = (text, part) => text.split(part).length - 1;
+
+test("fix 1 A: the TUI binds the run's failure to the visit that failed it; an earlier visit of the step says its own status", async () => {
+    const loop = [{ id: "probe", type: "script", runtime: "node", outcomes: ["ok", "retry"], next: { ok: "done", retry: "probe" } },
+        { id: "done", type: "terminal", outcome: "succeeded" }];
+    const read = readModel({ graph: { revision: 1, initial: "probe", states: loop },
+        run: { status: "failed", terminalState: "probe", error: JSON.stringify({ code: "execution_failed", message: SENTENCE, details: { nodeExecutionId: "nx-probe-2" } }) },
+        nodeExecutions: [done("probe", 1, "retry", { enteredAt: AT, endedAt: AT }),
+            done("probe", 2, "execution_failed", { resultKind: "runtime_error", enteredAt: LATER, endedAt: LATER, predecessorId: "nx-probe-1",
+                errorPreview: JSON.stringify({ code: "execution_failed", message: SENTENCE }) })] });
+    const first = await tuiDetails(read, "probe", chosen("probe", "nx-probe-1"));
+    assert.match(first, /^Status: Done · retry/m, first);
+    assert.doesNotMatch(first, /^Status: Failed|^Outcome: ✕/m);
+    // The failed visit: the banner's sentence and Status's, once each; no Error block says it again.
+    const failed = await tuiDetails(read, "probe", chosen("probe", "nx-probe-2"));
+    assert.match(failed, new RegExp(`^Status: Failed · ${SENTENCE.replace(/[.]/g, "\\.")}$`, "m"), failed);
+    assert.equal(count(failed, SENTENCE), 2, failed);
+    assert.doesNotMatch(failed, /^\s*Error\b/m);
+});
+
+test("fix 1 A: a failed Decision that failed the run says its failure once, in Status, with no second Decision line", async () => {
+    const message = "The Decision provider is unavailable. Try again later.";
+    const decide = [{ id: "route_ticket", type: "decision", input: "${input}", question: { type: "choice", instructions: "Which team?",
+        criteria: { engineering: "Bugs", billing: "Payments" } }, next: { engineering: "done", billing: "done" } }, { id: "done", type: "terminal", outcome: "succeeded" }];
+    const read = readModel({ graph: { revision: 1, initial: "route_ticket", states: decide },
+        run: { status: "failed", terminalState: "route_ticket", error: JSON.stringify({ code: "unavailable", message, details: { nodeExecutionId: "nx-route_ticket-1" } }) },
+        nodeExecutions: [done("route_ticket", 1, "unavailable", { resultKind: "runtime_error", enteredAt: AT, endedAt: LATER, attempts: 1,
+            errorPreview: JSON.stringify({ code: "unavailable", message }) })] });
+    const text = await tuiDetails(read, "route_ticket");
+    assert.match(text, /^Status: Failed · The Decision provider is unavailable\. Try again later\.$/m, text);
+    assert.doesNotMatch(text, /^Decision: /m);
+    assert.equal(count(text, message), 2, "the banner and Status");
+});
+
+test("fix 1 B: the banner's Re-run gives way only to a panel that shows the visit that failed the run, with its Re-run enabled", async () => {
+    const rerunCore = await import("../src/workflow-rerun.js");
+    const has = rerunCore.workflowPanelHasFailureRerun;
+    assert.equal(typeof has, "function");
+    const failure = { stateId: "provision", executionId: "nx-provision-2", words: "provision timed out after 300 s." };
+    const on = { enabled: true, mode: "run_again" };
+    assert.equal(has({ failure, nodeId: "provision", visit: { id: "nx-provision-2" }, state: on }), true);
+    // A repeated state: the panel shows visit 1, not the failed visit 2.
+    assert.equal(has({ failure, nodeId: "provision", visit: { id: "nx-provision-1" }, state: on }), false);
+    // The failed visit, its Re-run off (a lane's visit; a run still ending).
+    assert.equal(has({ failure, nodeId: "provision", visit: { id: "nx-provision-2" }, state: { enabled: false } }), false);
+    // A terminal-only failure names no visit: the server's plan picks another; the banner keeps its button.
+    assert.equal(has({ failure: { stateId: "failed", executionId: null, words: null }, nodeId: "failed", visit: { id: "nx-failed-1" }, state: on }), false);
+    assert.equal(has({ failure, nodeId: "plan", visit: { id: "nx-provision-2" }, state: on }), false);
+});
+
+test("fix 1 C: the TUI's supplied Decision did not run and says who supplied it; its reason only in the verdict", async () => {
+    const decide = [{ id: "route_ticket", type: "decision", input: "${input}", question: { type: "choice", instructions: "Which team?",
+        criteria: { engineering: "Bugs", billing: "Payments" } }, next: { engineering: "done", billing: "done" } }, { id: "done", type: "terminal", outcome: "succeeded" }];
+    const verdict = "Supplied · engineering · Engineering confirmed.";
+    const read = readModel({ graph: { revision: 1, initial: "route_ticket", states: decide }, run: { status: "running" },
+        nodeExecutions: [done("route_ticket", 1, "engineering", { enteredAt: AT, endedAt: LATER,
+            outputPreview: JSON.stringify({ questionType: "choice", outcome: "engineering", selection: "engineering", model: null }),
+            decisionSummary: { supplied: true, outcome: "engineering", text: verdict },
+            supplied: { from: { workflowId: "wf-5", executionId: "nx-src" }, by: { by: "a person", name: "Ada (dev)" }, note: "Engineering confirmed.", at: AT } })] });
+    const text = await tuiDetails(read, "route_ticket");
+    assert.match(text, /^Visits: 1 · did not run$/m, text);
+    assert.match(text, /^✎ Supplied in this Workflow · by a person · Ada \(dev\) · (2026-11-28 )?15:28:38 PST$/m);
+    assert.equal(count(text, "Engineering confirmed."), 1, text);
+    assert.match(text, /^Decision: Supplied · engineering · Engineering confirmed\.$/m);
+});
+
+test("fix 1 D: the TUI's send Output is what it sent (contract and masked payload), never the receipt's envelope", async () => {
+    const receipt = '{"attempts":1,"clientMessageId":"workflow:c48f0f9f:run-1:nx-notify-1","contract":"Alert@1","deliveredAt":"2026-11-28T23:30:00.000000Z","exchangeId":"…';
+    const read = (payloadPreview) => readModel({ run: { status: "running", outbox: [{ nodeExecutionId: "nx-notify-1", state: "delivered", attempts: 1,
+        contract: "Alert@1", payloadPreview }] }, nodeExecutions: [done("notify", 1, "sent", { enteredAt: AT, endedAt: LATER, outputPreview: receipt })] });
+    const text = await tuiDetails(read('{"text":"Ready for review"}'), "notify");
+    assert.match(text, /^ {2}Output: \{ "contract": "Alert@1", "payload": \{ "text": "Ready for review" \} \}$/m, text);
+    assert.doesNotMatch(text, /clientMessageId|attempts|exchangeId|deliveredAt/);
+    assert.doesNotMatch(text, /f reads all/);
+    // A payload cut short keeps its boundary; f does not offer the envelope as the whole value.
+    const cut = await tuiDetails(read('{"text":"Ready for rev…'), "notify");
+    assert.match(cut, /"payload": \{"text":"Ready for rev…/, cut);
+    assert.doesNotMatch(cut, /clientMessageId|f reads all/);
+});
+
+test("fix 1 E: each time says the zone in force at its instant; a list says one zone only when all its rows share it", async () => {
+    // 2026-11-01 in Los Angeles: 08:55Z is 01:55 PDT, 09:05Z is 01:05 PST (the clocks went back at 09:00Z).
+    const before = "2026-11-01T08:55:00.000Z", after = "2026-11-01T09:05:00.000Z", now = Date.parse("2026-11-01T09:10:00.000Z");
+    const node = script(["ok"], { ok: "next" });
+    assert.equal(workflowVisitIo(node, visit({ enteredAt: before, endedAt: after }), { now }).header,
+        "Visit 1 of 1 · entered 01:55:00 PDT · ended 01:05:00 PST");
+    assert.equal(workflowVisitIo(node, visit({ enteredAt: before, endedAt: after }), { now, atMs: Date.parse("2026-11-01T09:00:00.000Z") }).header,
+        "Visit 1 of 1 · entered 01:55:00 PDT · running");
+    assert.equal(workflowVisitIo(node, visit({ enteredAt: after, endedAt: "2026-11-01T09:06:00.000Z" }), { now }).header,
+        "Visit 1 of 1 · entered 01:05:00 · ended 01:06:00 PST");
+    // The Workflow Log: no shared caption across the change; each row says its own zone.
+    const events = [{ seq: 1, eventType: "workflow.started", createdAt: before, data: { runId: "run-1", name: "watch-flow" } },
+        { seq: 2, eventType: "workflow.state_started", createdAt: after, data: { runId: "run-1", nodeExecutionId: "nx-poll-1", stateId: "poll", ordinal: 1 } }];
+    const log = renderToStaticMarkup(h(WorkflowLog, { events, runId: "run-1" }));
+    assert.doesNotMatch(log, /data-field="log-zone"/);
+    assert.match(log, /<time[^>]*>(2026-11-01 )?01:55:00 PDT<\/time>/);
+    assert.match(log, /<time[^>]*>(2026-11-01 )?01:05:00 PST<\/time>/);
+    const one = renderToStaticMarkup(h(WorkflowLog, { events: events.slice(1), runId: "run-1" }));
+    assert.match(one, /data-field="log-zone"[^>]*>Times PST</);
+    assert.match(one, /<time[^>]*>(2026-11-01 )?01:05:00<\/time>/);
+    // An agent node's Log: its visits' starts across the change.
+    const agent = { id: "draft", kind: "agent", type: "agent", runs: 2, executions: [
+        { id: "nx-draft-1", stateId: "draft", ordinal: 1, status: "completed", outcome: "done", resultKind: "business", enteredAt: before, endedAt: before },
+        { id: "nx-draft-2", stateId: "draft", ordinal: 2, status: "completed", outcome: "done", resultKind: "business", enteredAt: after, endedAt: after }] };
+    const alog = workflowAgentNodeLog({ node: agent, runId: "run-1", now });
+    assert.equal(alog.zone, null);
+    assert.deepEqual(alog.groups.map(group => group.header).sort(), ["Visit 1 · 01:55:00 PDT", "Visit 2 · 01:05:00 PST"]);
+    assert.equal(workflowAgentNodeLog({ node: { ...agent, runs: 1, executions: agent.executions.slice(1) }, runId: "run-1", now }).zone, "PST");
+    // The TUI's activity of a visit.
+    const read = readModel({ nodeExecutions: [done("poll", 1, "changed", { enteredAt: before, endedAt: after })], run: { status: "running" } });
+    const tuiEvents = [{ seq: 2, eventType: "workflow.state_started", createdAt: before, data: { runId: "run-1", nodeExecutionId: "nx-poll-1", stateId: "poll", ordinal: 1 } },
+        { seq: 3, eventType: "workflow.state_completed", createdAt: after, data: { runId: "run-1", nodeExecutionId: "nx-poll-1", stateId: "poll", outcome: "changed", resultKind: "business" } }];
+    const tui = await tuiDetails(read, "poll", { events: tuiEvents });
+    assert.match(tui, /^Activity of this visit · newest first:$/m, tui);
+    assert.match(tui, /^ {2}(2026-11-01 )?01:55:00 PDT · /m);
+    assert.match(tui, /^ {2}(2026-11-01 )?01:05:00 PST · /m);
+});
+
+test("fix 1 G: a terminal the run reached, its visit not loaded, says Done, never Reached", () => {
+    const projection = projectWorkflow({ readModel: readModel({ nodeExecutions: [done("poll", 1, "changed", { enteredAt: AT, endedAt: LATER })],
+        run: { status: "completed", terminalState: "done", outcome: "succeeded" } }) });
+    const end = projection.nodes.find(node => node.id === "done");
+    assert.equal(end.stateLabel, "Done");
+    assert.doesNotMatch(JSON.stringify(projection.nodes.map(node => node.stateLabel)), /Reached/);
+});
+
+test("fix 1 H: the TUI leaves out a send's stub description and keeps an authored one", async () => {
+    const read = (about) => readModel({ graph: { revision: 1, initial: "poll", states: states.map(state => state.id === "notify" && about ? { ...state, about } : state) },
+        run: { status: "running" } });
+    assert.doesNotMatch(await tuiDetails(read(null), "notify"), /Sends an? Alert@1 message/);
+    assert.match(await tuiDetails(read({ description: "Tells the parent what changed." }), "notify"), /^Tells the parent what changed\.$/m);
 });

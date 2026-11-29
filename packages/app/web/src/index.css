@@ -14663,8 +14663,10 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 :is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-bar-meta.ps-wf-bar-text { display: flex; align-items: baseline; white-space: pre; }
 :is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-bar-meta.ps-wf-bar-text > * { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-state { white-space: nowrap; flex: none; }
-/* UX C2 (ruling 2): the origin gives way first, then the start time; the revision and the elapsed time stay whole. */
-:is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-bar-meta.ps-wf-bar-text > :is([data-field="rerun-of"], [data-field="reruns"]) { flex-shrink: 100; }
+/* UX C2 (ruling 2): the origin gives way first, then the start time; the revision and the elapsed time stay whole.
+   Fix 1 (F): the origin's weight leaves the start under one layout unit (1/64 px) of any loss until the origin is at its
+   3em minimum; only then does the start shrink. */
+:is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-bar-meta.ps-wf-bar-text > :is([data-field="rerun-of"], [data-field="reruns"]) { flex-shrink: 1000000; }
 :is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-bar-meta.ps-wf-bar-text > [data-part="started"] { flex-shrink: 1; min-width: 0; }
 :is(.ps-wf-bar.is-run, .ps-wf-bar-status) > .ps-wf-bar-meta.ps-wf-bar-text > :is([data-part="rev"], [data-part="took"]) { flex: none; min-width: 0; }
 .ps-wf-bar-meta .ps-link-button { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); }

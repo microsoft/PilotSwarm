@@ -42,7 +42,8 @@ test("run status separates a workflow's own terminal outcome from a runtime or c
     const succeeded = projectWorkflow({ readModel: readModel({ run: { status: "completed", outcome: "succeeded", terminalState: "done" } }) });
     assert.equal(succeeded.status.label, "Completed");
     assert.equal(byId(succeeded, "done").state, "done");
-    assert.equal(byId(succeeded, "done").stateLabel, "Reached · succeeded");
+    // UX C2 fix 1 (G, ruling 6): an end the run reached says Done, as a loaded visit does.
+    assert.equal(byId(succeeded, "done").stateLabel, "Done");
     const blocked = projectWorkflow({ readModel: readModel({ run: { status: "completed", outcome: "blocked", terminalState: "done" } }) });
     assert.equal(blocked.status.label, "Completed · blocked");
     const business = projectWorkflow({ readModel: readModel({ run: { status: "failed", outcome: "failed", terminalState: "failed" } }) });
