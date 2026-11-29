@@ -148,6 +148,8 @@ test("on a phone the Workflow tab has no meta line: the state carries the time t
     try {
         const phone = renderToStaticMarkup(React.createElement(WorkflowTab, { controller: mountTab(), mobile: true }));
         assert.match(phone, /^<section class="ps-wf-tab is-mobile is-phone is-compact"/);
+        // Review F7: the compact Definition picker's tooltip is "Definition — <the option shown>", as the session's own.
+        assert.match(phone, /<select [^>]*class="ps-workflow-input ps-wf-picker-select"[^>]*title="Definition — watch-flow[^"]*"/);
         assert.ok(!phone.includes("ps-wf-bar-text"), "no meta line");
         // No events read here: no time taken yet. The compact header's state (2026-11-29) is a button named by the state, with a
         // shape before the word; its details (a tap) say the revision.
@@ -157,6 +159,7 @@ test("on a phone the Workflow tab has no meta line: the state carries the time t
         globalThis.window = { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) };
         const tablet = renderToStaticMarkup(React.createElement(WorkflowTab, { controller: mountTab(), mobile: true }));
         assert.match(tablet, /^<section class="ps-wf-tab is-mobile"/);
+        assert.doesNotMatch(tablet, /title="Definition — /);
         assert.match(tablet, /<span class="ps-wf-bar-text"[^>]*>revision 1<\/span>/);
     } finally {
         if (hadWindow) globalThis.window = before; else delete globalThis.window;
