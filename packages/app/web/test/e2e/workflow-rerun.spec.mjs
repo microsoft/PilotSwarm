@@ -106,7 +106,7 @@ function planFor(query, decision = false) {
  * `rerunDone`: #3 is there from the start. `holdStart`: a promise each Start's answer waits for. `planFault`: a function of a
  * plan read's query giving what its answer waits for (`wait`, a promise) and whether it then fails with 502 (`fail`).
  */
-async function routeRerun(page, { rerunDone = false, decision = false, rerunActive = false } = {}) {
+async function routeRerun(page, { rerunDone = false, decision = false, rerunActive = false, rerunFailed = null } = {}) {
     const revision = (number, actor) => ({ definitionId: "def-pc", revision: number, valid: true, semver: `1.${number - 1}.0`, yamlSha256: `y${number}`,
         irSha256: `ir${number}`, basedOn: number > 1 ? number - 1 : null, actor, imported: false, createdAt: iso(-800_000 + number * 60_000), errorCount: 0 });
     const state = {
@@ -129,9 +129,9 @@ async function routeRerun(page, { rerunDone = false, decision = false, rerunActi
     const start = (supplied) => {
         state.supplied = supplied;
         if (state.definition.workflows.some((item) => item.workflowSessionId === W3)) return;
-        state.definition.workflows.push({ workflowSessionId: W3, definitionId: "def-pc", revision: 3, runStatus: rerunActive ? "running" : "completed",
+        state.definition.workflows.push({ workflowSessionId: W3, definitionId: "def-pc", revision: 3, runStatus: rerunActive ? "running" : rerunFailed ? "failed" : "completed",
             createdAt: iso(-100_000) });
-        state.rows.push({ sessionId: W3, title: "Workflow: provision-cluster", status: rerunActive ? "running" : "completed", sessionKind: "workflow", parentSessionId: AGENT_ID,
+        state.rows.push({ sessionId: W3, title: "Workflow: provision-cluster", status: rerunActive ? "running" : rerunFailed ? "failed" : "completed", sessionKind: "workflow", parentSessionId: AGENT_ID,
             createdAt: now - 100_000, updatedAt: now - 90_000 });
     };
     if (rerunDone) start({ outcome: "provisioned", output: { resourceId: GOOD_ID, objectId: OBJECT_ID }, note: WHY });
@@ -168,8 +168,19 @@ async function routeRerun(page, { rerunDone = false, decision = false, rerunActi
                 createdAt: iso(-100_000) }] } : {}) }),
         [W3]: () => {
             const supplied = state.supplied;
-            // `rerunActive`: #3 still runs (configure), and a person may pause and stop it.
+            // `rerunActive`: #3 still runs (configure), and a person may pause and stop it. `rerunFailed`: #3 failed at
+            // configure, with that message.
             const ended = !rerunActive;
+            if (rerunFailed) {
+                return { ...base(W3), runs: [{ runId: `run-${W3}`, mode: "live", status: "failed", revision: 3, outcome: null }],
+                    run: { runId: `run-${W3}`, mode: "live", status: "failed", outcome: null, terminalState: "configure", output: null,
+                        error: JSON.stringify({ code: "SCRIPT_FAILED", message: rerunFailed, details: { nodeExecutionId: "nx-configure-1" } }),
+                        kvRevision: 1, kv: "{}", inputs: { server: "pg1" },
+                        rerunOf: { workflowId: W2, runId: `run-${W2}`, executionId: "nx-provision-1", mode: "supply", stateId: "provision", visit: 1, revision: 3 },
+                        nodeExecutions: [row("configure", 1, { predecessorId: "nx-provision-1", enteredAt: at(2, t3), endedAt: at(8, t3), state: "failed",
+                            outcome: null, resultKind: "runtime_error", errorPreview: JSON.stringify({ code: "SCRIPT_FAILED", message: rerunFailed }) })],
+                        inbox: [], outbox: [] } };
+            }
             return { ...base(W3), runs: [{ runId: `run-${W3}`, mode: "live", status: ended ? "completed" : "running", revision: 3, outcome: ended ? "succeeded" : null }],
                 ...(ended ? {} : { personCommands: { operations: ["pause", "resume", "stop", "cancel"], viewer: { allowed: true, reason: null },
                     run: { runId: `run-${W3}`, stop: true } } }),
@@ -1300,3 +1311,115 @@ test("a touch phone's graph strip is − + Fit, with no hand; a desktop keeps it
     expect(desktopErrors).toEqual([]);
     await desktopContext.close();
 });
+
+// Review D1 (owner rule: a control never moves under the pointer): while the run's read is pending, the compact header
+// already draws the Re-run split; when the read arrives the same elements stay in the same place.
+for (const size of [{ width: 320, height: 640 }, PHONE]) {
+    test(`phone compact header (${size.width} px): the Re-run slot keeps its element and rectangle when a slow run read arrives`, async ({ page }) => {
+        await page.setViewportSize(size);
+        const errors = watchErrors(page);
+        await routeRerun(page);
+        let release;
+        const gate = new Promise((resolve) => { release = resolve; });
+        await page.route(`**/api/v1/**/sessions/${W2}/workflow**`, async (route) => {
+            if (new URL(route.request().url()).searchParams.get("rerunPlan") === null) await gate;
+            return route.fallback();
+        });
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+        const main = workflowTab(page);
+        await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
+        await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
+        await main.getByRole("button", { name: "Open provision-cluster #2", exact: true }).click();
+        const bar = main.locator(`.ps-wf-body[data-session-id="${W2}"] .ps-wf-bar.is-run`);
+        // The read is pending: no failure line yet, and the split is already there.
+        await expect(bar).toBeVisible();
+        await expect(main.locator('[data-action="rerun-from-failure"]')).toHaveCount(0);
+        const slots = size.width < 340 ? ["run-again-menu"] : ["run-again-dialog", "run-again-menu"];
+        const measure = () => Promise.all(slots.map((action) => bar.locator(`[data-action="${action}"]`).evaluate((element) => {
+            element.dataset.probeBefore ??= "1";
+            const box = element.getBoundingClientRect();
+            return { marked: element.dataset.probeBefore, box: [box.x, box.y, box.width, box.height].map((value) => Math.round(value * 10) / 10) };
+        })));
+        for (const action of slots) await expect(bar.locator(`[data-action="${action}"]`)).toBeVisible();
+        const before = await measure();
+        release();
+        await expect(main.locator('[data-action="rerun-from-failure"]')).toBeVisible();
+        await page.waitForTimeout(300);
+        // The same elements (still marked) in the same rectangles.
+        expect(await measure()).toEqual(before);
+        expect(errors).toEqual([]);
+    });
+}
+
+// Review F5, D2: the open sheet's tabs are 44 px both ways; the graph and timeline it covers leave the Tab order (inert), so
+// Shift+Tab from its first tab never reaches them; closed, they are back, and Panes points at no sheet.
+for (const size of [{ width: 320, height: 640 }, PHONE]) {
+    test(`phone Panes sheet (${size.width} px): 44 px tabs, the covered graph and timeline inert while it is open`, async ({ page }) => {
+        await page.setViewportSize(size);
+        const errors = watchErrors(page);
+        await routeRerun(page, { rerunDone: true, rerunActive: true });
+        const main = await openWorkflow(page, 3);
+        const panes = main.getByRole("button", { name: "Panes", exact: true });
+        await expect(panes).not.toHaveAttribute("aria-controls", /.*/);
+        await panes.click();
+        const sheet = main.locator(".ps-wf-panel.is-sheet");
+        await expect(sheet).toBeVisible();
+        expect(await panes.getAttribute("aria-controls")).toBe(await sheet.getAttribute("id"));
+        const tabs = sheet.getByRole("tab");
+        await expect(tabs).toHaveText(["Node", "Log", "Variables"]);
+        for (const tab of await tabs.all()) {
+            const box = await tab.boundingBox();
+            expect(Math.min(box.width, box.height), `${await tab.textContent()}: 44 px both ways`).toBeGreaterThanOrEqual(44 - 0.01);
+        }
+        const covered = main.locator(".ps-wf-body > .ps-wf-main, .ps-wf-body > .ps-wf-replay");
+        expect(await covered.evaluateAll((elements) => elements.map((element) => element.inert))).toEqual([true, true]);
+        await expect(tabs.first()).toBeFocused();
+        for (let press = 0; press < 8; press += 1) {
+            await page.keyboard.press("Shift+Tab");
+            const where = await page.evaluate(() => {
+                const active = document.activeElement;
+                return { covered: Boolean(active?.closest(".ps-wf-main, .ps-wf-replay")), name: active?.getAttribute("aria-label") || active?.textContent?.trim().slice(0, 20) };
+            });
+            expect(where.covered, `Shift+Tab ${press + 1} reached ${where.name}`).toBe(false);
+        }
+        await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
+        await expect(sheet).toHaveCount(0);
+        expect(await covered.evaluateAll((elements) => elements.map((element) => element.inert))).toEqual([false, false]);
+        await expect(panes).not.toHaveAttribute("aria-controls", /.*/);
+        expect(errors).toEqual([]);
+    });
+}
+
+// Review F4: a long failure message never pushes the lineage out of the state's details: the lineage comes first, long
+// words break, and the details scroll within the room left (a phone held sideways, 844 x 390, and 320 x 640).
+for (const size of [{ width: 844, height: 390 }, { width: 320, height: 640 }]) {
+    test(`phone state details (${size.width} x ${size.height}): a long failure keeps the lineage visible and reachable`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: size, hasTouch: true, isMobile: true });
+        const page = await context.newPage();
+        const errors = watchErrors(page);
+        const long = `configure stopped: ${"x".repeat(240)} ${"the provider answered with an error that goes on and on ".repeat(12)}`;
+        await routeRerun(page, { rerunDone: true, rerunFailed: long });
+        const main = await openWorkflow(page, 3);
+        const state = main.locator(".ps-wf-bar.is-run").getByRole("button", { name: /^Failed/ });
+        await state.click();
+        const details = main.getByRole("group", { name: "Workflow state", exact: true });
+        await expect(details).toBeVisible();
+        const source = details.locator('[data-field="rerun-of"]');
+        await expect(source).toBeVisible();
+        // Wholly on screen and inside the details' box, before any scrolling.
+        const [box, area] = [await source.boundingBox(), await details.boundingBox()];
+        expect(box.y + box.height).toBeLessThanOrEqual(Math.min(area.y + area.height, size.height) + 0.5);
+        expect(box.x + box.width).toBeLessThanOrEqual(size.width + 0.5);
+        // The details fit the room under the row and scroll; nothing runs sideways.
+        const fit = await details.evaluate((element) => ({ bottom: element.getBoundingClientRect().bottom, tab: element.closest(".ps-wf-tab").getBoundingClientRect().bottom,
+            sideways: element.scrollWidth <= element.clientWidth + 1, overflowY: getComputedStyle(element).overflowY }));
+        expect(fit.bottom).toBeLessThanOrEqual(Math.min(fit.tab, size.height) + 0.5);
+        expect(fit.sideways).toBe(true);
+        expect(fit.overflowY).toBe("auto");
+        await shot(page, `phone-state-details-long-${size.width}`);
+        await source.click();
+        await expect(main.locator(`.ps-wf-body[data-session-id="${W2}"]`)).toBeVisible();
+        expect(errors).toEqual([]);
+        await context.close();
+    });
+}
