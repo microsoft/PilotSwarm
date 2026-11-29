@@ -1,7 +1,7 @@
 import { applyNativeTaskSnapshot } from "./native-tasks.js";
 import { normalizeWorkflowDecisionCapability } from "./workflow-decision.js";
 import { workflowDefinition, workflowReadModelView, workflowExecutionValueKey, workflowKvApplied, workflowKvRevisionKey, workflowOlderStart, workflowRunHistory, workflowRunRows, workflowShownExecution } from "./workflow-view.js";
-import { workflowIsSendNode, workflowVisitValueText } from "./workflow-visit-io.js";
+import { workflowIsSendNode, workflowSendOutput, workflowVisitValueText } from "./workflow-visit-io.js";
 import {
     normalizeWorkflowInputPolicy, selectWorkflowInputCheck, selectWorkflowInputNote, WORKFLOW_INPUT_CHECKING_TEXT, selectWorkflowViewModal, selectWorkflowViewSelection, workflowViewChildSessionId, workflowInputPolicyApplies,
     workflowViewDefaultNode, workflowViewNodes, workflowViewPanelWidth, workflowViewProjectionFor, workflowViewRunControlFor,
@@ -10911,17 +10911,19 @@ export class PilotSwarmUiController {
             this.dispatch({ type: "ui/status", text: "This visit has not ended; it has no value yet" });
             return;
         }
-        // UX C2 fix 2 (D): a send's Output is what it sent, shown whole; its recorded value is the receipt, never shown. f
-        // reads only its input, when that was cut short.
+        // UX C2 fix 2 (D): a send's Output is what it sent; its recorded value is the receipt, never shown. f reads only its
+        // input, when that or the stored payload preview was cut short (fix 3: then the Output is not whole, and says so).
         const sent = workflowIsSendNode(node) && execution.status !== "pending" && execution.resultKind !== "runtime_error";
-        if (sent && !inputCut) {
+        const payloadCut = sent && workflowSendOutput(node, execution)?.payloadCut === true;
+        if (sent && !inputCut && !payloadCut) {
             this.dispatch({ type: "ui/status", text: "This send's input and Output are shown whole; there is nothing more to read" });
             return;
         }
-        this.dispatch({ type: "ui/status", text: `Reading the whole ${sent ? "input" : "value"} of visit ${Number.isSafeInteger(execution.ordinal) ? execution.ordinal : "—"}…` });
+        const longer = payloadCut ? "The sent message is longer than its stored preview; " : "";
+        this.dispatch({ type: "ui/status", text: `${longer}Reading the whole ${sent ? "input" : "value"} of visit ${Number.isSafeInteger(execution.ordinal) ? execution.ordinal : "—"}…` });
         const read = await this.loadWorkflowExecutionValue(selection.modal.sessionId, { runId, executionId: execution.id });
-        this.dispatch({ type: "ui/status", text: read.ok ? `Read the whole ${sent ? "input" : "value"}; it is in the details (PgUp/PgDn scroll)`
-            : read.reason === "pending" ? "That value is being read" : "The whole value could not be read; the details say why" });
+        this.dispatch({ type: "ui/status", text: read.ok ? `${longer}Read the whole ${sent ? "input" : "value"}; it is in the details (PgUp/PgDn scroll)`
+            : read.reason === "pending" ? "That value is being read" : `${longer}The whole ${sent ? "input" : "value"} could not be read; the details say why` });
     }
 
     /**

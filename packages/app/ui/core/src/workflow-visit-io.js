@@ -116,9 +116,10 @@ export function workflowSendOutput(node, full) {
     const contract = typeof full.outbox?.contract === "string" ? full.outbox.contract : typeof node?.contract === "string" ? node.contract : null;
     const payload = typeof full.outbox?.payloadPreview === "string" ? workflowVisitValueText(full.outbox.payloadPreview) : null;
     if (!contract && !payload) return null;
-    // A payload cut short stays cut ("…"); Show all would read the envelope, so it is not offered.
-    if (payload?.truncated) return { text: `${JSON.stringify({ contract }, null, 2).slice(0, -2)},\n  "payload": ${payload.text}`, truncated: false };
-    return { text: JSON.stringify({ ...(contract ? { contract } : {}), ...(payload ? { payload: JSON.parse(payload.text) } : {}) }, null, 2), truncated: false };
+    // A payload cut short stays cut ("…") and says so (payloadCut); Show all would read the envelope, so it is not offered.
+    if (payload?.truncated) return { text: `${JSON.stringify({ contract }, null, 2).slice(0, -2)},\n  "payload": ${payload.text}`, truncated: false, payloadCut: true };
+    return { text: JSON.stringify({ ...(contract ? { contract } : {}), ...(payload ? { payload: JSON.parse(payload.text) } : {}) }, null, 2), truncated: false,
+        payloadCut: false };
 }
 
 /** Its output as recorded (`full`, ended): { kind, label, text, truncated, summary, semantic, error, executionId }. */

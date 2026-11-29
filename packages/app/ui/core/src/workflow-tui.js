@@ -1438,6 +1438,22 @@ function wrapped(text, limit, indent = "") {
     return out;
 }
 
+/**
+ * `text` cut into lines of at most `limit`, as `wrapped` lays them out (continuations under `indent` plus 2), but every
+ * character kept: no whitespace collapsed or trimmed (a send's Output, its strings as they are).
+ */
+function hardWrapped(text, limit, indent = "") {
+    const out = [];
+    let rest = String(text ?? "").replace(/[\r\n\t]/g, " ");
+    for (let first = true; first || rest.length; first = false) {
+        const prefix = first ? indent : `${indent}  `;
+        const room = Math.max(10, limit - prefix.length);
+        out.push(prefix + rest.slice(0, room));
+        rest = rest.slice(room);
+    }
+    return out;
+}
+
 function nodeRow(entry, selected, idWidth, labelWidth, width) {
     const marker = selected ? "▶ " : "  ";
     const id = bounded(entry.id, idWidth).padEnd(idWidth);
@@ -1632,9 +1648,9 @@ function executionResultLines(node, projection, { failure = null } = {}) {
         }
     } else if (sent) {
         // UX C2 (ruling 9a; fixes 1 and 2 D): a send's Output is what it sent, the Portal's JSON (workflowSendOutput) line by
-        // line, its strings as they are; never its envelope.
+        // line, its strings as they are (fix 3: wrapped with every character kept, hardWrapped); never its envelope.
         lines.push({ text: `${WORKFLOW_VISIT_WORDS.output}:`, color: "white", indent: "  " },
-            ...sent.text.split("\n").map(text => ({ text, color: "white", indent: "    ", clip: true })));
+            ...sent.text.split("\n").map(text => ({ text, color: "white", indent: "    ", exact: true })));
     } else if (result.kind === "output") {
         // Review R6: a Decision's verdict is the details' one line; it is not said again here.
         if (!decision) lines.push({ text: `${WORKFLOW_VISIT_WORDS.output}: ${shownText(workflowSendReceiptPreview(result.value, node))}`,
@@ -1972,7 +1988,7 @@ function detailLines(selection, width, decisionCapability = null) {
     }
     // One visit's own result: the visit chosen with [ ] for exactly this run and state, else the latest.
     for (const line of executionResultLines(node, projection, { failure })) {
-        if (line.clip) add(`${line.indent}${line.text}`, line.color);
+        if (line.exact) for (const text of hardWrapped(line.text, Math.max(20, width), line.indent)) add(text, line.color);
         else for (const text of wrapped(line.text, Math.max(20, width), line.indent)) add(text, line.color);
     }
     if (node.type === "terminal" && projection.flow?.status?.terminalState === selected.id) {
