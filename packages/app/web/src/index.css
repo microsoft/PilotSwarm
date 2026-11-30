@@ -13098,7 +13098,7 @@ textarea.ps-link-input {
 
 /* ── Workflow Simplified, stage 1 (spec draft 3) ───────────────────────────
    The Workflow tab shares the right block with the canvas (L1): a header row
-   (definition picker, Definition | Workflows), the graph or the list, and a
+   (definition picker, Definition | Workflows | Run), the graph or the list, and a
    bottom panel that is closed by default (L5). The graph keeps 150px. */
 
 .ps-wf-layer { display: flex; flex-direction: column; min-height: 0; }
@@ -13209,7 +13209,7 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   background: var(--ps-modal-selected-background);
   color: var(--ps-modal-selected-foreground);
 }
-/* Owner, 2026-11-06T13:43Z (F1): the Definition | Workflows switch is two icon toggles, and the header's and toolbars'
+/* Owner, 2026-11-06T13:43Z (F1): the view switch is icon toggles (2026-11-30: Definition | Workflows | Run), and the header's and toolbars'
    buttons are icons (Workflow tool buttons, 32 px; a phone's are 44 px, below), in each theme's own button look. */
 .ps-wf-switch.is-icons { gap: 2px; border: 0; border-radius: 0; overflow: visible; }
 /* Owner, 2026-11-06T14:35Z (F5): a pressed toggle (the view shown, YAML, Compare, Move the graph) is the top bar's
@@ -13253,6 +13253,65 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-last-test.is-passed { color: var(--ps-success, var(--ps-muted)); }
 .ps-wf-last-test.is-failed { color: var(--ps-wf-danger-text, var(--ps-danger)); }
 .ps-wf-bar-actions { display: inline-flex; gap: 6px; margin-left: auto; }
+/* Owner, 2026-11-30T03:17Z: the header is two rows in every layout, and neither wraps. Row one: the Definition picker,
+   the view icons (Definition | Workflows | Run), the modes. Row two, a Workflow's: its picker, state, "Rev 3 · time ·
+   elapsed" and its actions at the right end (they never move when the state's words change); the Definition view's: the
+   Rev picker, YAML, Compare, Start… and Delete…. When the room runs out the words give way first, in order: the pickers'
+   words "Definition" and "Workflow" (still their names), then the clock time; the line's words then end in an ellipsis.
+   Rev, the time taken and the controls stay. */
+.ps-wf-tab { container: wf-tab / inline-size; }
+.ps-wf-tab-head.is-pickers,
+.ps-wf-tab-head { flex-wrap: nowrap; }
+.ps-wf-tab-head > .ps-wf-picker-group.is-definition,
+.ps-wf-tab-head > .ps-wf-picker { flex: 0 1 auto; min-width: 44px; }
+.ps-wf-tab-head > .ps-wf-picker-group.is-definition > .ps-wf-picker.is-faced.is-definition { min-width: 44px; }
+.ps-wf-tab-head > .ps-wf-head-rest,
+.ps-wf-tab-head > .ps-wf-switch { flex: none; }
+.ps-wf-body > .ps-wf-bar.is-run,
+.ps-wf-body > .ps-wf-bar.is-def-actions { flex-wrap: nowrap; }
+.ps-wf-bar.is-run > .ps-wf-picker-group,
+.ps-wf-bar.is-run > .ps-wf-state,
+.ps-wf-bar.is-run > .ps-wf-bar-actions,
+.ps-wf-bar.is-run > .ps-wf-panes { flex: none; }
+/* "Rev 3" and the time taken never give way; the clock between them does (an ellipsis, then gone in a narrow header). */
+.ps-wf-bar.is-run > .ps-wf-bar-text { display: inline-flex; flex: 0 1 auto; min-width: min-content; white-space: nowrap; }
+.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-rev,
+.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-took { flex: none; }
+.ps-wf-bar.is-run > .ps-wf-bar-text > .ps-wf-bar-clock { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The lineage chips give way before the line's words (an ellipsis; their name keeps the whole text). */
+.ps-wf-bar.is-run > .ps-wf-rerun-chip,
+.ps-wf-bar.is-run > [data-field="spawned-by"] {
+  display: inline-block; flex: 0 100 auto; min-width: 3em; max-width: 32em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start;
+}
+.ps-wf-bar.is-def-actions > .ps-wf-picker-group { flex: 0 1 auto; min-width: 44px; }
+.ps-wf-bar.is-def-actions > .ps-wf-head-actions { flex: none; }
+.ps-wf-bar-rev, .ps-wf-bar-clock, .ps-wf-bar-took { white-space: nowrap; }
+/* Each row's words go when that row runs short: the Workflow's row is the fullest (its picker, state, lineage, "Rev 3 ·
+   time · elapsed" and up to five buttons), so its "Workflow" goes first; row one's "Definition" and the Definition view's
+   "Rev" only in a narrow panel. */
+@container wf-tab (max-width: 719.98px) {
+  .ps-wf-bar.is-run > .ps-wf-picker-group > .ps-wf-picker-label {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+}
+@container wf-tab (max-width: 479.98px) {
+  .ps-wf-tab-head .ps-wf-picker-label,
+  .ps-wf-bar.is-def-actions > .ps-wf-picker-group > .ps-wf-picker-label {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
+}
+@container wf-tab (max-width: 559.98px) {
+  .ps-wf-bar-clock { display: none; }
+}
+/* A touch screen (a tablet too): the header's and the rows' buttons and pickers are 44 px targets. */
+@media (pointer: coarse) {
+  .ps-wf-tab .ps-wf-tab-head .ps-mini-button.ps-workflow-tool-button,
+  .ps-wf-tab .ps-wf-bar .ps-mini-button.ps-workflow-tool-button { min-width: 44px; min-height: 44px; }
+  .ps-wf-tab .ps-wf-tab-head .ps-wf-picker-face,
+  .ps-wf-tab .ps-wf-bar .ps-wf-picker-face,
+  .ps-wf-tab .ps-wf-tab-head .ps-wf-picker-select { min-height: 44px; }
+  .ps-wf-tab .ps-wf-tab-modes .ps-canvas-max-btn { min-width: 44px; min-height: 44px; }
+}
 .ps-wf-run-again { display: inline-flex; position: relative; }
 .ps-wf-run-again.is-split [data-action="run-again-dialog"] { border-start-end-radius: 0; border-end-end-radius: 0; }
 .ps-wf-run-again.is-split [data-action="run-again-menu"] {
@@ -13752,9 +13811,10 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
    Start…, Delete… and Panes. The pickers' words ("Definition", "Workflow", "Rev") are their names and tooltips, not shown.
    No row of panel tabs: Panes opens the sheet. Under about 380 px the state shows its shape and time (its word is read,
    not shown) and Panes its icon. */
-.ps-wf-tab.is-compact { container: wf-compact / inline-size; }
+.ps-wf-tab.is-compact { container: wf-tab wf-compact / inline-size; }
 .ps-wf-tab.is-compact .ps-wf-tab-head.is-compact { flex-wrap: nowrap; gap: 4px; padding: 4px 6px; }
-.ps-wf-tab.is-compact .ps-wf-tab-head .ps-wf-picker-label {
+.ps-wf-tab.is-compact .ps-wf-tab-head .ps-wf-picker-label,
+.ps-wf-tab.is-compact .ps-wf-bar.is-def-actions .ps-wf-picker-label {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
 /* Review F3: each picker keeps a 44 px target, and the Workflow picker's face gives way with an ellipsis ("#9999/99…"; its
@@ -13795,6 +13855,9 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-run-again-item { display: none; }
 .ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact > .ps-wf-bar-actions { flex: none; gap: 4px; margin-left: auto; }
 .ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-head-actions { flex: none; gap: 4px; }
+.ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-picker-group { flex: 0 1 auto; min-width: 44px; }
+.ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-picker-group > .ps-wf-picker.is-faced { flex: 1 1 auto; min-width: 44px; max-width: 100%; }
+.ps-wf-tab.is-compact .ps-wf-bar.is-def-actions .ps-wf-picker-face { width: 100%; min-width: 0; padding-inline: 8px; gap: 4px; }
 .ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-panes { margin-left: auto; }
 .ps-wf-state.has-glyph { gap: 3px; padding-inline: 6px; }
 .ps-wf-state.has-glyph > .ps-wf-state-glyph { flex: none; }

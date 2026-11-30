@@ -11,8 +11,8 @@
   from here… nor Load older visits: Step back loads older visits itself, and the
   header's Re-run options offer the visit shown.
 - Portal (phones only, maximized or not): the Workflow screen gives the graph
-  more room. A Workflow's controls are two rows: ‹ (back to the Workflows), the
-  Definition picker, the Workflow picker ("#2/2"), the view icons and maximize;
+  more room. A Workflow's controls are two rows: the Definition picker, the
+  Workflow picker ("#2/2"), the view icons and maximize;
   then the state with its time, Pause, Stop…, Re-run and Panes. The state is a
   button: a tap shows the whole state, the start, the revision and the
   Workflow's lineage (Re-run of, Re-run as, Spawned by). Each state has its own
@@ -20,13 +20,26 @@
   which also offers Run again…. Panes opens the bottom sheet at the pane shown
   last and moves the focus to its tab; Node, Log and Variables are tabs inside
   it, and the row of tabs under the graph is gone. The Definition view has the
-  same two rows (YAML, Compare, Start…, Delete… and Panes in the second), and
+  same two rows (Rev, YAML, Compare, Start…, Delete… and Panes in the second), and
   the Workflows list has Start… in its header. The graph's controls are one
   strip at its bottom-right corner: Zoom out, Zoom in, Fit and ⓘ for the
   definition's notes, without the React Flow label. In Live the timeline hides
   the words beside the slider but keeps their room, so the slider does not
   move. At 390 × 844, maximized, the graph of a running Workflow grows from
-  559 px to 693 px. The desktop does not change.
+  559 px to 693 px.
+- Portal (every layout: desktop, tablet and phone, maximized or not): the
+  Workflow panel's header is two rows. The view icons are Definition,
+  Workflows and Run. Workflows always shows the list of Workflows, and
+  Run returns to the Workflow shown last; Run is off until a Workflow is
+  opened. They replace the "Back to Workflows" line and the phone's ‹. The
+  Workflow's row reads "Rev 3 · 19:11:33 · 0:19" instead of "Saved
+  definition revision 3 · …"; the full words are its tooltip and its name.
+  Re-run sits at the end of that row instead of on a line of its own. The
+  Definition view's Rev picker, YAML, Compare, Start… and Delete… are its
+  second row. When the panel is narrow, the words "Definition" and
+  "Workflow" beside the pickers go first, then the clock time; Rev, the
+  time taken and the buttons stay, and the buttons do not move when the
+  state changes.
 - Portal: a dialog taller than the screen scrolls again, so its main action
   stays reachable. The dialog's frame stays put and its body scrolls between
   the title and the buttons. Before, the Start and Run again dialogs of a

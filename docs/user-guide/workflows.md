@@ -134,10 +134,15 @@ runs.
 1. The **Workflow** panel opens on the right the first time the session has a
    definition. Later, open it with the **Workflow** button in the top toolbar.
    The panel shares the right side with the canvas; one shows at a time.
-2. The panel's header has the definition picker, the revision picker
-   (**Rev**) and icon buttons. Hover over an icon to see its name: **Definition**
-   (the graph), **Workflows** (the runs), **YAML**, **Compare** and **Start…**.
-   Select **Definition**.
+2. The panel's header has two rows. The first row has the definition picker
+   and three view icons. Hover over an icon to see its name:
+   - **Definition** shows the definition's graph.
+   - **Workflows** shows the list of its Workflows.
+   - **Run** shows the Workflow you opened last. It is off until you open one.
+   The second row belongs to the view. In the Definition view it has the
+   revision picker (**Rev**), **YAML**, **Compare**, **Start…** and **Delete…**.
+   In a Workflow it has the Workflow picker, the state, "Rev 3 · time ·
+   elapsed" and the Workflow's actions. Select **Definition**.
 3. Use **Full screen** (top right of the panel) to give the graph room, and
    read it from the green **Start** marker:
    - the dashed box is the parallel node: the steps inside it run at the
@@ -218,7 +223,8 @@ question.
 
    ![A completed Workflow](images/workflows/completed.jpg)
 
-**Controls in the Workflow's header:**
+**Controls in the Workflow's header** (its second row; **Workflows** in the first
+row goes back to the list, and **Run** returns to this Workflow):
 - **Pause** (‖) stops new steps from starting; **Resume** continues. An
   accepted pause shows **Paused**: started work and timers continue. Both
   actions wake the controller without waiting for its collection backstop.
@@ -597,7 +603,7 @@ client with these Workflow methods. Results are plain JSON objects.
 `read_workflow`) returns `definition.source` with `ownerSessionId`,
 `definitionId` and `revision` when the Workflow started from a saved session
 definition. The portal and terminal call this **Saved definition revision
-2**. Later saves do not change that pin. The Workflow's own copy can still
+2** (the portal's header shows it as **Rev 2**). Later saves do not change that pin. The Workflow's own copy can still
 be revision 1: `definition.currentRevision`, `definition.publishedRevision`
 and `runs[].revision` keep their existing local meaning. A legacy Workflow
 without a stored source pin returns `definition.source: null`.

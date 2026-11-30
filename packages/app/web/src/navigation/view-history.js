@@ -4,10 +4,10 @@ export const VIEW_HISTORY_LIMIT = 10;
 export const MOBILE_PANES = ["workspace", "inspector", "activity", "canvas"];
 const text = value => typeof value === "string" && value.length <= 1024 ? value : null;
 const SIDE_TABS = ["canvas", "workspace", "workflow"];
-const WORKFLOW_TAB_VIEWS = ["definition", "workflows"];
+const WORKFLOW_TAB_VIEWS = ["definition", "workflows", "list"];
 /**
  * Review UI-D3: the Workflow tab's context of a view (the session that owns its Workflows, the Workflow it shows, its
- * definition and Definition | Workflows view), kept apart from the highlighted row. References only; null without an owner.
+ * definition and Definition | Workflows | Run view), kept apart from the highlighted row. References only; null without an owner.
  */
 function cleanWorkflowTab(value) {
     const ownerId = value && typeof value === "object" ? text(value.ownerId) : null;

@@ -1305,8 +1305,9 @@ The local fields `definition.currentRevision`,
 use them. A Workflow without the stored session-definition pin returns
 `definition.source: null`. Do not infer a source from a matching name or
 the owner's current definition. Portal and terminal labels say
-"Saved definition revision 2"; a local number beside it is called
-"Workflow copy revision 1".
+"Saved definition revision 2" (the portal's Workflow header shows "Rev 2",
+with the full words as its tooltip and accessible name); a local number
+beside it is called "Workflow copy revision 1".
 
 ## Finite change watchers
 
