@@ -1,7 +1,7 @@
 /**
  * Node Map redo — registry-first view-model + Activity scoping.
  *
- * Both hosts (portal clickable rows, TUI digit keys) render from
+ * Both hosts (portal clickable rows, host digit keys) render from
  * selectNodeMapView, and the Activity pane switches into node scope when a
  * node is selected — this file is the contract for that behavior: registry ∪
  * history union, liveness/phase, session→node mapping, selection toggling,

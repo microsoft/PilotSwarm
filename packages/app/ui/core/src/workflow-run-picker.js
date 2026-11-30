@@ -2,7 +2,7 @@ import { projectWorkflowReadModel, workflowSavedDefinitionRevision } from "./wor
 import { workflowOutcomeWord, workflowRunStateWord } from "./workflow-words.js";
 
 /**
- * Which run of a workflow a view shows (the portal's run picker, the TUI's workflow view): the options, their labels
+ * Which run of a workflow a view shows (the portal's run picker, the host's workflow view): the options, their labels
  * and the notes, from the workflow's last read model (`runs` of readWorkflowView: { runId, mode: "live" | "test",
  * status, revision, outcome }) and the selection (`ui.workflowViews[sessionId].selectedRunId`, null for the live run).
  * Nothing here fetches: the controller's ensureWorkflowReadModel reads the selected run.

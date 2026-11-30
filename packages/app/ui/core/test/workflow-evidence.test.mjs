@@ -13,7 +13,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { PilotSwarmUiController, appReducer, buildHistoryModel, createInitialState, createStore, selectWorkflowViewModal } from "../src/index.js";
+import { PilotSwarmUiController, appReducer, buildHistoryModel, createInitialState, createStore } from "../src/index.js";
 import { projectWorkflow, workflowBranchEvidence } from "../src/workflow-view.js";
 import { WORKFLOW_ASK_PARENT_KINDS, workflowStepQuestion } from "../src/workflow-commands.js";
 import { WorkflowNodeContent } from "../../react/src/workflow-panels.js";
@@ -160,15 +160,4 @@ test("the portal shows a parallel step's branches and the three ways to ask the 
     for (const label of ["Send findings", "Ask for rework", "Ask for approval"]) assert.ok(html.includes(`>${label}</button>`), label);
     assert.ok(!html.includes("data-action=\"ask-parent-send\""), "nothing to send until a kind is chosen");
     assert.ok(!render({}).includes("Ask the parent agent"), "only for a workflow with a parent");
-});
-
-test("the TUI lists a parallel step's branch results and the branches that block its join", () => {
-    const h = seeded();
-    h.store.dispatch({ type: "ui/modal", modal: { type: "workflowView", sessionId: "wf", selectedNodeId: "fan", detailsScroll: 0 } });
-    const lines = selectWorkflowViewModal(h.store.getState(), 160, 80).detailsLines.map(line => line.text.trim());
-    // People read items from 1 (owner batch 7, H2). Review 19:27Z (rows 8, 9; C): items, "k/n ok", the words module's marks.
-    for (const line of ["Items: 1/3 ok", "Join blocked by items 2, 3", "item 1 · ok · at branch_done · {\"ok\":true}",
-        "item 2 · ✕ failed · at work · error · crashed: exit code 1", "item 3 · not started"]) {
-        assert.ok(lines.includes(line), `${line}\n${lines.join("\n")}`);
-    }
 });

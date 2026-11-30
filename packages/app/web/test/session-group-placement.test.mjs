@@ -52,7 +52,7 @@ async function bootServer({ enforce }) {
     process.env.PILOTSWARM_FACTS_SCHEMA = FACTS_SCHEMA;
     process.env.SESSION_STATE_DIR = stateDir;
     process.env.WORKERS = "0";
-    process.env.PORTAL_TUI_MODE = "local";
+    process.env.PORTAL_MODE = "local";
     process.env.PORTAL_AUTH_PROVIDER = "dev";
     process.env.PORTAL_AUTH_DEV_ALLOW = "true";
     process.env.AUTHZ_ENFORCE_OWNERSHIP = enforce ? "true" : "false";

@@ -43,7 +43,7 @@ const catppuccinMochaTheme = createTheme({
         brightCyan: "#94e2d5",
         brightWhite: "#f5e0dc",
     },
-    tui: {
+    palette: {
         surface: "#1e1e2e",
         activeHighlightBackground: "#45475a",
         activeHighlightForeground: "#cdd6f4",

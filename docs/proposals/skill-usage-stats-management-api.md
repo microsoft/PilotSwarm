@@ -56,7 +56,7 @@ persists these verbatim into `copilot_sessions.session_events`. Payload:
 
 ```jsonc
 {
-  "name":          "tui-architecture",
+  "name":          "portal-architecture",
   "path":          "/path/to/SKILL.md",
   "pluginName":    "pilotswarm",
   "pluginVersion": "0.1.19",
@@ -77,7 +77,7 @@ that touches `skills/...` (either as a direct `key` or via a
 {
   "type": "learned_skill.read",
   "data": {
-    "name":         "skills/tui",        // the requested key OR pattern, normalized
+    "name":         "skills/portal",        // the requested key OR pattern, normalized
     "scope":        "shared",            // shared | session | lineage
     "matchCount":   12,                  // how many facts came back
     "limit":        50,                  // what the caller asked for
@@ -230,7 +230,7 @@ it is not double-counted.
 - **Portal** session detail / stats panel: a "Skills used" section
   listing `kind`, `name`, `invocations`, `lastUsedAt`. Static and learned
   rows are visually distinguished (e.g. different badge color).
-- **TUI** stats inspector: a "Skills" tab inside the existing stats pane.
+- **portal** stats inspector: a "Skills" tab inside the existing stats pane.
   Per-session view by default; `f` toggle to fleet view (tuner only)
   reuses `read_fleet_skill_usage`.
 - **CLI**: `pilotswarm session skills <session-id>` and
@@ -301,7 +301,7 @@ it is not double-counted.
 |-------|-------|
 | 1 | Migration + `read_facts` interception + CMS provider + management API + tests |
 | 2 | Tool wrappers (`read_session_skill_usage`, tree variant for all agents; fleet variant for tuner) |
-| 3 | Portal "Skills used" panel + TUI Skills tab + CLI shortcuts |
+| 3 | Portal "Skills used" panel + portal Skills tab + CLI shortcuts |
 
 Phase 1 is shippable on its own and immediately useful for ad-hoc SQL
 and the agent-tuner. Phases 2 and 3 are polish.
@@ -343,7 +343,7 @@ Producer side already exists.
    typed shapes returned by `getSessionMetricSummary`,
    `getSessionTreeStats`, and `getFleetStats`. Computed in the TS
    provider, not stored — definition lives in one place.
-3. **TUI/portal don't surface the ratio.** The per-session Tokens card
+3. **portal don't surface the ratio.** The per-session Tokens card
    already shows `Cache Read` / `Cache Write` raw counts; add
    `Hit ratio  37.2%`. The fleet view's `Tokens By Model` block omits
    cache columns entirely; add them and a per-bucket hit ratio.
@@ -498,9 +498,9 @@ methods. Registered only when `factStore` is wired through
 seeds facts in different scopes and namespaces, asserts the bucketing
 + aggregation, and verifies the management API surface end-to-end.
 
-### TUI / portal surface
+### portal surface
 
-Two new cards in the existing stats pane (shared between native TUI
+Two new cards in the existing stats pane (shared between portal
 and portal via `selectInspector`):
 
 - **Per-session "Facts" card** — title shows `count · bytes`; body lists
@@ -627,7 +627,7 @@ Two columns + two atomic increments in the existing upsert proc.
 Trivially cheap; can ship inside Phase A migration 0006 if convenient,
 or with Phase B 0007.
 
-### TUI/portal surfacing for Phase B
+### portal surfacing for Phase B
 
 - Per-session stats: add "Cache trend" mini-card showing avg ratio,
   last-N turns sparkline, and turn-level hit rate.
@@ -640,9 +640,9 @@ or with Phase B 0007.
 |-------|-------|
 | 1 | Skill-usage migration 0005 + read_facts interception + CMS provider + management API + tests **(SHIPPED)** |
 | 2 | Skill-usage tool wrappers (tuner-only) **(SHIPPED)** |
-| 3 | Skill-usage TUI Skills card + portal Skills section **(SHIPPED via shared selector)** |
-| **A** | **Cache totals gap-fix: migration 0006 (fleet cache columns), `cacheHitRatio` derived field everywhere, TUI/portal token cards show hit ratio** |
-| **B** | **Per-turn cache stats: migration 0007 (`turn.usage` event + 3 procs), management API + tuner inspect tools, optional `(turn_count, cache_hit_turn_count)` summary counters, TUI/portal cache trend card** |
+| 3 | Skill-usage portal Skills card + portal Skills section **(SHIPPED via shared selector)** |
+| **A** | **Cache totals gap-fix: migration 0006 (fleet cache columns), `cacheHitRatio` derived field everywhere, portal token cards show hit ratio** |
+| **B** | **Per-turn cache stats: migration 0007 (`turn.usage` event + 3 procs), management API + tuner inspect tools, optional `(turn_count, cache_hit_turn_count)` summary counters, portal cache trend card** |
 
 Phase A is small and immediately useful (one migration, ~50 LoC
 TypeScript, one selector update, one test file). Phase B is comparable

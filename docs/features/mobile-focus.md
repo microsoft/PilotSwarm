@@ -2,7 +2,7 @@
 
 The phone chat header has a full-screen icon beside its status for mobile Zen.
 The normal phone toolbar has the Master of Agents icon for the personal MoA layout. These browser features do not add
-controls to the TUI.
+controls to the portal.
 
 Mobile Zen shows only a restore icon, a session selector, the transcript and a
 compact composer. The mobile placeholder is “Message…”; input and placeholder
@@ -44,7 +44,7 @@ coverage verifies provider-pool matching, existing cap removal without a model
 catalog, authorized budget wakeups, remaining admission caps, and stale status
 ordering through both polling paths.
 
-These views ship in PilotSwarm 0.5.61. They are browser-only; the native TUI
+These views ship in PilotSwarm 0.5.61. They are browser-only; the portal
 keeps its existing workspace and keyboard flow.
 
 The mobile MoA header includes the session control-panel icon beside the map.

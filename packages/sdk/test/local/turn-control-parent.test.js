@@ -15,7 +15,7 @@ import { createCatalog, waitForEventCount, waitForSessionState } from "../helper
 import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { messageText } from "../helpers/scripted-model.mjs";
 import { createManagementClient, defineTool } from "../helpers/local-workers.js";
-import { pinSessionStartVersion, sessionOrchestrationVersion } from "../helpers/pinned-start.mjs";
+import { sessionOrchestrationVersion } from "../helpers/pinned-start.mjs";
 import { parentControlRequestId } from "../../src/parent-turn-control.ts";
 
 const getEnv = useSuiteEnv(import.meta.url);
@@ -92,7 +92,7 @@ async function waitForChildRequest(model, marker) {
 }
 
 /** Parent and child sessions on one worker; `fn` gets them and the helpers. */
-async function withFamily(env, { legacyChild = false } = {}, fn) {
+async function withFamily(env, _opts = {}, fn) {
     const plan = { parent: [] };
     const block = blockingTool();
     await withScriptedModel(env, { tools: [block.tool], respond: responder(plan) }, async ({ client, model, qualifiedModel }) => {
@@ -100,7 +100,6 @@ async function withFamily(env, { legacyChild = false } = {}, fn) {
         const catalog = await createCatalog(env);
         const mgmt = await createManagementClient(env);
         const childId = randomUUID();
-        const pin = legacyChild ? pinSessionStartVersion(client, "1.0.80", { sessionId: childId }) : null;
         try {
             const parent = await client.createSession({ model: qualifiedModel, tools: [block.tool] });
             expect(await parent.sendAndWait("PTC-PARENT start", WAIT)).toContain("parent done");
@@ -112,7 +111,6 @@ async function withFamily(env, { legacyChild = false } = {}, fn) {
             await fn({ client, model, qualifiedModel, catalog, mgmt, parent, child, block, act });
         } finally {
             block.release();
-            pin?.restore();
             await mgmt.stop?.();
             await catalog.close();
         }
@@ -181,25 +179,6 @@ describe("turn control: a parent agent steers or stops its sub-agent's turn", ()
             await act([{ name: "message_agent", args: { agent_id: child.sessionId, message: "PTC-NEXT idle child", deliver: "now" } }]);
             expect(parentToolResults(model)[0].result).toContain(`Not steered: the sub-agent had no running turn. Queued the message for the next turn of sub-agent session-${child.sessionId}`);
             await waitForChildRequest(model, "PTC-NEXT idle child");
-            expect(await controls(catalog, child.sessionId, "user.steer")).toEqual([]);
-        });
-    });
-
-
-    it("a legacy (1.0.80) child: deliver now queues for the next turn and stop_agent_turn takes the earlier Stop path", { timeout: TIMEOUT }, async () => {
-        await withFamily(getEnv(), { legacyChild: true }, async ({ client, model, catalog, child, block, act }) => {
-            await child.send("PTC-BLOCK run the blocking step", { requiredTool: "tc_p_block" });
-            await block.started;
-            expect(await sessionOrchestrationVersion(client, child.sessionId)).toBe("1.0.80");
-            await act([{ name: "message_agent", args: { agent_id: child.sessionId, message: "PTC-NEXT legacy child", deliver: "now" } }]);
-            expect(parentToolResults(model)[0].result).toContain("Not steered: the sub-agent's running turn does not take steers");
-            await act([{ name: "stop_agent_turn", args: { agent_id: child.sessionId } }]);
-            expect(parentToolResults(model)[1].result).toContain(`Stopped the current turn of sub-agent session-${child.sessionId}.`);
-            // The earlier path records no control and no sender (4.13).
-            expect(await controls(catalog, child.sessionId, "user.stop")).toEqual([]);
-            await waitForEventCount(catalog, child.sessionId, "session.turn_stopped", 1);
-            block.release();
-            await waitForChildRequest(model, "PTC-NEXT legacy child");
             expect(await controls(catalog, child.sessionId, "user.steer")).toEqual([]);
         });
     });

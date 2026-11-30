@@ -325,7 +325,7 @@ The LLM will call `spawn_agent("Research quantum computing advances")`, `spawn_a
 - Sub-agents are fully durable — they survive crashes, restarts, and node migrations
 - Max 8 concurrent sub-agents per session, max 2 nesting levels (root → child → grandchild)
 - Sub-agents run as independent orchestrations — they can use `wait` for durable timers
-- The TUI renders sub-agents as a tree under their parent session
+- The portal renders sub-agents as a tree under their parent session
 
 #### Fan-Out / Fan-In Pattern
 

@@ -443,7 +443,7 @@ modals via `controller.pickTerminateAction(action)`
   calls `regenerate_context` → agent's sign-off message renders → status
   chip cycles → epoch divider → grounding turn's summary message renders.
   The user experiences it as the session briefly "rebooting" in place.
-- **TUI parity:** the TUI session menu gains the same Manage entries;
+- **portal parity:** the portal session menu gains the same Manage entries;
   transport already flows through `node-sdk-transport.js` → management
   client, so only menu wiring is needed.
 
@@ -512,7 +512,7 @@ modals via `controller.pickTerminateAction(action)`
   modal (4 actions), confirm modal with instructions textarea, chip,
   divider rendering.
 - `packages/app/web/src/index.css` — `.ps-epoch-divider`, chip styles.
-- `packages/app/tui/` — Manage menu parity.
+- `packages/app/host/` — Manage menu parity.
 
 ---
 
@@ -585,7 +585,7 @@ modals via `controller.pickTerminateAction(action)`
    naive single-shot distiller, bootstrap + grounding, events, MCP tool,
    orchestration tests. Policy off. No UI yet (MCP-only).
 2. **M2 — UX.** Manage rename, managePicker, confirm modal, chip, epoch
-   divider, TUI parity, UI tests.
+   divider, portal parity, UI tests.
 3. **M3 — Distiller quality.** Full closure assembly, map-reduce,
    completeness pass, ResumePackage v1 shared with Agent-Manager clone,
    distiller tests.

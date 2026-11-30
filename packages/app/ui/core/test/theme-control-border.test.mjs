@@ -16,7 +16,7 @@ test("every theme's control border is 3:1 against its background and its panel",
     assert.equal(CONTROL_BORDER_MIN_CONTRAST, 3);
     for (const theme of listThemes()) {
         const border = themeControlBorder(theme);
-        for (const ground of [theme.tui.background, theme.tui.surface].filter(hex)) {
+        for (const ground of [theme.palette.background, theme.palette.surface].filter(hex)) {
             const ratio = contrastRatio(border, ground);
             assert.ok(ratio >= 3, `${theme.id}: ${border} on ${ground} is ${ratio?.toFixed(2)}:1`);
         }
@@ -25,13 +25,13 @@ test("every theme's control border is 3:1 against its background and its panel",
 
 test("Workspace Dark: its hairline (1.4:1) is moved toward its text until it reaches 3:1; a border that reaches it is kept", () => {
     const dark = getTheme("workspace-dark");
-    assert.ok(contrastRatio(dark.tui.border, dark.tui.background) < 3);
+    assert.ok(contrastRatio(dark.palette.border, dark.palette.background) < 3);
     const border = themeControlBorder(dark);
-    assert.notEqual(border, dark.tui.border);
-    assert.ok(contrastRatio(border, dark.tui.background) >= 3 && contrastRatio(border, dark.tui.surface) >= 3);
+    assert.notEqual(border, dark.palette.border);
+    assert.ok(contrastRatio(border, dark.palette.background) >= 3 && contrastRatio(border, dark.palette.surface) >= 3);
     const mono = getTheme("high-contrast-mono");
-    assert.equal(themeControlBorder(mono), mono.tui.border);
-    assert.equal(themeControlBorder({ tui: { border: "rgba(1,2,3,0.5)", foreground: "#fff", background: "#000" } }), "rgba(1,2,3,0.5)");
+    assert.equal(themeControlBorder(mono), mono.palette.border);
+    assert.equal(themeControlBorder({ palette: { border: "rgba(1,2,3,0.5)", foreground: "#fff", background: "#000" } }), "rgba(1,2,3,0.5)");
 });
 
 test("the portal publishes it, and the Workflow tab's controls draw their edge with it", () => {

@@ -20,7 +20,7 @@ Why this shape instead of hot-loading config at runtime (the earlier draft):
 
 - **No split brain.** Config and code always travel together in the image, so there is no drift between a hot-loaded package and the image's capabilities, no capability handshake, no mixed fleets of half-swapped registries.
 - **Apply rides the most battle-tested path in the system.** A rolling worker restart is exactly what PilotSwarm durability is built for — sessions dehydrate, workers restart, sessions resume. No new hot-swap machinery, no new failure modes. Rollback is "deploy the previous manifest."
-- **The inner loop was never the cluster's job.** `pilotswarm local --plugin ./plugin --worker ./worker-module.js` already gives instant prompt iteration on a dev box. The portal flow is for *shipping*, where minutes and a restart are deploy-grade behavior, not friction.
+- **The inner loop was never the cluster's job.** `PLUGIN_DIRS=./plugin PILOTSWARM_EXTENSION_MODULES=./worker-module.js PORTAL_MODE=local pilotswarm-web` already gives instant prompt iteration on a dev box. The portal flow is for *shipping*, where minutes and a restart are deploy-grade behavior, not friction.
 
 What an operator's life looks like: edit an agent prompt → `psctl app push` → open Admin → Deploy. No hand-rolled Dockerfile, no `kubectl`, no bespoke deploy scripts.
 

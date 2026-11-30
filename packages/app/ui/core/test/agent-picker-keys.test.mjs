@@ -27,7 +27,6 @@ import { selectStatusBar } from "../src/selectors.js";
 
 const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 const webApp = read("../../react/src/web-app.js");
-const tuiApp = read("../../../tui/src/app.js");
 
 function makeController(transportOverrides = {}) {
     const store = createStore(appReducer, createInitialState({ mode: "web" }));
@@ -50,16 +49,11 @@ function makeController(transportOverrides = {}) {
 
 // ── the hosts must not hijack the arrows ────────────────────────────────────
 
-test("neither host binds left/right for the agent picker any more", () => {
+test("web host does not bind left/right for the agent picker any more", () => {
     assert.doesNotMatch(
         webApp,
         /modal\.type === "sessionAgentPicker" && \(event\.key === "ArrowRight"/,
         "the web host must leave the arrows to the search input's caret",
-    );
-    assert.doesNotMatch(
-        tuiApp,
-        /modal\.type === "sessionAgentPicker" && \(key\.leftArrow/,
-        "the TUI host has nothing to open or close either",
     );
 });
 

@@ -312,7 +312,7 @@ export function isAuthFailureError(message?: string): boolean {
 
 export const AUTH_FAILURE_USER_HINT =
     "GitHub Copilot rejected the authentication token. " +
-    "Open the Admin Console (portal toolbar 'Admin' button or TUI Shift+A) " +
+    "Open the Admin Console (portal toolbar 'Admin' button) " +
     "to update your GitHub Copilot key, then resend the prompt to retry.";
 
 export function buildConnectionClosedRetryDetail(retryAttempt: number): string {

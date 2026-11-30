@@ -52,7 +52,7 @@ before(async () => {
         if (/^(PORTAL_|AUTHZ_|SESSIONS_|TLS_|PLUGIN_|PILOTSWARM_|DATABASE_URL|KUBERNETES_)/.test(key)) delete process.env[key];
     }
     Object.assign(process.env, {
-        PORTAL_TUI_MODE: "local", WORKERS: "0", DATABASE_URL: "sqlite::memory:",
+        PORTAL_MODE: "local", WORKERS: "0", DATABASE_URL: "sqlite::memory:",
         PORTAL_AUTH_PROVIDER: "dev", PORTAL_AUTH_DEV_ALLOW: "true", AUTHZ_ENFORCE_OWNERSHIP: "true",
         [SETTING]: JSON.stringify([ORIGIN, PORT_ORIGIN]),
     });

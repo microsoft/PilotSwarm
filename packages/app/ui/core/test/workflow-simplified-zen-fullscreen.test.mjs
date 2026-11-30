@@ -38,10 +38,10 @@ test("the Workflow tab gets the canvas's own buttons, and the toolbar keeps full
     assert.match(workflowTab, /return h\(StageOneWorkflowTab, props\);/);
     assert.match(workflowTab, /function StageOneWorkflowTab\(\{ controller, mobile = false, modeButtons = null, displayMode = "normal" \}\)/);
     assert.match(sessionTab, /export function SessionWorkflowTab\(\{ controller, mobile = false, modeButtons = null, displayMode = "normal", context, definitions,/);
-    // OF-S2-8: the session's header places them after the row, or on a phone's first line beside the definition (`modes`).
+    // OF-S2-8: the session's header places them after the row (`modes`); a phone's compact header too, at its first row's end.
     assert.match(workflowTab, /modeButtons \? h\("span", \{ className: "ps-wf-tab-modes" \}, modeButtons\) : null\),/);
     assert.match(sessionTab, /const modes = modeButtons \? h\("span", \{ className: "ps-wf-tab-modes" \}, modeButtons\) : null;/);
-    assert.match(sessionTab, /wraps \? modes : null,\n\s*rest,\n\s*wraps \? null : modes\),/);
+    assert.match(sessionTab, /\n\s*rest,\n\s*modes\),/);
     // The labels are the canvas's.
     for (const label of ['"aria-label": zenOn ? "Leave zen mode" : "Zen mode"', '"aria-label": "Full screen canvas"',
         '"aria-label": maximized ? "Restore canvas" : "Maximize canvas"']) {

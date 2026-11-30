@@ -168,7 +168,8 @@ test("both renderers draw the lit parts: data-lit, data-lit-age and the current 
 // ─── The timeline bar (workflow-tab.js ReplayBar, timelineVisitAt) ───
 
 import {
-    ReplayBar, TIMELINE_PLAY_LIVE_TITLE, timelineIndexAt, timelineScale, timelineVisitAt, workflowTimelineVisits,
+    ReplayBar, REWIND_SHORT_WORDS, TIMELINE_PLAY_LIVE_TITLE, WORKFLOW_TIMELINE_VISITS_KEPT, timelineIndexAt, timelineScale, timelineVisitAt,
+    workflowReplayStatus, workflowRewindShort, workflowTimelineVisits,
 } from "../../react/src/workflow-tab.js";
 
 const FRAMES = workflowReplayFrames(loopVisits(["check", "wait", "check", "done"]));
@@ -179,47 +180,89 @@ test("the slider's positions are the visits; the right end is Live, so a positio
     assert.equal(timelineVisitAt(FRAMES.slice(0, 1), 0), null);
 });
 
-test("the bar: Live by default (Latest once ended), Play off with its reason; history counts the newer visits; no visit, every control off", () => {
-    const render = props => renderToStaticMarkup(React.createElement(ReplayBar, { frames: FRAMES, index: null, playing: false, onGo() {}, onPlay() {}, onPause() {}, ...props }));
+// Owner 2026-11-30T04:30Z (VS Code's debug toolbar): Full rewind, Step back, Play or Pause, Step forward, Full forward, then the
+// slider; no words, Latest, Older or Re-run on the bar (the graph's status says Live, Latest or Replay).
+test("the bar: five icons in order, then the slider; off, never gone, where they cannot act; the status words", () => {
+    const render = props => renderToStaticMarkup(React.createElement(ReplayBar, { frames: FRAMES, index: null, playing: false, onGo() {}, onPlay() {}, onPause() {},
+        onFirst() {}, ...props }));
     const button = (html, label) => new RegExp(`<button[^>]*aria-label="${label}"[^>]*>`).exec(html)?.[0] ?? "";
+    const off = (html, label) => /aria-disabled="true"/.test(button(html, label));
     const live = render({});
     assert.match(live, /aria-label="Timeline"/);
     assert.match(live, /data-mode="live"/);
+    assert.deepEqual([...live.matchAll(/<button[^>]*aria-label="([^"]+)"/g)].map(match => match[1]),
+        ["Full rewind", "Step back", "Play", "Step forward", "Full forward"]);
+    assert.ok(live.indexOf('aria-label="Full forward"') < live.indexOf('type="range"'), "the slider after the icons");
+    for (const gone of ["ps-wf-replay-label", "replay-older", "rerun-from-timeline", ">Live<", ">Latest<"]) assert.ok(!live.includes(gone), gone);
     // UXP-TL-04: the slider's scale is time: Live sits at its right end, the newest visit's start.
     const range = /<input[^>]*type="range"[^>]*>/.exec(live)[0];
     const attr = name => Number(new RegExp(` ${name}="([^"]+)"`).exec(range)[1]);
     assert.equal(attr("min"), FRAMES[0].atMs);
     assert.equal(attr("max"), FRAMES[3].atMs);
     assert.equal(attr("value"), FRAMES[3].atMs);
-    assert.match(live, /class="ps-wf-replay-label"[^>]*>Live · [^<]*done visit 4</);
-    assert.match(button(live, "Play"), /aria-disabled="true"/);
-    assert.ok(live.includes(`data-title="${TIMELINE_PLAY_LIVE_TITLE}"`), "Play's reason in Live");
-    assert.match(button(live, "Step on"), /aria-disabled="true"/);
-    assert.ok(!/aria-disabled/.test(button(live, "Step back")), "Step back from Live is on");
-    assert.match(live, /data-action="replay-live"[^>]*aria-disabled="true"[^>]*aria-pressed="true"[^>]*>Live</);
-    // Ended: Latest.
-    assert.match(render({ ended: true }), /data-action="replay-live"[^>]*>Latest</);
-    // History, at the first visit: three newer; Step back off, Step on, Play and Live on.
+    assert.match(range, /aria-valuetext="Live · [^"]*done visit 4"/);
+    assert.ok(off(live, "Play") && live.includes(`data-title="${TIMELINE_PLAY_LIVE_TITLE}"`), "Play's reason in Live");
+    for (const label of ["Step forward", "Full forward"]) assert.ok(off(live, label), label);
+    for (const label of ["Step back", "Full rewind"]) assert.ok(!off(live, label), label);
+    // History, at the first visit: Full rewind and Step back off; Play, Step forward and Full forward on.
     const history = render({ index: 0 });
     assert.match(history, /data-mode="history"/);
-    assert.match(history, /class="ps-wf-replay-label"[^>]*>[^<]*check visit 1 · 3 newer</);
-    assert.match(button(history, "Step back"), /aria-disabled="true"/);
-    // UXP-TL-04: with older visits to load, Step back from the oldest loaded is on (it loads them first).
-    assert.ok(!/aria-disabled/.test(button(render({ index: 0, onOlder() {} }), "Step back")));
-    for (const label of ["Step on", "Play"]) assert.ok(!/aria-disabled/.test(button(history, label)), label);
-    assert.ok(!/data-action="replay-live"[^>]*aria-disabled/.test(history));
-    // At the visit before the newest, Step on goes back to Live.
+    for (const label of ["Full rewind", "Step back"]) assert.ok(off(history, label), label);
+    for (const label of ["Play", "Step forward", "Full forward"]) assert.ok(!off(history, label), label);
+    // UXP-TL-04: with older visits to load, Full rewind and Step back from the oldest loaded are on (they load them first).
+    for (const label of ["Full rewind", "Step back"]) assert.ok(!off(render({ index: 0, canOlder: true }), label), label);
+    // At the visit before the newest, Step forward goes back to Live.
     assert.ok(render({ index: 2 }).includes('data-title="Back to Live"'));
-    // Playing: Pause.
-    assert.match(render({ index: 1, playing: true }), /aria-label="Pause"/);
+    // Playing: Pause in Play's place.
+    assert.match(render({ index: 1, playing: true }), /aria-label="Step back".*aria-label="Pause".*aria-label="Step forward"/s);
     // No visit yet: every control off.
     const empty = render({ frames: [] });
     assert.match(empty, /data-mode="empty"/);
-    assert.match(empty, />No steps yet</);
     assert.match(empty, /<input[^>]*disabled=""/);
-    for (const label of ["Step back", "Play", "Step on"]) assert.match(button(empty, label), /aria-disabled="true"/, label);
-    // Load older visits: its name whole; "Older" on a phone.
-    assert.match(render({ onOlder() {} }), /aria-label="Load older visits"[^>]*>.*Load older visits.*Older/);
+    for (const label of ["Full rewind", "Step back", "Play", "Step forward", "Full forward"]) assert.ok(off(empty, label), label);
+    // The graph's status.
+    assert.deepEqual([workflowReplayStatus(FRAMES, null, false).mode, workflowReplayStatus(FRAMES, null, false).text], ["live", "Live"]);
+    const latest = workflowReplayStatus(FRAMES, null, true);
+    assert.deepEqual([latest.mode, latest.text], ["latest", "Latest"]);
+    assert.match(latest.more, /^ · .*done visit 4$/);
+    const replay = workflowReplayStatus(FRAMES, 0, true);
+    assert.equal(replay.mode, "replay");
+    assert.match(replay.text, /^Replay · .* · check visit 1$/);
+    assert.equal(replay.more, " · 3 newer");
+    assert.equal(replay.title, `${replay.text} · 3 newer`);
+    assert.equal(workflowReplayStatus([], null, false).mode, "empty");
+    // Review header-two-rows R3-1, round 3 A: a seek of older visits that stopped short says so where the view stayed (Live,
+    // Latest or the visit shown), and why; Full rewind then offers to try again.
+    const short = workflowReplayStatus(FRAMES, 0, false, workflowRewindShort("cap"));
+    assert.equal(short.mode, "replay");
+    assert.match(short.text, new RegExp(`^Replay · .*check visit 1 — ${REWIND_SHORT_WORDS}$`));
+    assert.match(short.title, /· it read 25 pages of older steps; press Full rewind to read more · 3 newer$/);
+    assert.match(workflowReplayStatus(FRAMES, 1, false, "x").text, new RegExp(` — ${REWIND_SHORT_WORDS}$`));
+    const shortLive = workflowReplayStatus(FRAMES, null, false, "x");
+    assert.equal(shortLive.mode, "live");
+    assert.equal(shortLive.text, `Live — ${REWIND_SHORT_WORDS}`);
+    assert.equal(workflowReplayStatus(FRAMES, null, true, "x").text, `Latest — ${REWIND_SHORT_WORDS}`);
+    assert.match(workflowRewindShort("failed", "HTTP 500"), /^older steps could not be read: HTTP 500; press Full rewind to try again$/);
+    assert.match(workflowRewindShort("evicted"), /keeps the newest 20,000 steps/);
+    const again = render({ index: 0, canOlder: true, short: "x" });
+    assert.ok(again.includes('data-title="Try again to show the first step"'));
+    const busy = button(render({ index: 2, canOlder: true, rewinding: true }), "Full rewind");
+    assert.match(busy, /aria-busy="true"/);
+    assert.match(busy, /data-pending="true"/);
+});
+
+// Review header-two-rows R3-1: the timeline says when it let a visit go (it keeps WORKFLOW_TIMELINE_VISITS_KEPT), so a Full
+// rewind knows its oldest visit may not be the run's first.
+test("R3-1: the timeline marks itself evicted once it lets a visit go", () => {
+    const at = i => new Date(Date.parse("2026-11-09T05:00:00Z") + i * 1_000).toISOString();
+    const many = Array.from({ length: WORKFLOW_TIMELINE_VISITS_KEPT + 1 }, (_, i) => ({ id: `nx-${i}`, enteredAt: at(i) }));
+    const small = workflowTimelineVisits(null, "run-1", many.slice(0, 3));
+    assert.equal(small.evicted, false);
+    const full = workflowTimelineVisits(null, "run-1", many);
+    assert.equal(full.evicted, true);
+    assert.equal(full.list.length, WORKFLOW_TIMELINE_VISITS_KEPT);
+    assert.ok(!full.list.some(item => item.id === "nx-0"));
+    assert.equal(workflowTimelineVisits(full, "run-1", [{ id: "nx-new", enteredAt: at(WORKFLOW_TIMELINE_VISITS_KEPT + 5) }]).evicted, true);
 });
 
 // UXP-TL-04 (owner, TEST at 09d98247): the thumb jittered on a long running run, as the loaded visits changed at both ends.

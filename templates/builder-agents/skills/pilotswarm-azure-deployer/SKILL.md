@@ -100,8 +100,8 @@ Also call out the Azure resources the user must provision:
   `/api/v1` + `/api/v1/ws` and performs datastore operations on behalf of all
   callers. `DATABASE_URL` / blob / `HORIZON_*` secrets go ONLY to worker and
   portal pods.
-- Client connect story to document in rollout notes: TUI
-  `pilotswarm remote --api-url <url>`; SDK `new PilotSwarmClient({ apiUrl })`;
+- Client connect story to document in rollout notes: portal
+  `pilotswarm auth login --api-url <url>`; SDK `new PilotSwarmClient({ apiUrl })`;
   MCP `pilotswarm-mcp --api-url <url>`; Entra deployments sign in
   interactively or via `PILOTSWARM_API_TOKEN`.
 - Post-rollout validation: `GET /api/v1/health` returns
@@ -143,8 +143,8 @@ Validation steps:
 When the app includes the shipped browser portal:
 
 - package the same app plugin into the portal image that the worker uses for prompts, agent metadata, and session policy
-- set `PLUGIN_DIRS` in the portal deployment so the web process can resolve `plugin.json.portal`, `plugin.json.tui`, and user-creatable agents
-- keep portal branding in `plugin.json.portal`, using `plugin.json.tui` only as a fallback or shared source when that matches the user's intent
+- set `PLUGIN_DIRS` in the portal deployment so the web process can resolve `plugin.json.portal`, `plugin.json.portal.branding`, and user-creatable agents
+- keep portal branding in `plugin.json.portal`, using `plugin.json.portal.branding` only as a fallback or shared source when that matches the user's intent
 - treat portal auth as an optional provider add-on rather than a built-in Entra requirement
 - document `PORTAL_AUTH_PROVIDER=none|entra|<custom>` explicitly
 - if Entra is selected, document:
@@ -166,12 +166,12 @@ When the app includes the shipped browser portal:
 
 ## Worker Observability
 
-PilotSwarm's TUI Node Map and Sequence Diagram views depend on two things:
+PilotSwarm's portal Node Map and Sequence Diagram views depend on two things:
 
 ### 1. Worker Node ID
 
 The worker entrypoint must pass `workerNodeId` to `PilotSwarmWorker` so CMS
-events are tagged with the node that processed them. Without this, the TUI
+events are tagged with the node that processed them. Without this, the portal
 Node Map shows all sessions under `(unknown)`.
 
 In AKS, use the pod hostname:
@@ -187,7 +187,7 @@ const worker = new PilotSwarmWorker({
 ```
 
 `os.hostname()` returns the pod name in Kubernetes (e.g.
-`myapp-worker-749f4fb8b8-5nh7h`). The TUI truncates this to the last 5
+`myapp-worker-749f4fb8b8-5nh7h`). The portal truncates this to the last 5
 characters for the column header.
 
 ### 2. RUST_LOG level
@@ -196,7 +196,7 @@ Orchestration log lines (`[orch]`, `[turn N]`, `[activity]`, `[runTurn]`)
 are emitted by the duroxide runtime at `INFO` level via `ctx.traceInfo()`.
 
 **If `RUST_LOG` is not set, duroxide defaults to `warn`, and these logs
-are silently dropped.** The TUI will show empty node columns and sessions
+are silently dropped.** The portal will show empty node columns and sessions
 stuck in the "(unknown)" column.
 
 Always set `RUST_LOG` in the worker deployment manifest:
@@ -208,13 +208,13 @@ env:
 ```
 
 This enables info-level logs from the duroxide runtime and Postgres provider
-while keeping everything else at warn. The TUI's `parseSeqEvent` function
+while keeping everything else at warn. The portal's `parseSeqEvent` function
 matches these patterns to populate the Node Map, Sequence Diagram, and
 per-orchestration log views.
 
 Without this, `kubectl logs` will only show Rust-level `WARN` entries
 (e.g., "Dropping orphan queue messages") but none of the SDK-level
-orchestration lifecycle events the TUI needs.
+orchestration lifecycle events the portal needs.
 
 ## Guardrails
 

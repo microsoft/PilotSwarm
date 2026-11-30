@@ -70,7 +70,7 @@ COPY packages/sdk/examples/worker.js ./packages/sdk/examples/
 # and the repo-coder agent (PLUGIN_DIRS). Used only when a deployment turns
 # workspaces on; see deploy/providers/azure/gitops/worker/components/workspaces.
 COPY packages/sdk/examples/repo-workspaces/ ./packages/sdk/examples/repo-workspaces/
-COPY packages/app/tui/plugins/ ./packages/app/tui/plugins/
+COPY packages/app/host/plugins/ ./packages/app/host/plugins/
 
 # api-client (plain ESM) — the SDK's dist/web/api-connection.js imports it at
 # load time, so it must be present even though workers use direct { store } mode.

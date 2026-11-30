@@ -108,7 +108,7 @@ test.describe("desktop 1440x900", () => {
         expect(await gapAfterTitle(TERMINATED)).toBe(await gapAfterTitle(F.parent));
         await expect(terminated).toHaveAttribute("aria-expanded", "false");
         await expect(terminated).toHaveAttribute("aria-selected", "false");
-        // A disclosure chevron, not the TUI's ▸/▾ glyph; a muted row with nothing else a session row has.
+        // A disclosure chevron, not the host's ▸/▾ glyph; a muted row with nothing else a session row has.
         await expect(terminated.locator(".ps-terminated-chevron")).toBeVisible();
         await expect(terminated.locator(".ps-terminated-chevron")).not.toHaveClass(/is-open/);
         for (const selector of [".ps-owner-avatar", ".ps-session-status-dot", ".ps-wf-state", ".ps-session-row-ctx:not(.is-space)",

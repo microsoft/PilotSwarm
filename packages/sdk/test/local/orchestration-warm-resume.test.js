@@ -16,35 +16,39 @@ describe("orchestration warm resume durability", () => {
         };
         mockManager = {
             spawnChildSession: vi.fn(() => ({ effect: "spawnChildSession" })),
+            recordSessionEvent: vi.fn(() => ({ effect: "recordSessionEvent" })),
         };
     });
 
-    it("checkpoints queued spawn_agent follow-ups before warm continueAsNew", async () => {
+    it("continues as new into the latest version after queued spawn_agent follow-ups on 1.0.82", async () => {
         const calls = [];
-        mockSession.checkpoint.mockImplementation(() => {
-            calls.push("checkpoint");
-            return { effect: "checkpoint" };
-        });
         mockManager.spawnChildSession.mockImplementation(() => {
             calls.push("spawnChildSession");
             return { effect: "spawnChildSession" };
         });
 
-        const { durableSessionOrchestration_1_0_30 } = await import("../../src/orchestration_1_0_30.ts");
-    const { DURABLE_SESSION_LATEST_VERSION } = await import("../../src/orchestration-version.ts");
+        const { durableSessionOrchestration_1_0_82 } = await import("../../src/orchestration_1_0_82/index.ts");
+        const { DURABLE_SESSION_LATEST_VERSION } = await import("../../src/orchestration-version.ts");
 
+        const values = new Map();
         const ctx = {
             traceInfo: () => {},
             setCustomStatus: () => {},
-            setValue: () => {},
-            getValue: () => null,
+            setValue: (key, value) => values.set(key, value),
+            getValue: (key) => (values.has(key) ? values.get(key) : null),
+            clearValue: (key) => values.delete(key),
+            utcNow: () => ({ effect: "utcNow" }),
+            dequeueEvent: () => ({ effect: "dequeueEvent" }),
+            scheduleTimer: (ms) => ({ effect: "scheduleTimer", ms }),
+            race: (left, right) => ({ effect: "race", left, right }),
+            newGuid: () => ({ effect: "newGuid" }),
             continueAsNewVersioned: (nextInput, version) => {
                 calls.push(`continueAsNew:${version}`);
                 return { effect: "continueAsNew", input: nextInput, version };
             },
         };
 
-        const gen = durableSessionOrchestration_1_0_30(ctx, {
+        const gen = durableSessionOrchestration_1_0_82(ctx, {
             sessionId: "root-session",
             config: {},
             blobEnabled: true,
@@ -57,38 +61,36 @@ describe("orchestration warm resume durability", () => {
             ],
         });
 
-        const first = gen.next();
-        expect(first.value).toEqual({ effect: "spawnChildSession" });
-        expect(calls).toEqual(["spawnChildSession"]);
-
-        const second = gen.next("child-session-1");
-        expect(second.value).toEqual({ effect: "checkpoint" });
-        expect(calls).toEqual(["spawnChildSession", "checkpoint"]);
-
-        const third = gen.next(undefined);
-        expect(third.value).toMatchObject({
+        let input;
+        let canEffect = null;
+        for (let step = 0; step < 30; step += 1) {
+            const next = gen.next(input);
+            if (next.done) break;
+            const effect = next.value;
+            if (effect?.effect === "utcNow") { input = 1_750_000_000_000; continue; }
+            if (effect?.effect === "newGuid") { input = "guid-1"; continue; }
+            if (effect?.effect === "race") { input = { index: 1 }; continue; }
+            if (effect?.effect === "spawnChildSession") { input = "child-session-1"; continue; }
+            if (effect?.effect === "continueAsNew") { canEffect = effect; break; }
+            input = undefined;
+        }
+        expect(canEffect).toMatchObject({
             effect: "continueAsNew",
             version: DURABLE_SESSION_LATEST_VERSION,
         });
-        expect(third.value.input.prompt).toContain("Sub-agent spawned successfully");
-        expect(third.value.input.sourceOrchestrationVersion).toBe("1.0.30");
+        expect(canEffect.input.prompt).toContain("Sub-agent spawned successfully");
+        expect(canEffect.input.sourceOrchestrationVersion).toBe("1.0.82");
         expect(calls).toEqual([
             "spawnChildSession",
-            "checkpoint",
             `continueAsNew:${DURABLE_SESSION_LATEST_VERSION}`,
         ]);
-
-        const done = gen.next();
-        expect(done.done).toBe(true);
-        expect(done.value).toBe("");
     });
 
-    it("preserves legacy carried command messages when upgrading into the latest orchestration", async () => {
+    it("preserves carried command messages on 1.0.84 when upgrading into the latest orchestration", async () => {
         const values = new Map();
         const events = [];
 
         mockSession = {
-            checkpoint: vi.fn(() => ({ effect: "checkpoint" })),
             destroy: vi.fn(() => ({ effect: "destroy" })),
         };
         mockManager = {
@@ -98,7 +100,7 @@ describe("orchestration warm resume durability", () => {
             }),
         };
 
-        const { durableSessionOrchestration_1_0_43 } = await import("../../src/orchestration_1_0_43.ts");
+        const { durableSessionOrchestration_1_0_84 } = await import("../../src/orchestration_1_0_84/index.ts");
         const { commandResponseKey } = await import("../../src/types.ts");
 
         const ctx = {
@@ -115,10 +117,10 @@ describe("orchestration warm resume durability", () => {
             newGuid: () => ({ effect: "newGuid" }),
         };
 
-        const gen = durableSessionOrchestration_1_0_43(ctx, {
+        const gen = durableSessionOrchestration_1_0_84(ctx, {
             sessionId: "upgrade-session",
             config: { model: "github-copilot:gpt-5.4" },
-            sourceOrchestrationVersion: "1.0.30",
+            sourceOrchestrationVersion: "1.0.82",
             iteration: 5,
             isSystem: true,
             blobEnabled: false,

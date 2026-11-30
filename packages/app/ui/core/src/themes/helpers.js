@@ -20,7 +20,7 @@ function freezeTheme(theme) {
         ...theme,
         page: Object.freeze({ ...(theme.page || {}) }),
         terminal: Object.freeze({ ...(theme.terminal || {}) }),
-        tui: Object.freeze({ ...(theme.tui || {}) }),
+        palette: Object.freeze({ ...(theme.palette || {}) }),
     });
 }
 
@@ -67,12 +67,12 @@ export function contrastRatio(a, b) {
 }
 
 export function isThemeLight(theme) {
-    const background = theme?.page?.background || theme?.tui?.background || theme?.terminal?.background;
+    const background = theme?.page?.background || theme?.palette?.background || theme?.terminal?.background;
     return getRelativeLuminance(background) >= 0.5;
 }
 
-export function createTheme({ id, label, description, group = THEME_GROUP_OTHER, page, terminal, tui = {}, icon = null, sound = null, codeFont = null }) {
-    const baseTui = {
+export function createTheme({ id, label, description, group = THEME_GROUP_OTHER, page, terminal, palette = {}, icon = null, sound = null, codeFont = null }) {
+    const basePalette = {
         background: page?.background || terminal?.background || "#000000",
         surface: terminal?.background || page?.background || "#000000",
         foreground: terminal?.foreground || page?.foreground || "#ffffff",
@@ -121,9 +121,9 @@ export function createTheme({ id, label, description, group = THEME_GROUP_OTHER,
         codeFont: codeFont || null,
         page,
         terminal,
-        tui: {
-            ...baseTui,
-            ...tui,
+        palette: {
+            ...basePalette,
+            ...palette,
         },
     });
 }

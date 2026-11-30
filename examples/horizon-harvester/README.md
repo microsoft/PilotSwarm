@@ -122,7 +122,7 @@ horizon-harvester/
 │   │   └── librarian.agent.md      # reader — search + graph pivot
 │   ├── plugin.json
 │   ├── session-policy.json         # allowlist: only the two named agents
-│   └── tui-splash.txt
+│   └── splash.txt
 ├── scripts/
 │   ├── cleanup-local-db.js     # cleanup/teardown (wrapped by clean-horizon-harvester-sample.sh)
 │   └── graph-to-mermaid.mjs    # graph → Markdown/Mermaid export (wrapped by export-horizon-harvester-graph.sh)

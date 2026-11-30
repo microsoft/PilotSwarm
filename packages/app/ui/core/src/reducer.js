@@ -2080,17 +2080,74 @@ function baseReducer(state, action) {
                 return state;
             }
             const nextFollowBottom = Boolean(action.followBottom);
-            if (state.ui.followBottom?.[action.pane] === nextFollowBottom) {
+            const activeSessionId = state.sessions.activeSessionId;
+            const clearChatAnchor = action.pane === "chat"
+                && nextFollowBottom
+                && Boolean(activeSessionId)
+                && state.ui.chatScrollAnchorBySession?.[activeSessionId] != null;
+            if (state.ui.followBottom?.[action.pane] === nextFollowBottom && !clearChatAnchor) {
                 return state;
+            }
+            let nextChatAnchors = state.ui.chatScrollAnchorBySession;
+            if (clearChatAnchor) {
+                nextChatAnchors = { ...(state.ui.chatScrollAnchorBySession || {}) };
+                delete nextChatAnchors[activeSessionId];
             }
             return {
                 ...state,
                 ui: {
                     ...state.ui,
+                    ...(clearChatAnchor ? { chatScrollAnchorBySession: nextChatAnchors } : {}),
                     followBottom: {
                         ...(state.ui.followBottom || {}),
                         [action.pane]: nextFollowBottom,
                     },
+                },
+            };
+        }
+
+        case "ui/chatScrollAnchor": {
+            const sessionId = String(action.sessionId || "").trim();
+            if (!sessionId) return state;
+            const current = state.ui.chatScrollAnchorBySession?.[sessionId] ?? null;
+            const rawRatio = Number(action.anchor?.ratio);
+            const rawBlockRatio = Number(action.anchor?.blockRatio);
+            const next = action.anchor && typeof action.anchor === "object"
+                ? {
+                    key: String(action.anchor.key || ""),
+                    occurrence: Math.max(0, Math.floor(Number(action.anchor.occurrence) || 0)),
+                    leafIndex: Number.isInteger(Number(action.anchor.leafIndex)) ? Number(action.anchor.leafIndex) : -1,
+                    offsetPx: Number.isFinite(Number(action.anchor.offsetPx)) ? Math.round(Number(action.anchor.offsetPx)) : 0,
+                    ratio: Number.isFinite(rawRatio) ? Math.max(0, Math.min(1, Math.round(rawRatio * 1000) / 1000)) : 0,
+                    blockOffsetPx: Number.isFinite(Number(action.anchor.blockOffsetPx))
+                        ? Math.round(Number(action.anchor.blockOffsetPx))
+                        : (Number.isFinite(Number(action.anchor.offsetPx)) ? Math.round(Number(action.anchor.offsetPx)) : 0),
+                    blockRatio: Number.isFinite(rawBlockRatio) ? Math.max(0, Math.min(1, Math.round(rawBlockRatio * 1000) / 1000)) : 0,
+                    scrollTop: Number.isFinite(Number(action.anchor.scrollTop)) ? Math.max(0, Math.round(Number(action.anchor.scrollTop))) : 0,
+                }
+                : null;
+            if (
+                current === next
+                || (current && next
+                    && current.key === next.key
+                    && current.occurrence === next.occurrence
+                    && current.leafIndex === next.leafIndex
+                    && current.offsetPx === next.offsetPx
+                    && current.ratio === next.ratio
+                    && current.blockOffsetPx === next.blockOffsetPx
+                    && current.blockRatio === next.blockRatio
+                    && current.scrollTop === next.scrollTop)
+            ) {
+                return state;
+            }
+            const nextAnchors = { ...(state.ui.chatScrollAnchorBySession || {}) };
+            if (next) nextAnchors[sessionId] = next;
+            else delete nextAnchors[sessionId];
+            return {
+                ...state,
+                ui: {
+                    ...state.ui,
+                    chatScrollAnchorBySession: nextAnchors,
                 },
             };
         }
@@ -2360,6 +2417,250 @@ function baseReducer(state, action) {
                 },
             };
         }
+        case "sessions/initialPageSeed": {
+            // Cold-boot fast seed from page 1 (+ optional deep-link target) while
+            // pages 2..N drain in the background. Intentionally does NOT flip
+            // listingSeen = true, prune openTerminatedIds/pinnedIds, or treat
+            // rows as newly arrived against a baseline.
+            const incoming = Array.isArray(action.sessions) ? action.sessions : [];
+            if (incoming.length === 0) return state;
+            const nowMs = Date.now();
+            const byId = { ...state.sessions.byId };
+            for (const groupRow of (state.sessions.groupRows || [])) {
+                byId[groupRow.sessionId] = state.sessions.byId[groupRow.sessionId] || groupRow;
+            }
+            for (const session of incoming) {
+                if (!session?.sessionId || isWorkflowTestBench(session)) continue;
+                const previous = byId[session.sessionId];
+                byId[session.sessionId] = retainSessionWarnings(previous, mergeDefinedSessionFields(previous, session),
+                    state.history.bySessionId.get(session.sessionId)?.events, nowMs);
+            }
+            const countedById = applyActiveDescendantCounts(byId);
+            const rowStatusById = applyRowVisualStatuses(state.sessions.byId, countedById, nowMs);
+            const mergedSessions = Object.values(rowStatusById);
+            const hasExistingOrder = Object.keys(state.sessions.orderById || {}).length > 0
+                && state.sessions.listingSeen === true
+                && !state.sessions.orderProvisional;
+            const initialCollapsedIds = collectDefaultCollapsedSessionIds(mergedSessions);
+            const previousCollapsedIdsExplicit = Boolean(state.sessions.collapsedIdsExplicit);
+            const {
+                orderById,
+                nextOrderOrdinal,
+            } = hasExistingOrder
+                ? assignStableSessionOrder(
+                    state.sessions.orderById,
+                    state.sessions.nextOrderOrdinal,
+                    mergedSessions,
+                )
+                : assignInitialSessionOrder(mergedSessions, state.sessions.pinnedIds);
+            const collapsedIds = previousCollapsedIdsExplicit
+                ? cloneCollapsedIds(state.sessions.collapsedIds)
+                : initialCollapsedIds;
+            const flat = buildSessionTree(
+                mergedSessions,
+                collapsedIds,
+                orderById,
+                state.sessions.pinnedIds,
+                state.sessions.manualOrder,
+                terminatedTreeOptions(state.sessions),
+            );
+            const nextSessions = {
+                ...state.sessions,
+                byId: rowStatusById,
+                collapsedIds,
+                flat,
+                orderById,
+                nextOrderOrdinal,
+                orderProvisional: state.sessions.listingSeen !== true,
+            };
+            const selection = applyVisibleSessionSelection(state, nextSessions);
+            return {
+                ...state,
+                sessions: selection.sessions,
+                ui: selection.ui,
+            };
+        }
+        case "sessions/deltaLoaded": {
+            const incoming = Array.isArray(action.sessions) ? action.sessions : [];
+            if (incoming.length === 0) return state;
+            const nowMs = Date.now();
+            const deletedIds = [];
+            const upserts = [];
+            for (const session of incoming) {
+                if (!session?.sessionId) continue;
+                if (session.deletedAt != null || session.deleted === true) {
+                    if (!state.sessions.byId[session.sessionId]?.isGroup) {
+                        deletedIds.push(session.sessionId);
+                    }
+                    continue;
+                }
+                if (isWorkflowTestBench(session)) continue;
+                upserts.push(session);
+            }
+            if (deletedIds.length === 0 && upserts.length === 0) return state;
+
+            const deletedSet = new Set(deletedIds);
+            const nextMap = { ...state.sessions.byId };
+            let anyDeleted = false;
+            for (const deletedId of deletedSet) {
+                if (Object.hasOwn(nextMap, deletedId)) {
+                    delete nextMap[deletedId];
+                    anyDeleted = true;
+                }
+            }
+            for (const session of upserts) {
+                if (deletedSet.has(session.sessionId)) continue;
+                const previous = nextMap[session.sessionId];
+                nextMap[session.sessionId] = retainSessionWarnings(previous, mergeDefinedSessionFields(previous, session),
+                    state.history.bySessionId.get(session.sessionId)?.events, nowMs);
+            }
+
+            const countedById = applyActiveDescendantCounts(nextMap);
+            const rowStatusById = applyRowVisualStatuses(state.sessions.byId, countedById, nowMs);
+            let anyChanged = anyDeleted;
+            if (!anyChanged) {
+                for (const [sessionId, session] of Object.entries(rowStatusById)) {
+                    if (session !== state.sessions.byId[sessionId]) { anyChanged = true; break; }
+                }
+            }
+            if (!anyChanged) return state;
+
+            const mergedSessions = Object.values(rowStatusById);
+            const initialCollapsedIds = collectDefaultCollapsedSessionIds(mergedSessions);
+            const previousCollapsedIdsExplicit = Boolean(state.sessions.collapsedIdsExplicit);
+            const collapsedIds = previousCollapsedIdsExplicit
+                ? cloneCollapsedIds(state.sessions.collapsedIds)
+                : initialCollapsedIds;
+            const hadBaseline = state.sessions.listingSeen === true;
+            const previousDefaultCollapsedIds = hadBaseline ? collectDefaultCollapsedSessionIds(Object.values(state.sessions.byId)) : null;
+            if (previousCollapsedIdsExplicit && hadBaseline) {
+                for (const sessionId of initialCollapsedIds) {
+                    if (!previousDefaultCollapsedIds.has(sessionId)) {
+                        collapsedIds.add(sessionId);
+                    }
+                }
+            }
+            const activeId = state.sessions.activeSessionId;
+            let collapsedIdsExplicit = previousCollapsedIdsExplicit;
+            if (hadBaseline && activeId && !rowStatusById[activeId]?.isGroup
+                && initialCollapsedIds.has(activeId) && !previousDefaultCollapsedIds.has(activeId)
+                && !state.sessions.collapsedIds?.has?.(activeId)) {
+                collapsedIds.delete(activeId);
+                collapsedIdsExplicit = true;
+            }
+
+            const {
+                orderById,
+                nextOrderOrdinal,
+            } = assignStableSessionOrder(
+                state.sessions.orderById,
+                state.sessions.nextOrderOrdinal,
+                mergedSessions,
+            );
+            const survivingPins = prunePinnedIds(state.sessions.pinnedIds, rowStatusById);
+            const survivingSelected = normalizeSessionSelection(state.sessions.selectedIds, rowStatusById);
+            const openTerminatedIds = deletedIds.length > 0
+                ? pruneOpenTerminatedIds(state.sessions.openTerminatedIds, rowStatusById, { goneIds: deletedIds })
+                : state.sessions.openTerminatedIds;
+            const flat = buildSessionTree(
+                mergedSessions,
+                collapsedIds,
+                orderById,
+                survivingPins,
+                state.sessions.manualOrder,
+                { openTerminatedIds },
+            );
+
+            let history = state.history;
+            let files = state.files;
+            let orchestration = state.orchestration;
+            let executionHistory = state.executionHistory;
+            let canvas = state.canvas;
+            let outbox = state.outbox;
+            let sessionStats = state.sessionStats;
+            let ui = state.ui;
+            if (deletedIds.length > 0) {
+                const nextHistoryMap = new Map(state.history.bySessionId);
+                for (const id of deletedSet) nextHistoryMap.delete(id);
+                history = { ...state.history, bySessionId: nextHistoryMap };
+                const discardMany = (slice) => {
+                    if (!slice?.bySessionId) return slice;
+                    let touched = false;
+                    const bySessionId = { ...slice.bySessionId };
+                    for (const id of deletedSet) {
+                        if (Object.hasOwn(bySessionId, id)) {
+                            delete bySessionId[id];
+                            touched = true;
+                        }
+                    }
+                    return touched ? { ...slice, bySessionId } : slice;
+                };
+                files = discardMany(state.files);
+                orchestration = discardMany(state.orchestration);
+                executionHistory = discardMany(state.executionHistory);
+                canvas = discardMany(state.canvas);
+                outbox = discardMany(state.outbox);
+                sessionStats = discardMany(state.sessionStats);
+                const promptDraftBySession = { ...(state.ui.promptDraftBySession || {}) };
+                const promptStatusBySession = { ...(state.ui.promptStatusBySession || {}) };
+                const promptUploads = { ...(state.ui.promptUploads || {}) };
+                for (const id of deletedSet) {
+                    delete promptDraftBySession[id];
+                    delete promptStatusBySession[id];
+                    delete promptUploads[id];
+                }
+                ui = {
+                    ...state.ui,
+                    promptDraftBySession,
+                    promptStatusBySession,
+                    promptUploads,
+                    promptAttachments: (state.ui.promptAttachments || []).filter((attachment) => !deletedSet.has(attachment?.sessionId)),
+                    promptEdit: deletedSet.has(state.ui.promptEdit?.sessionId) ? null : state.ui.promptEdit,
+                };
+            }
+
+            const upsertedIds = new Set(upserts.map((row) => row.sessionId));
+            const nextGoneIds = [...new Set([
+                ...(state.sessions.goneIds || []).filter((id) => !upsertedIds.has(id)),
+                ...deletedIds,
+            ])].slice(-1000);
+            const nextActiveSessionId = deletedSet.has(state.sessions.activeSessionId)
+                ? null
+                : state.sessions.activeSessionId;
+
+            const nextSessions = {
+                ...state.sessions,
+                byId: rowStatusById,
+                goneIds: nextGoneIds,
+                collapsedIds,
+                collapsedIdsExplicit,
+                openTerminatedIds,
+                pinnedIds: survivingPins,
+                selectedIds: survivingSelected,
+                selectMode: state.sessions.selectMode && survivingSelected.length > 0,
+                flat,
+                activeSessionId: nextActiveSessionId,
+                orderById,
+                nextOrderOrdinal,
+            };
+            const baseState = {
+                ...state,
+                history,
+                files,
+                orchestration,
+                executionHistory,
+                canvas,
+                outbox,
+                sessionStats,
+                ui,
+            };
+            const selection = applyVisibleSessionSelection(baseState, nextSessions);
+            return {
+                ...baseState,
+                sessions: selection.sessions,
+                ui: selection.ui,
+            };
+        }
         case "sessions/loaded": {
             const byId = {};
             let anyChanged = false;
@@ -2407,9 +2708,11 @@ function baseReducer(state, action) {
                     if (!state.sessions.byId[id]) { anyChanged = true; break; }
                 }
             }
-            if (!anyChanged) return state;
+            if (!anyChanged && state.sessions.listingSeen === true && !state.sessions.orderProvisional) return state;
             const mergedSessions = Object.values(rowStatusById);
-            const hasExistingOrder = Object.keys(state.sessions.orderById || {}).length > 0;
+            const hasExistingOrder = Object.keys(state.sessions.orderById || {}).length > 0
+                && state.sessions.listingSeen === true
+                && !state.sessions.orderProvisional;
             const initialCollapsedIds = collectDefaultCollapsedSessionIds(mergedSessions);
             const previousCollapsedIdsExplicit = Boolean(state.sessions.collapsedIdsExplicit);
             const {
@@ -2479,6 +2782,7 @@ function baseReducer(state, action) {
                 collapsedIdsExplicit,
                 openTerminatedIds,
                 listingSeen: true,
+                orderProvisional: false,
                 pinnedIds: survivingPins,
                 selectedIds: survivingSelected,
                 selectMode: state.sessions.selectMode && survivingSelected.length > 0,
@@ -2861,7 +3165,7 @@ function baseReducer(state, action) {
         // The stored list spans every level; ordering only ever compares
         // siblings, so writing a global list is safe and keeps one array to
         // persist. The reducer is deliberately permissive about ids it does
-        // not recognise — the desktop is the only writer, but a phone or TUI
+        // not recognise — the desktop is the only writer, but a phone or host
         // may hold a narrower slice of the fleet, and dropping unknown ids
         // here would let the smaller surface erase the larger one's placements.
         case "sessions/reorder": {
@@ -3062,6 +3366,8 @@ function baseReducer(state, action) {
             for (const id of ids) delete nextChatScroll[id];
             const nextChatFollowBottom = { ...(state.ui.chatFollowBottomBySession || {}) };
             for (const id of ids) delete nextChatFollowBottom[id];
+            const nextChatAnchors = { ...(state.ui.chatScrollAnchorBySession || {}) };
+            for (const id of ids) delete nextChatAnchors[id];
             const nextDrafts = { ...(state.ui.promptDraftBySession || {}) };
             const nextStatuses = { ...(state.ui.promptStatusBySession || {}) };
             for (const id of ids) {
@@ -3083,6 +3389,7 @@ function baseReducer(state, action) {
                     ...state.ui,
                     chatScrollBySession: nextChatScroll,
                     chatFollowBottomBySession: nextChatFollowBottom,
+                    chatScrollAnchorBySession: nextChatAnchors,
                     promptDraftBySession: nextDrafts,
                     promptStatusBySession: nextStatuses,
                     // This is memory-pressure eviction, not terminal session
@@ -4268,6 +4575,12 @@ function baseReducer(state, action) {
                     restoreArtifactId: action.origin === "chat"
                         ? (action.restoreArtifactId ?? state.files.restoreArtifactId ?? null)
                         : null,
+                    restoreMobilePane: action.origin === "chat"
+                        ? (action.restoreMobilePane ?? state.files.restoreMobilePane ?? null)
+                        : null,
+                    restoreInspectorTab: action.origin === "chat"
+                        ? (action.restoreInspectorTab ?? state.files.restoreInspectorTab ?? null)
+                        : null,
                 },
             };
 
@@ -4423,6 +4736,19 @@ function baseReducer(state, action) {
             const previous = state.ui.workflowTabs?.[ownerId] || {};
             if (Object.entries(action.patch).every(([key, value]) => previous[key] === value)) return state;
             return { ...state, ui: { ...state.ui, workflowTabs: { ...(state.ui.workflowTabs || {}), [ownerId]: { ...previous, ...action.patch } } } };
+        }
+
+        // Review ux-tester-fixes round 3 (B): what a session's Workflow tab rendered ({ screen, runId, definitionId,
+        // revision }; workflowTabScreenOf), per owner, so the portal's Back and Forward key a place on what was shown.
+        case "ui/workflowTabShown": {
+            const ownerId = typeof action.ownerId === "string" && action.ownerId ? action.ownerId : null;
+            const shown = action.shown && typeof action.shown === "object" ? action.shown : null;
+            if (!ownerId || !shown) return state;
+            const next = { screen: shown.screen ?? null, runId: shown.runId ?? null, definitionId: shown.definitionId ?? null, revision: shown.revision ?? null,
+                field: shown.field ?? null };
+            const previous = state.ui.workflowTabsShown?.[ownerId];
+            if (previous && Object.keys(next).every(key => previous[key] === next[key])) return state;
+            return { ...state, ui: { ...state.ui, workflowTabsShown: { ...(state.ui.workflowTabsShown || {}), [ownerId]: next } } };
         }
 
         // Stage 2.1b: a session's Workflow Definitions as last read ({ items, at, error, unsupported, loading }), per session.

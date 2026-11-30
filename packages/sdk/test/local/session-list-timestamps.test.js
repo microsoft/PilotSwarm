@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PilotSwarmClient } from "../../src/client.ts";
 import { registerActivities } from "../../src/session-proxy.ts";
 import { handleSubAgentAction } from "../../src/orchestration/agents.ts";
-import { handleSubAgentAction as handleFrozenAction } from "../../src/orchestration_1_0_78/agents.ts";
 
 const createdAt = Date.parse("2026-09-15T23:22:58.181Z");
 const updatedAt = Date.parse("2026-09-17T09:32:04.000Z");
@@ -143,16 +142,13 @@ describe("list_sessions timestamps", () => {
         ]);
     });
 
-    it("passes activity timestamps into the new durable followup without changing the old workflow", async () => {
+    it("passes activity timestamps into the durable followup", async () => {
         const filters = { includeSystem: true, ownerQuery: "Alice", ownerKind: "user" };
         const h = harness([row("current")]);
         const latest = runFallback(handleSubAgentAction, JSON.parse(await h.activity({ ...filters, includeTimestamps: true })), filters);
         expect(latest.activityInput).toEqual({ ...filters, includeTimestamps: true });
         expect(latest.prompt).toContain("Created: 2026-09-15T23:22:58.181Z");
         expect(latest.prompt).toContain("Updated: 2026-09-17T09:32:04.000Z");
-        const old = runFallback(handleFrozenAction, JSON.parse(await h.activity(filters)), filters);
-        expect(old.activityInput).toEqual(filters);
-        expect(old.prompt).not.toMatch(/Created:|Updated:/);
     });
 
     it("handles an old worker response during rollout and empty results", () => {

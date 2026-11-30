@@ -33,6 +33,25 @@
 export { PilotSwarmClient, PilotSwarmSession } from "./client.js";
 export type { SessionEventHandler } from "./client.js";
 export { PilotSwarmWorker } from "./worker.js";
+export {
+    DURABLE_SESSION_LATEST_VERSION,
+    DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION,
+    DURABLE_SESSION_RETIRED_MIN_VERSION,
+    DURABLE_SESSION_RETIRED_MAX_VERSION,
+    DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH,
+    DURABLE_SESSION_LEGACY_ARCHIVE_URL,
+    DURABLE_SESSION_LEGACY_BUILD_DOC,
+    ORCHESTRATION_VERSION_RETIRED_CODE,
+    extractSessionOrchestrationVersion,
+    isRetiredSessionOrchestrationVersion,
+    retiredSessionOrchestrationError,
+} from "./orchestration-version.js";
+export type { RetiredSessionOrchestrationError } from "./orchestration-version.js";
+export {
+    DURABLE_SESSION_ORCHESTRATION_NAME,
+    DURABLE_SESSION_ORCHESTRATION_REGISTRY,
+    DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS,
+} from "./orchestration-registry.js";
 export { FEATURE_ALWAYS_ON_NOTICE, FEATURE_FLAGS, FeatureFlagError, FeatureFlagResolutionError, isAlwaysOn } from "./feature-flags.js";
 export type { FeatureKey, FeatureDecision, FeatureDefinition, FeatureSetting, ResolveOptions } from "./feature-flags.js";
 export { FeatureFlagCache } from "./feature-flag-cache.js";
@@ -68,9 +87,13 @@ export type {
     ModelDefaultInput,
     SystemModelDefaultInput,
     ResolvedModelDefault,
+    CreateSessionForWorkflowOptions,
+    CreatedWorkflowCoordinatingSession,
 } from "./management-client.js";
 export { SessionManager } from "./session-manager.js";
 export { ManagedSession } from "./managed-session.js";
+export { TurnEventBatcher } from "./session-proxy.js";
+export type { TurnEventBatcherOptions } from "./session-proxy.js";
 export { SessionBlobStore, createSessionBlobStore } from "./blob-store.js";
 export { FilesystemSessionStore, FilesystemArtifactStore } from "./session-store.js";
 export { PgFactStore, createFactStoreForUrl, createGraphStoreForUrl, resolveFactsTarget, isEnhancedFactStore, EnhancedFactsUnsupportedError } from "./facts-store.js";
@@ -85,7 +108,14 @@ export {
     workflowScriptsDisabledText, workflowScriptsEnabledFromEnv, workflowScriptsOptionFromEnv, workflowScriptNodes,
 } from "./workflow/scripts-gate.js";
 // Workflow: the view of a person who may read a workflow but not change it (adversarial review R2-SF-2).
-export { workflowReaderView } from "./workflow/tools.js";
+export { workflowApprovalAnswers, workflowApprovalState, workflowReaderView, type WorkflowApprovalState } from "./workflow/tools.js";
+export type { SendWorkflowInputRequest, WorkflowInputSendReceipt } from "./workflow/human-commands.js";
+// Workflow: pure compilation and no-write validation (Phase 4).
+export { compileWorkflow } from "./workflow/compiler.js";
+export type { WorkflowCompileResult, WorkflowDiagnostic, WorkflowIR } from "./workflow/compiler.js";
+export { scriptToolRequirements } from "./workflow/script-analysis.js";
+export { validateWorkflowYaml } from "./workflow/validation.js";
+export type { WorkflowValidationDiagnostic, WorkflowValidationResult } from "./workflow/validation.js";
 export type { HorizonEnvConfig } from "./horizon-env.js";
 export { resolveStorageConfig, DEFAULT_DUROXIDE_SCHEMA, DEFAULT_RUNTIME_STORAGE_PROVIDER, DEFAULT_DUROXIDE_STORAGE_PROVIDER } from "./storage-config.js";
 // The pg.Client config for LISTEN connections to the session catalog database.

@@ -532,7 +532,7 @@ The Facts Manager can print a summary periodically in chat (e.g. after each comp
 
 ### 5. Cross-deployment skill portability
 
-User-driven. The user can ask the Facts Manager to export the entire knowledge base (all curated skills, open asks, and optionally retained intakes) as a tar artifact via `write_artifact` + `export_artifact`. The user downloads this and can upload it to another deployment using the artifact upload capability (`Ctrl+A` in TUI or the upload API). On the receiving side, the user tells the Facts Manager to import the uploaded artifact, which reads the tar contents and stores each entry as shared facts. This keeps the mechanism simple — no special export/import protocol, just artifacts and conversation.
+User-driven. The user can ask the Facts Manager to export the entire knowledge base (all curated skills, open asks, and optionally retained intakes) as a tar artifact via `write_artifact` + `export_artifact`. The user downloads this and can upload it to another deployment using the artifact upload capability (`Ctrl+A` in portal or the upload API). On the receiving side, the user tells the Facts Manager to import the uploaded artifact, which reads the tar contents and stores each entry as shared facts. This keeps the mechanism simple — no special export/import protocol, just artifacts and conversation.
 
 ### Self-Configuration Pattern
 

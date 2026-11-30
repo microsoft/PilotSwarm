@@ -107,11 +107,11 @@ test("the plain Definition picker is drawn by the page in every browser: theme g
     const win95 = declared(':root[data-ps-theme="win95"] .ps-wf-tab .ps-workflow-input');
     assert.deepEqual(pick(win95, ["background", "color"]), { background: "#ffffff", color: "var(--w95-dark)" });
     assert.ok(!("background" in drawn) && !("background-color" in drawn), "the theme's ground stays the field's");
-    const ratios = { "workspace-dark": contrastRatio(getTheme("workspace-dark").tui.foreground, getTheme("workspace-dark").tui.background),
+    const ratios = { "workspace-dark": contrastRatio(getTheme("workspace-dark").palette.foreground, getTheme("workspace-dark").palette.background),
         win95: contrastRatio("#000000", "#ffffff") };
     for (const [id, ratio] of Object.entries(ratios)) assert.ok(ratio >= 4.5, `${id}: ${ratio}`);
     // Every other theme's field: its words on its ground (win95's field is the white well above).
-    const low = listThemes().filter(theme => theme.id !== "win95" && !(contrastRatio(theme.tui.foreground, theme.tui.background) >= 4.5))
+    const low = listThemes().filter(theme => theme.id !== "win95" && !(contrastRatio(theme.palette.foreground, theme.palette.background) >= 4.5))
         .map(theme => theme.id);
     assert.deepEqual(low, []);
 });
@@ -165,7 +165,8 @@ test("UXP-GEM-03: a phone's state chip with its time cuts only the end of its la
     assert.equal(declared(".ps-wf-state.has-time > .ps-wf-state-time").flex, "none");
     // DEV at bfa03e9b (WebKit 390 px, measured): the Workflow picker's group shrank below its words, so its picker painted over
     // the chip's first 41 px. In the run bar the group keeps its width (the chip gives way); the picker is that group's.
-    assert.match(source("workflow-tab.js"), /h\("div", \{ className: "ps-wf-bar is-run" \},\n\s*h\(WorkflowNumberPicker,/);
+    // (A phone's compact header, 2026-11-29, has the picker in its first row instead: `compact`.)
+    assert.match(source("workflow-tab.js"), /h\("div", \{ className: `ps-wf-bar is-run\$\{compact \? " is-compact" : ""\}` \},\n\s*compact \? null : h\(WorkflowNumberPicker,/);
     assert.equal(declared(".ps-wf-tab.is-phone .ps-wf-bar.is-run > .ps-wf-picker-group").flex, "none");
     assert.equal(declared(".ps-wf-picker.is-faced").flex, "none");
     assert.equal(declared(".ps-wf-tab.is-phone .ps-wf-bar .ps-wf-state")["min-width"], "0");
@@ -245,12 +246,12 @@ test("UXP-GEM-06: win95's pickers and YAML box have top and left edges seen on t
 
 test("UXP-GEM-06: the Workflow tab's muted words read 4.5:1 on its ground and its panel in every theme; the node marks are 3:1 parts", () => {
     // The portal draws muted words with the theme's grey.
-    assert.match(source("web-app.js"), /root\.style\.setProperty\("--ps-muted", theme\.tui\.gray\);/);
+    assert.match(source("web-app.js"), /root\.style\.setProperty\("--ps-muted", theme\.palette\.gray\);/);
     const low = [];
     for (const theme of listThemes()) {
-        for (const ground of [theme.page.workflowGround ?? theme.tui.background, theme.tui.surface]) {
-            const ratio = contrastRatio(theme.tui.gray, ground);
-            if (!(ratio >= 4.5)) low.push(`${theme.id}: ${theme.tui.gray} on ${ground} ${ratio?.toFixed(2)}`);
+        for (const ground of [theme.page.workflowGround ?? theme.palette.background, theme.palette.surface]) {
+            const ratio = contrastRatio(theme.palette.gray, ground);
+            if (!(ratio >= 4.5)) low.push(`${theme.id}: ${theme.palette.gray} on ${ground} ${ratio?.toFixed(2)}`);
         }
     }
     assert.deepEqual(low, []);

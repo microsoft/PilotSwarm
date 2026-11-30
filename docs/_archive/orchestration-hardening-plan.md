@@ -45,7 +45,7 @@ Rough complexity markers:
 
 The orchestration currently overloads `customStatus` with several jobs at once:
 
-- live state for the TUI (`running`, `waiting`, `input_required`, `error`, `idle`)
+- live state for the portal (`running`, `waiting`, `input_required`, `error`, `idle`)
 - result payloads (`turnResult`, `cmdResponse`, `intermediateContent`)
 - control-plane data (`iteration`, `waitReason`, `pendingQuestion`)
 
@@ -351,12 +351,12 @@ With the hybrid model, `customStatus` becomes a small status vector, likely unde
 Estimated reduction for many active sessions:
 
 - 70-95 percent smaller status payloads
-- less JSON parse churn in TUI polling
+- less JSON parse churn in portal polling
 - less duplication between CMS events, custom status, and transient UI state
 
 ### 3. Simpler session observers and management clients
 
-Today, TUI and clients have to interpret many different shapes inside one status blob.
+Today, portal and clients have to interpret many different shapes inside one status blob.
 
 With versioned KV payloads:
 
@@ -490,7 +490,7 @@ Instead:
    - `meta.pendingQuestion`
    - `command.<cmdId>`
 3. shrink `customStatus` to pointers and versions
-4. update TUI/client readers to follow those pointers
+4. update portal/client readers to follow those pointers
 
 This gives the value of the new model without a full control-flow rewrite.
 
@@ -530,7 +530,7 @@ Expose or wrap:
 - `waitForValue`
 - `getKvAllValues`
 
-Then teach `PilotSwarmClient`, `PilotSwarmManagementClient`, and the TUI to use a
+Then teach `PilotSwarmClient`, `PilotSwarmManagementClient`, and the portal to use a
 small response-state adapter instead of reaching into raw status blobs.
 
 ## Suggested Target State
@@ -570,7 +570,7 @@ subagents.snapshot
 
 ### 1. KV schema becomes a product surface
 
-Once the TUI and clients depend on key names, those names become part of the
+Once the portal and clients depend on key names, those names become part of the
 effective compatibility contract.
 
 Mitigation:
@@ -609,4 +609,4 @@ It is:
 4. then simplify the control flow around that cleaner state model
 
 That should reduce status churn, shrink continue-as-new input, and make both the
-runtime and the TUI easier to reason about.
+runtime and the portal easier to reason about.

@@ -1,5 +1,5 @@
 // Owner decision local-time-20261104: the portal shows every time in the reader's own time zone (the browser's; the
-// terminal machine's in the TUI) with the zone's short name, and no fixed "UTC"; stored data and the APIs stay ISO UTC.
+// terminal machine's in the host) with the zone's short name, and no fixed "UTC"; stored data and the APIs stay ISO UTC.
 // This file fixes its own zone to America/Los_Angeles, so no result depends on the zone of the machine that runs it;
 // UTC and Los Angeles are also checked by name.
 //
