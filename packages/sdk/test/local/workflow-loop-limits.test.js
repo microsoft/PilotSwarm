@@ -104,7 +104,8 @@ describe("Loop limits (Change C: maxVisits and wait.totalSeconds)", () => {
                 { ordinal: 4, outcome: "exhausted", attempts: 0, output: { n: 3, ran: true } },
             ]);
 
-            // 2. wait.totalSeconds across 3 visits: totalSeconds=3, napSeconds=2.
+            // 2. wait.totalSeconds across 3 visits: totalSeconds=7, napSeconds=4. The total runs from visit 1's entry,
+            // so visit 2 (after one nap) has 3 s to spare and visit 3 (after two naps, 8 s) is always past it.
             const s2 = await saveSessionWorkflowDefinition(h.host, {
                 ownerSessionId: chat, name: "receive-total-wait", yaml: TOTAL_WAIT_YAML, expected: null,
                 actor: { kind: "session", sessionId: chat }, operationId: "save-total-wait",
@@ -116,7 +117,7 @@ describe("Loop limits (Change C: maxVisits and wait.totalSeconds)", () => {
                 ...h.host,
                 duroxideClient: { ...h.client, startOrchestrationVersioned: async (...args) => { capturedStart = args; } },
             }, {
-                ownerSessionId: chat, definition: { name: "receive-total-wait" }, inputs: { totalSeconds: 3, napSeconds: 2 },
+                ownerSessionId: chat, definition: { name: "receive-total-wait" }, inputs: { totalSeconds: 7, napSeconds: 4 },
                 actor: ENGINE, operationId: "start-total-wait-3visits", owner: OWNER,
             });
             for (const seq of [1, 2, 3]) {

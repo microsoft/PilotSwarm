@@ -173,15 +173,27 @@ describe("retained older orchestration versions (1.0.82..1.0.85 -> 1.0.86)", () 
                             `${version} still on ${version} after Turn 2`,
                         ).toBe(version);
 
-                        // Upgrade handoff: setSessionModel triggers versionedContinueAsNew -> 1.0.86
+                        // Upgrade handoff: setSessionModel triggers versionedContinueAsNew -> 1.0.86.
+                        // The new execution first runs a "Continue on <model>." turn. Wait until its
+                        // reply is published, or Turn 3's sendAndWait takes that reply as its own.
                         await mgmt.setSessionModel(session.sessionId, UPGRADED_QUALIFIED_MODEL);
 
                         await waitForCondition(async () => {
                             const currentVersion = await sessionOrchestrationVersion(client, session.sessionId);
+                            if (currentVersion !== DURABLE_SESSION_LATEST_VERSION) return false;
+                            // Read the reply before the status. An idle read first could be the switch's
+                            // own idle, from before the "Continue on" turn started.
+                            const events = await catalog.getSessionEvents(session.sessionId);
+                            if (!events.some(
+                                (ev) => ev.eventType === "assistant.message"
+                                    && String(ev.data?.content ?? "").includes(`MODEL_SWITCH_ACK:${UPGRADED_MODEL_NAME}`),
+                            )) {
+                                return false;
+                            }
                             const row = await catalog.getSession(session.sessionId);
-                            return currentVersion === DURABLE_SESSION_LATEST_VERSION
-                                && row?.model === UPGRADED_QUALIFIED_MODEL
-                                && row?.state === "idle";
+                            return row?.model === UPGRADED_QUALIFIED_MODEL
+                                && row?.state === "idle"
+                                && (await session.getInfo())?.status === "idle";
                         }, 90_000, 300);
 
                         const executions = await duroxideClient.listExecutions(orchId);
