@@ -197,7 +197,7 @@ describe("SessionBlobStore", () => {
         // MI-mode invariant: when the store is constructed via the
         // managed-identity factory branch (no shared-key credential),
         // generateArtifactSasUrl() must refuse with a typed error so
-        // callers (TUI / portal) know to proxy the download through the
+        // callers (portal) know to proxy the download through the
         // worker instead of relying on a shared-key SAS. This is the
         // contract the JSDoc on createSessionBlobStore() and on
         // generateArtifactSasUrl() promises; locking it in a test means

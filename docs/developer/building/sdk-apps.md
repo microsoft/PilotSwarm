@@ -199,8 +199,8 @@ Your worker can also contribute defaults to every session through:
 
 If the same plugin also powers the shipped UI packages, `plugin.json` may additionally define:
 
-- `tui.title`, `tui.splash`, `tui.splashFile` for the CLI/TUI, plus optional
-  `tui.splashMobile` / `tui.splashMobileFile` — a narrow-viewport splash
+- `palette.title`, `palette.splash`, `palette.splashFile` for the CLI/portal, plus optional
+  `palette.splashMobile` / `palette.splashMobileFile` — a narrow-viewport splash
   variant swapped in when the main art is wider than the pane
 - `portal.branding.title`, `portal.branding.pageTitle`, `portal.branding.splash`,
   `portal.branding.splashFile`, optional `portal.branding.splashMobile` /
@@ -215,7 +215,7 @@ Flat legacy keys such as `portal.title` and `portal.loadingMessage` are still
 accepted for backwards compatibility, but nested `portal.branding` /
 `portal.ui` / `portal.auth` is the preferred shape.
 
-Portal branding falls back to `portal.*`, then the matching `tui.*` values, and
+Portal branding falls back to `portal.*`, then the matching `portal.*` values, and
 finally PilotSwarm defaults. Portal auth is provider-based; the built-in
 optional provider is Entra ID, but the portal core no longer assumes Entra as
 the only supported option.

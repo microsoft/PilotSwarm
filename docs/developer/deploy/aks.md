@@ -443,8 +443,8 @@ to keep endpoint substitution; hard-code the URL to opt out.
 ### Local Development
 
 Local dev outside Azure (e.g. kind, k3d, plain Docker) is **not** part
-of the IaC path. Use the legacy local scripts (`./run.sh`,
-`scripts/deploy-aks.sh`) for those scenarios. The IaC path assumes an
+of the IaC path. Use the local scripts (`scripts/portal-start.sh`,
+`scripts/local-pilotswarm.sh`, `scripts/deploy-aks.sh`) for those scenarios. The IaC path assumes an
 Azure target.
 
 ### Querying Logs (KQL)
@@ -637,9 +637,9 @@ surface from the worker pods:
 
 - package the same app plugin into the portal image
 - set `PLUGIN_DIRS` in the portal deployment so the web process can read
-  `plugin.json.portal`, `plugin.json.tui`, creatable agent metadata, and
+  `plugin.json.portal`, `plugin.json.portal.branding`, creatable agent metadata, and
   session policy
-- keep portal branding in `plugin.json.portal`, using `plugin.json.tui` as a
+- keep portal branding in `plugin.json.portal`, using `plugin.json.portal.branding` as a
   fallback or shared source only when that is intentional
 
 If the portal pod cannot see the app plugin, the browser UI falls back to
@@ -648,11 +648,11 @@ supports named agents.
 
 The portal process also hosts the versioned Web API — HTTP `/api/v1` and
 WebSocket `/api/v1/ws` — used by the SDK's web mode, the
-`pilotswarm-sdk/api` package, and `pilotswarm remote --api-url` (see
+`pilotswarm-sdk/api` package, and the CLI (`pilotswarm auth` / `pilotswarm agents`, see
 [`docs/api/reference.md`](../../api/reference.md)). This requires **no new
 ingress rules**: the existing portal ingress (path `/` prefix, 3600s
 WebSocket timeouts) already covers `/api/v1` and `/api/v1/ws`, and the
-readiness probe stays `/api/health`. TUI and SDK users of the deployment
+readiness probe stays `/api/health`. portal and SDK users of the deployment
 need exactly one value: the portal URL.
 
 Portal auth is provider-based. For the shipped Entra add-on, add these env vars
@@ -867,10 +867,10 @@ The client talks to the portal's Web API (`/api/v1` + `/api/v1/ws`) — see
 `{ store: DATABASE_URL }` construction is internal (workers, portal-host
 embedding, and internal testing only); don't use it for client apps.
 
-Or use the TUI in remote mode — the only value you need is the portal URL:
+Or use the portal in remote mode — the only value you need is the portal URL:
 
 ```bash
-npx pilotswarm remote --api-url https://<portal-url>
+npx pilotswarm auth login --api-url https://<portal-url>
 ```
 
 Auth is discovered from the deployment: a no-auth portal starts
@@ -887,7 +887,7 @@ npx pilotswarm auth logout --api-url https://<portal-url>
 No `DATABASE_URL` and no `kubectl` needed — logs stream over the API.
 (`PILOTSWARM_API_URL`, e.g. in `.env.remote`, works instead of the flag.)
 
-> **Operator note.** `pilotswarm remote --store "$DATABASE_URL"` still
+> **Operator note.** `pilotswarm agents --store "$DATABASE_URL"` still
 > works for direct database access, but it is for operators/internal use.
 > `--api-url` and `--store` together are an error.
 
@@ -963,7 +963,7 @@ deploy, then start them:
 
 ```bash
 # 1. Stop every worker and wait until none runs. Start nothing of the new
-#    release that starts sessions (portal, MCP server, TUI) before this ends.
+#    release that starts sessions (portal, MCP server, portal) before this ends.
 kubectl scale deployment/copilot-runtime-worker -n copilot-runtime --replicas=0
 kubectl wait pod -n copilot-runtime -l app.kubernetes.io/component=worker --for=delete --timeout=10m
 
@@ -982,12 +982,62 @@ Existing sessions keep replaying on the frozen 1.0.82 and move to 1.0.83 at
 their next continue-as-new. For the GitOps path (Flux), see "Upgrading to
 this release: stop, deploy, start" in `deploy/scripts/README.md`.
 
+### Upgrading to whole child Workflow results (stop, deploy, start)
+
+The release that sends a child Workflow's whole result to its parent must not
+roll the workers either. Stop every worker, deploy, then start them, with the
+same commands as above. There is no CMS migration and no orchestration or
+Workflow controller version change.
+
+Why: the child's `WorkflowEnded@1` notice to its parent has a new form. It
+names the child's `runId` and carries outputs up to 195,584 bytes (was
+16 KiB). An old worker that replays a new-style `WorkflowEnded@1` notice fails
+with `OPERATION_CONFLICT`: the notice that a new worker stored differs from the
+one the old worker builds. The parent still has the message.
+
+Before the upgrade, check fan-out parents: child outputs from about 16 KiB to
+195,584 bytes now arrive whole instead of as metadata only, and can pass a
+later limit that the same definition met before: a parallel join (256 KiB), a
+`send` (16 KiB) or the run's output (256 KiB). See "Keep only what you need
+from each child" in [the Workflows guide](../../user-guide/workflows.md).
+
+Rollback: drain child end notices first. Let running child Workflows finish,
+and keep the new workers up until every ended child has told its parent (no
+child end notice is pending or retrying). Then stop every worker, deploy the
+older release, and start them.
+
+### Upgrading to Workflow re-run from a step (migration 0104; stop, deploy, start)
+
+The release that lets a person or agent re-run a Workflow from a step adds
+migration `0104` (the re-run columns of `workflow_runs`,
+`workflow_node_executions` and `workflow_inbox`). Do not roll it:
+
+1. Scale every worker, the portal and any Web-mode MCP deployment to `0`
+   replicas, and wait until no pod runs (the commands in "Upgrading to
+   orchestration 1.0.83" above).
+2. Deploy the new image. The new release applies `0104` when it starts.
+3. Start the workers, then the portal and the MCP server.
+
+Rollback: an older worker cannot run a re-run (it has no pass-over over
+reused visits). Before you deploy a pre-re-run image, let every active re-run
+finish, or cancel it, until this query returns `0`:
+
+```sql
+SELECT count(*) FROM workflow_runs
+WHERE rerun_of_run_id IS NOT NULL AND status IN ('admitted', 'running', 'paused');
+```
+
+(Prefix the table with the deployment's Workflow schema.) Then stop every
+worker, deploy the older release, and start them. The `0104` columns stay.
+
 ### Rolling Update
 
 Use a rolling update only for a release that keeps the default session
-orchestration version. A release that changes it, such as the one that makes
-1.0.83 the default, is deployed by stop, deploy, start (above): during a
-rolling update an old worker can take a session of the new version and fail it.
+orchestration version and whose release notes do not ask for stop, deploy,
+start. A release that changes it, such as the one that makes 1.0.83 the
+default, is deployed by stop, deploy, start (above): during a rolling update an
+old worker can take a session of the new version and fail it. The release with
+whole child Workflow results is also stop, deploy, start (above).
 
 ```bash
 # Rebuild and push
@@ -1118,16 +1168,16 @@ Then deploy:
 kubectl apply -f deploy/k8s/worker-deployment-alpha.yaml
 ```
 
-### Connect The TUI To A Specific Namespace
+### Connect The portal To A Specific Namespace
 
-Point the TUI at that deployment's portal URL — logs stream over the API,
+Point the portal at that deployment's portal URL — logs stream over the API,
 so no `kubectl` access or namespace/label flags are needed:
 
 ```bash
-npx pilotswarm remote --api-url https://<alpha-portal-url>
+npx pilotswarm auth login --api-url https://<alpha-portal-url>
 ```
 
-If the deployment runs Entra auth, the TUI walks you through a
+If the deployment runs Entra auth, the portal walks you through a
 browser sign-in (or run `npx pilotswarm auth login --api-url
 https://<alpha-portal-url>` first).
 
@@ -1135,7 +1185,7 @@ https://<alpha-portal-url>` first).
 > log-tail flags (`-c`/`--namespace`/`--label`) apply:
 >
 > ```bash
-> node packages/app/tui/bin/tui.js remote \
+> node packages/app/cli/bin/cli.js remote \
 >     --env .env.alpha \
 >     --namespace copilot-alpha \
 >     --label app.kubernetes.io/component=worker

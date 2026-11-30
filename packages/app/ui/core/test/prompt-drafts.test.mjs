@@ -2,7 +2,7 @@
 // session it was written in. `sessions/selected` stashes the outgoing draft
 // (text + staged attachments) and restores the incoming one — the same shape
 // as the per-session chat-scroll memory. Shared reducer, so this covers both
-// the portal and the TUI.
+// the portal.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { appReducer } from "../src/reducer.js";

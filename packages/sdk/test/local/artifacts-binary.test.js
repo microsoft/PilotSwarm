@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, vi } from "vitest";
-import { NodeSdkTransport } from "../../../app/tui/src/node-sdk-transport.js";
+import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { FilesystemArtifactStore, resolveArtifactUpload } from "../../src/session-store.ts";
 import { assert, assertEqual, assertIncludes } from "../helpers/assertions.js";
 

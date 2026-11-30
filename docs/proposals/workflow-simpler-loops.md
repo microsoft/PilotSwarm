@@ -40,7 +40,7 @@ wait_child:
 - **Selection:** Entry claims the earliest accepted, unconsumed inbox message whose contract is in the list (`from` and `correlate` apply to every listed contract). An arriving message completes a pending receive when its contract is in the list; unlisted contracts remain unclaimed. A message that arrives at or after a receive's deadline is not taken by that visit; it stays in the inbox, where a later eligible receive can still take it, until its TTL.
 - **Single-contract form:** Unchanged (`received` outcome, raw payload output, unchanged stored IR).
 - **Test mode:** A `receive` fixture for a multi-contract receive supplies `{ contract, payload }` naming one of the listed contracts.
-- **UI:** Shared portal and TUI views list all contracts on the node, display contract names on edges, and show the contract and resolved sender name (omitting raw session IDs when unnamed) on each visit.
+- **UI:** Shared portal views list all contracts on the node, display contract names on edges, and show the contract and resolved sender name (omitting raw session IDs when unnamed) on each visit.
 
 ### B. Read the Latest Output of an Earlier State (`${states.<id>.output}`)
 

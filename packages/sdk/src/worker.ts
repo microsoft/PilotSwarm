@@ -16,6 +16,8 @@ import { registerActivities } from "./session-proxy.js";
 import {
     DURABLE_SESSION_ORCHESTRATION_NAME,
     DURABLE_SESSION_ORCHESTRATION_REGISTRY,
+    DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS,
+    createRetiredOrchestrationSentinel,
 } from "./orchestration-registry.js";
 import { PgSessionCatalog, resolveEffectiveSpawnOwner } from "./cms.js";
 import { createAgentDiscoveryTool } from "./agent-discovery.js";
@@ -1065,6 +1067,67 @@ export class PilotSwarmWorker {
             this.config.testOptions?.intakeAdmissionRetryDelaysMs ? { intakeAdmissionRetryDelaysMs: this.config.testOptions.intakeAdmissionRetryDelaysMs } : undefined,
         );
 
+        // Fast-fail sentinels for retired orchestration versions (1.0.26..1.0.81).
+        // Registered BEFORE active versions so Duroxide receives versions in
+        // strictly increasing semver order, and kept out of
+        // DURABLE_SESSION_ORCHESTRATION_REGISTRY so worker capabilities
+        // advertise only active supported versions.
+        //
+        // I1: Duroxide's finalize_turn can overwrite a step-0 generator throw
+        // with a Nondeterminism cancellation mismatch when the retired history
+        // holds cancelled race futures. Persist the actionable error durably to
+        // CMS (state="error", lastError, session.error event) via a best-effort
+        // observer whenever a sentinel fires so the operator/user always sees
+        // ORCHESTRATION_VERSION_RETIRED + the archive branch/guide pointer.
+        const onRetiredSentinelTriggered = ({ version, sessionId, error }: {
+            version: string;
+            sessionId?: string;
+            error: ReturnType<typeof import("./orchestration-version.js").retiredSessionOrchestrationError>;
+        }) => {
+            if (!sessionId || !this._catalog) return;
+            const catalog = this._catalog;
+            const nodeId = this.config.workerNodeId;
+            void (async () => {
+                // N4: skip CMS writes when the session was already soft-deleted
+                // (for example, deleteSession soft-deletes before cancelling).
+                try {
+                    const existing = await catalog.getSession(sessionId);
+                    if (!existing || existing.deletedAt) return;
+                } catch {
+                    return;
+                }
+                try {
+                    await catalog.updateSession(sessionId, {
+                        state: "error",
+                        lastError: error.message,
+                        waitReason: null,
+                        lastActiveAt: new Date(),
+                    });
+                } catch {}
+                try {
+                    await catalog.recordEvents(sessionId, [{
+                        eventType: "session.error",
+                        data: {
+                            code: error.code,
+                            version,
+                            message: error.message,
+                            retiredRange: error.retiredRange,
+                            supportedRange: error.supportedRange,
+                            archiveBranch: error.archiveBranch,
+                            archiveUrl: error.archiveUrl,
+                            buildGuide: error.buildGuide,
+                        },
+                    }], nodeId);
+                } catch {}
+            })();
+        };
+        for (const sentinel of DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS) {
+            this.runtime.registerOrchestrationVersioned(
+                DURABLE_SESSION_ORCHESTRATION_NAME,
+                sentinel.version,
+                createRetiredOrchestrationSentinel(sentinel.version, onRetiredSentinelTriggered),
+            );
+        }
         for (const registration of DURABLE_SESSION_ORCHESTRATION_REGISTRY) {
             this.runtime.registerOrchestrationVersioned(
                 DURABLE_SESSION_ORCHESTRATION_NAME,
@@ -1277,7 +1340,7 @@ export class PilotSwarmWorker {
         await new Promise(r => setTimeout(r, 200));
 
         // Auto-start system agents defined in plugins (idempotent), but do not
-        // block worker.start() on the bootstrap race. The TUI should become
+        // block worker.start() on the bootstrap race. The portal should become
         // interactive even if first-run system-agent startup is slow.
         // Provider routing was refreshed above, before the runtime started.
         this._reconcileProvidersAndSystemAgents(false);

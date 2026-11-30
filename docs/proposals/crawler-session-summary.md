@@ -196,7 +196,7 @@ This is agent-prompt + light tooling; no orchestration or schema change.
    one-line "update the summary" reminder.
 2. **(Optional) UI renderer.** A `domain.crawler` selector in
    `packages/ui-core/src/selectors.js` could render the dashboard as a native
-   pane in the TUI/portal summary view instead of relying on the Markdown render.
+   pane in the portal summary view instead of relying on the Markdown render.
    Out of scope for v1; the Markdown table already renders today.
 3. **Test guard.** A deterministic prompt test (mirroring
    `Generic Crawler Lifecycle Prompt`) asserts the summary contract — all twelve

@@ -4,14 +4,14 @@
 
 A **default system agent** that runs automatically in every PilotSwarm instance. It continuously scans for completed/zombie orchestrations and cleans them up. The user can communicate with it (to configure behavior) but cannot delete it.
 
-It appears in the TUI session list with a distinct visual style to differentiate it from user sessions.
+It appears in the portal session list with a distinct visual style to differentiate it from user sessions.
 
 ---
 
 ## Requirements
 
 1. **Auto-created** — spawned on startup before the first user session.
-2. **Undeletable** — `d` key in TUI and `deleteSession()` refuse to delete it.
+2. **Undeletable** — `d` key in portal and `deleteSession()` refuse to delete it.
 3. **Visually distinct** — different color/icon in the session list.
 4. **Configurable via chat** — user can talk to it to adjust cleanup intervals, thresholds, etc.
 5. **Cleanup behavior** — scans completed sub-agent orchestrations and deletes them after a configurable grace period (default: 5 minutes).
@@ -222,7 +222,7 @@ And `plugin/skills/sweeper/tools.json`:
 
 ---
 
-## TUI Changes
+## portal Changes
 
 ### Visual Differentiation
 
@@ -280,7 +280,7 @@ sweeper.send("Begin your maintenance loop. Scan every 60 seconds, clean up sessi
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│                    TUI (`packages/cli/`)             │
+│                    portal (`packages/cli/`)             │
 │                                                      │
 │  ⚙ Sweeper (abc123) — yellow, top of list           │
 │  ● Session A (def456)                                │
@@ -336,7 +336,7 @@ sweeper.send("Begin your maintenance loop. Scan every 60 seconds, clean up sessi
 - [ ] Register tools via `worker.registerTools()`
 - [ ] Add sweeper skill to `plugin/skills/sweeper/`
 
-### Phase 3: TUI Integration
+### Phase 3: portal Integration
 - [ ] Create sweeper session on startup
 - [ ] Yellow color + `⚙` icon for system sessions
 - [ ] Sort system sessions to top of list

@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { createTestEnv } from "../helpers/local-env.js";
 import { createSessionManagerProxy, createSessionProxy } from "../../src/session-proxy.ts";
 import { AGENT_HANDOFF_CAPABILITY, HANDOFF_ACTIVITY_NAMES, WORKSPACE_CAPABILITY } from "../../src/activity-routing.ts";
-import { handleSubAgentAction as frozenSpawn } from "../../src/orchestration_1_0_74/agents.ts";
+import { handleSubAgentAction as frozenSpawn } from "../../src/orchestration_1_0_82/agents.ts";
 const { PostgresProvider, Runtime, Client } = createRequire(import.meta.url)("duroxide");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 

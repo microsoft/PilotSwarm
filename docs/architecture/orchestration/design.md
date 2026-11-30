@@ -981,8 +981,9 @@ src/orchestration/            ← current latest (1.0.83: 1.0.82 plus the durabl
 
 All registered versions are listed in
 [`orchestration-registry.ts`](../../../packages/sdk/src/orchestration-registry.ts).
-The registry retains versions down to the compatibility floor (`1.0.47`).
-Older version files may remain for tests, but they are not registered.
+The registry retains versions down to the compatibility floor (`1.0.82`).
+Versions `1.0.26`..`1.0.81` are retired and registered only as fast-fail
+sentinels; see `docs/developer/legacy-orchestration-build.md` for one-off drain builds.
 
 A frozen version is replay-only. New starts and every CAN target the current
 latest. The latest must accept `OrchestrationInput` produced by the oldest

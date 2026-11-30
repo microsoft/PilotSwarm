@@ -3,7 +3,7 @@
 **Status:** Draft / RFC
 **Date:** 2026-07-16
 **Scope:** session-group persistence, sharing boundaries, viewer-scoped catalog
-responses, portal/TUI organization, and deep-session navigation
+responses, portal organization, and deep-session navigation
 
 ## Summary
 
@@ -269,7 +269,7 @@ Group CRUD remains owner-only:
 - assigning and moving sessions changes only caller placement.
 
 `cancelSessionGroup` and `completeSessionGroup` are deprecated rather than
-respecified. They exist only at the transport layer today — no portal or TUI
+respecified. They exist only at the transport layer today — no portal
 surface calls them — and once a group is a heterogeneous-access container of
 owned and shared sessions, atomic bulk authority would fail routinely. If
 bulk actions return, they operate on the caller's currently visible
@@ -289,7 +289,7 @@ parent in the tree.
 
 Stop passing group placement through orchestration or child-spawn options.
 
-## Portal and TUI behavior
+## portal behavior
 
 ### Shared sessions
 
@@ -543,7 +543,7 @@ to exercise the real HTTP stack.
 
 ### UI regression
 
-- A TUI smoke test drives the shared-controller move picker.
+- A portal smoke test drives the shared-controller move picker.
 - The profile-hydration first-apply path (initial hydration, before any
   local write) cannot displace a pending deep-link target.
 
@@ -556,7 +556,7 @@ to exercise the real HTTP stack.
 3. Ship the default-filter change: the authenticated default catalog
    includes owned, shared-with-me, and visible system sessions, with a
    first-class `Shared with me` bucket. Hard dependency for the sharing UX.
-4. Switch portal/TUI adapters and move/create-group flows.
+4. Switch portal adapters and move/create-group flows.
 5. Land deep-link precedence, ancestor expansion, transient filter reveal,
    and explicit errors.
 6. Monitor migration diagnostics; in a later release remove creation

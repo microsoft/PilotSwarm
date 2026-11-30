@@ -104,7 +104,7 @@ const duroxideTheme = createTheme({
         yellow: "#d9a441",     // warning:
         blue: "#6a9fd4",       // the --> gutter rail and help:
         magenta: "#b98bc4",
-        // The accent slot. The portal derives --ps-accent from tui.cyan, so the
+        // The accent slot. The portal derives --ps-accent from palette.cyan, so the
         // interactive colour travels here regardless of the slot's name.
         cyan: "#d2764a",
         white: "#e5e0dc",
@@ -118,7 +118,7 @@ const duroxideTheme = createTheme({
         brightCyan: "#ba714c",
         brightWhite: "#fdf7f2",
     },
-    tui: {
+    palette: {
         // 2.49:1 on the surface. The old #46403d was 1.48:1 — enough to
         // suggest an edge on a flat panel, and nothing at all once the felt
         // texture ran over it or it was drawn as a one-pixel seam. Every

@@ -154,7 +154,7 @@ alternative for teams unwilling to accept in-process ephemerality.
 | 5 | `infer: false` for system agents | `worker.ts` |
 | 6 | Base-agent routing guidance (`task` vs `spawn_agent`) | `system/agents/default.agent.md` |
 | 7 | Handle `subagent.*` events → transcript card + telemetry counter | `managed-session.ts`, `ui/core/src/selectors.js` |
-| 8 | A `graph-miner` helper agent (cheap model) as the reference example | `packages/app/tui/plugins/agents/` |
+| 8 | A `graph-miner` helper agent (cheap model) as the reference example | `packages/app/host/plugins/agents/` |
 | 9 | Tests: Never list subtracted from every customAgent; excluded tools absent from the default agent but present for helpers | `packages/sdk/test/unit/` |
 
 ## Open questions

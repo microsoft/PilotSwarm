@@ -99,7 +99,7 @@ Carried across `continueAsNew` in `continueInput()`.
 
 ### `customStatus` (published to CMS)
 
-Add `cronActive: boolean` and `cronInterval: number` to the custom status so the TUI can show cron state.
+Add `cronActive: boolean` and `cronInterval: number` to the custom status so the portal can show cron state.
 
 ## Files to Modify
 

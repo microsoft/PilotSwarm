@@ -257,7 +257,7 @@ Override those names with `PORTAL_AUTH_PROXY_SUBJECT_HEADER`,
 loads, so this provider has no browser-side PKCE flow or token cache.
 
 Portal branding and sign-in copy come from `plugin.json.portal`, with
-`plugin.json.tui` used as a fallback when the portal plugin metadata does not
+`plugin.json.portal.branding` used as a fallback when the portal plugin metadata does not
 provide an override. Preferred portal metadata shape is nested under
 `portal.branding`, `portal.ui`, and `portal.auth`; browser logo assets can be
 supplied with `portal.branding.logoFile` and optional
@@ -1006,8 +1006,8 @@ desired state rather than maintain a second long-lived configuration source.
 | `npm run dev` | Watch mode compilation |
 | `npm test` | Run test suite |
 | `npm run chat` | Interactive chat (single-process) |
-| `npm run tui` | Full TUI with embedded workers |
-| `npm run tui:remote` | TUI client-only against a remote deployment (`.env.remote` carries `PILOTSWARM_API_URL`) |
+| `npm run portal:start` | Full portal with embedded workers |
+| `npm run portal:start` | portal client-only against a remote deployment (`.env.remote` carries `PILOTSWARM_API_URL`) |
 | `npm run worker` | Headless worker process |
 | `npm run db:reset` | Reset database schemas |
 
@@ -1029,6 +1029,6 @@ is not enough.
 | Variable | Default | Effect |
 |---|---|---|
 | `PILOTSWARM_WORKFLOW_SCRIPTS` | on | An opt-out. Unset or empty: script states run on this worker. `0`, `false`, `no` or `off` turns them off; `1`, `true` or `yes` keeps them on; any other value keeps them on, with one startup warning. The `workflowScripts.enabled` option wins. Off, a definition with a script node is refused at save and Start (`WORKFLOW_SCRIPTS_DISABLED`). Set the same value on the portal and the MCP server, so a person's save or Start is checked there. |
-| `PILOTSWARM_WORKFLOW_TEST_MODE` | off | Exactly `on` turns test mode on: the `update_workflow` operations `test`, `test_respond` and `test_advance`, test runs in reads, and test controls in the portal and the terminal UI. Unset, empty or any other value: off. A session's Workflow Definition tests (`workflow_definition` `test`) run on every deployment without it. See [Durable workflows](../building/workflow-sessions.md). |
+| `PILOTSWARM_WORKFLOW_TEST_MODE` | off | Exactly `on` turns test mode on: the `update_workflow` operations `test`, `test_respond` and `test_advance`, test runs in reads, and test controls in the portal. Unset, empty or any other value: off. A session's Workflow Definition tests (`workflow_definition` `test`) run on every deployment without it. See [Durable workflows](../building/workflow-sessions.md). |
 | `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS` | `15000` | A worker's shutdown waits for its runtime to drain (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS`, 60 s by default), then this long for the release of its sessions and the closes; a step still waiting then is left behind and the process exits. |
 | `PILOTSWARM_PORTAL_SHUTDOWN_TIMEOUT_MS` | `20000` | The portal's whole shutdown ends within this. Unset with embedded workers: their own budget (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS` plus `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS`) plus 5 s. |

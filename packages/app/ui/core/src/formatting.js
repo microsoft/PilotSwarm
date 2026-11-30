@@ -12,7 +12,7 @@ const ARTIFACT_URI_RE = /artifact:\/\/([a-f0-9-]+)\/([^\s"'{}]+)/g;
 const SESSION_URI_RE = /session:\/\/([A-Za-z0-9-]+)/g;
 
 /**
- * The TUI's affordance for an artifact link, appended when a bare
+ * The host's affordance for an artifact link, appended when a bare
  * `artifact://` URI is decorated for display.
  *
  * Exported because the PORTAL has to remove it again: there, an artifact link
@@ -244,7 +244,7 @@ export function formatDisplayDateTime(value, opts = {}) {
 
 /*
  * One formatter per time zone, built lazily (see above): the reader's own zone under the key "" (the browser's in the
- * portal, the terminal machine's in the TUI; resolved when it is first used), and any zone a caller names. The parts
+ * portal, the terminal machine's in the host; resolved when it is first used), and any zone a caller names. The parts
  * are read in "en-US" so the layout and the zone's short name ("PST", "UTC", "GMT+1") do not depend on the locale.
  */
 const localTimeFormatters = new Map();
@@ -265,7 +265,7 @@ function localTimeFormat(timeZone) {
 
 /**
  * A time as people read it in their own time zone (owner decision local-time-20261104): "2026-11-04 12:30:00 PST" in
- * the browser's zone (the terminal machine's in the TUI), with the zone's short name; `clock` gives only
+ * the browser's zone (the terminal machine's in the host), with the zone's short name; `clock` gives only
  * "12:30:00 PST". `timeZone` (an IANA name) fixes the zone, for tests. Stored data and the APIs stay ISO UTC; this is
  * only how a time is shown. Null for a value that is not a time.
  */
@@ -1038,7 +1038,7 @@ export function parseMarkdownLines(input, options = {}) {
     const lines = [];
     const maxWidth = Math.max(20, Number(options?.width) || 80);
     // tableMode controls how markdown tables are emitted:
-    //   - "boxArt"  (default, TUI):  pre-rendered into Unicode box-drawing
+    //   - "boxArt"  (default):  pre-rendered into Unicode box-drawing
     //                                lines via formatMarkdownTables.
     //   - "sentinel" (portal):       emitted as a single sentinel line of
     //                                shape { kind: "markdownTable", header,
@@ -1062,9 +1062,17 @@ export function parseMarkdownLines(input, options = {}) {
         const trimmed = rawLine.trim();
         if (trimmed.startsWith("```")) {
             if (inCodeFence) {
-                lines.push(buildCodeFenceHeader(codeFenceLanguage, Math.max(8, maxWidth)));
-                lines.push(...buildCodeFenceBodyLines(codeFenceLines, Math.max(8, maxWidth)));
-                lines.push(buildCodeFenceFooter(Math.max(8, maxWidth)));
+                if (tableMode === "sentinel") {
+                    lines.push({
+                        kind: "codeFence",
+                        language: codeFenceLanguage || "text",
+                        content: codeFenceLines.join("\n"),
+                    });
+                } else {
+                    lines.push(buildCodeFenceHeader(codeFenceLanguage, Math.max(8, maxWidth)));
+                    lines.push(...buildCodeFenceBodyLines(codeFenceLines, Math.max(8, maxWidth)));
+                    lines.push(buildCodeFenceFooter(Math.max(8, maxWidth)));
+                }
                 inCodeFence = false;
                 codeFenceLanguage = "";
                 codeFenceLines = [];
@@ -1159,9 +1167,17 @@ export function parseMarkdownLines(input, options = {}) {
     }
 
     if (inCodeFence) {
-        lines.push(buildCodeFenceHeader(codeFenceLanguage, Math.max(8, maxWidth)));
-        lines.push(...buildCodeFenceBodyLines(codeFenceLines, Math.max(8, maxWidth)));
-        lines.push(buildCodeFenceFooter(Math.max(8, maxWidth)));
+        if (tableMode === "sentinel") {
+            lines.push({
+                kind: "codeFence",
+                language: codeFenceLanguage || "text",
+                content: codeFenceLines.join("\n"),
+            });
+        } else {
+            lines.push(buildCodeFenceHeader(codeFenceLanguage, Math.max(8, maxWidth)));
+            lines.push(...buildCodeFenceBodyLines(codeFenceLines, Math.max(8, maxWidth)));
+            lines.push(buildCodeFenceFooter(Math.max(8, maxWidth)));
+        }
     }
 
     return lines;

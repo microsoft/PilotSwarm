@@ -16,6 +16,7 @@ import { errorDetail } from "./api/error-detail.js";
 import { attachWebSockets } from "./api/ws.js";
 import { createCanvasPlane } from "./api/canvas-plane.js";
 import { createLivePlane } from "./api/live-plane.js";
+import { createCompressionMiddleware } from "./compression.js";
 import { createPortalShutdown, exitOnSignals, portalHasEmbeddedWorkers, portalShutdownTimeoutMs } from "./api/shutdown.js";
 import { ARTIFACT_UPLOAD_JSON_BODY_LIMIT } from "../ui/core/src/artifact-content-type.js";
 
@@ -24,7 +25,7 @@ const DIST_DIR = path.join(__dirname, "dist");
 const DIST_ASSETS_DIR = path.join(DIST_DIR, "assets");
 
 function getPortalMode() {
-    const explicitMode = process.env.PORTAL_TUI_MODE || process.env.PORTAL_MODE;
+    const explicitMode = process.env.PORTAL_MODE;
     if (explicitMode) return explicitMode;
     return process.env.KUBERNETES_SERVICE_HOST ? "remote" : "local";
 }
@@ -60,6 +61,7 @@ const LEGACY_RPC_STATUS_BY_CODE = {
     FACTS_ENHANCED_UNSUPPORTED: 409,
     GRAPH_UNSUPPORTED: 409,
     CONFLICT: 409,
+    ORCHESTRATION_VERSION_RETIRED: 409,
     PAYLOAD_TOO_LARGE: 413,
 };
 
@@ -162,6 +164,9 @@ export async function startServer(opts = {}) {
 
     const app = express();
     app.set("trust proxy", true);
+    app.use(createCompressionMiddleware({
+        staticAssetRoot: fs.existsSync(DIST_ASSETS_DIR) ? DIST_ASSETS_DIR : null,
+    }));
     installApiCors(app, apiCorsAllowedOrigins);
     installJsonBodyLimits(app, { workspaceFileMb: Number(process.env.PORTAL_WORKSPACE_MAX_FILE_MB) });
 
@@ -391,6 +396,8 @@ export async function startServer(opts = {}) {
     const livePlane = createLivePlane({
         connection: listenConnection,
         getLive: (sessionId, topics) => runtime.getLive(sessionId, topics),
+        onSessionEventWake: ({ sessionId, maxSeq }) => runtime.notifySessionEventWake(sessionId, maxSeq),
+        onConnectionStateChange: (connected) => runtime.setLiveEventWakeConnected(connected),
     });
     runtime.livePlane = livePlane;
     livePlane.start().catch(() => { /* reconnect loop owns retries */ });

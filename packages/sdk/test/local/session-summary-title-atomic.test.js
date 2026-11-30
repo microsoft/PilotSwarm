@@ -119,12 +119,12 @@ describe("atomic CMS summary titles", () => {
     });
 });
 
-function summaryHarness({ fallback = false, guard, modelTitle = "Generated title", initialRow = {} } = {}) {
+function summaryHarness({ fallback = false, guard, modelTitle = "Generated title", initialRow = {}, userMessage = "Analyze replication lag" } = {}) {
     let row = { sessionId: "summary", title: "Old", titleLocked: false, ...initialRow };
     const handlers = {};
     const catalog = {
         getSession: vi.fn(async () => row === null ? null : ({ ...row })),
-        getSessionEvents: async () => [{ eventType: "user.message", data: { content: "Analyze replication lag" } }],
+        getSessionEvents: async () => [{ eventType: "user.message", data: { content: userMessage } }],
         updateSession: vi.fn(async (_id, patch) => { row = { ...row, ...patch }; }),
         updateSessionTitleIfUnlocked: vi.fn(async (id, title) => {
             if (guard) return guard({ id, title, setRow: patch => { row = patch === null ? null : { ...row, ...patch }; } });
@@ -208,6 +208,12 @@ describe("summary activity uses the atomic title guard", () => {
         const h = summaryHarness({ initialRow: { agentId: "analyst", title: "Analyst: Old" }, modelTitle: '"PostgreSQL &amp; MySQL."' });
         expect(await h.run()).toBe("PostgreSQL & MySQL");
         expect(h.catalog.updateSessionTitleIfUnlocked).toHaveBeenCalledExactlyOnceWith("summary", "Analyst: PostgreSQL & MySQL");
+    });
+
+    it("a model title for a paraphrased title-generator topic is kept", async () => {
+        const h = summaryHarness({ modelTitle: "Title Generator", userMessage: "We are building a generator for titles" });
+        expect(await h.run()).toBe("Title Generator");
+        expect(h.catalog.updateSessionTitleIfUnlocked).toHaveBeenCalledExactlyOnceWith("summary", "Title Generator");
     });
 
     it("failure to read the stored title after a rejected write propagates", async () => {

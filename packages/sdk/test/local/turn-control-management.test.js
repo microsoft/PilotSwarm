@@ -22,7 +22,7 @@ import { FEATURE_FLAGS, isAlwaysOn } from "../../src/feature-flags.js";
 import { stopTurnQueueName } from "../../src/types.js";
 import { PortalRuntime } from "../../../app/web/runtime.js";
 import { createApiRouter } from "../../../app/web/api/router.js";
-import { NodeSdkTransport } from "../../../app/tui/src/node-sdk-transport.js";
+import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { createTestEnv } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
 
@@ -94,7 +94,7 @@ function createFakeCatalog({ row = null, add = () => ({ seq: 41, turn: 3 }), out
     return { catalog, calls };
 }
 
-function createMgmt(fake, { response } = {}) {
+function createMgmt(fake, { response, orchestrationVersion = "1.0.82" } = {}) {
     const mgmt = new PilotSwarmManagementClient({});
     mgmt._started = true;
     mgmt._catalog = fake.catalog;
@@ -102,7 +102,7 @@ function createMgmt(fake, { response } = {}) {
         enqueueEvent: async (orchestrationId, queue, payload) => {
             fake.calls.enqueues.push({ orchestrationId, queue, payload: JSON.parse(payload) });
         },
-        getInstanceInfo: async () => ({ status: "Running", orchestrationVersion: "1.0.81" }),
+        getInstanceInfo: async () => ({ status: "Running", orchestrationVersion }),
         getStatus: async () => ({ status: "Running", customStatusVersion: 7, customStatus: JSON.stringify({ status: "running", iteration: 2 }) }),
     };
     mgmt._assertOrchestrationLive = async () => {};
@@ -419,6 +419,35 @@ describe("Web API mode (fake catalog, real runtime and router)", () => {
             fake.catalog.getSessionEvents = async () => { throw new Error("outcome read failed"); };
             await expect(harness.web.stopSessionTurn("s1", { requestId: "r-read" })).rejects.toMatchObject({ status: 500 });
             expect(fake.calls.add).toHaveLength(1);
+        } finally {
+            await harness.close();
+        }
+    });
+
+    it("rejects steer and stop immediately with 409 ORCHESTRATION_VERSION_RETIRED on a retired 1.0.81 session", async () => {
+        const fake = createFakeCatalog({ row: sessionRow(), add: { seq: 80, turn: 3 } });
+        const mgmt = createMgmt(fake, { orchestrationVersion: "1.0.81" });
+        await expect(mgmt.steerSessionTurn("s1", { text: "steer", requestId: "r-retired" })).rejects.toMatchObject({
+            code: "ORCHESTRATION_VERSION_RETIRED",
+            statusCode: 409,
+            version: "1.0.81",
+        });
+        await expect(mgmt.stopSessionTurn("s1", { requestId: "s-retired" })).rejects.toMatchObject({
+            code: "ORCHESTRATION_VERSION_RETIRED",
+            statusCode: 409,
+            version: "1.0.81",
+        });
+        expect(fake.calls.add).toHaveLength(0);
+        const harness = await startWebHarness(mgmt, { principal: ALICE });
+        try {
+            const response = await fetch(`${harness.apiUrl}/api/v1/management/sessions/s1/stop-turn`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ options: { requestId: "w-retired" } }),
+            });
+            expect(response.status).toBe(409);
+            const payload = await response.json();
+            expect(payload.error.code).toBe("ORCHESTRATION_VERSION_RETIRED");
         } finally {
             await harness.close();
         }

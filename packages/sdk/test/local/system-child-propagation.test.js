@@ -15,7 +15,6 @@
 
 import { describe, it } from "vitest";
 import { handleSubAgentAction } from "../../src/orchestration/agents.ts";
-import { handleSubAgentAction as handleFrozenSubAgentAction } from "../../src/orchestration_1_0_75/agents.ts";
 import { assertEqual } from "../helpers/assertions.js";
 
 // Pump the generator, answering each yielded manager-activity marker via
@@ -191,24 +190,5 @@ describe("sub-agent isSystem contract", () => {
         assertEqual(runtime.state.pendingPrompt.includes("required_tool is no longer supported by spawn_agent"), true);
         assertEqual(runtime.state.pendingPrompt.includes("ps_list_agents"), true);
         assertEqual(runtime.state.pendingPrompt.includes("agent_name"), true);
-    });
-
-    it("preserves capability resolution and package startup for frozen 1.0.75 history replay", () => {
-        const { runtime, captured, responders } = makeRuntime({
-            isSystem: false,
-            agentDef: {
-                name: "catalog-analyst",
-                id: "catalog-analyst",
-                initialPrompt: "Inspect the catalog.",
-                tools: ["package_catalog", "package_init"],
-                initialRequiredTool: "package_init",
-                packageId: "pkg-catalog",
-                packageScope: "shared",
-            },
-        });
-        const gen = handleFrozenSubAgentAction(runtime, { type: "spawn_agent", requiredTool: "package_catalog" });
-        pump(gen, responders, () => captured.isSystem !== undefined);
-        assertEqual(captured.config.boundAgentName, "catalog-analyst");
-        assertEqual(captured.requiredTool, "package_init");
     });
 });

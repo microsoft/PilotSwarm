@@ -117,7 +117,7 @@ The clean full release gate at `50414e30` passed on 2026-09-11 with
 | Live HorizonDB store | 149 | 0 | 0 | 149 |
 
 Both provider phases exited zero. Each passed the deploy-script suite (250),
-SDK unit suite (936), app suites (22 TUI, 141 web, 781 UI), and MCP checks.
+SDK unit suite (936), app suites (22 portal, 141 web, 781 UI), and MCP checks.
 The full workspace build and the combined shutdown-focused pass (39 tests)
 also passed. The 118 handoff cases, 15 native-task runtime cases, and six
 legacy-startup cases passed on both providers. Standard optional skips remain

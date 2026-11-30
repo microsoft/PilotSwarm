@@ -28,7 +28,7 @@ model attribution, so a single session can be attributed across multiple models.
 ## Non-Goals
 
 - Changing the model mid-turn.
-- Native TUI keybinding for switching (shared command path only; binding optional later).
+- portal keybinding for switching (shared command path only; binding optional later).
 - Cross-model cost normalization or pricing.
 
 System sessions are switchable too; they use the same durable `set_model` command path as ordinary sessions.
@@ -111,9 +111,9 @@ Portal:
 - Pending model-change badge while busy until `session.model_changed`/response confirms.
 - Turn-completion divider shows the model the turn actually used (see below).
 
-TUI:
+portal:
 
-- Shared controller/transport so the TUI can adopt without a backend change.
+- Shared controller/transport so the portal can adopt without a backend change.
 - No native keybinding initially; if added, sync binding + hints + docs + copilot-instructions.
 
 ## Metrics Foundation
@@ -182,7 +182,7 @@ by-model results carry provider/model/reasoning + per-bucket turn count.
 ## Portal Sequence Divider
 
 `session.turn_completed` already maps in the sequence selector. Portal-only: render it as
-an expandable turn-finish divider from event data (no extra fetch); TUI keeps the compact
+an expandable turn-finish divider from event data (no extra fetch); portal keeps the compact
 `turn N done` line.
 
 - Collapsed: turn n, model label, result, duration, in/out tokens.
@@ -236,4 +236,4 @@ retries, no sleeps. Each block names where it lives.
 ### 7. UX (`packages/ui-core` selector + portal)
 
 - Switch action on non-group sessions incl. system; picker opens in switch mode, preselected; submit calls `setSessionModel`, not create.
-- Stats pane: rows by `provider/model/reasoning` with turn count; portal divider collapsed/expanded fields; legacy `iteration`-only event safe; TUI keeps `turn N done`.
+- Stats pane: rows by `provider/model/reasoning` with turn count; portal divider collapsed/expanded fields; legacy `iteration`-only event safe; portal keeps `turn N done`.

@@ -12,7 +12,7 @@ How a canonical application is built on PilotSwarm.
 │  ┌─────────────┐  ┌──────────────┐  ┌─────────────┐  ┌───────────┐ │
 │  │   plugin/    │  │   tools.js   │  │   .mcp.json  │  │  scripts/ │ │
 │  │             │  │              │  │              │  │           │ │
-│  │ system.md   │  │ git_sync     │  │ filesystem   │  │ tui.sh    │ │
+│  │ system.md   │  │ git_sync     │  │ filesystem   │  │ palette.sh    │ │
 │  │ agents/     │  │ bash         │  │ (read repos) │  │ infra.sh  │ │
 │  │  builder    │  │ write_file   │  │              │  │ sync.sh   │ │
 │  │  scaffold   │  │ read_workspace│ │              │  │           │ │
@@ -111,7 +111,7 @@ The application author provides **domain-specific configuration only**:
 | **`plugin/skills/`** | Domain knowledge files | `duroxide-core/`, `duroxide-node/`, `duroxide-pg/` |
 | **`tools.js`** | Custom tool handlers | `git_sync`, `bash`, `workspace_create`, `write_file` |
 | **`.mcp.json`** | External MCP servers | Filesystem server for reading duroxide repos |
-| **`scripts/`** | Operational scripts | `tui.sh` (launch), `infra.sh` (docker), `sync.sh` (repos) |
+| **`scripts/`** | Operational scripts | `palette.sh` (launch), `infra.sh` (docker), `sync.sh` (repos) |
 
 No orchestration code. No duroxide knowledge. No session management.
 
@@ -156,7 +156,7 @@ my-app/
       my-domain/
         SKILL.md
   scripts/
-    tui.sh              ← launch script
+    palette.sh              ← launch script
 ```
 
 That's it. PilotSwarm gives you crash recovery, durable timers, sub-agents,

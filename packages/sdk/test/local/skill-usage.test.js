@@ -54,10 +54,10 @@ describe("Skill Usage Stats", () => {
             await seedSession(catalog, sid, { agentId: "alpha" });
 
             await catalog.recordEvents(sid, [
-                staticSkillEvent("tui-architecture"),
-                staticSkillEvent("tui-architecture"),  // 2x same skill
+                staticSkillEvent("portal-architecture"),
+                staticSkillEvent("portal-architecture"),  // 2x same skill
                 staticSkillEvent("debug-orchestration"),
-                learnedSkillEvent("skills/tui/refactor-insights", 1),
+                learnedSkillEvent("skills/portal/refactor-insights", 1),
                 learnedSkillEvent("skills/%", 7),       // wide read
                 learnedSkillEvent("skills/%", 3),       // 2nd wide read; same pattern
             ]);
@@ -67,15 +67,15 @@ describe("Skill Usage Stats", () => {
 
             assertEqual(usage.length, 4, "expect 4 distinct (kind, name) groups");
 
-            const tui = usage.find(u => u.kind === "static" && u.name === "tui-architecture");
-            assertNotNull(tui, "static tui-architecture row");
-            assertEqual(tui.invocations, 2, "tui-architecture invoked twice");
-            assertEqual(tui.pluginName, "pilotswarm", "plugin metadata preserved for static");
+            const portalSkill = usage.find(u => u.kind === "static" && u.name === "portal-architecture");
+            assertNotNull(portalSkill, "static portal-architecture row");
+            assertEqual(portalSkill.invocations, 2, "portal-architecture invoked twice");
+            assertEqual(portalSkill.pluginName, "pilotswarm", "plugin metadata preserved for static");
 
             const debug = usage.find(u => u.kind === "static" && u.name === "debug-orchestration");
             assertEqual(debug.invocations, 1, "debug-orchestration invoked once");
 
-            const refactor = usage.find(u => u.kind === "learned" && u.name === "skills/tui/refactor-insights");
+            const refactor = usage.find(u => u.kind === "learned" && u.name === "skills/portal/refactor-insights");
             assertNotNull(refactor, "learned refactor-insights row");
             assertEqual(refactor.invocations, 1);
             assertEqual(refactor.pluginName, null, "learned skills have no plugin metadata");
@@ -102,7 +102,7 @@ describe("Skill Usage Stats", () => {
             ]);
             await catalog.recordEvents(child, [
                 staticSkillEvent("planning-mode"),  // same skill, different session
-                staticSkillEvent("tui-architecture"),
+                staticSkillEvent("portal-architecture"),
             ]);
 
             const tree = await catalog.getSessionTreeSkillUsage(parent);
@@ -137,16 +137,16 @@ describe("Skill Usage Stats", () => {
             await seedSession(catalog, a2, { agentId: "alpha" });
             await seedSession(catalog, b, { agentId: "beta" });
 
-            await catalog.recordEvents(a1, [staticSkillEvent("tui-architecture")]);
-            await catalog.recordEvents(a2, [staticSkillEvent("tui-architecture")]);
-            await catalog.recordEvents(b,  [staticSkillEvent("tui-architecture"), learnedSkillEvent("skills/x", 1, "beta")]);
+            await catalog.recordEvents(a1, [staticSkillEvent("portal-architecture")]);
+            await catalog.recordEvents(a2, [staticSkillEvent("portal-architecture")]);
+            await catalog.recordEvents(b,  [staticSkillEvent("portal-architecture"), learnedSkillEvent("skills/x", 1, "beta")]);
 
             const fleet = await catalog.getFleetSkillUsage();
             console.log("  fleet rows:", fleet.rows.map(r => `${r.agentId}/${r.kind}/${r.name}=${r.invocations}/sc=${r.sessionCount}`).join(", "));
 
-            const alphaTui = fleet.rows.find(r => r.agentId === "alpha" && r.kind === "static" && r.name === "tui-architecture");
-            assertEqual(alphaTui.invocations, 2, "2 alpha sessions invoked");
-            assertEqual(alphaTui.sessionCount, 2, "session_count distinct");
+            const alphaPortal = fleet.rows.find(r => r.agentId === "alpha" && r.kind === "static" && r.name === "portal-architecture");
+            assertEqual(alphaPortal.invocations, 2, "2 alpha sessions invoked");
+            assertEqual(alphaPortal.sessionCount, 2, "session_count distinct");
 
             const betaLearned = fleet.rows.find(r => r.agentId === "beta" && r.kind === "learned");
             assertNotNull(betaLearned, "beta learned read present");
@@ -172,7 +172,7 @@ describe("Skill Usage Stats", () => {
 
             // Seed a curated skill fact (Facts Manager would do this normally)
             await factStore.storeFact({
-                key: "skills/tui/refactor-insights",
+                key: "skills/portal/refactor-insights",
                 value: { name: "refactor-insights", description: "test fact" },
                 shared: true,
                 sessionId: null,
@@ -196,7 +196,7 @@ describe("Skill Usage Stats", () => {
             // 2) Read under a non-skills key — should NOT emit.
             await readFacts.handler({ key_pattern: "config/%" }, { sessionId: sid });
             // 3) Another skills read with glob syntax (* not %).
-            await readFacts.handler({ key_pattern: "skills/tui/*" }, { sessionId: sid });
+            await readFacts.handler({ key_pattern: "skills/portal/*" }, { sessionId: sid });
 
             // Wait briefly for fire-and-forget recordEvent callbacks to flush.
             await new Promise(r => setTimeout(r, 250));
@@ -205,9 +205,9 @@ describe("Skill Usage Stats", () => {
             const learned = events.filter(e => e.eventType === "learned_skill.read");
             console.log("  learned_skill.read events:", learned.length, "patterns:", learned.map(e => e.data?.name).join(", "));
 
-            assertEqual(learned.length, 2, "skills/% and skills/tui/* each emit one event");
+            assertEqual(learned.length, 2, "skills/% and skills/portal/* each emit one event");
             assert(learned.some(e => e.data?.name === "skills/%"), "wide pattern recorded");
-            assert(learned.some(e => e.data?.name === "skills/tui/*"), "glob pattern recorded literally");
+            assert(learned.some(e => e.data?.name === "skills/portal/*"), "glob pattern recorded literally");
             assert(learned.every(e => e.data?.callerAgentId === "alpha"), "callerAgentId carried through");
             assert(learned.every(e => typeof e.data?.matchCount === "number"), "matchCount present");
         } finally {
