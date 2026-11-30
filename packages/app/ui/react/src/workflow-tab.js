@@ -48,7 +48,9 @@ import {
     workflowRerunTimeline,
 } from "../../core/src/workflow-rerun.js";
 import { WORKFLOW_TOOL_GLYPHS, WorkflowToolButton } from "./workflow-tool-button.js";
-import { SEEK_START, TIMELINE_OLDER_PAGES_MAX, timelineFullForwardOn, timelineIndexAt, timelineSeekInitial, timelineSeekReduce } from "./workflow-timeline-seek.js";
+import {
+    SEEK_START, TIMELINE_OLDER_PAGES_MAX, timelineFullForwardOn, timelineIndexAt, timelineSeekInitial, timelineSeekReduce, timelineTapSeeks,
+} from "./workflow-timeline-seek.js";
 
 export { TIMELINE_OLDER_PAGES_MAX, timelineIndexAt };
 import { workflowRecordedVisit } from "../../core/src/workflow-visit-io.js";
@@ -261,10 +263,10 @@ export function WorkflowTab(props) {
  * 4 (B): with the definition and revision it resolved, and `field`, the tab field its definition is kept in.
  */
 export function useWorkflowTabShown(controller, ownerId, shown) {
-    const { screen, runId, definitionId, revision, field } = shown;
+    const { screen, runId, definitionId, revision, field, child = null } = shown;
     React.useLayoutEffect(() => {
-        if (ownerId) controller.dispatch({ type: "ui/workflowTabShown", ownerId, shown: { screen, runId, definitionId, revision, field } });
-    }, [controller, ownerId, screen, runId, definitionId, revision, field]);
+        if (ownerId) controller.dispatch({ type: "ui/workflowTabShown", ownerId, shown: { screen, runId, definitionId, revision, field, child } });
+    }, [controller, ownerId, screen, runId, definitionId, revision, field, child]);
 }
 
 /** The stage 1 Workflow tab: a session's Workflows grouped by definition name, each version its own child. */
@@ -319,8 +321,6 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     // Workflow shown (or last shown) itself, never a sibling of the same version; else the definition's newest child.
     const versions = React.useMemo(() => (definition ? workflowDefinitionVersions(byId, definition, views) : []), [definition, byId, views]);
     const runShown = shownScreen.screen === "run";
-    useWorkflowTabShown(controller, key, { screen: shownScreen.screen, runId: shownScreen.runId, definitionId: definition?.name ?? null, revision: null,
-        field: "definition" });
     // Review UI4-F2: while a Workflow is shown, the picker and the Definition view describe it, never a child shown before.
     const chosenChild = !runShown && definition && typeof tab.definitionChild === "string" && definition.children.includes(tab.definitionChild)
         ? tab.definitionChild : null;
@@ -332,6 +332,9 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
         newestId: definition?.newestId ?? null });
     const choiceShown = choice?.child ? (chosenVersion?.children.includes(choice.child) ? chosenVersion.newestId : choice.child) : null;
     const shownChildId = definition ? chosenChild ?? choiceShown ?? ownChild ?? chosenVersion?.newestId ?? definition.newestId : null;
+    // Round 5 (B): with the child (the version or draft) its Definition view shows, so Back and a reload show that one again.
+    useWorkflowTabShown(controller, key, { screen: shownScreen.screen, runId: shownScreen.runId, definitionId: definition?.name ?? null, revision: null,
+        field: "definition", child: runShown ? null : shownChildId });
     // Review UI5-F1: the stored choice follows the child the view shows (a newer child of the same version and definition),
     // so a revision of that child keeps the view on it.
     const choicePatch = runShown || !definition ? null : workflowVersionChoicePatch(versions, tab, definition.children);
@@ -1691,7 +1694,7 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
     // UXP-TL-04: the slider's scale is time (timelineScale): each visit at its start, the right end the newest (Live).
     const scale = timelineScale(frames, startMs);
     // UX test 2026-11-30: a moment before the oldest visit loaded, while older ones exist, is sought (onSeek loads them).
-    const slide = value => (canOlder && onSeek && count && value < frames[0].atMs ? onSeek(value) : onGo(timelineIndexAt(frames, value)));
+    const slide = value => (onSeek && timelineTapSeeks(frames, value, { canOlder }) ? onSeek(value) : onGo(timelineIndexAt(frames, value)));
     const keys = event => {
         const to = { ArrowLeft: position - 1, ArrowDown: position - 1, ArrowRight: position + 1, ArrowUp: position + 1,
             PageDown: Math.max(0, position - 10), PageUp: position + 10, Home: 0, End: newest }[event.key];

@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { workflowTabScreenOf } from "pilotswarm/ui-core";
 import {
-    cleanView, createViewHistory, settleViewHistory, viewKey, workflowTabOnReload, workflowTabPatch, workflowTabSnapshot,
+    cleanView, createViewHistory, recordStartupView, settleViewHistory, viewKey, workflowTabOnReload, workflowTabPatch, workflowTabSnapshot,
 } from "../src/navigation/view-history.js";
 
 const OWNER = "owner";
@@ -60,18 +60,24 @@ function move(w, delta) {
     assert.notEqual(viewKey(capture(w)), from, "Back and Forward change the screen");
     return true;
 }
-/** A reload: the stored places, a fresh tab, the saved place's tab context brought back, the startup view recorded. */
-function reload(w) {
+/**
+ * A reload: the stored places, a fresh tab, the saved place's tab context brought back, the startup view recorded
+ * (recordStartupView), then the settle. Round 5: `early`, the fresh page's tab renders its default first and the startup
+ * view is taken from that report, before the restored tab renders (visit before render); else after it.
+ */
+function reload(w, early) {
     const keys = w.history.entries.map(viewKey), index = w.history.index;
     const saved = w.history.serialize();
     w.history = createViewHistory(saved);
     const place = w.history.current;
     w.tab = null;
     w.row = place?.workflowRowId && !w.gone.includes(place.workflowRowId) ? place.workflowRowId : null;
+    if (early) render(w);
     const reloaded = workflowTabOnReload(place, { sessions: { activeSessionId: OWNER }, ui: { workflowTabs: {} } });
     if (reloaded) patchTab(w, reloaded.patch);
-    render(w);
-    w.history.visit(capture(w));
+    if (!early) render(w);
+    recordStartupView(w.history, capture(w));
+    if (early) render(w);
     settle(w);
     assert.deepEqual(w.history.entries.map(viewKey), keys, "a reload keeps the places");
     assert.equal(w.history.index, index, "and the current place");
@@ -101,13 +107,14 @@ const ACTIONS = {
         const after = w.previous === "back" && w.lastBack?.moved ? w.lastBack.from : null;
         if (move(w, 1) && after) assert.deepEqual(shownOf(w), after, "Forward after Back returns to the same screen and snapshot");
     },
-    reload: w => reload(w),
+    reload: w => reload(w, false),
+    reloadEarly: w => reload(w, true),
 };
 const shownOf = w => ({ screen: w.shown.screen, definitionId: w.shown.definitionId, runId: w.shown.runId });
 
 // The oracle's own rules: a place is its screen and its row; a Run of a gone Workflow is dropped (unless current); any other
-// place loses the gone row and Run; neighbours with the same key merge, showing the current snapshot when the current place
-// is among them, else the newest.
+// place loses the gone row and Run; neighbours with the same key merge into the newest snapshot (round 5: wherever the
+// current place is), and the current place is the merged one.
 const own = entry => `${entry.workflowRowId}|${entry.workflowTab?.screen}`;
 const content = entry => JSON.stringify({ ...entry, seq: null });
 function expectSettled(w, before, shown, whole) {
@@ -127,7 +134,7 @@ function expectSettled(w, before, shown, whole) {
         const last = groups.at(-1);
         if (last && own(last[0].entry) === own(item.entry)) last.push(item); else groups.push([item]);
     }
-    const shows = group => (group.find(item => item.current) ?? group.reduce((a, b) => (b.entry.seq > a.entry.seq ? b : a))).entry;
+    const shows = group => group.reduce((a, b) => (b.entry.seq > a.entry.seq ? b : a)).entry;
     assert.deepEqual(w.history.entries.map(content), groups.map(shows).map(content), "each place keeps the right snapshot");
     assert.equal(w.history.index, groups.findIndex(group => group.some(item => item.current)), "the current place");
 }
@@ -227,6 +234,51 @@ test("round 4 B, reviewer repro 4: List(A) → Run A1 → List(B) → Definition
         ACTIONS.back(w);
         assert.deepEqual(shownOf(w), { screen: "list", definitionId: "C", runId: null });
     }
+});
+
+test("round 5 B, reviewer repro 1: Definition(A) → List(B) → Definition(C), Back to List(B), reload with the default Definition reported first: Forward still leads to Definition(C)", () => {
+    const w = run(["listIcon", "pickB", "defIcon"]);
+    gesture(w, x => patchTab(x, { sessionDefinitionId: "C", sessionRevision: null, workflowId: null }));
+    w.previous = "pickC";
+    ACTIONS.back(w);
+    assert.deepEqual(shownOf(w), { screen: "list", definitionId: "B", runId: null });
+    for (const early of [true, false]) {
+        reload(w, early);
+        assert.ok(w.history.destination(1), `reload (${early ? "visit before render" : "render before visit"}) keeps Forward`);
+        assert.equal(w.history.current.workflowTab.sessionDefinitionId, "B", "the saved place, not the report from before the restore");
+    }
+    ACTIONS.forward(w);
+    assert.deepEqual(shownOf(w), { screen: "definition", definitionId: "C", runId: null });
+});
+
+test("round 5 B, reviewer repro 2: List(A) → Run A1 → List(B), Back twice, A1 deleted in the background: the merged list is the newest snapshot (B)", () => {
+    const w = run(["listIcon", "runA1", "pickB", "back", "back"]);
+    assert.deepEqual(shownOf(w), { screen: "list", definitionId: "A", runId: null });
+    const [a, b] = [w.history.entries[1], w.history.entries[3]];
+    assert.ok(b.seq > a.seq);
+    w.gone.push("A1");
+    render(w);
+    settle(w);
+    assert.deepEqual(w.history.entries.map(entry => entry.workflowTab.screen), ["definition", "list"]);
+    assert.equal(w.history.index, 1, "the cursor is on the merged place");
+    assert.equal(w.history.entries[1].workflowTab.sessionDefinitionId, "B");
+    assert.equal(w.history.entries[1].seq, b.seq);
+});
+
+test("round 5 B, reviewer repro 3: the first stage's Definition keeps the child it showed (a version or a draft) through storage, Back and a reload", () => {
+    const shown = { screen: "definition", runId: null, definitionId: "watch-flow", revision: null, field: "definition", child: "wf-older" };
+    const tab = { view: "definition", definition: "watch-flow", versionChild: "wf-newest", definitionChild: null };
+    const place = cleanView({ mode: "workspace", sessionId: OWNER, canvasOpen: true, sidePaneTab: "workflow",
+        workflowTab: workflowTabSnapshot({ ownerId: OWNER, tab, shown }) });
+    const history = createViewHistory(null);
+    history.visit(place);
+    const stored = createViewHistory(history.serialize()).current;
+    assert.equal(stored.workflowTab.definitionChild, "wf-older");
+    assert.deepEqual(workflowTabPatch(stored.workflowTab), { workflowId: null, definition: "watch-flow", sessionDefinitionId: null, view: "definition",
+        sessionRevision: null, definitionChild: "wf-older", versionChild: null });
+    assert.equal(workflowTabOnReload(stored, { sessions: { activeSessionId: OWNER }, ui: { workflowTabs: {} } }).patch.definitionChild, "wf-older");
+    // The session (second stage) renderer has no child: its places restore no child fields.
+    assert.equal("definitionChild" in workflowTabPatch({ ...stored.workflowTab, definitionChild: null }), false);
 });
 
 test("round 4 B: places stored without a count are taken in their order", () => {

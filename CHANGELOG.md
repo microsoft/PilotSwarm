@@ -31,8 +31,9 @@
   is shown; a deleted Workflow's Runs are dropped, while a Definition or list
   reached from it stays (under its owner); places next to each other that
   become the same are merged, keeping the newest, also after a reload. A
-  place keeps the definition and revision it displayed, so Back shows it even
-  if another definition has become the default since.
+  place keeps the definition and revision it displayed (on the first stage,
+  the version or draft shown), so Back shows it even if another definition
+  has become the default since. A reload keeps the places ahead (Forward).
 - Portal (phones): opening or closing the panes keeps the graph's zoom (it
   had fitted the whole graph into the room left, 10 x 3 px nodes on a 320 px
   phone) and moves the selected step, else the replay's or the latest one,
@@ -77,7 +78,9 @@
   25 pages run out, the view stays and the status adds "the start could not
   be loaded" (press again to go on). A moment older than the 20,000 steps the
   timeline keeps shows the oldest kept at once, with the same words. Step back
-  shows the step just before, also one begun in the same millisecond. A node
+  shows the step just before, also one begun in the same millisecond; steps of
+  one millisecond split across pages are all read before one is shown (at the
+  limit, the view stays and says so). A node
   selected, another Workflow or leaving the view also ends a seek; pages
   arriving after it only load.
 - Portal: a Workflow's Re-run split (⟳ ▾) is two icons at the end of its

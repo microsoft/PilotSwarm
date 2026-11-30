@@ -605,10 +605,16 @@ lists them; a connection without them keeps the stage 1 grouping above):
     flight; there is no polling). A newer seek replaces the moment sought and
     the read goes on; only the latest moves the view. Where a seek lands is
     read from the visits the timeline KEEPS (at most 20,000), after each
-    render and each read answered: a moment is reached when a kept visit began
-    before it (every visit of a millisecond is then loaded) or none older is
-    left. A moment older than the oldest visit kept, once older ones were let
-    go, lands on the oldest kept at once, never reading on. If a page fails,
+    render and each read answered. Visits begun in one millisecond can be
+    split across pages (the server pages by time and a hashed id), so a seek
+    lands only once the millisecond that decides it (the one of the moment,
+    and for Step back also its predecessor's) is whole: a kept visit began
+    before it, or none older is left. If visits were let go and that
+    millisecond may not be whole, the seek ends where the view is
+    ("evicted") rather than pick one of its visits. A moment older than the
+    oldest visit kept, once older ones were let go, lands on the oldest kept
+    at once, never reading on. A tap on the oldest loaded millisecond itself
+    is a seek too. If a page fails,
     25 pages run out or the moment was let go, the seek ends and the status
     adds "— the start could not be loaded", with the reason in its tooltip;
     another press goes on. Full forward, Live, Play, a step or a node

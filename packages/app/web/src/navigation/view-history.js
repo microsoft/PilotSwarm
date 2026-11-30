@@ -20,7 +20,9 @@ function cleanWorkflowTab(value) {
         view: WORKFLOW_TAB_VIEWS.includes(value.view) ? value.view : null, sessionRevision: revision,
         screen: WORKFLOW_SCREENS.includes(value.screen) ? value.screen : null,
         // Review ux-tester-fixes round 3 (B): the Workflow the tab rendered (its Run), apart from the one it remembers.
-        runId: text(value.runId) };
+        runId: text(value.runId),
+        // Round 5 (B): the first stage's Definition view: the child (a version or a draft) it showed.
+        definitionChild: text(value.definitionChild) };
 }
 /**
  * Review UI-F2: the session a reload's startup view can be taken for: the active session once its row is loaded and no deep
@@ -45,12 +47,16 @@ export function workflowTabSnapshot({ ownerId, tab = null, shown = null }) {
     const view = { definition: "definition", list: "list", run: "workflows" }[shown?.screen] ?? tab?.view ?? null;
     const snapshot = { ownerId, workflowId: tab?.workflowId ?? null, definition: tab?.definition ?? null,
         sessionDefinitionId: tab?.sessionDefinitionId ?? null, view, sessionRevision: tab?.sessionRevision ?? null,
-        screen: shown?.screen ?? null, runId: shown?.runId ?? null };
+        screen: shown?.screen ?? null, runId: shown?.runId ?? null, definitionChild: null };
     if (typeof shown?.definitionId === "string" && shown.definitionId) {
         if (shown.field === "sessionDefinitionId") {
             snapshot.sessionDefinitionId = shown.definitionId;
             if (Number.isSafeInteger(shown.revision)) snapshot.sessionRevision = shown.revision;
-        } else if (shown.field === "definition") snapshot.definition = shown.definitionId;
+        } else if (shown.field === "definition") {
+            snapshot.definition = shown.definitionId;
+            // Round 5 (B): and the child (the version or draft) its Definition view showed.
+            if (typeof shown.child === "string" && shown.child) snapshot.definitionChild = shown.child;
+        }
     }
     return snapshot;
 }
@@ -62,8 +68,10 @@ export function workflowTabPatch(tab) {
     const view = { definition: "definition", list: "list", run: "workflows" }[tab.screen] ?? tab.view ?? null;
     // Round 3 (B): a Run shows the Workflow it rendered, also one shown from the session list with nothing kept in the tab.
     const workflowId = tab.screen === "run" && tab.runId ? tab.runId : tab.workflowId;
+    // Round 5 (B): the first stage's child shown (a version or a draft) is shown again; its version choice follows it.
+    const child = tab.definitionChild ? { definitionChild: tab.definitionChild, versionChild: null } : {};
     return { workflowId, definition: tab.definition, sessionDefinitionId: tab.sessionDefinitionId ?? null, view,
-        sessionRevision: tab.sessionRevision ?? null };
+        sessionRevision: tab.sessionRevision ?? null, ...child };
 }
 /**
  * Review UI-D3: after a reload, the Workflow tab context the tab's saved current view had, when that view is of the
@@ -201,8 +209,8 @@ export function createViewHistory(saved) {
          * Review ux-tester-fixes 2, rounds 3 and 4 (B): each place as `revise(entry)` says (null: it can no longer be shown,
          * e.g. a deleted Workflow's Run; a new object: it stays, changed), other than the current one, which is never
          * dropped (it was reconciled to what is shown before this); then places next to each other that are now the same
-         * merge. The merged place shows the current snapshot when the current place is among them (it is what is shown),
-         * else the newest; it keeps the highest count, and the current place is the merged one. True when it changed anything.
+         * merge. Round 5: the merged place is the newest snapshot (the highest count), wherever the current place was; the
+         * current place is the merged one. True when it changed anything.
          */
         prune(revise) {
             const groups = [];
@@ -215,16 +223,17 @@ export function createViewHistory(saved) {
                 if (next !== entry) changed = true;
                 const last = groups.at(-1);
                 if (last && viewKey(last.entry) === viewKey(next)) {
-                    if (current || (!last.current && next.seq > last.entry.seq)) last.entry = next;
-                    last.seq = Math.max(last.seq, next.seq);
+                    // Round 5 (B): the payload is the newest snapshot, wherever the cursor is; the cursor only says
+                    // which merged place is current.
+                    if (next.seq > last.entry.seq) last.entry = next;
                     last.current ||= current;
                     changed = true;
                     return;
                 }
-                groups.push({ entry: next, current, seq: next.seq });
+                groups.push({ entry: next, current });
             });
             if (!changed) return false;
-            entries = groups.map(group => (group.entry.seq === group.seq ? group.entry : { ...group.entry, seq: group.seq }));
+            entries = groups.map(group => group.entry);
             index = Math.max(0, groups.findIndex(group => group.current));
             return true;
         },
@@ -242,6 +251,21 @@ export function settleViewHistory(history, shown, goneIds, { whole = false } = {
     let changed = false;
     if (shown && history.current && (whole || viewKey(shown) !== viewKey(history.current))) changed = history.replace(shown);
     return history.prune(entry => reviseViewEntry(entry, goneIds)) || changed;
+}
+
+/**
+ * Round 5 (B): the startup view (a reload, a deep link) over the saved current place. When it is that place but for the
+ * Workflow tab, the saved tab context stands (it was just restored; the tab's renderer may still report what it showed
+ * before the restore) and only the rest of the view is refreshed; the settle reconciles the screen if the restore could
+ * not show it. So a reload never drops Forward, nor keeps a report from before the restore. Anything else is a visit.
+ * True when it added a place or changed the current one.
+ */
+export function recordStartupView(history, view) {
+    const current = history.current;
+    if (current && view && viewKey({ ...view, workflowTab: current.workflowTab }) === viewKey(current)) {
+        return history.replace({ ...view, workflowTab: current.workflowTab });
+    }
+    return history.visit(view);
 }
 
 export function navigationShortcut(event) {

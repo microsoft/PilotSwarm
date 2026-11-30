@@ -4745,7 +4745,7 @@ function baseReducer(state, action) {
             const shown = action.shown && typeof action.shown === "object" ? action.shown : null;
             if (!ownerId || !shown) return state;
             const next = { screen: shown.screen ?? null, runId: shown.runId ?? null, definitionId: shown.definitionId ?? null, revision: shown.revision ?? null,
-                field: shown.field ?? null };
+                field: shown.field ?? null, child: shown.child ?? null };
             const previous = state.ui.workflowTabsShown?.[ownerId];
             if (previous && Object.keys(next).every(key => previous[key] === next[key])) return state;
             return { ...state, ui: { ...state.ui, workflowTabsShown: { ...(state.ui.workflowTabsShown || {}), [ownerId]: next } } };

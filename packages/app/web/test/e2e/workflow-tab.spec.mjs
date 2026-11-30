@@ -4679,8 +4679,9 @@ test("timeline: places sought while a page loads: the thumb waits, the latest pl
     expect(await range()).toEqual([min, max]);
     await expect(bar).toHaveAttribute("data-mode", "live");
     // 2. A second, earlier place while the first page is still held (review round 2: for over 7 s, past any old wait): it
-    // joins the read under way and wins once the pages come.
-    const early = at(0.15);
+    // joins the read under way and wins once the pages come. (Round 5: a seek reads until a visit of an earlier millisecond
+    // than the one it lands on is loaded, so older pages are left for step 3.)
+    const early = at(0.3);
     await page.mouse.click(early.x, early.y);
     await expect.poll(async () => near(Number(await slider.inputValue()), early.value)).toBe(true);
     await page.waitForTimeout(7_500);

@@ -72,9 +72,11 @@ test("UI-D3: a view keeps the Workflow tab's context; Back/Forward and a reload 
     const tab = (workflowId, definition, view) => ({ ownerId: "owner-1", workflowId, definition, view });
     // Bounded references only.
     assert.deepEqual(cleanView({ ...base, workflowTab: tab("wf-b", "watch-flow", "workflows") }).workflowTab,
-        { ownerId: "owner-1", workflowId: "wf-b", definition: "watch-flow", sessionDefinitionId: null, view: "workflows", sessionRevision: null, screen: null, runId: null });
+        { ownerId: "owner-1", workflowId: "wf-b", definition: "watch-flow", sessionDefinitionId: null, view: "workflows", sessionRevision: null, screen: null, runId: null,
+            definitionChild: null });
     assert.deepEqual(cleanView({ ...base, workflowTab: { ...tab(null, "x".repeat(2000), "junk") } }).workflowTab,
-        { ownerId: "owner-1", workflowId: null, definition: null, sessionDefinitionId: null, view: null, sessionRevision: null, screen: null, runId: null });
+        { ownerId: "owner-1", workflowId: null, definition: null, sessionDefinitionId: null, view: null, sessionRevision: null, screen: null, runId: null,
+            definitionChild: null });
     assert.equal(cleanView({ ...base, workflowTab: { workflowId: "wf-b" } }).workflowTab, null, "no owner, no context");
     assert.equal(cleanView(base).workflowTab, null);
     // Choosing within one of the tab's screens is not a visit: the same view, its context updated in place.
@@ -111,7 +113,7 @@ test("UI-D3: a view keeps the Workflow tab's context; Back/Forward and a reload 
 test("header-two-rows F5: a saved list view keeps its session definition through Back/Forward, storage and a reload", () => {
     const base = { mode: "workspace", sessionId: "owner-1", canvasOpen: true, canvasSlot: 1, sidePaneTab: "workflow" };
     const list = (sessionDefinitionId, workflowId = null) => ({ ownerId: "owner-1", workflowId, definition: null, sessionDefinitionId, view: "list",
-        sessionRevision: null, screen: null, runId: null });
+        sessionRevision: null, screen: null, runId: null, definitionChild: null });
     const a = cleanView({ ...base, workflowTab: list("def-a") });
     assert.deepEqual(a.workflowTab, list("def-a"));
     assert.equal(cleanView({ ...base, workflowTab: { ...list("x".repeat(2000)) } }).workflowTab.sessionDefinitionId, null, "bounded");

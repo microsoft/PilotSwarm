@@ -5,7 +5,8 @@ import {
     workflowHighlightedSessionId, workflowRowTitle, workflowTabScreenOf,
 } from "pilotswarm/ui-core";
 import {
-    cleanView, createViewHistory, navigationShortcut, reloadReadySessionId, settleViewHistory, viewKey, workflowTabOnReload, workflowTabPatch,
+    cleanView, createViewHistory, navigationShortcut, recordStartupView, reloadReadySessionId, settleViewHistory, viewKey, workflowTabOnReload,
+    workflowTabPatch,
     workflowTabSnapshot,
 } from "./view-history.js";
 
@@ -85,6 +86,10 @@ export function useViewNavigation(controller, moa) {
     // no deep link still resolving; the catalog may answer after the profile), then applied once for that session unless a
     // choice made meanwhile supersedes it.
     const reloadCandidate = React.useRef(null);
+    // Round 5 (B): the startup view (a reload, a deep link) is taken in the layout effect of the commit after its Workflow
+    // tab context is restored, once the tab (rendered under this hook) has reported the screen it now shows; never from
+    // its report of before the restore (a different screen would be taken as a visit and drop Forward).
+    const startup = React.useRef(false);
     const [, redraw] = React.useReducer(n => n + 1, 0);
     const createdSessionId = useControllerSelector(controller, s => s.ui.revealedCreatedSessionId);
     const readySessionId = useControllerSelector(controller, reloadReadySessionId);
@@ -126,11 +131,11 @@ export function useViewNavigation(controller, moa) {
             landing.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))).then(() => {
                 if (cancelled || !data.current || data.current.history !== history) return;
                 reloadTab();
-                history.visit(capture(controller, latest.current)); publish();
+                startup.current = true; publish();
             });
         } else if (reloadReadySessionId(controller.getState())) {
             reloadTab();
-            history.visit(capture(controller, latest.current));
+            startup.current = true;
         } else if (history.current && first.mode === "workspace") {
             // The initial session is not resolved yet: none is selected (a deep link waits for the catalog), or the profile
             // selected one whose row is not loaded (its Workflow tab context cannot be taken). Keep the saved view as the
@@ -140,7 +145,7 @@ export function useViewNavigation(controller, moa) {
             history.visit(first);
         }
         data.current = { key, history }; publish();
-        return () => { cancelled = true; generation.current++; data.current = null; reloadCandidate.current = null; };
+        return () => { cancelled = true; generation.current++; data.current = null; reloadCandidate.current = null; startup.current = false; };
     }, [controller, scope, publish]);
 
     // Review UI-F2: the initial session is resolved: apply the reload candidate once, for that session only, and only while
@@ -151,7 +156,7 @@ export function useViewNavigation(controller, moa) {
         reloadCandidate.current = null;
         const reloaded = workflowTabOnReload(pending.entry, controller.getState());
         if (reloaded) controller.dispatch({ type: "ui/workflowTab", ownerId: reloaded.ownerId, patch: reloaded.patch });
-        current.history.visit(capture(controller, latest.current));
+        startup.current = true;
         publish();
     }, [readySessionId, controller, publish, scope]);
 
@@ -315,7 +320,16 @@ export function useViewNavigation(controller, moa) {
     // while a reload's saved place waits, or a gesture is being taken.
     React.useLayoutEffect(() => {
         const history = data.current?.history;
-        if (history && !reloadCandidate.current && !gesture.current && settle(history, controller.getState(), false)) publish();
+        if (!history || reloadCandidate.current || gesture.current) return;
+        // Round 5 (B): the startup view, from this commit's report of the restored Workflow tab.
+        if (startup.current) {
+            startup.current = false;
+            recordStartupView(history, capture(controller, latest.current));
+            settle(history, controller.getState(), false);
+            publish();
+            return;
+        }
+        if (settle(history, controller.getState(), false)) publish();
     });
     const state = controller.getState(), history = data.current?.history;
     const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "Option" : "Alt";

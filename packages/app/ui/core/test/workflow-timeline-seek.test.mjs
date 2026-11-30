@@ -5,35 +5,44 @@
 // seek must land) is computed from the whole run, not from the model's helpers.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SEEK_START, TIMELINE_OLDER_PAGES_MAX, timelineFullForwardOn, timelineIndexAt, timelineSeekInitial, timelineSeekReduce }
-    from "../../react/src/workflow-timeline-seek.js";
+import {
+    SEEK_START, TIMELINE_OLDER_PAGES_MAX, timelineFullForwardOn, timelineIndexAt, timelineSeekInitial, timelineSeekReduce, timelineTapSeeks,
+} from "../../react/src/workflow-timeline-seek.js";
 import { workflowTimelineVisits } from "../../react/src/workflow-tab.js";
 import { workflowReplayFrames } from "../src/workflow-view.js";
 
 const BASE = Date.parse("2026-11-30T00:00:00.000Z");
-// The whole run in the replay frames' order (time, visit number, id). Two visits begin at 20 ms; the server's pages
-// (newest first by time, then id) list "c2" before "c1", and a page boundary falls between them; "e2" and "e1" begin at 40.
-const RUN = [["a", 10, 1], ["c1", 20, 2], ["c2", 20, 3], ["d", 30, 4], ["e2", 40, 5], ["e1", 40, 6], ["f", 50, 7], ["g", 60, 8],
-    ["h", 70, 9], ["i", 80, 10]].map(([id, ms, ordinal]) => ({ id, ms: BASE + ms, ordinal }));
-const SERVER = RUN.slice().sort((x, y) => y.ms - x.ms || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
-const FIRST_PAGE = 4, PAGE = 2;
+/**
+ * A run (in the replay frames' order: time, visit number, id), the server's pages of it (newest first by time, then id:
+ * the first page, then pages of 2) and the places tapped. `ties`: two visits begin at 20 ms; the server lists "c2" before
+ * "c1", and a page boundary falls between them; "e2" and "e1" begin at 40. `zma` (the reviewer's round 4 case): z, m and
+ * a begin at 40 ms in that order; the server lists z and m on one page and a on the next, so a cap of 4 lets z go and
+ * keeps m while a is unread.
+ */
+function dataset(rows, first, taps) {
+    const run = rows.map(([id, ms, ordinal]) => ({ id, ms: BASE + ms, ordinal }));
+    const server = run.slice().sort((x, y) => y.ms - x.ms || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
+    return { run, server, first, page: 2, taps: Object.fromEntries(Object.entries(taps).map(([name, ms]) => [name, BASE + ms])) };
+}
+const TIES = dataset([["a", 10, 1], ["c1", 20, 2], ["c2", 20, 3], ["d", 30, 4], ["e2", 40, 5], ["e1", 40, 6], ["f", 50, 7], ["g", 60, 8],
+    ["h", 70, 9], ["i", 80, 10]], 4, { mid: 45, early: 15, tie: 20 });
+const ZMA = dataset([["b", 10, 1], ["z", 40, 2], ["m", 40, 3], ["a", 40, 4], ["n", 60, 5], ["o", 70, 6], ["p", 80, 7]], 3, { mid: 45, early: 15, tie: 40 });
 const item = visit => ({ id: visit.id, stateId: "step", ordinal: visit.ordinal, enteredAt: new Date(visit.ms).toISOString() });
-const T = { mid: BASE + 45, early: BASE + 15, tie: BASE + 20 };
 
 /** Where a seek must land over the whole run: the visit's id. */
-function oracle(seek) {
-    if (seek.kind === "rewind") return RUN[0].id;
-    if (seek.kind === "step") return RUN[Math.max(0, RUN.findIndex(visit => visit.id === seek.anchorId) - 1)].id;
-    const at = RUN.filter(visit => visit.ms <= seek.target);
-    return (at.at(-1) ?? RUN[0]).id;
+function oracle(seek, run) {
+    if (seek.kind === "rewind") return run[0].id;
+    if (seek.kind === "step") return run[Math.max(0, run.findIndex(visit => visit.id === seek.anchorId) - 1)].id;
+    const at = run.filter(visit => visit.ms <= seek.target);
+    return (at.at(-1) ?? run[0]).id;
 }
 
-function world(keep) {
-    return { keep, cursor: FIRST_PAGE, rows: SERVER.slice(0, FIRST_PAGE).map(item), seen: null, frames: [], evicted: false,
+function world(keep, D = TIES) {
+    return { D, keep, cursor: D.first, rows: D.server.slice(0, D.first).map(item), seen: null, frames: [], evicted: false,
         model: timelineSeekInitial(), life: 0, alive: true, flights: [], render: false, view: "live", token: 0,
         latest: null, cancelled: false, moves: [], shorts: [], reads: 0 };
 }
-const more = w => w.cursor < SERVER.length;
+const more = w => w.cursor < w.D.server.length;
 function dispatch(w, event) {
     const { state, effects } = timelineSeekReduce(w.model, event);
     const seek = w.model.seek;
@@ -49,7 +58,7 @@ function dispatch(w, event) {
             w.moves.push({ token: effect.token, latest: w.latest, cancelled: w.cancelled, seek, id: frame?.nodeExecutionId ?? null,
                 index: effect.index, kept: w.frames.map(f => f.nodeExecutionId) });
             w.view = frame?.nodeExecutionId ?? "live";
-        } else if (effect.type === "short") w.shorts.push({ reason: effect.reason, seek, moves: w.moves.length });
+        } else if (effect.type === "short") w.shorts.push({ reason: effect.reason, seek, moves: w.moves.length, evicted: w.evicted });
     }
 }
 function render(w) {
@@ -66,8 +75,9 @@ function seekTo(w, target, kind, anchorId = null) {
 }
 function tap(w, target) {
     if (!w.alive || !w.frames.length) return;
-    // The bar seeks only a place before the oldest visit kept while an older page is left; else it goes there at once.
-    if (more(w) && target < w.frames[0].atMs) return seekTo(w, target, "seek");
+    // The bar's own rule (timelineTapSeeks): a place at or before the oldest visit kept, while an older page is left, is
+    // sought; else it is shown at once.
+    if (timelineTapSeeks(w.frames, target, { canOlder: more(w) })) return seekTo(w, target, "seek");
     dispatch(w, { type: "cancel" }); w.latest = null; w.cancelled = true;
     w.view = w.frames[timelineIndexAt(w.frames, target)].nodeExecutionId;
 }
@@ -82,9 +92,9 @@ function answer(w, flight, ok) {
 }
 
 const ACTIONS = {
-    tapMid: w => tap(w, T.mid),
-    tapEarly: w => tap(w, T.early),
-    tapTie: w => tap(w, T.tie),
+    tapMid: w => tap(w, w.D.taps.mid),
+    tapEarly: w => tap(w, w.D.taps.early),
+    tapTie: w => tap(w, w.D.taps.tie),
     step: w => { if (w.alive && w.frames.length && more(w)) seekTo(w, w.frames[0].atMs, "step", w.frames[0].nodeExecutionId); },
     rewind: w => { if (w.alive && more(w)) seekTo(w, SEEK_START, "rewind"); },
     // The read's page lands in the store (the controller dispatches it before it answers).
@@ -92,8 +102,8 @@ const ACTIONS = {
         const flight = open(w);
         if (!flight) return;
         flight.landed = true;
-        w.rows = [...w.rows, ...SERVER.slice(w.cursor, w.cursor + PAGE).map(item)];
-        w.cursor = Math.min(SERVER.length, w.cursor + PAGE);
+        w.rows = [...w.rows, ...w.D.server.slice(w.cursor, w.cursor + w.D.page).map(item)];
+        w.cursor = Math.min(w.D.server.length, w.cursor + w.D.page);
         w.render = true;
     },
     settle: w => { const flight = landed(w); if (flight) answer(w, flight, true); },
@@ -132,22 +142,29 @@ function check(w, label) {
         // Only the current seek moves the view, never after a cancel or a run switch.
         assert.equal(move.token, move.latest, `${label}: only the latest seek moves the view`);
         assert.equal(move.cancelled, false, `${label}: nothing moves after a cancel`);
-        // Where it lands: the oracle's visit when the timeline keeps it; else the oldest kept, saying the start was let go.
-        const expected = oracle(move.seek);
+        // Where it lands: the oracle's visit when the timeline keeps it; else the oldest kept, saying the start was let go
+        // (a target older than every visit kept).
+        const expected = oracle(move.seek, w.D.run);
         if (move.kept.includes(expected)) assert.equal(move.id, expected, `${label}: lands on ${expected}, not ${move.id}`);
         else {
             assert.equal(move.index, 0, `${label}: an evicted target lands on the oldest kept`);
             assert.ok(w.shorts.some(short => short.reason === "evicted" && short.seek === move.seek), `${label}: says the start was let go`);
+            if (move.seek.kind === "seek") {
+                const keptMs = w.D.run.filter(visit => move.kept.includes(visit.id)).map(visit => visit.ms);
+                assert.ok(keptMs.every(ms => ms > move.seek.target), `${label}: lands on the oldest kept only for a target older than all kept`);
+            }
         }
     }
+    // Round 5: a seek that ends "evicted" without moving does so only once visits were let go.
+    for (const short of w.shorts) if (short.reason === "evicted") assert.equal(short.evicted, true, `${label}: evicted only when let go`);
     // Full forward is on while a seek is active; at most one read of the current life is under way.
     if (w.model.seek) assert.equal(timelineFullForwardOn({ count: w.frames.length || 1, live: true, seeking: true }), true);
     assert.ok(w.flights.filter(flight => flight.life === w.life).length <= 1, `${label}: one read at a time`);
 }
 
-function explore(keep, depth) {
+function explore(keep, depth, D = TIES) {
     let sequences = 0;
-    const start = world(keep);
+    const start = world(keep, D);
     render(start);
     const walk = (w, prefix) => {
         if (prefix.length) {
@@ -173,15 +190,51 @@ function explore(keep, depth) {
 
 const EXPECTED = Array.from({ length: 5 }, (_, i) => NAMES.length ** (i + 1)).reduce((a, b) => a + b, 0);
 
-test("round 4 A: every sequence up to depth 5 over taps, Step back, Full rewind, page landed, answered or failed, render, Full forward, run switch and unmount keeps the seek's rules (roomy and evicting timelines)", () => {
-    const roomy = explore(100, 5);
-    const tight = explore(6, 5);
-    assert.equal(roomy, EXPECTED);
-    assert.equal(tight, EXPECTED);
-    console.log(`round 4 A: ${roomy + tight} sequences (${NAMES.length} events, depth ≤ 5, two retention caps)`);
+test("rounds 4 and 5 A: every sequence up to depth 5 over taps, Step back, Full rewind, page landed, answered or failed, render, Full forward, run switch and unmount keeps the seek's rules (two runs with split ties, roomy and evicting timelines)", () => {
+    const counts = [explore(100, 5, TIES), explore(6, 5, TIES), explore(100, 5, ZMA), explore(4, 5, ZMA)];
+    for (const count of counts) assert.equal(count, EXPECTED);
+    const total = counts.reduce((a, b) => a + b, 0);
+    console.log(`round 5 A: ${total} sequences (${NAMES.length} events, depth ≤ 5, two runs × two retention caps)`);
 });
 
-const run = (keep, names) => { const w = world(keep); render(w); for (const name of names) ACTIONS[name](w); return w; };
+const run = (keep, names, D = TIES) => { const w = world(keep, D); render(w); for (const name of names) ACTIONS[name](w); return w; };
+
+test("round 5 A, reviewer repro: z, m and a begin in one millisecond; z and m are on one page and a on the next; at the cap z goes: a seek there ends 'evicted' where the view is, never on m", () => {
+    const w = run(4, ["tapMid", "render", "land", "settle", "render"], ZMA);
+    assert.equal(w.evicted, true);
+    assert.deepEqual(w.frames.map(frame => frame.nodeExecutionId), ["m", "n", "o", "p"]);
+    assert.equal(w.model.seek, null, "not busy");
+    assert.deepEqual(w.moves, [], "no visit of the split millisecond is picked");
+    assert.equal(w.view, "live");
+    assert.deepEqual(w.shorts.map(short => short.reason), ["evicted"]);
+    // Without the cap, the same seek waits for a and lands on it.
+    const roomy = run(100, ["tapMid", "render"], ZMA);
+    drain(roomy);
+    assert.equal(roomy.view, "a");
+});
+
+test("round 5 A: Step back whose predecessor's millisecond is split across pages waits for all of it (n → a, never m); at the cap it ends 'evicted' where the view is", () => {
+    // From n (60 ms, the oldest loaded): z and m (40 ms) come on the next page, a (also 40 ms, after m) on the one after.
+    const roomy = run(100, ["step"], ZMA);
+    drain(roomy);
+    assert.equal(roomy.view, "a");
+    const tight = run(4, ["step"], ZMA);
+    drain(tight);
+    assert.deepEqual(tight.moves, []);
+    assert.deepEqual(tight.shorts.map(short => short.reason), ["evicted"]);
+});
+
+test("round 5 A, reviewer repro: a tap exactly on the oldest loaded millisecond is sought (its other visits may be on the next page)", () => {
+    // Loaded down to z and m (40 ms); a, also 40 ms, is on the next page.
+    const w = run(100, ["tapMid", "render", "land", "settle", "render"], ZMA);
+    assert.equal(w.frames[0].atMs, BASE + 40);
+    assert.equal(timelineTapSeeks(w.frames, BASE + 40, { canOlder: true }), true);
+    assert.equal(timelineTapSeeks(w.frames, BASE + 41, { canOlder: true }), false);
+    assert.equal(timelineTapSeeks(w.frames, BASE + 40, { canOlder: false }), false);
+    ACTIONS.tapTie(w);
+    drain(w);
+    assert.equal(w.view, "a", "the last visit begun then, read from the next page");
+});
 
 test("round 4 A, reviewer repro 1: a page that crosses the target but whose older visits are let go settles at once at the oldest kept, short 'evicted'", () => {
     // Cap 6: the newest 4, then e2 and e1; the next page (d, c2) crosses 15 ms only as raw rows: retention lets them go.
