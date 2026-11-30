@@ -1312,9 +1312,11 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                     title: stop?.enabled || cancel?.enabled ? workflowTabButtonTip("stop") : (stop?.title ?? cancel?.title ?? null),
                     onClick: () => setStopping(true) }) : null,
                 rerunnable || splitPending ? h(RunAgainSplit, { key: sessionId, start: extraActions, startItem: compact ? runAgain : null, visit: menuVisit,
-                    // Review D4: off, and why: still reading, the read failed, or the Workflow has no run to re-run.
+                    // Review D4: off, and why: still reading, the read failed, the server found no such Workflow (a settled
+                    // WORKFLOW_NOT_FOUND, which is not retried), or the Workflow has no run to re-run.
                     state: rerunnable ? menuState : { enabled: false, title: readError ? `This Workflow could not be read: ${readError}`
-                        : readModel ? "This Workflow has no run to re-run." : "Reading this Workflow…" },
+                        : readModel ? "This Workflow has no run to re-run."
+                            : view.readModelUnavailable ? "This Workflow was not found, so it cannot be re-run." : "Reading this Workflow…" },
                     onRerun: openRerun,
                     action: menuFailure ? "run-again-rerun-failure" : "run-again-rerun",
                     label: menuVisit ? `Re-run from ${frame?.stateId ?? menuNode.id} · visit ${menuVisit.ordinal}…`

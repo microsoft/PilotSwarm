@@ -18,6 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { startStubServer } from "./stub-server.mjs";
 import { collectPageErrors } from "./page-errors.mjs";
+import { DIALOG_SIZES, dialogReach, expectDialogContract } from "./dialog-reach.mjs";
 
 const AGENT_ID = "11111110-2222-3333-4444-555555555557";
 const W1 = "d1111111-2222-3333-4444-555555555555";
@@ -1539,35 +1540,6 @@ test("phone compact header: a failed run read says so on the Re-run item, not Re
 const AUDIT = process.env.PS_DIALOG_AUDIT || null;
 const audit = [];
 test.afterAll(() => { if (AUDIT && audit.length) fs.appendFileSync(AUDIT, `${audit.map((row) => JSON.stringify(row)).join("\n")}\n`); });
-const DIALOG_SIZES = [["320x640", { width: 320, height: 640 }, true], ["390x844", PHONE, true], ["844x390", { width: 844, height: 390 }, true],
-    ["1440x900", { width: 1440, height: 900 }, false]];
-
-/** The open dialog, scrolled to its end: { scrolls, reachable, oneRow, sideways, ... }. */
-async function dialogReach(page, dialog) {
-    return dialog.evaluate((frame) => {
-        const region = [...frame.querySelectorAll(".ps-wf-dialog-body, .ps-modal-body, .ps-filter-grid, .ps-modal-list, .ps-admin-add__body")]
-            .find((element) => element.scrollHeight > element.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(element).overflowY)) ?? null;
-        if (region) region.scrollTop = region.scrollHeight;
-        const buttons = [...frame.querySelectorAll(".ps-wf-dialog-foot button, .ps-modal-footer button")].filter((button) => button.getClientRects().length);
-        // The main action: the footer's button that is not a way out (Start, not Cancel); else its last.
-        const primary = buttons.find((button) => !/^(Cancel|Close|Back|Keep .*)$/.test(button.textContent.trim())) ?? buttons.at(-1) ?? null;
-        let reachable = false;
-        if (primary) {
-            const box = primary.getBoundingClientRect();
-            const x = box.x + box.width / 2, y = box.y + box.height / 2;
-            const hit = y >= 0 && y <= innerHeight && x >= 0 && x <= innerWidth ? document.elementFromPoint(x, y) : null;
-            reachable = Boolean(hit && (hit === primary || primary.contains(hit)));
-        }
-        const title = frame.querySelector(".ps-modal-header > .ps-modal-title")?.getBoundingClientRect();
-        const close = frame.querySelector(".ps-modal-header > .ps-modal-close")?.getBoundingClientRect();
-        const content = frame.scrollHeight > frame.clientHeight + 1 || Boolean(region);
-        return { tall: content, scrolls: Boolean(region), reachable, primary: primary?.textContent.trim() ?? null,
-            oneRow: Boolean(title && close && close.top < title.bottom && title.top < close.bottom),
-            sideways: frame.scrollWidth > frame.clientWidth + 1 || (region ? region.scrollWidth > region.clientWidth + 1 : false),
-            frameBottom: Math.round(frame.getBoundingClientRect().bottom), viewport: innerHeight };
-    });
-}
-
 /** The dialogs the harness can open, each by its opener; each returns the dialog's locator. */
 const DIALOGS = [
     ["Start (12 inputs, 4 models)", { tallStart: true }, async (page) => {
@@ -1602,7 +1574,7 @@ const DIALOGS = [
         await main.locator('[data-action="rerun-from-failure"]').click();
         return sheetOf(page);
     }],
-    ["Session filter", {}, async (page) => {
+    ["Session filter (list)", {}, async (page) => {
         await toolbarOf(page);
         const direct = page.getByRole("button", { name: /^Filter sessions/ }).filter({ visible: true });
         if (!(await direct.count())) await page.getByRole("button", { name: "Sessions", exact: true }).filter({ visible: true }).first().click();
@@ -1619,7 +1591,45 @@ const DIALOGS = [
         await page.getByRole("button", { name: "Theme", exact: true }).filter({ visible: true }).first().click();
         return page.locator(".ps-modal").filter({ visible: true }).first();
     }],
+    // Review D6, D7: the session's own dialogs, from its actions (on a phone, in the Sessions slide-over).
+    ["Session Lifecycle", {}, async (page) => {
+        await sessionAction(page, /^Terminate — mark completed/);
+        return page.locator(".ps-modal").filter({ visible: true }).first();
+    }],
+    ["Regenerate Context", {}, async (page) => {
+        await asAdmin(page);
+        await sessionAction(page, /^Manage session/);
+        await page.locator(".ps-share-modal").getByRole("button", { name: /^Regenerate context/ }).click();
+        return page.locator(".ps-modal").filter({ visible: true }).filter({ has: page.locator("textarea") }).first();
+    }],
+    ["Link copied", {}, async (page) => {
+        await sessionAction(page, /^Copy link — copy a direct link/);
+        return page.locator(".ps-link-modal");
+    }],
+    ["Manage session", {}, async (page) => {
+        await asAdmin(page);
+        await sessionAction(page, /^Manage session/);
+        return page.locator(".ps-share-modal");
+    }],
 ];
+
+/** The viewer is an admin (the stub's bootstrap names no one), so Manage session is on. */
+async function asAdmin(page) {
+    await page.route("**/api/v1/bootstrap", async (route) => {
+        const response = await route.fetch();
+        const json = await response.json();
+        json.result = { ...json.result, auth: { principal: { provider: "none", subject: "test", email: "test@example.com" }, authorization: { role: "admin", allowed: true } } };
+        return route.fulfill({ response, json });
+    });
+}
+
+/** Press one of the active session's actions; on a phone they are in the Sessions slide-over. */
+async function sessionAction(page, name) {
+    await toolbarOf(page);
+    const direct = page.getByRole("button", { name }).filter({ visible: true });
+    if (!(await direct.count())) await page.getByRole("button", { name: "Sessions", exact: true }).filter({ visible: true }).first().click();
+    await page.getByRole("button", { name }).filter({ visible: true }).first().click();
+}
 
 /** The portal with its toolbar in view (a phone held sideways opens the Workflow tab maximized over it). */
 async function toolbarOf(page) {
@@ -1640,15 +1650,10 @@ for (const [label, fixture, open] of DIALOGS) {
             await expect(dialog).toBeVisible();
             await page.waitForTimeout(300);
             if (touch) await shot(page, `dialog-${label.replace(/\W+/g, "-")}-${sizeName}-top`);
-            const reach = await dialogReach(page, dialog);
+            const reach = await dialogReach(dialog);
             if (touch) await shot(page, `dialog-${label.replace(/\W+/g, "-")}-${sizeName}-end`);
             if (AUDIT) audit.push({ dialog: label, size: sizeName, ...reach });
-            else {
-                expect(reach.reachable, `${label}: ${reach.primary} reachable (${JSON.stringify(reach)})`).toBe(true);
-                expect(reach.sideways, "nothing runs sideways").toBe(false);
-                expect(reach.frameBottom).toBeLessThanOrEqual(reach.viewport);
-                if (touch) expect(reach.oneRow, "title and ✕ on one row").toBe(true);
-            }
+            else expectDialogContract(expect, label, reach, { list: label.endsWith("(list)"), touch });
             await context.close();
         });
     }
@@ -1692,4 +1697,67 @@ test("the tall Start dialog: on a phone its body scrolls to Start, the title and
     expect(desk.text).toBeCloseTo(desk.base, 2);
     expect(desk.title).toBeCloseTo(1.25 * desk.rem, 2);
     expect(desk.label).toBeCloseTo(0.92 * desk.base, 2);
+});
+
+// Review D8: Regenerate Context's labels and text box were inline sizes (12 px, 13 px) that neither the phone's 1 px nor
+// iOS's 16 px field floor could reach. Session Lifecycle's question is dialog text too.
+test("Regenerate Context and Session Lifecycle: on a phone text is 1 px smaller and the text box 16 px; the desktop keeps 12 and 13 px", async ({ browser }) => {
+    const sizes = {};
+    const regenerate = DIALOGS.find(([label]) => label === "Regenerate Context")[2];
+    const lifecycle = DIALOGS.find(([label]) => label === "Session Lifecycle")[2];
+    for (const [sizeName, size, touch] of DIALOG_SIZES) {
+        const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+        const page = await context.newPage();
+        await routeRerun(page);
+        const question = await (await lifecycle(page)).locator(".ps-modal-body p").evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
+        await page.keyboard.press("Escape");
+        await expect(page.locator(".ps-modal")).toHaveCount(0);
+        const dialog = await regenerate(page);
+        sizes[sizeName] = await dialog.evaluate((frame, lifecycleText) => {
+            const px = (selector) => { const element = frame.querySelector(selector); return element ? parseFloat(getComputedStyle(element).fontSize) : null; };
+            return { label: px(".ps-modal-field-label"), textarea: px("textarea"), select: px("select"), text: px(".ps-modal-body p"), lifecycleText,
+                base: parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ps-font-size-base")),
+                inline: [...frame.querySelectorAll("[style]")].filter((element) => element.style.fontSize).length };
+        }, question);
+        await context.close();
+    }
+    for (const name of ["320x640", "390x844", "844x390"]) {
+        const s = sizes[name];
+        expect(s.label, name).toBe(11);
+        expect(s.textarea, `${name}: the text box keeps 16 px, so iOS does not zoom`).toBeGreaterThanOrEqual(16);
+        expect(s.select, name).toBeGreaterThanOrEqual(16);
+        expect(s.text, name).toBeCloseTo(s.base - 1, 2);
+        expect(s.lifecycleText, name).toBeCloseTo(s.base - 1, 2);
+    }
+    const desk = sizes["1440x900"];
+    expect(desk.label).toBe(12);
+    expect(desk.textarea).toBe(13);
+    expect(desk.text).toBeCloseTo(desk.base, 2);
+    expect(desk.lifecycleText).toBeCloseTo(desk.base, 2);
+    for (const s of Object.values(sizes)) expect(s.inline, "no inline font size is left in the dialog").toBe(0);
+});
+
+// Review D4 (round 4): a first read that the server settles as WORKFLOW_NOT_FOUND (not retried) says so, not "Reading".
+test("phone compact header: a Workflow the server does not find says so on the Re-run item, not Reading", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeRerun(page);
+    await page.route(`**/api/v1/**/sessions/${W2}/workflow**`, (route) => (new URL(route.request().url()).searchParams.get("rerunPlan") === null
+        ? route.fulfill({ status: 404, json: { ok: false, error: { code: "WORKFLOW_NOT_FOUND", message: "This session is not a durable Workflow." } } })
+        : route.fallback()));
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+    const main = workflowTab(page);
+    await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
+    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
+    await main.getByRole("button", { name: "Open provision-cluster #2", exact: true }).click();
+    const bar = main.locator(".ps-wf-bar.is-run");
+    const item = bar.getByRole("menuitem", { name: /^Re-run from/ });
+    await expect.poll(async () => {
+        await bar.locator('[data-action="run-again-menu"]').click();
+        const title = await item.getAttribute("title");
+        await page.keyboard.press("Escape");
+        return title;
+    }).toBe("This Workflow was not found, so it cannot be re-run.");
+    expect(errors).toEqual([]);
 });
