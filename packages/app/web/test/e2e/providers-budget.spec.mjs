@@ -26,6 +26,8 @@
 // with `npm run test:e2e --prefix packages/app`, which builds first. A stale
 // dist means every assertion here passes against code that is not there.
 import { test, expect } from "@playwright/test";
+import fs from "node:fs";
+import { DIALOG_SIZES, dialogReach, expectDialogContract } from "./dialog-reach.mjs";
 import {
     startProviderBudgetStub, gridFixture, timedHoldRow,
     oneCausePausedFixture, noProviderPausedFixture,
@@ -1013,3 +1015,23 @@ test("direct provider-type catalog models are qualified with the selected pool",
             .locator('option[value="my-sandbox:catalog-only-model"]')).toHaveCount(1);
     });
 });
+
+// Review D6: a budget sheet is a pinned frame with one scrolling body; its foot, with the confirm, stays on screen at a
+// phone's sizes and on a desktop (before, the frame itself scrolled and the foot drifted with the form).
+for (const [sizeName, size, touch] of DIALOG_SIZES) {
+    test(`dialog BudgetSheet (Edit usage policy) at ${sizeName}: a pinned frame, one scrolling body, its confirm reachable`, async ({ browser }) => {
+        await withStub({}, async (stub) => {
+            const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+            const page = await context.newPage();
+            await openBudget(page, stub);
+            await row(page, "azure-prod").locator(".ps-budget-grid-pick").click();
+            await actions(page).getByRole("button", { name: "Edit usage policy" }).click();
+            const s = sheet(page);
+            await expect(s.locator(".ps-budget-sheet-title")).toHaveText("Limits");
+            const reach = await dialogReach(s);
+            if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ dialog: "BudgetSheet (Edit usage policy)", size: sizeName, ...reach })}\n`);
+            else expectDialogContract(expect, "BudgetSheet", reach, { touch: false });
+            await context.close();
+        });
+    });
+}
