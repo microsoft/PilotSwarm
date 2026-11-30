@@ -856,7 +856,7 @@ describe("workspace turn", () => {
         }
     });
 
-    it("a session pinned at 1.0.79 replays on a new worker, then a command moves it to the latest version with its state (C4)", { timeout: TIMEOUT }, async () => {
+    it("a session pinned at 1.0.82 replays on a new worker, then a command moves it to the latest version with its state (C4)", { timeout: TIMEOUT }, async () => {
         const env = getEnv();
         const model = await startScriptedModel({ respond: scriptTurns([[{ content: "c4 one" }], [{ content: "continued" }], [{ content: "c4 three" }]]) });
         const modelProvidersPath = await registerScriptedProvider(env, model.baseUrl);
@@ -871,13 +871,13 @@ describe("workspace turn", () => {
             await workerA.start();
             await client.start();
             const sessionId = randomUUID();
-            const pin = pinSessionStartVersion(client, "1.0.79", { sessionId });
+            const pin = pinSessionStartVersion(client, "1.0.82", { sessionId });
             const session = await client.createSession({ sessionId, model: FIXTURE_QUALIFIED_MODEL });
             assertEqual(await session.sendAndWait("c4 turn one", TIMEOUT), "c4 one");
             pin.restore();
-            assertEqual(await sessionOrchestrationVersion(client, sessionId), "1.0.79");
+            assertEqual(await sessionOrchestrationVersion(client, sessionId), "1.0.82");
 
-            // A new worker replays the 1.0.79 history for the next message.
+            // A new worker replays the 1.0.82 history for the next message.
             await workerA.stop();
             workerB = workerFor("c4-worker-b");
             await workerB.start();
