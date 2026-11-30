@@ -215,6 +215,9 @@ comparison.tc-main-late-shutdown	comparison.tc-main-late-shutdown.cfg	TurnCut
 comparison.tc-head	comparison.tc-head.cfg	TurnCut
 comparison.tc-head-live	comparison.tc-head-live.cfg	TurnCut
 comparison.tc-head-end	comparison.tc-head-end.cfg	TurnCut
+comparison.tc-unsampled-release	comparison.tc-unsampled-release.cfg	TurnCut
+comparison.tc-unsampled-error	comparison.tc-unsampled-error.cfg	TurnCut
+comparison.tc-unsampled-publish	comparison.tc-unsampled-publish.cfg	TurnCut
 fault.tc-commit-cut	fault.tc-commit-cut.cfg	TurnCut
 fault.tc-adopt-recover	fault.tc-adopt-recover.cfg	TurnCut
 fault.tc-adopt-commit	fault.tc-adopt-commit.cfg	TurnCut

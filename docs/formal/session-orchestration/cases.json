@@ -8472,6 +8472,93 @@
   }
  },
  {
+  "id": "comparison.tc-unsampled-release",
+  "module": "TurnCut",
+  "config": "comparison.tc-unsampled-release.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_ShutdownKeepsCut"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "This branch before its second review (e028109f): an exit reads the cancel poll's last sample, which has not yet seen a lost lock or a terminal cancel, so the session is not marked; a shutdown that begins later releases the cut session's workspace as idle (review TH-3, TH-4).",
+  "batch": "tc3",
+  "tlc": {
+   "comment": "comparison.tc-unsampled-release (tc3; expected safety): This branch before its second review (e028109f): an exit reads the cancel poll's last sample, which has not yet seen a lost lock or a terminal cancel, so the session is not marked; a shutdown that begins later releases the cut session's workspace as idle (review TH-3, TH-4).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"unsampled-exit\""
+   },
+   "invariants": [
+    "Inv_ShutdownKeepsCut"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.tc-unsampled-error",
+  "module": "TurnCut",
+  "config": "comparison.tc-unsampled-error.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_TurnNotDropped"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "This branch before its second review (e028109f): an exit reads the cancel poll's last sample, which has not yet seen a lost lock or a terminal cancel, so the session is not marked; failForMissingState or the transcript's fatal error returns an error that the commit saves under the turnKey, and the retry adopts it instead of running the turn (review TH-7).",
+  "batch": "tc3",
+  "tlc": {
+   "comment": "comparison.tc-unsampled-error (tc3; expected safety): This branch before its second review (e028109f): an exit reads the cancel poll's last sample, which has not yet seen a lost lock or a terminal cancel, so the session is not marked; failForMissingState or the transcript's fatal error returns an error that the commit saves under the turnKey, and the retry adopts it instead of running the turn (review TH-7).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"unsampled-exit\""
+   },
+   "invariants": [
+    "Inv_TurnNotDropped"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
+  "id": "comparison.tc-unsampled-publish",
+  "module": "TurnCut",
+  "config": "comparison.tc-unsampled-publish.cfg",
+  "mode": "comparison",
+  "meaning": "code-before-fix",
+  "spec": "Spec",
+  "expected": "safety",
+  "invariants": [
+   "Inv_NoAbortedHandOff"
+  ],
+  "properties": [],
+  "deadlock": false,
+  "note": "This branch before its second review (e028109f): an exit reads the cancel poll's last sample, which has not yet seen a lost lock or a terminal cancel, so the session is not marked; a turn without the lifecycle protocol writes no sentinel, so the live eviction sweep publishes its cut dir the legacy way and the retry on B runs on it (review TH-7).",
+  "batch": "tc3",
+  "tlc": {
+   "comment": "comparison.tc-unsampled-publish (tc3; expected safety): This branch before its second review (e028109f): an exit reads the cancel poll's last sample, which has not yet seen a lost lock or a terminal cancel, so the session is not marked; a turn without the lifecycle protocol writes no sentinel, so the live eviction sweep publishes its cut dir the legacy way and the retry on B runs on it (review TH-7).",
+   "spec": "Spec",
+   "constants": {
+    "Mode": "\"fix\"",
+    "Fault": "\"unsampled-exit\""
+   },
+   "invariants": [
+    "Inv_NoAbortedHandOff"
+   ],
+   "properties": [],
+   "deadlock": false
+  }
+ },
+ {
   "id": "fault.tc-commit-cut",
   "module": "TurnCut",
   "config": "fault.tc-commit-cut.cfg",

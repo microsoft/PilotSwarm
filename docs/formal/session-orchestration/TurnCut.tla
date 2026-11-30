@@ -45,6 +45,12 @@
 (*    a dir with a dirty turn sentinel or a cut mark (session-manager.ts   *)
 (*    _legacyPublishBlocker): the mark blocks on its own, as a turn        *)
 (*    without the lifecycle protocol writes no sentinel.                   *)
+(*  - every exit of the attempt reads its cancellation then (lockCut), not *)
+(*    the cancel poll's last sample: a lost lock or a terminal cancel that *)
+(*    lands before an exit is latched and marks the session before the     *)
+(*    attempt releases its lock, and the exit saves nothing (review TH-3,  *)
+(*    TH-4 and TH-7 of #382). Fault "unsampled-exit" is the code before    *)
+(*    that review (e028109f).                                              *)
 (* Modes "upgrade-main" and "upgrade-old": A runs "main" or "old", and B   *)
 (* runs the fix.                                                           *)
 (*                                                                         *)
@@ -92,7 +98,7 @@ CONSTANTS
 
 Faults == {"none", "commit-cut", "adopt-recover", "adopt-commit", "no-lock-mark",
            "no-release-skip", "no-sweep-skip", "sweep-skip-undrained", "no-publish-guard",
-           "sentinel-only-guard", "clear-before-probe", "no-destroy-clear"}
+           "sentinel-only-guard", "clear-before-probe", "no-destroy-clear", "unsampled-exit"}
 ASSUME Mode \in {"fix", "head", "main", "old", "upgrade-main", "upgrade-old"}
 ASSUME Fault \in Faults
 
@@ -218,6 +224,24 @@ A1Return ==
        ELSE UNCHANGED <<storeVars, sentA, markerA>>
     /\ UNCHANGED <<scen, mark, localA, heldA, pfail, destroyed, sd, retryVars, gh>>
 
+(* The code before review TH-7 of #382 (Fault "unsampled-exit"): an exit   *)
+(* that read the cancel poll's last sample returns while the poll has not  *)
+(* yet sampled a lost lock or a terminal cancel. Nothing latches it, so    *)
+(* the session is not marked. The exit saves nothing (an admission exit,   *)
+(* notRunAgain, the body's catch) or, with the lifecycle protocol, returns *)
+(* a fatal error that the commit saves under the turnKey                   *)
+(* (failForMissingState, the transcript's fatal error). A drain is read    *)
+(* then at every exit (drainCut), so this is not a drain cut.              *)
+A1Unsampled ==
+    /\ Fault = "unsampled-exit" /\ a1 = "cancelled" /\ ~drain
+    /\ a1' = "returned" /\ localA' = "cut"
+    /\ \E fatal \in BOOLEAN :
+        IF fatal /\ lc /\ storeVer = 0
+        THEN /\ storeC' = "cut" /\ storeKey' = "error" /\ storeVer' = 1 /\ storeLegacy' = FALSE
+             /\ sentA' = "clean" /\ markerA' = TRUE
+        ELSE UNCHANGED <<storeVars, sentA, markerA>>
+    /\ UNCHANGED <<scen, mark, heldA, pfail, destroyed, sd, retryVars, gh>>
+
 (* A graceful shutdown that begins after an ordinary cut (review SF-6): A  *)
 (* drains from here on (beginDrain), and no new attempt starts on A. Not   *)
 (* fair.                                                                   *)
@@ -289,14 +313,16 @@ A2Fail ==
 (* cut body still runs) or on A. It clears A's mark when it starts on A,   *)
 (* once its preamble resolved the session. It resolves from the store (a   *)
 (* dirty sentinel or no dir). A cancelled result stored under its turnKey  *)
-(* is adopted by the older releases and re-run on top of by the fix.       *)
+(* is adopted by the older releases and re-run on top of by the fix; any   *)
+(* other stored result (a cut attempt's fatal error, unsampled-exit) is    *)
+(* adopted by every release (recoverAlreadyCommitted).                     *)
 A2Start ==
     /\ a2 = "wait" /\ a1 # "running" /\ ~term
     /\ \E w \in {"A", "B"} :
         /\ w = "A" => OnA
         /\ where2' = w
         /\ mark' = IF w = "A" /\ Code("A") = "fix" THEN FALSE ELSE mark
-        /\ IF lc /\ storeKey = "cancelled" /\ ~RecoverNoAdopt(w)
+        /\ IF lc /\ (storeKey = "error" \/ (storeKey = "cancelled" /\ ~RecoverNoAdopt(w)))
            THEN /\ a2' = "done" /\ gh' = gh \cup {"dropped"}
                 /\ UNCHANGED <<loc2, base2>>
            ELSE /\ a2' = "running" /\ loc2' = storeC /\ base2' = storeVer
@@ -313,7 +339,8 @@ A2Finish ==
 (* cancelled result under the key since, the store reports the turn        *)
 (* committed: the older releases adopt that result, the fix returns its    *)
 (* own result unpublished (foreign_cancelled_winner; the stored content    *)
-(* stays the cut one: the upgrade residual).                               *)
+(* stays the cut one: the upgrade residual). A stored fatal error is       *)
+(* adopted (unsampled-exit).                                               *)
 A2Commit ==
     /\ a2 = "ran" /\ a2' = "done"
     /\ CASE ~lc ->
@@ -324,7 +351,7 @@ A2Commit ==
               /\ gh' = gh \cup {"ran"}
          [] OTHER ->
               /\ UNCHANGED storeVars
-              /\ gh' = gh \cup (IF storeKey = "cancelled" /\ ~CommitNoAdopt(where2)
+              /\ gh' = gh \cup (IF storeKey = "error" \/ (storeKey = "cancelled" /\ ~CommitNoAdopt(where2))
                                 THEN {"dropped"} ELSE {"ran", "residual"})
     /\ UNCHANGED <<scen, a1, mark, localA, markerA, sentA, heldA, pfail, destroyed, sd, where2, loc2, base2>>
 
@@ -332,7 +359,7 @@ Done ==
     /\ a1 = "returned" /\ (a2 = "done" \/ term) /\ sd \in {"none", "stopped"}
     /\ UNCHANGED vars
 
-Next == A1Cancel \/ A1Latch \/ A1Return \/ SdBegin \/ SdRelease \/ SdSweep \/ EvSweep \/ Destroy
+Next == A1Cancel \/ A1Latch \/ A1Return \/ A1Unsampled \/ SdBegin \/ SdRelease \/ SdSweep \/ EvSweep \/ Destroy
         \/ A2Fail \/ A2Start \/ A2Finish \/ A2Commit \/ Done
 Spec == Init /\ [][Next]_vars
 (* Fairness on the steps of the cut attempt after its cancel, the shutdown *)
@@ -355,11 +382,12 @@ TypeOK ==
     /\ sd \in {"none", "cutting", "released", "stopped"}
     /\ a2 \in {"wait", "running", "ran", "done"} /\ where2 \in {"none", "A", "B"}
     /\ loc2 \in Contents /\ base2 \in 0..2
-    /\ storeC \in Contents /\ storeKey \in {"none", "ok", "cancelled"}
+    /\ storeC \in Contents /\ storeKey \in {"none", "ok", "cancelled", "error"}
     /\ storeVer \in 0..2 /\ storeLegacy \in BOOLEAN
 
-(* A cut attempt is never saved.                                           *)
-Inv_NoCancelledCommit == storeKey # "cancelled"
+(* A cut attempt is never saved: neither its cancelled result nor a fatal  *)
+(* error it returned.                                                      *)
+Inv_NoCancelledCommit == storeKey \notin {"cancelled", "error"}
 (* The retry never ends the turn without running it.                       *)
 Inv_TurnNotDropped == "dropped" \notin gh
 (* The retry never runs on what the cut attempt wrote.                     *)
