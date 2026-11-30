@@ -165,7 +165,7 @@ const STATE_GLYPHS = Object.freeze({
  * a tap shows the whole state, its start and revision, and the Workflow's lineage ("Re-run of #2…", "Re-run as #3",
  * "Spawned by …"), which leaves the row so the actions and the time always fit. Escape or a tap outside closes it.
  */
-function StateDisclosure({ chip, name, details = [], lineage = [] }) {
+function StateDisclosure({ chip, name, details = [], lineage = [], fullWords = null }) {
     const [open, setOpen] = React.useState(false);
     const id = `wf-state-${React.useId().replace(/:/g, "")}`;
     const wrap = React.useRef(null);
@@ -193,7 +193,9 @@ function StateDisclosure({ chip, name, details = [], lineage = [] }) {
     }, [open]);
     return h("span", { ref: wrap, className: "ps-wf-state-wrap",
         onKeyDown: event => { if (open && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); } } },
-        h("button", { ref: button, type: "button", className: "ps-wf-state-button", "aria-label": name, title: details.join(" · ") || undefined,
+        // `fullWords`: a short line's words in full ("Rev 3": "Saved definition revision 3"), for the tooltip and its name.
+        h("button", { ref: button, type: "button", className: "ps-wf-state-button", "aria-label": name,
+            title: details.map(line => fullWords?.[line] ?? line).join(" · ") || undefined,
             "aria-expanded": open, "aria-controls": id,
             "data-action": "state-details", onClick: () => setOpen(current => !current) }, chip),
         // Review F4: the state's word, then the lineage, then the longer words (a failure's reason, the start, the revision).
@@ -203,7 +205,8 @@ function StateDisclosure({ chip, name, details = [], lineage = [] }) {
                 ? h("button", { key: item.key, type: "button", className: `ps-mini-button ps-wf-rerun-chip${item.supplied ? " is-supplied" : ""}`, ...item.data,
                     title: item.title ?? undefined, disabled: item.disabled || undefined, onClick: () => { close(); item.onOpen(); } }, item.text)
                 : h("span", { key: item.key, className: "ps-wf-rerun-chip", ...item.data }, item.text)),
-            details.slice(1).map((line, index) => h("p", { key: index, className: "ps-wf-muted" }, line))));
+            details.slice(1).map((line, index) => h("p", { key: index, className: "ps-wf-muted" },
+                fullWords?.[line] ? [h("span", { key: "short", "aria-hidden": "true" }, line), h("span", { key: "full", className: "ps-sr-only" }, fullWords[line])] : line))));
 }
 
 /**
@@ -286,7 +289,10 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     const shownName = shownSession ? workflowDefinitionName(shownSession, views?.[shownId] ?? null) : null;
     const definition = definitions.find(item => item.name === (tab.definition ?? shownName)) ?? definitions.find(item => item.name === shownName)
         ?? definitions[0] ?? null;
-    const view = tab.view === "definition" || tab.view === "workflows" ? tab.view : shownId ? "workflows" : "definition";
+    // Owner, 2026-11-30T03:17Z: "list" is the Workflows icon (the list, the Workflow shown kept); "workflows" (a Workflow
+    // row chosen, the Run icon) shows the Workflow when there is one, else the list.
+    const listed = tab.view === "list";
+    const view = tab.view === "definition" ? "definition" : listed || tab.view === "workflows" ? "workflows" : shownId ? "workflows" : "definition";
     const workflow = shownId && definition ? definition.workflows.find(item => item.sessionId === shownId) ?? null : null;
     // F9 (owner, 2026-11-06T19:40Z): the Definition view shows the definition's newest child, or one not started that the
     // person chose from the Workflows view (every child that has not started is reachable there).
@@ -295,7 +301,7 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     // Start… follow the entry chosen there (its newest child). Review UI3-F9: with none chosen, the Definition view shows the
     // Workflow shown (or last shown) itself, never a sibling of the same version; else the definition's newest child.
     const versions = React.useMemo(() => (definition ? workflowDefinitionVersions(byId, definition, views) : []), [definition, byId, views]);
-    const runShown = view === "workflows" && Boolean(workflow);
+    const runShown = view === "workflows" && !listed && Boolean(workflow);
     // Review UI4-F2: while a Workflow is shown, the picker and the Definition view describe it, never a child shown before.
     const chosenChild = !runShown && definition && typeof tab.definitionChild === "string" && definition.children.includes(tab.definitionChild)
         ? tab.definitionChild : null;
@@ -333,9 +339,9 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     // A failed Workflow counts on the badge until it is opened (O6).
     const shownState = workflow ? workflowStateOf(shownSession, views?.[shownId] ?? null) : null;
     React.useEffect(() => {
-        if (workflow && view === "workflows" && shownState?.key === "failed") controller.dispatch({ type: "ui/workflowSeen", sessionId: workflow.sessionId });
-    }, [controller, workflow?.sessionId, view, shownState?.key]);
-    // Opening one Workflow, here or in the session list, selects its row (W2); going back to the list selects the session.
+        if (runShown && shownState?.key === "failed") controller.dispatch({ type: "ui/workflowSeen", sessionId: workflow.sessionId });
+    }, [controller, workflow?.sessionId, runShown, shownState?.key]);
+    // Opening one Workflow, here or in the session list, selects its row (W2).
     const openWorkflow = React.useCallback(id => {
         setTab({ view: "workflows", workflowId: id, definition: definition?.name ?? null, definitionChild: null, versionChild: null });
         const target = id ?? ownerId;
@@ -357,26 +363,29 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     // Review F7: the phone's compact header here too: ‹ and the Workflow picker ("#2/2") in a Workflow; the list's Start… in
     // the header; the Definition view's and the Workflow's own bars are the second row, with Panes.
     const compact = phone;
-    const listShown = view === "workflows" && !workflow;
+    const listShown = view === "workflows" && !runShown;
+    // The Run icon's Workflow: the one shown (also while the list is), else the one opened last that is still listed.
+    const runTarget = workflow ?? (typeof tab.workflowId === "string" ? definition.workflows.find(item => item.sessionId === tab.workflowId) ?? null : null);
+    const runSwitch = runTarget ? { number: runTarget.number, state: workflowStateOf(byId?.[runTarget.sessionId], views?.[runTarget.sessionId] ?? null) } : null;
     const listStart = compact && listShown && definition.workflows.length > 0;
     const onListStart = () => setTab({ view: "definition", start: true, definitionChild: definition.newestId, versionChild: null });
     const onListAnother = () => setTab({ view: "definition", another: true, definitionChild: definition.newestId, versionChild: null });
     return h("section", { className: `ps-wf-tab${mobile ? " is-mobile" : ""}${phone ? " is-phone" : ""}${compact ? " is-compact" : ""}`, "aria-label": "Workflow",
         "data-view": view, "data-definition": definition.name, "data-version": chosenVersion?.version ?? undefined },
         h("header", { className: `ps-wf-tab-head${compact ? " is-compact" : ""}` },
-            compact && workflow && view === "workflows" ? h(WorkflowToolButton, { label: "Back to Workflows", glyph: "back", "data-action": "back-to-workflows",
-                title: workflowTabButtonTip("back"), tipAbove: true, onClick: () => openWorkflow(null) }) : null,
             h(DefinitionPicker, { definitions, chosen: definition, versions, chosenVersion, byId, views, compact,
                 onChoose: value => setTab(workflowPickerChoicePatch(value, { definitions, definition, versions, byId, views })) }),
-            compact && workflow && view === "workflows"
+            compact && runShown
                 ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, phone, compact: true }) : null,
-            // Owner, 2026-11-06T13:43Z (F1): two icon toggles with tooltips; no count beside the definition (F2: it is in the
-            // Workflow picker).
-            h("div", { className: "ps-wf-switch is-icons", role: "group", "aria-label": "Definition or Workflows" },
-                h(WorkflowToolButton, { label: "Definition", glyph: "definition", title: workflowTabButtonTip("definition"),
-                    "aria-pressed": view === "definition", onClick: () => setTab({ view: "definition" }) }),
-                h(WorkflowToolButton, { label: "Workflows", glyph: "workflows", title: workflowTabButtonTip("workflows"),
-                    "aria-pressed": view === "workflows", onClick: () => setTab({ view: "workflows" }) })),
+            // Owner, 2026-11-06T13:43Z (F1): icon toggles with tooltips; no count beside the definition (F2: it is in the
+            // Workflow picker). Owner, 2026-11-30T03:17Z: Definition | Workflows | Run.
+            h(WorkflowViewSwitch, { view, runShown, run: runSwitch, onDefinition: () => setTab({ view: "definition" }),
+                // The list is the session's, as "Back to Workflows" was (W2): its row is selected; Run remembers the Workflow.
+            onList: () => {
+                setTab({ view: "list", ...(workflow ? { workflowId: workflow.sessionId } : {}) });
+                if (workflow && ownerId) controller.dispatch({ type: "sessions/selected", sessionId: ownerId });
+            },
+                onRun: () => (workflow ? setTab({ view: "workflows" }) : runTarget ? openWorkflow(runTarget.sessionId) : null) }),
             listStart ? (definition.startable
                 ? h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start", tipAbove: true,
                     title: workflowTabButtonTip("start", { number: definition.workflows.length + 1 }), onClick: onListStart })
@@ -392,7 +401,7 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
                 ownerTitle: byId?.[ownerId]?.title ?? null, gone: Boolean(choice?.gone) && !chosenChild,
                 versions: versionSides(versions, views, byId, madeNumbersOf(byId, definition, views)), chosenVersion: chosenVersion?.key ?? null,
                 ownerWorking: ownerId ? workflowParentWorking(byId?.[ownerId]) : false, onStarted: id => openWorkflow(id), askSession })
-            : workflow
+            : runShown
                 ? h(WorkflowRunView, { key: workflow.sessionId, controller, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen: openWorkflow,
                     nodeStateId: context.nodeStateId, compactHead: compact })
                 : h(WorkflowList, { controller, definition, byId, views, onOpen: openWorkflow, compact,
@@ -401,6 +410,23 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
                     onAnother: () => setTab({ view: "definition", another: true, definitionChild: definition.newestId, versionChild: null }),
                     // F9: a child not started, shown in the Definition view (and its Start form opened, `start`).
                     onShowChild: (id, { start = false } = {}) => setTab({ view: "definition", definitionChild: id, ...(start ? { start: true } : {}) }) }));
+}
+
+/**
+ * Owner, 2026-11-30T03:17Z: the view switch, three icons in this order: Definition (its graph), Workflows (ALWAYS the list
+ * of its Workflows; the Workflow shown stays remembered) and Run (the Workflow shown, or the one shown last: `run`, its
+ * { number, state } or null). Before any Workflow was opened, Run is off, not gone, so nothing beside it moves.
+ */
+export function WorkflowViewSwitch({ view, runShown, run, onDefinition, onList, onRun }) {
+    const runName = run ? [`Workflow #${run.number}`, run.state?.label ?? null].filter(Boolean).join(" · ") : null;
+    // UX2P-F3: the header's tooltips show above their buttons, so they never cover the lines under them.
+    return h("div", { className: "ps-wf-switch is-icons", role: "group", "aria-label": "Definition, Workflows or Run" },
+        h(WorkflowToolButton, { label: "Definition", glyph: "definition", title: workflowTabButtonTip("definition"), tipAbove: true,
+            "aria-pressed": view === "definition", "data-action": "show-definition", onClick: onDefinition }),
+        h(WorkflowToolButton, { label: "Workflows", glyph: "workflows", title: workflowTabButtonTip("workflows"), tipAbove: true,
+            "aria-pressed": view === "workflows" && !runShown, "data-action": "show-workflows", onClick: onList }),
+        h(WorkflowToolButton, { label: runName ?? "Workflow shown", glyph: "run", tipAbove: true, disabled: !run,
+            title: run ? "show this Workflow; Workflows shows them all" : "Open a Workflow from the list", "aria-pressed": runShown, "data-action": "show-run", onClick: onRun }));
 }
 
 /**
@@ -1190,6 +1216,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const revision = savedRevision
         ?? (Number.isSafeInteger(projection?.readModel?.runRevision) ? projection.readModel.runRevision : null);
     const revisionWords = savedRevision !== null ? `Saved definition revision ${savedRevision}` : revision !== null ? `revision ${revision}` : null;
+    // Owner, 2026-11-30T03:17Z ("'Saved definition revision 3' could just be replaced by 'Rev 3'"): shown short; the
+    // tooltip and the name keep the words.
+    const revisionShort = revision !== null ? `Rev ${revision}` : null;
     // F6: a failed terminal's summary, from the run's end event, for a run whose failure route ended it with no error of its own.
     const endSummary = React.useMemo(() => {
         for (let at = events.length - 1; at >= 0; at -= 1) {
@@ -1281,7 +1310,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             compact
                 ? h(StateDisclosure, { chip: h(StateChip, { state, time: took, glyph: true }),
                     name: [state.label, took].filter(Boolean).join(" · "),
-                    details: [state.label, state.title, started ? `Started ${started}` : null, took ? `Took ${took}` : null, revisionWords].filter(Boolean),
+                    details: [state.label, state.title, started ? `Started ${started}` : null, took ? `Took ${took}` : null, revisionShort].filter(Boolean),
+                    fullWords: revisionShort && revisionWords ? { [revisionShort]: revisionWords } : null,
                     lineage: lineage })
                 : phone
                 ? h(StateChip, { state, time: took,
@@ -1293,8 +1323,13 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 "data-field": "rerun-of", "data-session": rerunOf.workflowId, title: rerunOf.originGone ? "That Workflow was cleaned up." : "Open it",
                 disabled: rerunOf.originGone === true || !numberOf?.(rerunOf.workflowId), onClick: () => onOpen(rerunOf.workflowId) }, rerunChip) : null,
             rerunsChip && !compact ? h("span", { className: "ps-wf-rerun-chip", "data-field": "reruns" }, rerunsChip) : null,
+            // "Rev 3 · 19:11:33 · 0:19": the clock gives way first in a narrow header (CSS); Rev and the time taken stay.
             phone ? null : h("span", { className: "ps-wf-bar-text", title: headerTitle || undefined },
-                [revisionWords, started, took].filter(Boolean).join(" · ")),
+                revisionShort ? h("span", { className: "ps-wf-bar-rev" }, h("span", { "aria-hidden": "true" }, revisionShort),
+                    h("span", { className: "ps-sr-only" }, revisionWords)) : null,
+                // The separators' spaces are no-break: a flex item's leading space is not drawn.
+                started ? h("span", { className: "ps-wf-bar-clock" }, `${revisionShort ? "\u00a0·\u00a0" : ""}${started}`) : null,
+                took ? h("span", { className: "ps-wf-bar-took" }, `${revisionShort || started ? "\u00a0·\u00a0" : ""}${took}`) : null),
             child?.spawnedBy && !compact ? h("button", { type: "button", className: "ps-mini-button", "data-field": "spawned-by",
                 "data-session": child.spawnedBy.workflowId,
                 onClick: () => controller.loadSession(child.spawnedBy.workflowId).catch(() => {}) },
@@ -1535,7 +1570,8 @@ export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, p
             state: workflowStateOf(byId?.[row.sessionId], view)?.label ?? null,
             started: times.started !== null ? shownTime(times.started) : null,
             revision: phone && savedRevision === null ? live?.revision ?? null : null });
-        return phone && savedRevision !== null ? `${words} · Saved definition revision ${savedRevision}` : words;
+        // Owner, 2026-11-30T03:17Z: "Rev 3", not "Saved definition revision 3".
+        return phone && savedRevision !== null ? `${words} · Rev ${savedRevision}` : words;
     };
     // OF-S2-8 (owner, 2026-11-07T23:19Z): the picker says what it picks, "Workflow", in words beside it.
     // The phone's compact header (owner, 2026-11-29): "#2/2"; the word "Workflow" stays its name and is in its tooltip.

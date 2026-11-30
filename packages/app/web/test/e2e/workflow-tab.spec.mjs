@@ -92,7 +92,7 @@ const panelTab = (tab, name) => tab.getByRole("tablist", { name: "Workflow panel
 /** The bottom panel's content while it shows `panel`. */
 const bottomPanel = (tab, panel) => tab.locator(`.ps-wf-panel[data-panel="${panel}"]`);
 /** The Definition | Workflows switch of the Workflow tab: two icon toggles, the one shown pressed (owner, 2026-11-06T13:43Z). */
-const viewSwitch = (tab, name) => tab.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name, exact: true });
+const viewSwitch = (tab, name) => tab.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name, exact: true });
 /** A phone's way from the Workflow pane back to the session: the toolbar's Workflow button. */
 async function hideWorkflowPane(page) {
     await page.getByRole("button", { name: /^Hide the Workflow tab/ }).click();
@@ -1797,6 +1797,8 @@ test("zen and full screen: the Workflow tab has the canvas's buttons, keeps the 
         await expect(head.getByRole("button", { name: "Zen mode", exact: true })).toHaveAttribute("title", "Zen — chat rail + canvas only");
         await expect(head.getByRole("button", { name: "Full screen canvas", exact: true })).toHaveAttribute("title", "Full screen — hide chat and sessions");
     }
+    // Run (owner 2026-11-30T03:17Z) shows the Workflow again.
+    await head.locator('[data-action="show-run"]').click();
     const headBox = await head.boundingBox();
     const fullBox = await head.getByRole("button", { name: "Full screen canvas", exact: true }).boundingBox();
     expect(fullBox.x + fullBox.width).toBeGreaterThan(headBox.x + headBox.width - 40);
@@ -2510,8 +2512,8 @@ test("f-06: the graph is fitted once and keeps its view through the bottom panel
     await main.getByRole("button", { name: "YAML", exact: true }).click();
     await flowReady(graph);
     sameView(await settledView(graph), chosen);
-    // The Workflows view comes back on the Workflow that was open (#1, from the link), not its list: no row to click.
-    await viewSwitch(main, "Workflows").click();
+    // Run (owner 2026-11-30T03:17Z) comes back on the Workflow that was open (#1, from the link), not its list: no row to click.
+    await main.locator('[data-action="show-run"]').click();
     await expect(main.locator(`.ps-wf-body[data-session-id="${WORKFLOW_ID}"]`)).toBeVisible();
     await expect(main.getByRole("table", { name: "Workflows of watch-flow" })).toHaveCount(0);
     await flowReady(graph);
@@ -4822,9 +4824,12 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
                 }
             }
         };
-        // A phone's compact header (2026-11-29) begins with ‹, named "Back to Workflows".
-        await checkIcons([...(phone ? ["Back to Workflows"] : []), "Definition", "Workflows", "Pause", "Stop…"]);
-        await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
+        // Owner 2026-11-30T03:17Z: Definition | Workflows | Run (named by the Workflow it shows); no ‹.
+        const runName = await main.locator('[data-action="show-run"]').getAttribute("aria-label");
+        expect(runName).toMatch(/^Workflow #\d+ · Running$/);
+        await checkIcons(["Definition", "Workflows", runName, "Pause", "Stop…"]);
+        await expect(main.locator('[data-action="show-run"]')).toHaveAttribute("aria-pressed", "true");
+        await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "false");
         await expect(viewSwitch(main, "Definition")).toHaveAttribute("aria-pressed", "false");
 
         // F2: no count on the switch or beside the definition; the Workflow picker has it: "2 Workflows", newest first, each
@@ -4874,9 +4879,9 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
             expect(Math.abs(await middle(bar.locator(".ps-wf-state")) - await middle(bar.getByRole("button", { name: "Pause", exact: true })))).toBeLessThanOrEqual(1);
             const headRow = main.locator(".ps-wf-tab-head");
             expect(Math.abs(await middle(headRow.getByRole("combobox", { name: "Workflow", exact: true }))
-                - await middle(headRow.getByRole("button", { name: "Back to Workflows", exact: true })))).toBeLessThanOrEqual(1);
+                - await middle(headRow.locator('[data-action="show-run"]')))).toBeLessThanOrEqual(1);
         } else {
-            await expect(bar.locator(".ps-wf-bar-text")).toHaveText(/^revision 1 · \d/);
+            await expect(bar.locator(".ps-wf-bar-text")).toHaveText(/^Rev 1revision 1\s·\s\d/);
             await expect(bar.locator(".ps-wf-state")).toHaveText("Running");
         }
         await shot(page, `owner-1343-icons-workflow-${viewport.width}`);
@@ -4884,11 +4889,11 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
         // The Definition view's toolbar: Start another… (watch-flow has started), YAML and Compare, icons too.
         await viewSwitch(main, "Definition").click();
         await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
-        await checkIcons(["Definition", "Workflows", "Start another…", "YAML", "Compare"]);
+        await checkIcons(["Definition", "Workflows", runName, "Start another…", "YAML", "Compare"]);
         if (phone) expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(150);
         await shot(page, `owner-1343-icons-definition-${viewport.width}`);
-        // Stop's dialog keeps its words.
-        await viewSwitch(main, "Workflows").click();
+        // Stop's dialog keeps its words. Run (owner 2026-11-30T03:17Z) shows the Workflow again.
+        await main.locator('[data-action="show-run"]').click();
         await main.getByRole("button", { name: "Stop…", exact: true }).click();
         const dialog = page.getByRole("dialog", { name: /^Stop watch-flow #1$/ });
         await expect(dialog.getByRole("button", { name: "Keep running", exact: true })).toHaveText("Keep running");
@@ -5086,7 +5091,8 @@ for (const theme of listThemes()) {
             }
         };
         // The Workflows view (a Workflow shown), then the Definition (graph) view, then Move the graph in it.
-        await check(viewSwitch(main, "Workflows"), "Workflows pressed");
+        // Owner 2026-11-30T03:17Z: a Workflow shown is the Run toggle pressed.
+        await check(main.locator('[data-action="show-run"]'), "Run pressed");
         if (["high-contrast-mono", "workspace-dark", "github-light", "win95"].includes(theme.id)) {
             if (SHOTS) {
                 fs.mkdirSync(SHOTS, { recursive: true });
@@ -5648,7 +5654,7 @@ test("OF-S2-1: in full screen and zen the panel is a column right of the graph a
             if (width === 1440) await shot(page, `of-s2-1-side-definition-${mode}-${width}`);
             await main.getByRole("button", { name: "Close the panel", exact: true }).click();
             await expect(main.locator(".ps-wf-panel.is-side.is-closed")).toBeVisible();
-            await viewSwitch(head, "Workflows").click();
+            await head.locator('[data-action="show-run"]').click();
             // Back in the run view its panel is still open on Node (the same open state as the bottom panel's).
             await expect(main.locator('.ps-wf-panel.is-side[data-panel="node"]')).toBeVisible();
             // Leaving the mode puts it under the graph, still open on Node.
@@ -6155,9 +6161,9 @@ test("OF-S2-3b: full screen and zen survive choosing another definition, another
         await viewSwitch(main, "Definition").click();
         await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
         await inMode[mode]();
-        // Back to watch-flow: its Workflows view returns to the Workflow chosen there (#1, f-06); then a Workflow from its list.
+        // Back to watch-flow: Run returns to the Workflow chosen there (#1, f-06); then a Workflow from its list.
         await definitionPicker.selectOption("watch-flow");
-        await viewSwitch(main, "Workflows").click();
+        await main.locator('[data-action="show-run"]').click();
         await expect(workflowPicker).toHaveValue(OWNED.running);
         await workflowPicker.selectOption("__all__");
         await inMode[mode]();
