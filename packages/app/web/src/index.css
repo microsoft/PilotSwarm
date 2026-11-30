@@ -5533,9 +5533,16 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
 /* Owner 2026-11-30T08:09Z ("the teal around the selected node is too light"): a thicker ring (2.5 px inside, 1 px outside)
    with a soft glow, in the selection colour mixed toward the foreground (brighter on a dark theme, darker on a light one).
    Shadows take no room: the node does not move. */
-.ps-workflow-node.is-selected, .ps-workflow-node:focus-visible {
+.ps-workflow-node.is-selected {
   border-color: var(--ps-wf-selected, var(--ps-accent));
   box-shadow: inset 0 0 0 2.5px var(--ps-wf-selected, var(--ps-accent)), 0 0 0 1px var(--ps-wf-selected, var(--ps-accent)), 0 0 10px color-mix(in srgb, var(--ps-wf-selected, var(--ps-accent)) 45%, transparent);
+}
+/* Review panes-split F8: the keyboard's focus has a marker of its own, so a focused node and a selected one never look
+   alike (and a selected node that has the focus shows both): a dashed line in the foreground colour, outside the lit
+   trail's outline. */
+.ps-workflow-node:focus-visible:not([data-lit]) { outline: none; }
+.ps-workflow-node:focus-visible::after {
+  content: ""; position: absolute; inset: -9px; border: 2px dashed var(--ps-foreground); border-radius: 8px; pointer-events: none;
 }
 .ps-workflow-node.is-running { background: color-mix(in srgb, var(--ps-accent) 15%, var(--ps-surface)); }
 .ps-workflow-node.is-done:not(.is-selected) { border-color: var(--ps-success); }
@@ -5652,7 +5659,10 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
 .ps-workflow-join.is-blocked .ps-workflow-join-bar, .ps-workflow-join.is-failed .ps-workflow-join-bar,
 .ps-workflow-join.is-timed_out .ps-workflow-join-bar { background: var(--ps-wf-danger-text, var(--ps-danger)); }
 .ps-workflow-join.is-cancelled .ps-workflow-join-bar { background: var(--ps-warning); }
-.ps-workflow-join.is-selected .ps-workflow-join-bar, .ps-workflow-join:focus-visible .ps-workflow-join-bar { box-shadow: 0 0 0 3px var(--ps-wf-selected, var(--ps-accent)), 0 0 10px color-mix(in srgb, var(--ps-wf-selected, var(--ps-accent)) 45%, transparent); }
+/* Review panes-split F9: the join's cues are on the join itself (its bar is not drawn): selected, the node's ring; with the
+   keyboard's focus, the node's dashed marker. */
+.ps-workflow-join.is-selected { border-radius: 4px; box-shadow: 0 0 0 3px var(--ps-wf-selected, var(--ps-accent)), 0 0 10px color-mix(in srgb, var(--ps-wf-selected, var(--ps-accent)) 45%, transparent); }
+.ps-workflow-join:focus-visible { outline: 2px dashed var(--ps-foreground); outline-offset: 5px; border-radius: 4px; }
 /* React Flow, in the app's colours in every theme: edges and arrowheads in the muted text colour, the dots of the
    background from the border colour, the attribution on the surface. */
 .ps-workflow-flow {
@@ -13962,10 +13972,11 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 /* Review panes-split F1: the panes' handle stays inside their own box (no reach over the timeline above them). */
 .ps-wf-panel.is-panes > .ps-wf-panel-resize { margin-top: 0; }
 /* Review panes-split F3: the graph (120 px) and its timeline always keep their room: a long failure's open details scroll
-   in a box of their own, at most the height the screen leaves after the header, the graph and the timeline. */
-.ps-wf-tab.is-compact .ps-wf-body > .ps-wf-failure {
-  flex: 0 0 auto; max-height: max(44px, calc(100dvh - 300px)); overflow-y: auto; overscroll-behavior: contain;
-}
+   in a box of their own, its max-height measured from the room the view really has (WorkflowRunView). */
+.ps-wf-tab.is-compact .ps-wf-body > .ps-wf-failure { flex: 0 0 auto; overflow-y: auto; overscroll-behavior: contain; }
+/* A tab too short for the graph's floor too (restored, sideways): the graph alone gives way, so the timeline stays in view. */
+.ps-wf-tab.is-compact .ps-wf-body.is-cramped .ps-wf-main { min-height: 40px; }
+.ps-wf-tab.is-compact .ps-wf-body.is-cramped .ps-wf-stage-graph { flex-shrink: 1; }
 .ps-wf-tab.is-mobile .ps-wf-panel-close { min-width: 44px; min-height: 44px; font-size: 18px; }
 @media (orientation: landscape) and (max-height: 500px) {
   .ps-wf-tab.is-compact .ps-wf-stage { flex-direction: row; }
@@ -14237,10 +14248,11 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-workflow-node.is-terminal .ps-workflow-node-meta { display: none; }
 /* r3 C15: the end's words in the theme's foreground; its colour is the ring's (a red under 4.5:1 as text in some themes). */
 .ps-workflow-node.is-terminal.is-reached .ps-workflow-node-meta.is-state { display: flex; justify-content: center; color: var(--ps-foreground); }
-.ps-workflow-node.is-terminal.is-selected,
-.ps-workflow-node.is-terminal:focus-visible { box-shadow: none; }
-.ps-workflow-node.is-terminal.is-selected .ps-workflow-node-ring,
-.ps-workflow-node.is-terminal:focus-visible .ps-workflow-node-ring { box-shadow: 0 0 0 3px var(--ps-wf-selected, var(--ps-accent)), 0 0 10px color-mix(in srgb, var(--ps-wf-selected, var(--ps-accent)) 45%, transparent); }
+.ps-workflow-node.is-terminal.is-selected { box-shadow: none; }
+/* Review panes-split F8: an end's focus marker is around its ring, as its selection is. */
+.ps-workflow-node.is-terminal:focus-visible::after { content: none; }
+.ps-workflow-node.is-terminal:focus-visible .ps-workflow-node-ring { outline: 2px dashed var(--ps-foreground); outline-offset: 4px; }
+.ps-workflow-node.is-terminal.is-selected .ps-workflow-node-ring { box-shadow: 0 0 0 3px var(--ps-wf-selected, var(--ps-accent)), 0 0 10px color-mix(in srgb, var(--ps-wf-selected, var(--ps-accent)) 45%, transparent); }
 .ps-workflow-join-bar { display: none; }
 .ps-workflow-join-rule { color: var(--ps-muted); font-weight: 500; }
 .ps-workflow-join.is-blocked .ps-workflow-join-rule,

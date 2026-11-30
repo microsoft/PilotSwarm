@@ -8,7 +8,15 @@
   outside, with a soft glow; 3 px on an end and a join bar) and its colour
   is the theme's cyan a quarter of the way to its text: brighter on a dark
   theme, darker on a light one (github-dark 10.3:1, github-light 6.2:1 on the
-  graph's ground). The node does not move.
+  graph's ground). The node does not move. The keyboard's focus has its own
+  marker, a dashed line in the foreground colour, so a focused node never
+  looks selected and a focused, selected node shows both; an end shows it
+  around its ring, and a parallel's join shows its selection and focus on
+  itself.
+- Portal (phones): a long failure's open details scroll in a box measured
+  from the room the tab has, maximized or restored, so the timeline stays in
+  view; in a tab too short for the graph's floor as well (a phone held
+  sideways, restored), the graph alone gives way.
 
 - Portal (phones): Panes is an icon toggle (its name and tooltip say
   "Panes — Node, Log, Variables"); it opens the panes at the one shown last

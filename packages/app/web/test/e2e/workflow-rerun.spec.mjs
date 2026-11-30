@@ -1704,12 +1704,28 @@ test("panes (844 x 390): a long failure's open details never push the timeline o
     await main.locator(".ps-wf-failure-details > summary").click();
     await expect(main.locator(".ps-wf-failure-details")).toHaveAttribute("open", "");
     const timeline = main.getByRole("group", { name: "Timeline" });
-    for (const open of [false, true]) {
-        if (open) await main.getByRole("button", { name: /^Panes — / }).click();
-        const [t, g] = [await timeline.boundingBox(), await main.locator(".ps-wf-main").boundingBox()];
-        expect(t.y + t.height, `${open ? "panes open" : "panes closed"}: the timeline in view`).toBeLessThanOrEqual(size.height + 1);
-        expect(g.height, "the graph keeps 120 px").toBeGreaterThanOrEqual(120 - 0.5);
-        expect(await main.locator(".ps-wf-failure").evaluate((element) => element.scrollHeight > element.clientHeight), "the details scroll").toBe(true);
+    const panes = main.getByRole("button", { name: /^Panes — / });
+    // Review panes-split F3: maximized (this layout's first look) and restored (a shorter tab), panes closed and open: the
+    // cap is measured from the room the tab has, so the timeline stays inside the tab and the graph keeps 120 px.
+    const modes = main.locator(".ps-wf-tab-head .ps-wf-tab-modes");
+    for (const view of ["first", "toggled"]) {
+        if (view === "toggled") {
+            const toggle = modes.getByRole("button", { name: /^(Restore canvas|Exit full screen|Maximize canvas|Full screen canvas)$/ }).first();
+            await toggle.click();
+            await page.waitForTimeout(300);
+        }
+        for (const open of [false, true]) {
+            if (open !== ((await panes.getAttribute("aria-expanded")) === "true")) await panes.click();
+            await page.waitForTimeout(200);
+            const [t, g, tab] = [await timeline.boundingBox(), await main.locator(".ps-wf-main").boundingBox(), await main.boundingBox()];
+            const where = `${view}, ${open ? "panes open" : "panes closed"}`;
+            expect(t.y + t.height, `${where}: the timeline in view`).toBeLessThanOrEqual(Math.min(size.height, tab.y + tab.height) + 1);
+            // The graph keeps 120 px, unless the tab itself is too short for it (restored, sideways: "cramped"), where it
+            // alone gives way and keeps 40 px.
+            const crampedNow = await main.locator(".ps-wf-body.is-cramped").count();
+            expect(g.height, `${where}: the graph's floor`).toBeGreaterThanOrEqual((crampedNow ? 40 : 120) - 0.5);
+            expect(await main.locator(".ps-wf-failure").evaluate((element) => element.scrollHeight > element.clientHeight), `${where}: the details scroll`).toBe(true);
+        }
     }
     expect(errors).toEqual([]);
     await context.close();

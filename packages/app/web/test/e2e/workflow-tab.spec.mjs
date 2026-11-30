@@ -4494,6 +4494,56 @@ const PARALLEL_MODEL = {
     ] },
 };
 
+// Review panes-split F8, F9: the keyboard's focus has its own marker (a dashed line in the foreground colour), unlike the
+// selection's ring; a focused node that is also selected shows both. An end shows them around its ring; the join shows
+// them on itself (its bar is not drawn).
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "focus marker" (from packages/app/web, after build).
+test("focus marker: focus and selection look different on a node, an end and the join; a focused selected node shows both", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeWorkflow(page, { events: PARALLEL_EVENTS, readModel: () => PARALLEL_MODEL, onCommand: (route, command) => accept(route, command) });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const graph = workflowTab(page).getByRole("group", { name: "Workflow graph" });
+    await flowReady(graph);
+    const look = (locator, part = null) => locator.evaluate((element, part) => {
+        const target = part ? element.querySelector(part) : element;
+        const after = getComputedStyle(element, "::after");
+        return { focus: element.matches(":focus-visible"), selected: element.classList.contains("is-selected"), shadow: getComputedStyle(target).boxShadow,
+            marker: after.content !== "none" ? after.borderTopStyle : "none", outline: getComputedStyle(target).outlineStyle };
+    }, part);
+    const byKeyboard = async (locator) => { await page.keyboard.press("Shift"); await locator.focus(); };
+    // A node: focused, not selected: the dashed marker, no ring.
+    const cardId = await graph.locator(".ps-workflow-node.is-kind-script:not(.is-selected)").first().getAttribute("data-node-id");
+    const card = graph.locator(`.ps-workflow-node[data-node-id="${cardId}"]`).first();
+    await byKeyboard(card);
+    let shown = await look(card);
+    expect(shown, JSON.stringify(shown)).toMatchObject({ focus: true, selected: false, marker: "dashed" });
+    expect(shown.shadow).not.toMatch(/2\.5px/);
+    // Selected (a click), then the focus back by the keyboard: the ring and the marker.
+    await card.click();
+    await expect(card).toHaveClass(/\bis-selected\b/);
+    await byKeyboard(card);
+    shown = await look(card);
+    expect(shown, JSON.stringify(shown)).toMatchObject({ focus: true, selected: true, marker: "dashed" });
+    expect(shown.shadow).toMatch(/2\.5px inset/);
+    // An end: the marker around its ring (none on the card's box).
+    const end = graph.locator(".ps-workflow-node.is-terminal").first();
+    await byKeyboard(end);
+    shown = await look(end, ".ps-workflow-node-ring");
+    expect(shown, JSON.stringify(shown)).toMatchObject({ focus: true, marker: "none", outline: "dashed" });
+    // The join: selected, its own ring; focused, the dashed marker.
+    const join = graph.getByRole("button", { name: /^fan: Joins at the first 2 of 3/ });
+    await join.click();
+    await expect(join).toHaveClass(/\bis-selected\b/);
+    shown = await look(join);
+    expect(shown.shadow, "the join's selection ring").toMatch(/0px 0px 0px 3px/);
+    await byKeyboard(join);
+    shown = await look(join);
+    expect(shown, JSON.stringify(shown)).toMatchObject({ focus: true, outline: "dashed" });
+    expect(errors).toEqual([]);
+});
+
 test("parallel fixture: a parallel step mounts in React Flow with its branch box, join bar and edges, and is worked with the keyboard", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const errors = [];

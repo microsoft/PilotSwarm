@@ -567,8 +567,11 @@ const PANEL_STEP = 16;
 const PANEL_BIG_STEP = 64;
 /** What stays above the bottom panel: the graph's minimum (L5) and the bars over it. */
 const PANEL_ROOM_ABOVE = 190;
-/** Owner 2026-11-30T07:35Z: the least height the phone's graph keeps above its panes. */
+/** Owner 2026-11-30T07:35Z: the least height the phone's graph keeps above its panes, and the panes' own least height. */
 const PANES_GRAPH_MIN = 120;
+const PANES_MIN_HEIGHT = 56;
+/** Review panes-split F3: the least a failure keeps on a phone (its one line). */
+const FAILURE_LINE_MIN = 44;
 
 /**
  * The bottom panel (L5): one panel at a time, closed by default; a phone shows it as a sheet with a way back (12). Open,
@@ -1425,7 +1428,42 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             data: { "data-field": "spawned-by", "data-session": child.spawnedBy.workflowId },
             onOpen: () => controller.loadSession(child.spawnedBy.workflowId).catch(() => {}) } : null,
     ].filter(Boolean) : [];
-    return h("div", { className: "ps-wf-body", "data-session-id": sessionId },
+    // Review panes-split F3: on a compact phone a long failure's open details scroll in a box whose height is measured from
+    // the room this view really has (restored or maximized, panes open or not): what is left after its other lines, the
+    // graph's floor (its laid-out min-height), the timeline and, under the graph, the panes' least height.
+    const bodyRef = React.useRef(null);
+    const failureRef = React.useRef(null);
+    const [failureMax, setFailureMax] = React.useState(null);
+    // A tab too short for the graph's floor as well (a phone held sideways, restored): the failure keeps its one line and the
+    // graph alone gives way (`cramped`), so the timeline stays in view.
+    const [cramped, setCramped] = React.useState(false);
+    React.useLayoutEffect(() => {
+        const body = bodyRef.current;
+        if (!compact || !failure || !body || typeof ResizeObserver === "undefined") { setFailureMax(null); setCramped(false); return undefined; }
+        const measure = () => {
+            const own = failureRef.current;
+            if (!own) return;
+            const stage = body.querySelector(":scope > .ps-wf-stage");
+            let used = 0;
+            for (const child of body.children) if (child !== own && child !== stage) used += child.getBoundingClientRect().height;
+            const timeline = stage?.querySelector(".ps-wf-replay")?.getBoundingClientRect().height ?? 0;
+            // The graph's own floor as laid out (120 px beside open panes, more without them).
+            const main = stage?.querySelector(".ps-wf-main:not([hidden])");
+            const floor = Math.max(PANES_GRAPH_MIN, main ? parseFloat(getComputedStyle(main).minHeight) || 0 : 0);
+            const panes = stage?.querySelector(":scope > .ps-wf-panel.is-panes");
+            const under = panes && getComputedStyle(stage).flexDirection !== "row" ? PANES_MIN_HEIGHT : 0;
+            const room = Math.floor(body.clientHeight - used - floor - timeline - under);
+            const next = Math.max(FAILURE_LINE_MIN, room);
+            setFailureMax(current => (current === next ? current : next));
+            setCramped(room < FAILURE_LINE_MIN);
+        };
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(body);
+        for (const child of body.children) observer.observe(child);
+        return () => observer.disconnect();
+    }, [compact, Boolean(failure), Boolean(panel)]);
+    return h("div", { ref: bodyRef, className: `ps-wf-body${cramped ? " is-cramped" : ""}`, "data-session-id": sessionId },
         h("div", { className: `ps-wf-bar is-run${compact ? " is-compact" : ""}` },
             compact ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, onAll: onList, phone }),
             // A phone's second header row: the time taken joins the state ("Running · 2:45"); its start and revision move to
@@ -1488,7 +1526,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 buttonRef: panesRef, controls: sheetId,
                 onOpen: () => onPanel(panel ? null : (runPanels.includes(tab.runPanelLast) ? tab.runPanelLast : "node")) }) : null),
         // Failure first, in plain words; the error as it arrived is folded under it (coordinator 2026-11-06).
-        failure ? h("div", { className: `ps-wf-failure${phone && failureOpen ? " is-open" : ""}` },
+        failure ? h("div", { ref: failureRef, className: `ps-wf-failure${phone && failureOpen ? " is-open" : ""}`,
+            style: failureMax !== null ? { maxHeight: `${failureMax}px` } : undefined },
             // On a phone the line is a button (Enter and Space too) that shows all of it; the status still reads it whole.
             h("p", { className: "ps-wf-line is-error", role: "status" },
                 phone ? h("button", { type: "button", className: "ps-wf-failure-toggle", "aria-expanded": failureOpen, title: failure.headline,
