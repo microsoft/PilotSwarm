@@ -13209,6 +13209,17 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   background: var(--ps-modal-selected-background);
   color: var(--ps-modal-selected-foreground);
 }
+/* Owner 2026-11-30T04:30Z: the panel's tabs are icons (Node, Log, Variables; Revisions, Test), each a tool button; the one
+   shown takes the selected tokens, as the text tabs did. A codicon glyph is 16 px. */
+.ps-wf-panel-tabs.is-icons { gap: 2px; align-items: center; }
+.ps-wf-tab .ps-wf-panel-tabs.is-icons button.ps-mini-button.ps-workflow-tool-button { padding: 0; writing-mode: horizontal-tb; color: var(--ps-muted); }
+.ps-wf-tab .ps-wf-panel-tabs.is-icons button.ps-mini-button.ps-workflow-tool-button[aria-selected="true"] {
+  background: var(--ps-modal-selected-background); color: var(--ps-modal-selected-foreground); border-color: var(--ps-accent);
+}
+.ps-workflow-tool-glyph > svg.is-codicon { width: 16px; height: 16px; }
+@media (pointer: coarse) {
+  .ps-wf-tab .ps-wf-panel-tabs.is-icons button.ps-mini-button.ps-workflow-tool-button { min-width: 44px; min-height: 44px; }
+}
 /* Owner, 2026-11-06T13:43Z (F1): the view switch is icon toggles (2026-11-30: Definition | Workflows | Run), and the header's and toolbars'
    buttons are icons (Workflow tool buttons, 32 px; a phone's are 44 px, below), in each theme's own button look. */
 .ps-wf-switch.is-icons { gap: 2px; border: 0; border-radius: 0; overflow: visible; }
@@ -13289,6 +13300,15 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 }
 .ps-wf-bar.is-def-actions > .ps-wf-picker-group { flex: 0 1 auto; min-width: 44px; }
 .ps-wf-bar.is-def-actions > .ps-wf-head-actions { flex: none; }
+/* Owner 2026-11-30T04:30Z: the Definition view's words share its second row (no info line): muted, after the actions,
+   taking the room left. Each part gives way in its own order (who saved it, the version, the time; newest or older last:
+   its flex-shrink) and ends in an ellipsis; the whole is the tooltip. */
+.ps-wf-bar.is-def-actions > .ps-wf-bar-text.is-info {
+  display: flex; flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--ps-muted); overflow-wrap: normal;
+}
+.ps-wf-bar.is-def-actions > .ps-wf-bar-text.is-info > .ps-wf-info-part { flex-grow: 0; flex-basis: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-wf-info-part > .ps-wf-info-dot { white-space: pre; }
+.ps-wf-bar.is-def-actions.is-stage-one > .ps-wf-bar-text.is-info { display: block; text-overflow: ellipsis; }
 .ps-wf-bar-rev, .ps-wf-bar-clock, .ps-wf-bar-took { white-space: nowrap; }
 /* Each row's words go when that row runs short: the Workflow's row is the fullest (its picker, state, lineage, "Rev 3 ·
    time · elapsed" and up to five buttons), so its "Workflow" goes first; row one's "Definition" and the Definition view's
@@ -13320,23 +13340,27 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-wf-tab .ps-wf-tab-head .ps-wf-picker-select { min-height: 44px; }
   .ps-wf-tab .ps-wf-tab-modes .ps-canvas-max-btn,
   .ps-wf-tab .ps-wf-tab-modes .ps-artifact-pane-btn { min-width: 44px; min-height: 44px; }
+  /* Review header-two-rows F6: a touch tablet in the desktop layout (1024 x 768): the run row's chips that act (Re-run of,
+     Spawned by) and every other button in the header's rows are 44 px tall too. */
+  .ps-wf-tab .ps-wf-tab-head .ps-mini-button,
+  .ps-wf-tab .ps-wf-body > .ps-wf-bar .ps-mini-button { min-height: 44px; }
+  .ps-wf-tab .ps-wf-bar.is-run > .ps-wf-rerun-chip,
+  .ps-wf-tab .ps-wf-bar.is-run > [data-field="spawned-by"] { line-height: 42px; padding-block: 0; }
+  /* A 511 px pane of a 1024 px touch tablet: the bigger targets fit one row when the gaps narrow. */
+  @container wf-tab (max-width: 599.98px) {
+    .ps-wf-body > .ps-wf-bar.is-run:not(.is-compact) { gap: 4px; padding-inline: 2px; }
+    .ps-wf-bar.is-run:not(.is-compact) > .ps-wf-picker-group { gap: 4px; }
+    .ps-wf-body > .ps-wf-bar.is-run:not(.is-compact) > .ps-wf-bar-actions { gap: 2px; }
+    .ps-wf-bar.is-run > .ps-wf-rerun-chip,
+    .ps-wf-bar.is-run > [data-field="spawned-by"] { min-width: 44px; padding-inline: 4px; }
+    /* The Workflow picker's face gives way too ("#3 of…"; its tooltip and options say it whole), down to 64 px. */
+    .ps-wf-bar.is-run:not(.is-compact) > .ps-wf-picker-group { flex: 0 1 auto; min-width: 64px; }
+    .ps-wf-bar.is-run:not(.is-compact) > .ps-wf-picker-group > .ps-wf-picker.is-faced { flex: 1 1 auto; min-width: 0; display: inline-flex; }
+    .ps-wf-bar.is-run:not(.is-compact) > .ps-wf-picker-group > .ps-wf-picker.is-faced > .ps-wf-picker-face { flex: 1 1 auto; min-width: 0; width: 100%; }
+  }
 }
-.ps-wf-run-again { display: inline-flex; position: relative; }
-.ps-wf-run-again.is-split [data-action="run-again-dialog"] { border-start-end-radius: 0; border-end-end-radius: 0; }
-.ps-wf-run-again.is-split [data-action="run-again-menu"] {
-  border-start-start-radius: 0;
-  border-end-start-radius: 0;
-  margin-inline-start: -1px;
-}
-.ps-wf-rerun-menu {
-  top: calc(100% + 4px);
-  bottom: auto;
-  width: min(250px, calc(100vw - 24px));
-  min-width: 0;
-}
-.ps-wf-rerun-menu[hidden] { display: none; }
-.ps-wf-rerun-menu .ps-steer-hold-item { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
-.ps-wf-rerun-menu [aria-disabled="true"] { color: var(--ps-muted); cursor: not-allowed; }
+/* Owner 2026-11-30T04:30Z (VS Code's debug toolbar): Full re-run (Run again…) is Restart in the theme's success colour. */
+.ps-mini-button.ps-workflow-tool-button[data-tone="success"]:not(.is-disabled) { color: var(--ps-success, var(--ps-accent)); }
 .ps-wf-rerun-menu .ps-steer-hold-item:focus-visible { outline: 2px solid var(--ps-accent); outline-offset: -2px; }
 .ps-wf-line { margin: 0; padding: 6px 10px; border-bottom: 1px solid var(--ps-border); overflow-wrap: anywhere; }
 .ps-wf-line.is-error {
@@ -13606,10 +13630,9 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-log li[data-level="warning"] { color: var(--ps-warning); }
 .ps-wf-log time { color: var(--ps-muted); white-space: nowrap; }
 /* Stage 2.4 (FU-26): the replay under a Workflow's graph, and the Log line of the visit it shows. */
-/* Owner 2026-11-29: the timeline is one row that never wraps, so its height is the same in Live and history and Step
-   back, Play and Step on never move. Latest (Live) keeps its word at the right end; the words give way first, then
-   Re-run from here… and Load older visits shorten to an ellipsis. A narrow timeline (below 560 px) shows neither: Step back
-   loads older visits itself (UXP-TL-04), and the header's Re-run options offer the visit shown. */
+/* Owner 2026-11-29: the timeline is one row that never wraps, so its height is the same in Live and history. Owner
+   2026-11-30T04:30Z: five icons that never move (Full rewind, Step back, Play or Pause, Step forward, Full forward), then
+   the slider in the rest of the row; no words, Latest, Older or Re-run (the graph's status says Live, Latest or Replay). */
 .ps-wf-replay {
   flex: none;
   display: flex;
@@ -13620,24 +13643,24 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   border-top: 1px solid var(--ps-border);
   container: wf-replay / inline-size;
 }
-.ps-wf-replay > .ps-workflow-tool-wrap,
-.ps-wf-replay > .ps-wf-replay-live { flex: none; }
-.ps-wf-replay > .ps-wf-replay-action { flex: 0 1 auto; min-width: 0; }
-.ps-wf-replay-action-words,
-.ps-wf-replay-action .ps-wf-replay-older-long { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-wf-replay > .ps-workflow-tool-wrap { flex: none; }
 .ps-wf-replay-range { flex: 1 1 140px; min-width: 80px; margin: 0; accent-color: var(--ps-accent); }
-.ps-wf-replay-label { color: var(--ps-muted); min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-/* UXP-TL-04: the words beside the slider have a width of their own, so the slider's length (and its thumb's place) never
-   changes with them ("· 7 newer" is longer than "· 4 newer"); words longer than it end in an ellipsis (the slider's value
-   text says them whole). It never holds the graph's column wide: a narrow column shortens it (OF-S2-1). */
-.ps-wf-replay .ps-wf-replay-label { flex: 0 3 24em; width: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
-.ps-wf-replay[data-replaying="true"] .ps-wf-replay-label { color: var(--ps-foreground); }
-/* Owner 2026-11-09 (the timeline): Live (Latest once the run ended) is pressed while the graph shows the run as it is. */
-.ps-wf-replay-live.is-on[aria-disabled="true"] { opacity: 1; cursor: default; color: var(--ps-success); border-color: var(--ps-success); }
-.ps-wf-replay-older-short { display: none; }
-@container wf-replay (max-width: 559.98px) {
-  .ps-wf-replay > .ps-wf-replay-action { display: none; }
+/* A 320 px phone's timeline keeps its five 44 px icons and a slider of 60 px or more: its gaps narrow. */
+@container wf-tab (max-width: 339.98px) {
+  .ps-wf-tab .ps-wf-replay { gap: 2px; padding-inline: 4px; }
 }
+/* Owner 2026-11-30T04:30Z: the run's status on the graph's top-left (Live in the success colour, Replay in amber), words
+   in a small plate; the graph's notes and its fit stay clear of it. */
+.ps-workflow-graph > .ps-wf-graph-status {
+  position: absolute; z-index: 5; top: 6px; left: 6px; margin: 0; max-width: calc(100% - 12px); padding: 2px 8px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none;
+  font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; color: var(--ps-muted);
+  background: var(--ps-chrome); border: 1px solid var(--ps-border); border-radius: 999px;
+}
+.ps-workflow-graph > .ps-wf-graph-status[data-mode="live"] { color: var(--ps-success, var(--ps-accent)); border-color: currentColor; }
+.ps-workflow-graph > .ps-wf-graph-status[data-mode="live"]::before { content: "\25CF\00a0"; }
+.ps-workflow-graph > .ps-wf-graph-status[data-mode="replay"] { color: var(--ps-wf-supplied, #ffa657); border-color: currentColor; }
+.ps-workflow-graph.has-status > .ps-workflow-definition-notes:not(.is-popover) { top: 32px; }
 .ps-wf-log li.is-current {
   background: color-mix(in srgb, var(--ps-accent) 14%, transparent);
   border-radius: var(--ps-radius-sm);
@@ -13656,16 +13679,10 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
      definition's Make a copy and Use it for the next Workflow are 44 px targets on a phone. */
   .ps-wf-replay .ps-mini-button,
   .ps-wf-replay .ps-mini-button.ps-workflow-tool-button { min-width: 44px; min-height: 44px; }
-  /* Owner 2026-11-09 (the timeline, R10): one compact row on a phone; the words give way, the slider keeps 60 px. */
+  /* Owner 2026-11-09 (the timeline, R10): one compact row on a phone; the slider keeps 60 px. */
   .ps-wf-replay { gap: 4px; padding: 2px 6px; }
-  .ps-wf-replay > *,
-  .ps-wf-replay > .ps-wf-replay-action { flex: none; }
-  /* A 320 px phone fits the row: Latest keeps its 44 px target with less side padding. */
-  .ps-wf-replay > .ps-wf-replay-live { padding-inline: 8px; }
+  .ps-wf-replay > * { flex: none; }
   .ps-wf-replay .ps-wf-replay-range { flex: 1 1 60px; min-width: 60px; }
-  .ps-wf-replay .ps-wf-replay-label { flex: 0 1 34%; width: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
-  .ps-wf-replay-older-long { display: none; }
-  .ps-wf-replay-older-short { display: inline; }
   .ps-wf-info .ps-link-button,
   .ps-wf-latest .ps-link-button {
     display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; padding: 0 8px;
@@ -13861,8 +13878,6 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-state-pop > p { margin: 0; max-width: 100%; overflow-wrap: anywhere; }
 .ps-wf-state-pop-head { font-weight: 600; }
 .ps-wf-state-pop .ps-wf-rerun-chip { max-width: 100%; min-height: 44px; white-space: normal; overflow-wrap: anywhere; text-align: left; }
-/* Review F4: the narrow menu item stands in for the split's Run again… half (below). */
-.ps-wf-run-again-item { display: none; }
 .ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact > .ps-wf-bar-actions { flex: none; gap: 4px; margin-left: auto; }
 .ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-head-actions { flex: none; gap: 4px; }
 .ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-picker-group { flex: 0 1 auto; min-width: 44px; }
@@ -13899,14 +13914,16 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-wf-tab.is-compact .ps-wf-tab-head.is-compact { gap: 2px; padding-inline: 4px; }
   .ps-wf-tab.is-compact .ps-wf-tab-head.is-compact .ps-wf-picker-face { padding-inline: 4px; gap: 2px; }
   .ps-wf-tab.is-compact .ps-wf-tab-head > .ps-wf-picker-group { max-width: calc(100cqw - 236px); }
-  /* Review F4: a 320 px phone's run row keeps every action and the time: Re-run is its menu, which also offers Run again…. */
-  .ps-wf-bar.is-compact .ps-wf-run-again.is-split > .ps-workflow-tool-wrap:has([data-action="run-again-dialog"]) { display: none; }
-  .ps-wf-bar.is-compact .ps-wf-run-again.is-split [data-action="run-again-menu"] { border-radius: var(--ps-radius-sm); }
-  .ps-wf-bar.is-compact .ps-wf-run-again-item { display: flex; }
+  /* Owner 2026-11-30T04:30Z: a 320 px phone's run row keeps the time and six 44 px targets (Pause, Stop, Step re-run, Full
+     re-run, Panes): its gaps and padding narrow. */
+  .ps-wf-tab.is-compact .ps-wf-bar.is-def-actions { gap: 2px; padding-inline: 4px; }
+  .ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-head-actions { gap: 2px; }
+  /* The run row of an active Workflow at 304 px (a 320 px phone's inset pane): the state with its whole time, then four
+     44 px actions side by side (a segmented group) and Panes. */
+  .ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact { gap: 0; padding-inline: 0; }
+  .ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact > .ps-wf-bar-actions { gap: 0; }
+  .ps-wf-bar.is-compact .ps-wf-state.has-glyph { padding-inline: 2px; gap: 2px; }
 }
-/* Phone (owner, 2026-11-29): in Live the Live (Latest) button says it, so the words beside the slider show only in history. */
-/* Review F2: the words keep their slot (hidden, not removed), so the slider keeps one length in Live and in history. */
-.ps-wf-tab.is-phone .ps-wf-replay[data-mode="live"] > .ps-wf-replay-label { visibility: hidden; }
 /* Phone: the graph's controls are one horizontal strip at its bottom-right corner, and the definition's notes open above it. */
 .ps-workflow-graph-controls.is-strip { flex-direction: row; gap: 2px; padding: 2px; }
 .ps-workflow-definition-notes.is-popover { top: auto; left: auto; right: 15px; bottom: 72px; max-width: min(320px, calc(100% - 30px)); max-height: 50%; }
@@ -14784,7 +14801,7 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-log-fold > details > summary { color: var(--ps-muted); cursor: pointer; }
 .ps-wf-log-fold > details > summary > time { margin-right: 8px; }
 .ps-wf-log-fold > details > .ps-wf-log { margin: 4px 0 0 1.5em; color: var(--ps-muted); }
-.ps-wf-replay > .ps-wf-replay-track { position: relative; display: flex; flex: 1 1 140px; align-items: center; min-width: 80px; }
+.ps-wf-replay > .ps-wf-replay-track { position: relative; display: flex; flex: 1 1 140px; align-items: center; min-width: 80px; overflow-x: clip; }
 .ps-wf-replay-track > .ps-wf-replay-range { position: relative; flex: 1 1 auto; min-width: 0; }
 .ps-wf-replay-band {
   position: absolute;

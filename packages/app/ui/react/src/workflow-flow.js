@@ -110,6 +110,17 @@ export function workflowFitArea(area, reserve) {
     return Number.isFinite(reserve) && reserve > 0 && height >= FIT_MIN_CLEAR_HEIGHT_PX ? { width: area.width, height } : area;
 }
 
+/**
+ * Owner 2026-11-30T04:30Z: the run's status (Live, Latest, Replay) sits on the graph's top-left; a fit keeps the graph below
+ * it (`top` pixels from the area's top), as the phone's fit keeps it above its controls. A viewport fitted in the area
+ * below `top` is moved down by `top`; an area too short to give it up is used whole. Pure.
+ */
+export function workflowFitBelow(fit, area, top) {
+    if (!Number.isFinite(top) || top <= 0 || area.height - top < FIT_MIN_CLEAR_HEIGHT_PX) return fit(area);
+    const viewport = fit({ width: area.width, height: area.height - top });
+    return { ...viewport, y: viewport.y + top };
+}
+
 /** A remembered view React Flow can start from: finite x and y, and a zoom it allows. */
 export function workflowViewportOf(value) {
     if (!value || typeof value !== "object") return null;
@@ -230,7 +241,10 @@ function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, o
         if (phone && host?.current && panel.current) {
             shown = workflowFitArea(area, host.current.getBoundingClientRect().bottom - panel.current.getBoundingClientRect().top);
         }
-        flow.setViewport(workflowFitViewport(bounds, shown), options);
+        // The status on the graph's top-left (Live, Latest, Replay): the fitted graph starts below it.
+        const status = host?.current?.closest?.(".ps-workflow-graph")?.querySelector?.(":scope > .ps-wf-graph-status");
+        const top = status && host.current ? status.getBoundingClientRect().bottom - host.current.getBoundingClientRect().top + FIT_CONTROLS_GAP_PX : 0;
+        flow.setViewport(workflowFitBelow(room => workflowFitViewport(bounds, room), shown, top), options);
     }, [flow, bounds, area, touched, phone, host]);
     React.useEffect(() => {
         if (!ready || !area || fitted.current) return;

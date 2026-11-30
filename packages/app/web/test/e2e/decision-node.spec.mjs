@@ -2,6 +2,7 @@
 // fixtures over the shared stub server; no model provider or live Azure service
 // is used.
 import { test, expect } from "@playwright/test";
+import { clickNode, openWorkflowPanel } from "./workflow-panel.mjs";
 import { startStubServer } from "./stub-server.mjs";
 import { startProviderBudgetStub } from "./providers-budget-stub.mjs";
 import { collectPageErrors } from "./page-errors.mjs";
@@ -221,6 +222,8 @@ async function openNode(page, model, nodeId) {
     const node = tab.getByRole("button", { name: `Inspect ${nodeId}`, exact: true });
     await expect(node).toBeVisible();
     await node.click();
+    // Owner 2026-11-30T04:30Z: a click only selects; the Node panel opens from its tab.
+    await openWorkflowPanel(tab, "Node");
     const details = tab.getByRole("region", { name: "Node details", exact: true });
     await expect(details).toBeVisible();
     return details;
@@ -339,6 +342,7 @@ async function openDefinitionNode(page, states, nodeId) {
     const node = tab.getByRole("button", { name: `Inspect ${nodeId}`, exact: true });
     await expect(node).toBeVisible();
     await node.click();
+    await openWorkflowPanel(tab, "Node");
     const panel = tab.locator('section[aria-label="Node"]');
     await expect(panel).toBeVisible();
     return { tab, node, panel };
@@ -615,7 +619,9 @@ test("a Decision visit's Input and Output: its semantic result live, and at its 
     // Step back to the Decision's own moment: it was running, so no outcome, confidence or warning is shown as then.
     await bar.getByRole("button", { name: "Step back", exact: true }).click();
     await expect(bar).toHaveAttribute("data-mode", "history");
-    await expect(bar.locator(".ps-wf-replay-label")).toContainText("route_ticket visit 1 · 1 newer");
+    // Owner 2026-11-30T04:30Z: the moment shown is the graph's status (Replay · time · visit); the slider says how many newer.
+    await expect(workflowTab(page).locator(".ps-wf-graph-status")).toContainText("route_ticket visit 1");
+    await expect(bar.locator('input[type="range"]')).toHaveAttribute("aria-valuetext", /route_ticket visit 1/);
     await expect(head).toHaveText(/^Visit 1 of 1 · entered .+ · running$/);
     await expect(details.locator('[data-fact="now"] strong')).toContainText("Running");
     await expect(details.locator('[data-fact="decision-outcome"] strong')).toHaveText("Not run");
@@ -629,12 +635,12 @@ test("a Decision visit's Input and Output: its semantic result live, and at its 
     await expect(after).toHaveText(/^Recorded \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\b.*, after this point$/);
 
     // The terminal at the same moment was not reached: selecting it shows no visit.
-    await workflowTab(page).getByRole("button", { name: "Inspect done", exact: true }).click();
+    await clickNode(workflowTab(page).getByRole("button", { name: "Inspect done", exact: true }));
     await expect(details.locator('[data-field="visit-head"]')).toHaveCount(0);
     // Latest again: the result as it is now.
     await bar.locator('[data-action="replay-live"]').click();
     await expect(bar).toHaveAttribute("data-mode", "live");
-    await workflowTab(page).getByRole("button", { name: "Inspect route_ticket", exact: true }).click();
+    await clickNode(workflowTab(page).getByRole("button", { name: "Inspect route_ticket", exact: true }));
     await expect(head).toHaveText(/^Visit 1 of 1 · entered .+ · ended .+$/);
     await expect(after).toHaveCount(0);
     await expect(details.locator('[data-fact="decision-outcome"] strong')).toHaveText("Uncertain");
