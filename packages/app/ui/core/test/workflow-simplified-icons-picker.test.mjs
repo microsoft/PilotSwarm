@@ -110,8 +110,11 @@ test("the Workflow tab's header and toolbar buttons are named icons with tooltip
     const html = renderToStaticMarkup(React.createElement(WorkflowTab, { controller: mountTab(), mobile: false }));
     const head = buttonsOf(html, "<header class=\"ps-wf-tab-head\"", "</header>");
     assert.deepEqual(head.map(button => [button.name, button.pressed, button.words]),
-        [["Definition", "false", ""], ["Workflows", "true", ""]], "two icon toggles, no count beside the definition");
-    assert.deepEqual(head.map(button => button.tip), ["the definition&#x27;s graph", "every Workflow started from this definition"]);
+        [["Definition", "false", ""], ["Workflows", "false", ""], ["Workflow #1 · Running", "true", ""]],
+        "three icon toggles (owner, 2026-11-30T03:17Z: Definition | Workflows | Run, Run named by its Workflow), no count beside the definition");
+    // Run's name says which Workflow ("Workflow #1 · Running"); its tooltip adds what it does.
+    assert.deepEqual(head.map(button => button.tip), ["the definition&#x27;s graph", "every Workflow started from this definition",
+        "show this Workflow; Workflows shows them all"]);
     const bar = buttonsOf(html, "<div class=\"ps-wf-bar is-run\"", "<div class=\"ps-wf-main\"");
     assert.deepEqual(bar.map(button => [button.name, button.words, button.tip]), [
         ["Pause", "", "no new node starts; started nodes finish"],
@@ -124,7 +127,7 @@ test("the Workflow tab's header and toolbar buttons are named icons with tooltip
     // Owner, 2026-11-07T00:03Z: each Workflow's version follows its number.
     assert.match(html, /<optgroup label="2 Workflows"><option value="wf-2">#2 · 1\.0\.0 · Failed<\/option><option value="wf-1"[^>]*>#1 · 1\.0\.0 · Running<\/option><\/optgroup><option value="__all__">All Workflows<\/option>/);
     // Desktop keeps its meta line.
-    assert.match(html, /<span class="ps-wf-bar-text"[^>]*>revision 1<\/span>/);
+    assert.match(html, /<span class="ps-wf-bar-text"[^>]*><span class="ps-wf-bar-rev"><span aria-hidden="true">Rev 1<\/span><span class="ps-sr-only">revision 1<\/span><\/span><\/span>/);
 });
 
 // Owner, 2026-11-06T19:40Z (F7): in full screen the portal hands the tab's header a framed Exit full screen (a Workflow tool
@@ -154,13 +157,13 @@ test("on a phone the Workflow tab has no meta line: the state carries the time t
         // No events read here: no time taken yet. The compact header's state (2026-11-29) is a button named by the state, with a
         // shape before the word; its details (a tap) say the revision.
         assert.match(phone, /<button type="button" class="ps-wf-state-button" aria-label="Running"[^>]*><span class="ps-wf-state is-running has-glyph" data-state="running"><span class="ps-wf-state-glyph" aria-hidden="true">\u25CF<\/span><span class="ps-wf-state-label">Running<\/span><\/span><\/button>/);
-        assert.match(phone, /<div id="[^"]+" class="ps-wf-state-pop" role="group" aria-label="Workflow state" hidden=""><p class="ps-wf-state-pop-head">Running<\/p><p class="ps-wf-muted">revision 1<\/p><\/div>/);
+        assert.match(phone, /<div id="[^"]+" class="ps-wf-state-pop" role="group" aria-label="Workflow state" hidden=""><p class="ps-wf-state-pop-head">Running<\/p><p class="ps-wf-muted"><span aria-hidden="true">Rev 1<\/span><span class="ps-sr-only">revision 1<\/span><\/p><\/div>/);
         // A wide window in the mobile layout (601 to 920 px) is not a phone: it keeps the meta line.
         globalThis.window = { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) };
         const tablet = renderToStaticMarkup(React.createElement(WorkflowTab, { controller: mountTab(), mobile: true }));
         assert.match(tablet, /^<section class="ps-wf-tab is-mobile"/);
         assert.doesNotMatch(tablet, /title="Definition — /);
-        assert.match(tablet, /<span class="ps-wf-bar-text"[^>]*>revision 1<\/span>/);
+        assert.match(tablet, /<span class="ps-wf-bar-text"[^>]*><span class="ps-wf-bar-rev"><span aria-hidden="true">Rev 1<\/span><span class="ps-sr-only">revision 1<\/span><\/span><\/span>/);
     } finally {
         if (hadWindow) globalThis.window = before; else delete globalThis.window;
     }

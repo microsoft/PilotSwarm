@@ -53,7 +53,7 @@ test.beforeAll(async () => { stub = await startStubServer(0, { sessionCount: 1 }
 test.afterAll(async () => { await new Promise((resolve) => stub.server.close(resolve)); });
 
 const workflowTab = (page) => page.locator(".ps-wf-tab").filter({ visible: true }).first();
-const viewSwitch = (tab, name) => tab.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name, exact: true });
+const viewSwitch = (tab, name) => tab.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name, exact: true });
 
 /**
  * The session, its two definitions (hn-top-watch: revision 1 by the session, 2 by Affan Dar, 3 by the session with errors; Workflows
@@ -288,10 +288,11 @@ test("session definitions: one option per definition; each revision says who sav
     expect(state.starts[0]).toMatchObject({ definitionId: "def-hn", revision: 2, runAgainOf: null, inputs: { topic: "ai agents" } });
     expect(state.starts[0].operationId).toMatch(/^ui-start-/);
     // The new Workflow is shown once its row is read: #3, running revision 2.
-    await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
     await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible({ timeout: 15_000 });
+    // Owner 2026-11-30T03:17Z: Start presses Run (the Workflow shown); the row says "Rev 2".
+    await expect(main.locator('[data-action="show-run"]')).toHaveAttribute("aria-pressed", "true");
     await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#3 of 3");
-    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^revision 2/);
+    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^Rev 2/);
     expect(errors).toEqual([]);
 });
 
@@ -436,7 +437,7 @@ test("a Workflow says the revision it runs; Run again… starts that revision; D
     await expect(list.locator(`[data-session-id="${W1}"] .ps-wf-list-version`)).toHaveText("revision 1");
     await list.getByRole("button", { name: "Open hn-top-watch #1", exact: true }).click();
     await expect(main.locator(`.ps-wf-body[data-session-id="${W1}"]`)).toBeVisible();
-    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^revision 1/);
+    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^Rev 1Saved definition revision 1/);
     // Its read model is in (its graph is drawn), so its inputs are known.
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
     // Run again: the same revision, filled with #1's inputs; the request names #1, not a revision (Q10).
@@ -453,7 +454,7 @@ test("a Workflow says the revision it runs; Run again… starts that revision; D
     expect(state.starts).toHaveLength(1);
     expect(state.starts[0]).toMatchObject({ definitionId: "def-hn", runAgainOf: W1, revision: null, inputs: { topic: "rust" } });
     await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible({ timeout: 15_000 });
-    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^revision 1/);
+    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^Rev 1Saved definition revision 1/);
 
     // Delete… asks first; Keep it sends nothing.
     await viewSwitch(main, "Definition").click();
@@ -934,23 +935,26 @@ test("UX2D-F3, F4, F5: at 390 px the panel tabs, Compare pickers, dialog buttons
 const centerY = (box) => box.y + box.height / 2;
 async function headParts(main, { phone = false } = {}) {
     const head = main.locator(".ps-wf-tab-head");
+    // Owner, 2026-11-30T03:17Z: the Definition view's Rev picker, YAML, Compare, Start… and Delete… are its second row.
+    const row = main.locator(".ps-wf-body > .ps-wf-bar.is-def-actions");
     return {
+        row,
         head,
         definitionLabel: head.locator("label", { hasText: /^Definition$/ }),
         definitions: main.getByRole("combobox", { name: "Definition", exact: true }),
         definitionFace: head.locator(".ps-wf-picker.is-definition .ps-wf-picker-face"),
-        revLabel: head.locator("label", { hasText: /^Rev$/ }),
+        revLabel: row.locator("label", { hasText: /^Rev$/ }),
         revisions: main.getByRole("combobox", { name: "Revision", exact: true }),
-        revisionFace: head.locator(".ps-wf-picker.is-revision .ps-wf-picker-face"),
-        icons: head.getByRole("group", { name: "Definition or Workflows" }),
-        start: head.locator('.ps-wf-head-actions [data-action="start"]'),
+        revisionFace: row.locator(".ps-wf-picker.is-revision .ps-wf-picker-face"),
+        icons: head.getByRole("group", { name: "Definition, Workflows or Run" }),
+        start: row.locator('.ps-wf-head-actions [data-action="start"]'),
         // Full screen at the end of the row: a desktop's "Full screen canvas", a phone's "Maximize canvas".
         maximize: head.getByRole("button", { name: phone ? "Maximize canvas" : "Full screen canvas", exact: true }),
         info: main.locator('[data-field="revision-info"]'),
     };
 }
 
-test("OF-S2-8: at 1440 px Definition, Rev, the view icons, YAML, Compare and Start… are one labelled row; the detail is the line under it", async ({ page }) => {
+test("OF-S2-8: at 1440 px Definition, the view icons and full screen are one labelled row; Rev, YAML, Compare and Start… the row under it", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
@@ -964,14 +968,16 @@ test("OF-S2-8: at 1440 px Definition, Rev, the view icons, YAML, Compare and Sta
     await expect.poll(() => parts.definitions.locator("option").allTextContents()).toEqual(["alpha", "hn-top-watch"]);
     // The open list keeps each revision's detail.
     await expect(parts.revisions.locator("option").first()).toHaveText(/^Revision 3 · newest · by the session · .+ · not valid · version 1\.2\.0$/);
-    // One line, in the owner's order.
+    // Two rows, each in the owner's order (2026-11-30T03:17Z).
     const boxes = {};
     for (const name of ["definitionLabel", "definitionFace", "revLabel", "revisionFace", "icons", "start", "maximize"]) boxes[name] = await parts[name].boundingBox();
-    const order = ["definitionLabel", "definitionFace", "revLabel", "revisionFace", "icons", "start", "maximize"];
-    for (let index = 1; index < order.length; index += 1) {
-        expect(boxes[order[index]].x, `${order[index]} after ${order[index - 1]}`).toBeGreaterThan(boxes[order[index - 1]].x);
-        expect(Math.abs(centerY(boxes[order[index]]) - centerY(boxes.definitionFace)), `${order[index]} on the same line`).toBeLessThanOrEqual(4);
+    for (const [order, anchor] of [[["definitionLabel", "definitionFace", "icons", "maximize"], "definitionFace"], [["revLabel", "revisionFace", "start"], "revisionFace"]]) {
+        for (let index = 1; index < order.length; index += 1) {
+            expect(boxes[order[index]].x, `${order[index]} after ${order[index - 1]}`).toBeGreaterThan(boxes[order[index - 1]].x);
+            expect(Math.abs(centerY(boxes[order[index]]) - centerY(boxes[anchor])), `${order[index]} on the same line`).toBeLessThanOrEqual(4);
+        }
     }
+    expect(boxes.revisionFace.y, "Rev on the row under the header").toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
     // The revision's face is short.
     expect(boxes.revisionFace.width).toBeLessThan(80);
     // The dimmed line: who, when (no seconds), version, newest, not valid.
@@ -996,10 +1002,13 @@ test("OF-S2-8: at 1440 px Definition, Rev, the view icons, YAML, Compare and Sta
     await expect(parts.definitionLabel).toBeVisible();
     await expect(parts.revLabel).toHaveCount(0);
     await expect(parts.start).toHaveCount(0);
-    // A Workflow opened: its picker says "Workflow" in words, and the label is its name.
+    // A Workflow opened: its picker says "Workflow" in words (its label is its name); in a pane under 720 px the word
+    // gives way first (owner, 2026-11-30T03:17Z) and stays the picker's name.
     await main.getByRole("button", { name: "Open hn-top-watch #2", exact: true }).click();
     const workflowLabel = main.locator(".ps-wf-bar.is-run label", { hasText: /^Workflow$/ });
-    await expect(workflowLabel).toBeVisible();
+    await expect(workflowLabel).toHaveCount(1);
+    if ((await main.evaluate((tab) => tab.getBoundingClientRect().width)) >= 720) await expect(workflowLabel).toBeVisible();
+    else await expect(workflowLabel).toHaveCSS("position", "absolute");
     await expect(main.getByRole("combobox", { name: "Workflow", exact: true })).toBeVisible();
     await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#2 of 2");
     await shot(page, "of-s2-8-workflow-label-1440");
@@ -1008,7 +1017,7 @@ test("OF-S2-8: at 1440 px Definition, Rev, the view icons, YAML, Compare and Sta
 
 // Owner 2026-11-29: a phone's compact header replaces the two wrapped lines: the pickers (their words are their names), the
 // view icons and full screen in one row; YAML, Compare, Start…, Delete… and Panes in the row under it.
-test("OF-S2-8: at 390 px the compact header: Definition, Rev, the icons and full screen; then Start… in the row under it; not valid stays in view", async ({ page }) => {
+test("OF-S2-8: at 390 px the compact header: Definition, the icons and full screen; then Rev and Start… in the row under it; not valid stays in view", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
@@ -1022,14 +1031,16 @@ test("OF-S2-8: at 390 px the compact header: Definition, Rev, the icons and full
     await expect(parts.revLabel).toHaveCSS("position", "absolute");
     const boxes = {};
     for (const name of ["definitionFace", "maximize", "revisionFace", "icons", "start"]) boxes[name] = await parts[name].boundingBox();
-    // First row: Definition, Rev, the icons and full screen, in that order.
-    const order = ["definitionFace", "revisionFace", "icons", "maximize"];
+    // First row: Definition, the icons and full screen, in that order; Rev starts the row under it.
+    const order = ["definitionFace", "icons", "maximize"];
     for (let index = 1; index < order.length; index += 1) {
         expect(boxes[order[index]].x, `${order[index]} after ${order[index - 1]}`).toBeGreaterThan(boxes[order[index - 1]].x);
         expect(Math.abs(centerY(boxes[order[index]]) - centerY(boxes.definitionFace)), `${order[index]} on the first row`).toBeLessThanOrEqual(4);
     }
-    // Start… in the row under it.
+    // Rev and Start… in the row under it.
     expect(boxes.start.y).toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
+    expect(boxes.revisionFace.y).toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
+    expect(boxes.start.x).toBeGreaterThan(boxes.revisionFace.x);
     for (const name of ["definitionFace", "revisionFace", "start", "maximize"]) expect(boxes[name].height, name).toBeGreaterThanOrEqual(44 - 0.01);
     for (const box of Object.values(boxes)) expect(box.x + box.width).toBeLessThanOrEqual(390);
     // One row each.

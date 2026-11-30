@@ -84,25 +84,30 @@ test("no option asks the session for a new definition, in either definition pick
     assert.match(empty, /Ask the session to create one\./);
 });
 
-test("one row: Definition and its picker, Rev and its picker, the view icons, YAML, Compare, Start… at the end, then full screen", () => {
+test("two rows: Definition and its picker, the view icons, full screen; then Rev and its picker, YAML, Compare, Start… and Delete…", () => {
+    // Owner, 2026-11-30T03:17Z: the header is two rows in every layout; the Definition view's own controls are its second.
     const html = render({ view: "definition", sessionDefinitionId: "def-hn" });
     const head = header(html);
-    assert.match(head, /^<header class="ps-wf-tab-head is-pickers">/, "one row, not two lines, off the phone");
+    assert.match(head, /^<header class="ps-wf-tab-head is-pickers">/);
     const definitionId = labelFor(head, "Definition");
-    const revisionId = labelFor(head, "Rev");
     assert.match(head, new RegExp(`<select id="${definitionId}"`), "a real label for the definition picker");
-    assert.match(head, new RegExp(`<select id="${revisionId}"[^>]*aria-label="Revision"`), "Rev, read aloud as Revision");
-    const order = ["Definition</label>", "Rev</label>", 'aria-label="Definition or Workflows"', 'aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"',
-        'aria-label="Maximize canvas"'].map(needle => head.indexOf(needle));
+    const order = ["Definition</label>", 'aria-label="Definition, Workflows or Run"', 'aria-label="Maximize canvas"'].map(needle => head.indexOf(needle));
     assert.ok(order.every(index => index > 0), JSON.stringify(order));
     assert.deepEqual([...order].sort((a, b) => a - b), order, "in the owner's order");
+    for (const needle of [">Rev</label>", 'aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"', 'data-action="delete"']) assert.ok(!head.includes(needle), needle);
+    const after = html.slice(html.indexOf("</header>"));
+    const bar = after.slice(after.indexOf('<div class="ps-wf-bar is-def-actions">'));
+    assert.ok(bar.startsWith('<div class="ps-wf-bar is-def-actions">'), "right under the header");
+    const revisionId = labelFor(bar, "Rev");
+    assert.match(bar, new RegExp(`<select id="${revisionId}"[^>]*aria-label="Revision"`), "Rev, read aloud as Revision");
+    const row = ["Rev</label>", 'aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"'].map(needle => bar.indexOf(needle));
+    assert.ok(row.every(index => index > 0), JSON.stringify(row));
+    assert.deepEqual([...row].sort((a, b) => a - b), row);
     // The faces are short: the name alone, the number alone; the open lists keep the detail.
-    const faces = [...head.matchAll(/<span class="ps-wf-picker-face-text">([^<]*)<\/span>/g)].map(match => match[1]);
-    assert.deepEqual(faces, ["hn-top-watch", "3"]);
-    assert.deepEqual(optionsOf(head, revisionId).map(words => words.replace(/ · \d{4}-\d{2}-\d{2} \d{1,2}:\d{2}:\d{2}| · \d{1,2}:\d{2}:\d{2}/, " · T")),
+    assert.deepEqual([...head.matchAll(/<span class="ps-wf-picker-face-text">([^<]*)<\/span>/g)].map(match => match[1]), ["hn-top-watch"]);
+    assert.match(bar, /<span class="ps-wf-picker-face-text">3<\/span>/);
+    assert.deepEqual(optionsOf(bar, revisionId).map(words => words.replace(/ · \d{4}-\d{2}-\d{2} \d{1,2}:\d{2}:\d{2}| · \d{1,2}:\d{2}:\d{2}/, " · T")),
         ["Revision 3 · newest · by the session · T · not valid · version 1.0.0", "Revision 2 · by Ada Admin · T · version 1.1.0", "Revision 1 · by the session · T · version 1.0.0"]);
-    // Delete… is not in the row: it ends the line under it.
-    assert.ok(!head.includes('data-action="delete"'));
 });
 
 test("the dimmed line under the row: who, when without seconds, version, newest, not valid; a package's from … locked", () => {
@@ -148,39 +153,40 @@ test("the Workflows view: Definition with its label and the view icons; no Rev, 
     labelFor(head, "Definition");
     assert.ok(!head.includes(">Rev</label>"));
     for (const needle of ['aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"']) assert.ok(!head.includes(needle), needle);
-    assert.match(head, /aria-label="Definition or Workflows"/);
+    assert.match(head, /aria-label="Definition, Workflows or Run"/);
     assert.ok(!html.includes('data-field="revision-info"'));
 });
 
 // Owner 2026-11-29: a phone's compact header replaces the two wrapped lines: row one has the pickers, the icons and full
 // screen; row two (the Definition view's own bar) has YAML, Compare, Start… and Panes.
-test("a phone: the Definition view's compact header: Definition, Rev, the icons and full screen; then YAML, Compare, Start… and Panes", () => {
+test("a phone: the Definition view's compact header: Definition, the icons and full screen; then Rev, YAML, Compare, Start…, Delete… and Panes", () => {
     const html = render({ view: "definition", sessionDefinitionId: "def-hn" }, undefined, { phone: true });
     const head = header(html);
     assert.match(head, /^<header class="ps-wf-tab-head is-pickers is-compact">/);
-    const order = ["Definition</label>", 'class="ps-wf-head-rest"', "Rev</label>", 'aria-label="Definition or Workflows"', 'aria-label="Maximize canvas"']
+    const order = ["Definition</label>", 'class="ps-wf-head-rest"', 'aria-label="Definition, Workflows or Run"', 'aria-label="Maximize canvas"']
         .map(needle => head.indexOf(needle));
     assert.ok(order.every(index => index > 0), JSON.stringify(order));
     assert.deepEqual([...order].sort((a, b) => a - b), order);
-    for (const needle of ['aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"']) assert.ok(!head.includes(needle), needle);
+    for (const needle of ["Rev</label>", 'aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"']) assert.ok(!head.includes(needle), needle);
     const after = html.slice(html.indexOf("</header>"));
     const bar = after.slice(after.indexOf('<div class="ps-wf-bar is-def-actions">'));
     assert.ok(bar.startsWith('<div class="ps-wf-bar is-def-actions">'));
-    const actions = ['aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"', 'aria-label="Panes"'].map(needle => bar.indexOf(needle));
+    const actions = ["Rev</label>", 'aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"', 'aria-label="Panes"'].map(needle => bar.indexOf(needle));
     assert.ok(actions.every(index => index > 0), JSON.stringify(actions));
     assert.deepEqual([...actions].sort((a, b) => a - b), actions);
     // The Workflows view: Definition, the icons, full screen, one row.
     const list = header(render({ view: "workflows", sessionDefinitionId: "def-hn" }, undefined, { phone: true }));
     assert.match(list, /^<header class="ps-wf-tab-head is-pickers is-compact">/);
-    assert.ok(list.indexOf('aria-label="Definition or Workflows"') < list.indexOf('aria-label="Maximize canvas"'));
+    assert.ok(list.indexOf('aria-label="Definition, Workflows or Run"') < list.indexOf('aria-label="Maximize canvas"'));
     // The CSS: one row that does not wrap, the pickers' words read but not shown; the old phone row for the revision picker is gone.
     const css = fs.readFileSync(new URL("../../../web/src/index.css", import.meta.url), "utf8");
     assert.match(css, /\.ps-wf-tab\.is-compact \.ps-wf-tab-head\.is-compact \{ flex-wrap: nowrap;/);
-    assert.match(css, /\.ps-wf-tab\.is-compact \.ps-wf-tab-head \.ps-wf-picker-label \{\n\s*position: absolute;/);
+    assert.match(css, /\.ps-wf-tab\.is-compact \.ps-wf-tab-head \.ps-wf-picker-label,\n\.ps-wf-tab\.is-compact \.ps-wf-bar\.is-def-actions \.ps-wf-picker-label \{\n\s*position: absolute;/);
     assert.ok(!css.includes(".ps-wf-bar.is-revisions"));
 });
 
-test("Delete button sits at the right end of latest-workflow when present, else revision-info with single-line ellipsis", () => {
+test("Delete… is in the Definition view's second row, never on the latest-workflow or revision-info lines", () => {
+    // Owner, 2026-11-30T03:17Z: the Definition view's second row holds the Rev picker, YAML, Compare, Start… and Delete….
     const withRead = (tab, list, defId, revNum) => {
         let state = createInitialState({ mode: "api" });
         state = appReducer(state, { type: "ui/workflowTab", ownerId: OWNER, patch: tab });
@@ -194,28 +200,18 @@ test("Delete button sits at the right end of latest-workflow when present, else 
         return renderToStaticMarkup(React.createElement(SessionWorkflowTab, { controller: ctrl, mobile: true,
             context: { ownerId: OWNER, workflowId: null }, definitions: sessionDefinitionsModel(list) }));
     };
-    // With a Workflow started (default opened Definition view shows latest-workflow): Delete is inside latest-workflow, not revision-info.
-    const withLatest = withRead({}, [HN], "def-hn", 3);
-    const latestRow = withLatest.slice(withLatest.lastIndexOf("<div", withLatest.indexOf('data-field="latest-workflow"')));
-    const latestHtml = latestRow.slice(0, latestRow.indexOf("</div>") + 6);
-    assert.match(latestHtml, /data-action="delete"/, "Delete sits on the latest-workflow line");
-    const infoWithLatest = withLatest.slice(withLatest.lastIndexOf("<div", withLatest.indexOf('data-field="revision-info"')));
-    assert.ok(!infoWithLatest.slice(0, infoWithLatest.indexOf("</div>") + 6).includes('data-action="delete"'), "Delete is not duplicated on revision-info");
-
-    // Without any Workflow yet (ALPHA): no latest-workflow row; Delete sits on revision-info with has-remove (nowrap + ellipsis).
-    const noLatest = withRead({ sessionDefinitionId: "def-alpha" }, [ALPHA], "def-alpha", 1);
-    assert.ok(!noLatest.includes('data-field="latest-workflow"'));
-    const infoNoLatest = noLatest.slice(noLatest.lastIndexOf("<div", noLatest.indexOf('data-field="revision-info"')));
-    const infoHtml = infoNoLatest.slice(0, infoNoLatest.indexOf("</div>") + 6);
-    assert.match(infoHtml, /ps-wf-info has-remove/);
-    assert.match(infoHtml, /data-action="delete"/);
-
-    // CSS keeps both rows nowrap, truncates revision-info text with ellipsis when has-remove, and preserves 44 px touch target.
+    for (const html of [withRead({}, [HN], "def-hn", 3), withRead({ sessionDefinitionId: "def-alpha" }, [ALPHA], "def-alpha", 1)]) {
+        const bar = html.slice(html.indexOf('<div class="ps-wf-bar is-def-actions">'));
+        assert.match(bar.slice(0, bar.indexOf('data-action="delete"') + 40), /data-action="delete"/, "Delete… in the second row");
+        assert.equal(html.split('data-action="delete"').length, 2, "once");
+        for (const field of ["latest-workflow", "revision-info"]) {
+            if (!html.includes(`data-field="${field}"`)) continue;
+            const row = html.slice(html.lastIndexOf("<div", html.indexOf(`data-field="${field}"`)));
+            assert.ok(!row.slice(0, row.indexOf("</div>") + 6).includes('data-action="delete"'), field);
+        }
+    }
     const css = fs.readFileSync(new URL("../../../web/src/index.css", import.meta.url), "utf8");
     assert.match(css, /.ps-wf-line.ps-wf-latest { display: flex; flex-wrap: nowrap;/);
-    assert.match(css, /.ps-wf-line.ps-wf-info.has-remove { flex-wrap: nowrap; }/);
-    assert.match(css, /.ps-wf-line.ps-wf-info.has-remove > .ps-wf-info-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }/);
-    assert.match(css, /.ps-wf-latest .ps-mini-button.ps-workflow-tool-button/);
 });
 
 test("the Workflow picker says Workflow in words beside it", () => {

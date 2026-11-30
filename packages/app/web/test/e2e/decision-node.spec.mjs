@@ -142,7 +142,7 @@ test.beforeAll(async () => { stub = await startStubServer(0, { sessionCount: 1, 
 test.afterAll(async () => { await new Promise((resolve) => stub.server.close(resolve)); });
 
 const workflowTab = (page) => page.locator(".ps-wf-tab").filter({ visible: true }).first();
-const viewSwitch = (tab, name) => tab.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name, exact: true });
+const viewSwitch = (tab, name) => tab.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name, exact: true });
 const answer = (route, result) => route.fulfill({ json: { ok: true, result } });
 
 async function routeDecisionPortal(page, { decision = CAPABILITY, model = startModel(CHOICE_STATES) } = {}) {

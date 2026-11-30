@@ -107,7 +107,9 @@ function planFor(query, decision = false) {
  * `rerunDone`: #3 is there from the start. `holdStart`: a promise each Start's answer waits for. `planFault`: a function of a
  * plan read's query giving what its answer waits for (`wait`, a promise) and whether it then fails with 502 (`fail`).
  */
-async function routeRerun(page, { rerunDone = false, decision = false, rerunActive = false, rerunFailed = null, tallStart = false } = {}) {
+async function routeRerun(page, { rerunDone = false, decision = false, rerunActive: active = false, rerunPaused = false, rerunFailed = null, tallStart = false } = {}) {
+    // `rerunPaused`: #3 runs, paused (a person may resume and stop it).
+    const rerunActive = active || rerunPaused;
     const revision = (number, actor) => ({ definitionId: "def-pc", revision: number, valid: true, semver: `1.${number - 1}.0`, yamlSha256: `y${number}`,
         irSha256: `ir${number}`, basedOn: number > 1 ? number - 1 : null, actor, imported: false, createdAt: iso(-800_000 + number * 60_000), errorCount: 0 });
     const state = {
@@ -191,10 +193,10 @@ async function routeRerun(page, { rerunDone = false, decision = false, rerunActi
                             outcome: null, resultKind: "runtime_error", errorPreview: JSON.stringify({ code: "SCRIPT_FAILED", message: rerunFailed }) })],
                         inbox: [], outbox: [] } };
             }
-            return { ...base(W3), runs: [{ runId: `run-${W3}`, mode: "live", status: ended ? "completed" : "running", revision: 3, outcome: ended ? "succeeded" : null }],
+            return { ...base(W3), runs: [{ runId: `run-${W3}`, mode: "live", status: ended ? "completed" : rerunPaused ? "paused" : "running", revision: 3, outcome: ended ? "succeeded" : null }],
                 ...(ended ? {} : { personCommands: { operations: ["pause", "resume", "stop", "cancel"], viewer: { allowed: true, reason: null },
                     run: { runId: `run-${W3}`, stop: true } } }),
-                run: { runId: `run-${W3}`, mode: "live", status: ended ? "completed" : "running", outcome: ended ? "succeeded" : null,
+                run: { runId: `run-${W3}`, mode: "live", status: ended ? "completed" : rerunPaused ? "paused" : "running", outcome: ended ? "succeeded" : null,
                     terminalState: ended ? "done" : null, output: null, error: null,
                     kvRevision: 1, kv: "{}", inputs: { server: "pg1" },
                     rerunOf: { workflowId: W2, runId: `run-${W2}`, executionId: "nx-provision-1", mode: "supply", stateId: "provision", visit: 1, revision: 3 },
@@ -327,7 +329,7 @@ async function openWorkflow(page, number) {
     await shown.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
     const main = workflowTab(page);
     await expect(main).toHaveAttribute("data-session-definitions", "true");
-    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
+    await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Workflows", exact: true }).click();
     await main.getByRole("table", { name: "Workflows of provision-cluster" }).getByRole("button", { name: `Open provision-cluster #${number}`, exact: true }).click();
     await expect(main.locator(`.ps-wf-body[data-session-id="${{ 1: W1, 2: W2, 3: W3 }[number]}"]`)).toBeVisible();
     await expect(graphOf(main)).toHaveAttribute("data-renderer", "flow");
@@ -1070,9 +1072,10 @@ for (const maximized of [false, true]) {
             await head.getByRole("button", { name: "Maximize canvas", exact: true }).click();
             await expect(page.locator(".ps-mobile-canvas-layer")).toHaveClass(/is-maximized/);
         }
-        // Row one: the way back, the Definition and Workflow pickers (their words are their names), the view icons.
-        const back = head.getByRole("button", { name: "Back to Workflows", exact: true });
-        await expect(back).toBeVisible();
+        // Row one: the Definition and Workflow pickers (their words are their names), the view icons (Definition |
+        // Workflows | Run; owner 2026-11-30T03:17Z: no ‹).
+        await expect(head.getByRole("button", { name: "Back to Workflows", exact: true })).toHaveCount(0);
+        await expect(head.locator('[data-action="show-run"]')).toHaveAttribute("aria-pressed", "true");
         await expect(head.getByRole("combobox", { name: "Definition", exact: true })).toHaveValue("def-pc");
         await expect(head.getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue(W2);
         await expect(head.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#2/2");
@@ -1127,9 +1130,11 @@ for (const maximized of [false, true]) {
         await expect(timeline).toHaveAttribute("data-mode", "history");
         await expect(timeline.locator(".ps-wf-replay-label")).toBeVisible();
         expect(await compactChrome(main)).toEqual(CLEAN);
-        // ‹ goes back to the list.
-        await back.click();
+        // Workflows (one tap) shows the list; Run (one tap) the same Workflow again.
+        await head.locator('[data-action="show-workflows"]').click();
         await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+        await head.locator('[data-action="show-run"]').click();
+        await expect(main.locator(`.ps-wf-body[data-session-id="${W2}"]`)).toBeVisible();
         await shot(page, `phone-compact-run-${maximized ? "maximized" : "normal"}`);
         expect(errors).toEqual([]);
     });
@@ -1238,7 +1243,7 @@ test("phone compact header at 320 x 640: Workflow #9999 of 9999 gives way with a
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
     const main = workflowTab(page);
     await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
-    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
+    await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Workflows", exact: true }).click();
     await main.getByRole("button", { name: "Open provision-cluster #9999", exact: true }).click();
     await expect(main.locator(`.ps-wf-body[data-session-id="${W2}"]`)).toBeVisible();
     const head = main.locator(".ps-wf-tab-head");
@@ -1259,11 +1264,13 @@ test("phone compact Definition view and list (390 x 844): YAML, Compare, Start�
     await routeRerun(page);
     await openWorkflow(page, 2);
     const main = workflowTab(page);
-    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Definition", exact: true }).click();
+    await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Definition", exact: true }).click();
     await expect(graphOf(main)).toHaveAttribute("data-renderer", "flow");
     const head = main.locator(".ps-wf-tab-head");
-    await expect(head.getByRole("combobox", { name: "Revision", exact: true })).toBeVisible();
     const actions = main.locator(".ps-wf-bar.is-def-actions");
+    // Owner 2026-11-30T03:17Z: the Rev picker is on row two with the Definition view's actions.
+    await expect(actions.getByRole("combobox", { name: "Revision", exact: true })).toBeVisible();
+    await expect(head.getByRole("combobox", { name: "Revision", exact: true })).toHaveCount(0);
     for (const name of ["YAML", "Compare", "Start…", "Delete…", "Panes"]) await expect(actions.getByRole("button", { name, exact: true })).toBeVisible();
     await expect(main.locator('[data-field="revision-info"] [data-action="delete"], [data-field="latest-workflow"] [data-action="delete"]')).toHaveCount(0);
     await expect(main.getByRole("tablist", { name: "Workflow panel" })).toHaveCount(0);
@@ -1287,10 +1294,12 @@ test("phone compact Definition view and list (390 x 844): YAML, Compare, Start�
     await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
     expect(await compactChrome(main)).toEqual(CLEAN);
     await shot(page, "phone-compact-definition");
-    // Workflows shows #2 again (the Workflow shown); its ‹ goes to the list, whose Start… is in the header.
-    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
-    await head.getByRole("button", { name: "Back to Workflows", exact: true }).click();
+    // Workflows shows the list (owner 2026-11-30T03:17Z: always), whose Start… is in the header; Run shows #2 again.
+    await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Workflows", exact: true }).click();
     await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+    await head.locator('[data-action="show-run"]').click();
+    await expect(main.locator(`.ps-wf-body[data-session-id="${W2}"]`)).toBeVisible();
+    await head.locator('[data-action="show-workflows"]').click();
     await head.getByRole("button", { name: "Start…", exact: true }).click();
     await expect(page.getByRole("dialog", { name: "Start provision-cluster", exact: true })).toBeVisible();
     await expect(main.locator(".ps-wf-bar.is-foot")).toHaveCount(0);
@@ -1320,7 +1329,8 @@ test("a touch phone's graph strip is − + Fit, with no hand; a desktop keeps it
     const desktopErrors = watchErrors(desktop);
     await routeRerun(desktop);
     main = await openWorkflow(desktop, 2);
-    await expect(main.locator('p.ps-wf-line [data-action="back-to-workflows"]')).toHaveText("Back to Workflows");
+    // Owner 2026-11-30T03:17Z: no "Back to Workflows" line on a desktop either; Workflows and Run are icons in the header.
+    await expect(main.locator('[data-action="back-to-workflows"]')).toHaveCount(0);
     await expect(main.getByRole("tablist", { name: "Workflow panel" })).toBeVisible();
     await expect(main.getByRole("button", { name: "Panes", exact: true })).toHaveCount(0);
     await expect(main.locator('[data-action="state-details"]')).toHaveCount(0);
@@ -1349,7 +1359,7 @@ for (const size of [{ width: 320, height: 640 }, PHONE]) {
         await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
         const main = workflowTab(page);
         await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
-        await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
+        await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Workflows", exact: true }).click();
         await main.getByRole("button", { name: "Open provision-cluster #2", exact: true }).click();
         const bar = main.locator(`.ps-wf-body[data-session-id="${W2}"] .ps-wf-bar.is-run`);
         // The read is pending: no failure line yet, and the split is already there.
@@ -1479,7 +1489,7 @@ test("phone sheet: a timeline that mounts after a slow run read, and the YAML ed
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
     const main = workflowTab(page);
     await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
-    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
+    await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Workflows", exact: true }).click();
     await main.getByRole("button", { name: "Open provision-cluster #2", exact: true }).click();
     const timeline = main.getByRole("group", { name: "Timeline" });
     await expect(timeline).toHaveCount(0);
@@ -1491,7 +1501,7 @@ test("phone sheet: a timeline that mounts after a slow run read, and the YAML ed
     await main.locator(".ps-wf-panel.is-sheet").getByRole("button", { name: "← Graph", exact: true }).click();
     expect(await timeline.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(false);
     // The Definition view: Compare opens the sheet; YAML then mounts the editor under it, inert.
-    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Definition", exact: true }).click();
+    await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Definition", exact: true }).click();
     const actions = main.locator(".ps-wf-bar.is-def-actions");
     await actions.getByRole("button", { name: "Compare", exact: true }).click();
     await expect(main.locator('.ps-wf-panel.is-sheet[data-panel="revisions"]')).toBeVisible();
@@ -1533,7 +1543,7 @@ test("phone compact header: a failed run read says so on the Re-run item, not Re
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
     const main = workflowTab(page);
     await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
-    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
+    await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Workflows", exact: true }).click();
     await main.getByRole("button", { name: "Open provision-cluster #2", exact: true }).click();
     await expect(main.getByRole("alert").filter({ hasText: "This Workflow could not be read" })).toBeVisible();
     const bar = main.locator(".ps-wf-bar.is-run");
@@ -1555,7 +1565,7 @@ test.afterAll(() => { if (AUDIT && audit.length) fs.appendFileSync(AUDIT, `${aud
 const DIALOGS = [
     ["Start (12 inputs, 4 models)", { tallStart: true }, async (page) => {
         const main = await openWorkflow(page, 2);
-        await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Definition", exact: true }).click();
+        await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Definition", exact: true }).click();
         await main.locator('[data-action="start"]').filter({ visible: true }).first().click();
         return page.getByRole("dialog", { name: "Start provision-cluster", exact: true });
     }],
@@ -1576,7 +1586,7 @@ const DIALOGS = [
     }],
     ["Delete", {}, async (page) => {
         const main = await openWorkflow(page, 2);
-        await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Definition", exact: true }).click();
+        await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Definition", exact: true }).click();
         await main.locator('[data-action="delete"]').filter({ visible: true }).first().click();
         return page.getByRole("dialog", { name: "Delete provision-cluster", exact: true });
     }],
@@ -1786,7 +1796,7 @@ test("phone compact header: a Workflow the server does not find says so on the R
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
     const main = workflowTab(page);
     await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
-    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
+    await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Workflows", exact: true }).click();
     await main.getByRole("button", { name: "Open provision-cluster #2", exact: true }).click();
     const bar = main.locator(".ps-wf-bar.is-run");
     const item = bar.getByRole("menuitem", { name: /^Re-run from/ });
@@ -1834,4 +1844,161 @@ for (const label of ["Link copied", "Manage session"]) {
             await context.close();
         });
     }
+}
+
+// Owner, 2026-11-30T03:17Z: "the four lines in the header of the workflow pane can collapse into 2": the view switch is
+// Definition | Workflows | Run (Workflows ALWAYS the list, Run the Workflow shown, off until one was opened), no "Back to
+// Workflows" line or ‹, "Rev 3" for "Saved definition revision 3" (the words stay its name), and Re-run on the Workflow's
+// row. 03:21Z: "make sure it works/fits well on mobile screens as well": every size below, normal and maximized, in the
+// Workflow, the Definition view and the list: two rows, nothing sideways, 44 px targets on touch.
+const HEADER_SIZES = [["1440x900", { width: 1440, height: 900 }, false], ["600x900", { width: 600, height: 900 }, false],
+    ["390x844", PHONE, true], ["320x640", { width: 320, height: 640 }, true], ["844x390", { width: 844, height: 390 }, true],
+    ["800x1000", { width: 800, height: 1000 }, true]];
+
+/** The header's two rows, measured: each row's parts on one line, the second right under the first, nothing sideways. */
+async function headerRows(main) {
+    return main.evaluate((tab) => {
+        const line = (row) => {
+            const parts = [...row.children].filter((part) => part.getClientRects().length);
+            const boxes = parts.map((part) => part.getBoundingClientRect());
+            // One line: every part overlaps every other vertically.
+            return boxes.every((a) => boxes.every((b) => a.top < b.bottom - 1 && b.top < a.bottom - 1));
+        };
+        const head = tab.querySelector(":scope > .ps-wf-tab-head");
+        const second = head?.nextElementSibling?.matches(".ps-wf-body") ? head.nextElementSibling.querySelector(":scope > .ps-wf-bar") : null;
+        const sideways = [tab, head, second].filter(Boolean).some((element) => element.scrollWidth > element.clientWidth + 1)
+            || document.documentElement.scrollWidth > innerWidth;
+        const touchTargets = [...tab.querySelectorAll(":scope > .ps-wf-tab-head button, :scope > .ps-wf-body > .ps-wf-bar:first-child button, :scope > .ps-wf-tab-head .ps-wf-picker-face, :scope > .ps-wf-body > .ps-wf-bar:first-child .ps-wf-picker-face")]
+            .filter((element) => element.getClientRects().length && !element.closest(".ps-wf-state-pop, [role=menu]"))
+            .map((element) => { const box = element.getBoundingClientRect(); return { name: element.getAttribute("aria-label") || element.textContent.trim().slice(0, 16), w: Math.round(box.width), h: Math.round(box.height) }; });
+        return { headOneLine: head ? line(head) : false, second: second ? second.className : null, secondOneLine: second ? line(second) : null,
+            secondUnderHead: second ? Math.abs(second.getBoundingClientRect().top - head.getBoundingClientRect().bottom) <= 2 : null,
+            sideways, small: touchTargets.filter((target) => target.w < 44 || target.h < 44), backLink: tab.querySelectorAll('[data-action="back-to-workflows"]').length };
+    });
+}
+
+for (const [sizeName, size, touch] of HEADER_SIZES) {
+    for (const maximized of [false, true]) {
+        test(`header (${sizeName}${maximized ? ", maximized" : ""}): two rows in the Workflow, the Definition view and the list; Definition | Workflows | Run`, async ({ browser }) => {
+            const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+            const page = await context.newPage();
+            const errors = [];
+            page.on("pageerror", collectPageErrors(errors));
+            await routeRerun(page, { rerunDone: true, rerunActive: true });
+            await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+            const main = workflowTab(page);
+            await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
+            const views = main.getByRole("group", { name: "Definition, Workflows or Run" });
+            const run = views.locator('[data-action="show-run"]');
+            // Before any Workflow was opened, Run is there, off, and says how to get one.
+            await expect(run).toBeDisabled();
+            await expect(run).toHaveAccessibleDescription("Open a Workflow from the list");
+            const modes = main.locator(".ps-wf-tab-head .ps-wf-tab-modes");
+            const maximize = modes.getByRole("button", { name: /^(Maximize canvas|Full screen canvas)$/ });
+            if (maximized) {
+                if (!(await maximize.count())) test.skip(true, "this layout shows the Workflow tab maximized already");
+                await maximize.first().click();
+            }
+            await views.locator('[data-action="show-workflows"]').click();
+            await main.getByRole("table", { name: "Workflows of provision-cluster" }).getByRole("button", { name: "Open provision-cluster #3", exact: true }).click();
+            const body = main.locator(`.ps-wf-body[data-session-id="${W3}"]`);
+            await expect(body).toBeVisible();
+            await expect(run).toBeEnabled();
+            await expect(run).toHaveAttribute("aria-pressed", "true");
+            await expect(run).toHaveAccessibleName("Workflow #3 · Running");
+            await page.waitForTimeout(300);
+            const inRun = await headerRows(main);
+            expect(inRun, `${sizeName}: the Workflow's header`).toMatchObject({ headOneLine: true, secondOneLine: true, secondUnderHead: true, sideways: false, backLink: 0 });
+            expect(inRun.second).toContain("is-run");
+            if (touch) expect(inRun.small, "44 px targets on touch").toEqual([]);
+            // Re-run is on the Workflow's row, not a line of its own.
+            const bar = body.locator(":scope > .ps-wf-bar.is-run");
+            await expect(bar.locator('[data-action="run-again-menu"]')).toBeVisible();
+            // "Rev 3" shows; its name keeps the words.
+            if (await bar.locator(".ps-wf-bar-text").count()) {
+                await expect(bar.locator(".ps-wf-bar-rev [aria-hidden=true]")).toHaveText("Rev 3");
+                await expect(bar.locator(".ps-wf-bar-rev .ps-sr-only")).toHaveText("Saved definition revision 3");
+                await expect(bar.locator(".ps-wf-bar-took")).toBeVisible();
+                await expect(bar.locator(".ps-wf-bar-text")).toHaveAttribute("title", /^Saved definition revision 3 · started /);
+                // The separator keeps its space on both sides: "Rev 3 · 2:04:41", not "Rev 3· 2:04:41".
+                const gap = await bar.locator(".ps-wf-bar-took").evaluate((took) => {
+                    const dot = document.createRange(); dot.setStart(took.firstChild, 1); dot.setEnd(took.firstChild, 2);
+                    let before = took.previousElementSibling;
+                    while (before && !before.getClientRects().length) before = before.previousElementSibling;
+                    return Math.round(dot.getBoundingClientRect().left - before.getBoundingClientRect().right);
+                });
+                expect(gap, `${sizeName}: the space before "·"`).toBeGreaterThanOrEqual(3);
+                // A long Re-run chip shortens from its end; its start stays in view.
+                const chip = bar.locator(".ps-wf-rerun-chip");
+                if (await chip.count()) {
+                    const clip = await chip.evaluate((el) => {
+                        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+                        const first = walker.nextNode();
+                        const r = document.createRange(); r.setStart(first, 0); r.setEnd(first, 1);
+                        return Math.round(r.getBoundingClientRect().left - el.getBoundingClientRect().left);
+                    });
+                    expect(clip, `${sizeName}: the Re-run chip shows its start`).toBeGreaterThanOrEqual(0);
+                }
+            } else {
+                await bar.locator('[data-action="state-details"]').click();
+                const details = bar.getByRole("group", { name: "Workflow state" });
+                await expect(details.getByText("Rev 3", { exact: true })).toBeVisible();
+                await expect(details.locator(".ps-sr-only")).toHaveText("Saved definition revision 3");
+                await expect(bar.locator('[data-action="state-details"]')).toHaveAttribute("title", /Saved definition revision 3/);
+                await page.keyboard.press("Escape");
+            }
+            await shot(page, `header-${sizeName}${maximized ? "-max" : ""}-run`);
+            // Workflows ALWAYS shows the list (one tap); the Workflow stays remembered, and Run (one tap) brings it back.
+            await views.locator('[data-action="show-workflows"]').click();
+            await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+            await expect(body).toHaveCount(0);
+            await expect(run).toHaveAttribute("aria-pressed", "false");
+            await expect(run).toBeEnabled();
+            const inList = await headerRows(main);
+            expect(inList, `${sizeName}: the list's header`).toMatchObject({ headOneLine: true, sideways: false, backLink: 0 });
+            if (touch) expect(inList.small).toEqual([]);
+            await shot(page, `header-${sizeName}${maximized ? "-max" : ""}-list`);
+            await run.click();
+            await expect(body).toBeVisible();
+            // The Definition view: its Rev picker, YAML, Compare, Start… and Delete… are its second row.
+            await views.locator('[data-action="show-definition"]').click();
+            const actions = main.locator(".ps-wf-body > .ps-wf-bar.is-def-actions");
+            await expect(actions.getByRole("combobox", { name: "Revision" })).toBeVisible();
+            for (const name of ["YAML", "Compare", "Start…", "Delete…"]) await expect(actions.getByRole("button", { name, exact: true })).toBeVisible();
+            await page.waitForTimeout(300);
+            const inDefinition = await headerRows(main);
+            expect(inDefinition, `${sizeName}: the Definition view's header`).toMatchObject({ headOneLine: true, secondOneLine: true, secondUnderHead: true, sideways: false });
+            if (touch) expect(inDefinition.small).toEqual([]);
+            await shot(page, `header-${sizeName}${maximized ? "-max" : ""}-definition`);
+            expect(errors).toEqual([]);
+            await context.close();
+        });
+    }
+}
+
+// Owner, 2026-11-30T03:17Z: controls never move between run states: Pause becomes Resume in place, and Re-run (at the
+// row's end) keeps its place when the Workflow ends and its state's words change.
+for (const [sizeName, size, touch] of HEADER_SIZES.filter(([name]) => ["1440x900", "390x844", "320x640"].includes(name))) {
+    test(`header (${sizeName}): Re-run keeps its place from Running to Completed, and Resume takes Pause's place`, async ({ browser }) => {
+        const rects = {};
+        for (const [stateName, fixture] of [["running", { rerunDone: true, rerunActive: true }], ["paused", { rerunDone: true, rerunPaused: true }], ["completed", { rerunDone: true }]]) {
+            const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+            const page = await context.newPage();
+            await routeRerun(page, fixture);
+            const main = await openWorkflow(page, 3);
+            const bar = main.locator(`.ps-wf-body[data-session-id="${W3}"] > .ps-wf-bar.is-run`);
+            await expect(bar.locator('[data-action="run-again-menu"]')).toBeVisible();
+            if (stateName !== "completed") await expect(bar.locator(`[data-operation="${stateName === "paused" ? "resume" : "pause"}"]`)).toBeVisible();
+            await page.waitForTimeout(300);
+            rects[stateName] = await bar.evaluate((row) => {
+                const box = (selector) => { const element = row.querySelector(selector); if (!element) return null; const r = element.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map((value) => Math.round(value)); };
+                return { rerun: box('[data-action="run-again-menu"]'), pauseOrResume: box('[data-operation="pause"], [data-operation="resume"]'), stop: box('[data-action="stop-dialog"]') };
+            });
+            await context.close();
+        }
+        expect(rects.completed.rerun, "Re-run's place when the Workflow ends").toEqual(rects.running.rerun);
+        expect(rects.paused.pauseOrResume, "Resume where Pause was").toEqual(rects.running.pauseOrResume);
+        expect(rects.paused.stop).toEqual(rects.running.stop);
+        expect(rects.paused.rerun).toEqual(rects.running.rerun);
+    });
 }
