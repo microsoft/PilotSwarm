@@ -17,7 +17,7 @@ import { test, expect } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 import { startStubServer } from "./stub-server.mjs";
-import { collectPageErrors } from "./page-errors.mjs";
+import { collectConsoleErrors, collectPageErrors } from "./page-errors.mjs";
 import { DIALOG_SIZES, SHELLS, dialogFontShift, dialogReach, expectDialogContract, expectPhoneFontShift } from "./dialog-reach.mjs";
 import { openWorkflowPanel } from "./workflow-panel.mjs";
 
@@ -334,7 +334,7 @@ const panelTab = (main, name) => main.getByRole("tablist", { name: "Workflow pan
 function watchErrors(page) {
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
-    page.on("console", (message) => { if (message.type() === "error") errors.push(`console: ${message.text()}`); });
+    page.on("console", collectConsoleErrors(errors));
     return errors;
 }
 
