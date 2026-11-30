@@ -6,6 +6,8 @@
 // buttons (a code browser's comment and theme buttons, for example).
 import { test, expect } from "@playwright/test";
 import { startStubServer } from "./stub-server.mjs";
+import fs from "node:fs";
+import { DIALOG_SIZES, dialogReach, expectDialogContract } from "./dialog-reach.mjs";
 
 const browserName = process.env.PS_TEST_BROWSER || "chromium";
 test.use({ browserName, hasTouch: true, isMobile: true });
@@ -88,3 +90,37 @@ test("portrait full screen keeps the open strip", async ({ page }) => {
     await expect(layer.getByRole("button", { name: "Restore canvas" })).toBeVisible();
     await expect(layer.getByRole("button", { name: "Canvas controls" })).toHaveCount(0);
 });
+
+// Review D6: Share canvas is a pinned frame with one scrolling body (its tab panels): no height cap before, so a short
+// screen pushed its buttons off.
+for (const [sizeName, size, touch] of DIALOG_SIZES) {
+    test(`dialog Share canvas at ${sizeName}: a pinned frame, one scrolling body, its action reachable`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+        const page = await context.newPage();
+        await page.route("**/api/v1/**", async (route) => {
+            const url = new URL(route.request().url());
+            if (url.pathname.endsWith("/events-before") && url.search.includes("session.canvas_updated")) {
+                return route.fulfill({ json: { ok: true, result: [{ seq: 1, eventType: "session.canvas_updated", data: { slot: 1, rev: 1, sizeBytes: PAGE.length, name: "share" } }] } });
+            }
+            if (url.pathname.includes("/artifacts/") && url.pathname.includes("canvas.html")) return route.fulfill({ contentType: "text/html", body: PAGE });
+            return route.fallback();
+        });
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
+        const share = page.getByRole("button", { name: "Share canvas", exact: true }).filter({ visible: true });
+        await expect.poll(async () => {
+            if (await share.count()) return true;
+            const toggle = page.locator('button[aria-label*="anvas"]').filter({ visible: true }).filter({ hasNot: page.locator("[aria-label='Share canvas']") });
+            if (await toggle.count()) await toggle.first().click().catch(() => {});
+            const controls = page.getByRole("button", { name: "Canvas controls" }).filter({ visible: true });
+            if (await controls.count()) await controls.first().click().catch(() => {});
+            return (await share.count()) > 0;
+        }, { timeout: 15_000 }).toBe(true);
+        await share.first().click();
+        const dialog = page.locator(".ps-canvas-share-dialog");
+        await expect(dialog).toBeVisible();
+        const reach = await dialogReach(dialog);
+        if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ dialog: "Share canvas", size: sizeName, ...reach })}\n`);
+        else expectDialogContract(expect, "Share canvas", reach, { touch });
+        await context.close();
+    });
+}
