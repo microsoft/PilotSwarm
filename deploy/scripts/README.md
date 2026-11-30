@@ -34,6 +34,22 @@ the Flux Storage Bucket → rollout verified against the running cluster.
 CLI checks are **lazy**: each step only validates the tools it actually
 needs, so `--steps bicep` works without `oras` / `docker` installed.
 
+**Who is deploying.** `base-infra` gives the deploying identity the roles the
+later steps need (registry push, Key Vault secrets, blob data, and the cluster
+role when `AKS_ENTRA_ID_AUTH=true`). For a person, the script asks the Azure
+CLI (`az ad signed-in-user show`). When that lookup is not available, for
+example because a sign-in policy blocks directory calls from the Azure CLI,
+name yourself in the stamp's env file:
+
+```
+DEPLOY_PRINCIPAL_ID=<your Entra object ID>
+DEPLOY_PRINCIPAL_TYPE=User
+```
+
+`DEPLOY_PRINCIPAL_TYPE` is `ServicePrincipal` when it is not set. That is the
+value for a managed identity or a service principal, which is what the deploy
+workflows use.
+
 ## Quickstart
 
 There are two ways to point this script at a target subscription / cluster:
@@ -597,7 +613,8 @@ The base catalog supplies three classes of providers:
 | `azure-foundry`, `azure-foundry-router` | `AZURE_OAI_KEY` by default; workload identity when `FOUNDRY_AUTH_MODE=entra` | `__FOUNDRY_ENDPOINT__` placeholder, substituted at staging from the `FOUNDRY_ENDPOINT` Bicep output |
 
 Foundry is **opt-in per stamp**. When `FOUNDRY_ENABLED=false`:
-- `foundry.bicep` is skipped and no Foundry account is created.
+- `foundry-account.bicep` and `foundry.bicep` are skipped and no Foundry
+  account is created.
 - `auto-secrets-sentinel.bicep` writes the `__PS_UNSET__` sentinel into
   the `azure-oai-key` KV secret so the SPC mount still succeeds.
 - The placeholder remains unresolved in the staged catalog; the worker's
@@ -612,16 +629,21 @@ Foundry is **opt-in per stamp**. When `FOUNDRY_ENABLED=false`:
    stdout banner lists common entries to copy in (gpt-5 family,
    gpt-4o, etc.). The file is parsed by `az` as a `--parameters
    foundryDeployments=@<file>` value, so it must be valid JSON.
-2. Run `--steps bicep` for `base-infra`. `foundry.bicep` provisions one
-   `Microsoft.CognitiveServices/accounts` (kind=AIServices) per stamp,
-   declares each entry as a child `accounts/deployments` resource, and
-   defaults to account-key authentication and writes that key to
-   `azure-oai-key`. Set `FOUNDRY_AUTH_MODE=entra` to disable local auth,
+2. Run `--steps bicep` for `base-infra`. `foundry-account.bicep` provisions
+   one `Microsoft.CognitiveServices/accounts` (kind=AIServices) per stamp.
+   `foundry.bicep` declares each entry as a child `accounts/deployments`
+   resource, and defaults to account-key authentication and writes that key
+   to `azure-oai-key`. Set `FOUNDRY_AUTH_MODE=entra` to disable local auth,
    grant the worker workload identity the Cognitive Services OpenAI User
    role, and write the standard unset sentinel instead. The endpoint is
    surfaced to the env map as `FOUNDRY_ENDPOINT`. Set `FOUNDRY_LOCATION`
    when model availability requires the Foundry account to use a different
-   Azure region from the rest of the stamp.
+   Azure region from the rest of the stamp. Set
+   `FOUNDRY_ACCOUNT_EXISTING=true` when the account already exists and the
+   stamp must not create or update it: `foundry-account.bicep` is then
+   skipped, and the account keeps its own SKU, region, network and
+   local-auth settings. See
+   [a Foundry account that already exists](../providers/azure/README.md#a-foundry-account-that-already-exists).
 3. Re-run `--steps manifests`. The placeholder
    `__FOUNDRY_ENDPOINT__/openai/v1` is rewritten to the real Foundry
    endpoint URL (trailing slash collapsed). Flux reconciles; the

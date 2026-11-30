@@ -65,6 +65,9 @@
     "foundryLocation": {
       "value": "${FOUNDRY_LOCATION}"
     },
+    "foundryAccountExisting": {
+      "value": ${FOUNDRY_ACCOUNT_EXISTING}
+    },
     "vpnGatewayEnabled": {
       "value": ${VPN_GATEWAY_ENABLED}
     },

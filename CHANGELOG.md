@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+**Upgrade: nothing to do.** Deploy scripts only: no package change, no
+migration and no orchestration version.
+
+- **Azure deploy: use a Foundry account that already exists
+  (`FOUNDRY_ACCOUNT_EXISTING`):** With `FOUNDRY_ACCOUNT_EXISTING=true` the
+  stamp no longer creates or updates its Foundry account
+  (`<RESOURCE_PREFIX>-aif`). It still manages the model deployments, the
+  `azure-oai-key` secret and the data-plane role. Use it for an account the
+  stamp does not own, or one whose settings must not be sent again, for
+  example when a subscription policy refuses an account that allows key
+  sign-in while the HorizonDB embedding loop still needs the key. The default
+  (`false`) keeps the stamp-owned account. The account's definition moved from
+  `foundry.bicep` to the new `foundry-account.bicep`; a stamp that leaves the
+  switch off sends the same account as before. The deploy workflows read the
+  switch from a variable of the `azure-deploy` environment.
+- **Azure deploy: a policy denial names what was refused:** The deploy
+  Action's one-line diagnostic now says whether Azure Policy refused the
+  Foundry account or the AKS cluster, and names the settings to look at. It
+  still prints no resource or policy name.
+- **Azure deploy: a person can name their own identity
+  (`DEPLOY_PRINCIPAL_TYPE=User`):** `DEPLOY_PRINCIPAL_ID` was read as a
+  service principal only. With `DEPLOY_PRINCIPAL_TYPE=User` a person can give
+  their own object ID when the Azure CLI cannot look it up
+  (`az ad signed-in-user show` blocked by a sign-in policy), so `base-infra`
+  still grants them the deployer roles. The default stays `ServicePrincipal`.
+
 ## 0.8.21 — 2026-11-30
 
 **Upgrade: rolling deploy from 0.8.20 is safe once no session older than

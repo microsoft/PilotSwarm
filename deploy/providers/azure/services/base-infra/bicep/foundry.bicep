@@ -1,38 +1,35 @@
 // ==============================================================================
-// PilotSwarm BaseInfra — Azure AI Foundry (Cognitive Services account).
+// PilotSwarm BaseInfra — what lives inside the Azure AI Foundry account.
 //
-// Optional, gated by `foundryEnabled` in main.bicep. Provisions a single
-// `Microsoft.CognitiveServices/accounts` (kind=AIServices) plus N model
-// deployments under it, all sharing one endpoint and auth surface.
+// Optional, gated by `foundryEnabled` in main.bicep. Provisions N model
+// deployments under one `Microsoft.CognitiveServices/accounts`
+// (kind=AIServices), all sharing one endpoint and auth surface, plus the Key
+// Vault key secret and the data-plane role.
 //
-// Per-region: a single Foundry account lives in this RG with a custom
-// subdomain matching the resource name. All deployments are siblings; the
-// base `model_providers.json` is rewritten at manifest-staging time to
-// point each catalog provider at this one endpoint via the
-// `__FOUNDRY_ENDPOINT__` placeholder.
+// The account itself is NOT declared here. This file reads it as an existing
+// resource:
+//   - the stamp owns the account (default): main.bicep deploys
+//     foundry-account.bicep first, then this file.
+//   - `foundryAccountExisting = true`: the account already exists and the
+//     stamp never creates or updates it. main.bicep deploys only this file.
+//
+// All deployments are siblings; the base `model_providers.json` is rewritten
+// at manifest-staging time to point each catalog provider at the account's
+// endpoint via the `__FOUNDRY_ENDPOINT__` placeholder.
 //
 // Deployments are operator-controlled: the deploy.mjs orchestrator threads
 // a per-stamp JSON file (deploy/envs/local/<env>/foundry-deployments.json)
 // in via `--parameters foundryDeployments=@<file>`. An empty array is
-// valid (provisions an account with no deployments) so a stamp can opt
-// into Foundry incrementally.
+// valid (no deployments) so a stamp can opt into Foundry incrementally.
 //
 // `key` is the compatibility default. `entra` is an explicit opt-in that
-// disables local auth, grants the worker UAMI the Foundry data-plane role,
-// and selects the staged catalog's `foundry-wif` provider.
+// grants the worker UAMI the Foundry data-plane role and selects the staged
+// catalog's `foundry-wif` provider. It also disables local auth on an account
+// the stamp owns (foundry-account.bicep).
 // ==============================================================================
 
-@description('Azure region. Foundry resources are zonal-ish (data-plane lands in this region).')
-param location string
-
-@description('Foundry account name. Globally unique within Cognitive Services. Drives the customSubdomainName so the data-plane URL is `https://<name>.openai.azure.com` / `https://<name>.cognitiveservices.azure.com`.')
+@description('Foundry account name. The account must exist when this file is deployed.')
 param accountName string
-
-@description('SKU name. S0 is the only generally-available SKU for AIServices accounts; F0 is preview/free-tier and not supported for paid model deployments.')
-@allowed([
-  'S0'
-])
-param sku string = 'S0'
 
 @description('Array of model deployments to provision under this account. Each entry: { name: <deployment-name>, model: { format: <vendor>, name: <model>, version: <version> }, sku: { name: <sku>, capacity: <int> } }. Loaded from a per-stamp JSON file by the deploy orchestrator. Empty array → no deployments (account-only provisioning).')
 param deployments array = []
@@ -40,7 +37,7 @@ param deployments array = []
 @description('Key Vault name. `azure-oai-key` receives the account key in key mode or the standard unset sentinel in Entra mode. Co-located with the account resource so listKeys() remains in the same template scope.')
 param keyVaultName string
 
-@description('Data-plane auth mode. `entra` disables local auth and grants the worker workload identity access to the Foundry data plane. `key` keeps the legacy account-key path.')
+@description('Data-plane auth mode. `entra` grants the worker workload identity access to the Foundry data plane and writes no key. `key` keeps the legacy account-key path.')
 @allowed([
   'key'
   'entra'
@@ -53,24 +50,8 @@ param workloadIdentityPrincipalId string = ''
 var cognitiveServicesOpenAiUserRoleId = '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
 var keyVaultUnsetSentinel = '__PS_UNSET__'
 
-resource account 'Microsoft.CognitiveServices/accounts@2024-10-01' = {
+resource account 'Microsoft.CognitiveServices/accounts@2024-10-01' existing = {
   name: accountName
-  location: location
-  kind: 'AIServices'
-  sku: {
-    name: sku
-  }
-  identity: {
-    type: 'SystemAssigned'
-  }
-  properties: {
-    customSubDomainName: accountName
-    publicNetworkAccess: 'Enabled'
-    networkAcls: {
-      defaultAction: 'Allow'
-    }
-    disableLocalAuth: authMode == 'entra'
-  }
 }
 
 // One deployment per entry in `deployments`. Foundry-side concurrency-control

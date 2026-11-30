@@ -91,6 +91,15 @@ test("OIDC deployment principal resolves without a signed-in human", () => {
     id: principalId, type: "ServicePrincipal", label: "deployment service principal",
   });
   assert.throws(() => resolveLocalDeploymentPrincipal({ DEPLOY_PRINCIPAL_ID: "not-an-id" }), /object ID/);
+  // A person names their own object ID when the Azure CLI cannot look it up.
+  assert.deepEqual(resolveLocalDeploymentPrincipal({ DEPLOY_PRINCIPAL_ID: principalId, DEPLOY_PRINCIPAL_TYPE: "User" }), {
+    id: principalId, type: "User", label: "deployment user",
+  });
+  assert.equal(resolveLocalDeploymentPrincipal({ DEPLOY_PRINCIPAL_ID: principalId, DEPLOY_PRINCIPAL_TYPE: " " }).type, "ServicePrincipal");
+  assert.throws(
+    () => resolveLocalDeploymentPrincipal({ DEPLOY_PRINCIPAL_ID: principalId, DEPLOY_PRINCIPAL_TYPE: "Group" }),
+    /DEPLOY_PRINCIPAL_TYPE must be ServicePrincipal or User/,
+  );
 });
 
 test("existing default-admin policy works with no allowlists and preserves authentication gates", (t) => {

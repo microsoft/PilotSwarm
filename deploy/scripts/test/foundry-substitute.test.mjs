@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { stageManifests } from "../lib/stage-manifests.mjs";
-import { REPO_ROOT } from "../lib/common.mjs";
+import { REPO_ROOT, parseEnvFile, templateEnvPath } from "../lib/common.mjs";
+import { FOUNDRY_ENV_DEFAULTS, foundryAccountExisting } from "../lib/foundry-env.mjs";
 
 // Helper: copy the real worker base/* into a fixture root, swap out
 // model_providers.json with a known shape, drop a minimal overlay so
@@ -254,6 +255,7 @@ test("Foundry deployment wiring configures workload identity auth", () => {
     "bicep",
   );
   const foundry = readFileSync(join(bicepRoot, "foundry.bicep"), "utf8");
+  const foundryAccount = readFileSync(join(bicepRoot, "foundry-account.bicep"), "utf8");
   const main = readFileSync(join(bicepRoot, "main.bicep"), "utf8");
   const params = readFileSync(join(bicepRoot, "base-infra.params.template.json"), "utf8");
   const deploy = readFileSync(
@@ -264,7 +266,8 @@ test("Foundry deployment wiring configures workload identity auth", () => {
     join(REPO_ROOT, "deploy", "providers", "azure", "envs", "template.env"),
     "utf8",
   );
-  assert.match(foundry, /disableLocalAuth:\s*authMode == 'entra'/);
+  assert.match(foundryAccount, /disableLocalAuth:\s*authMode == 'entra'/);
+  assert.match(foundryAccount, /param authMode string = 'key'/);
   assert.match(foundry, /Cognitive Services OpenAI User/);
   assert.match(foundry, /workloadIdentityPrincipalId/);
   assert.match(foundry, /authMode == 'entra' \? keyVaultUnsetSentinel : account\.listKeys\(\)\.key1/);
@@ -299,4 +302,50 @@ test("Foundry location can be overridden independently from the stamp region", (
   assert.match(main, /empty\(foundryLocation\) \? location : toLower\(foundryLocation\)/);
   assert.match(params, /"foundryLocation"[\s\S]*"\$\{FOUNDRY_LOCATION\}"/);
   assert.match(deploy, /env\.FOUNDRY_LOCATION \|\| env\.LOCATION/);
+});
+
+test("FOUNDRY_ACCOUNT_EXISTING is off by default and refuses values other than true or false", () => {
+  assert.equal(FOUNDRY_ENV_DEFAULTS.FOUNDRY_ACCOUNT_EXISTING, "false");
+  assert.equal(parseEnvFile(templateEnvPath()).FOUNDRY_ACCOUNT_EXISTING, "false");
+  for (const [value, expected] of [["true", true], [" True ", true], ["false", false], ["", false], [undefined, false]]) {
+    assert.equal(foundryAccountExisting({ FOUNDRY_ACCOUNT_EXISTING: value }), expected, String(value));
+  }
+  assert.equal(foundryAccountExisting(undefined), false);
+  for (const value of ["yes", "1", "on"]) {
+    assert.throws(() => foundryAccountExisting({ FOUNDRY_ACCOUNT_EXISTING: value }), /FOUNDRY_ACCOUNT_EXISTING must be true or false/);
+  }
+});
+
+test("an existing Foundry account is never created or updated by the stamp", () => {
+  const read = (path) => readFileSync(join(REPO_ROOT, path), "utf8");
+  const bicep = (name) => read(`deploy/providers/azure/services/base-infra/bicep/${name}`);
+  const accountResource = /resource account 'Microsoft\.CognitiveServices\/accounts@[^']+' = \{/;
+  const existingAccount = /resource account 'Microsoft\.CognitiveServices\/accounts@[^']+' existing = \{\s+name: accountName\s+\}/;
+
+  // Only foundry-account.bicep declares the account. foundry.bicep reads it as
+  // an existing resource, so deploying foundry.bicep alone sends no create or
+  // update for the account.
+  const foundryAccount = bicep("foundry-account.bicep");
+  const foundry = bicep("foundry.bicep");
+  assert.match(foundryAccount, accountResource);
+  assert.doesNotMatch(foundry, accountResource);
+  assert.match(foundry, existingAccount);
+  for (const param of ["location", "sku"]) assert.doesNotMatch(foundry, new RegExp(`^param ${param} `, "m"));
+  // What the stamp still manages on an existing account.
+  assert.match(foundry, /resource modelDeployments 'Microsoft\.CognitiveServices\/accounts\/deployments@/);
+  assert.match(foundry, /resource azureOaiKeySecret /);
+  assert.match(foundry, /resource foundryDataPlaneRole /);
+
+  // main.bicep skips the account file when the switch is on, and always
+  // deploys the contents after it.
+  const main = bicep("main.bicep");
+  assert.match(main, /^param foundryAccountExisting bool = false$/m);
+  assert.match(main, /module FoundryAccount '\.\/foundry-account\.bicep' = if \(foundryEnabled && !foundryAccountExisting\) \{/);
+  assert.match(main, /module Foundry '\.\/foundry\.bicep' = if \(foundryEnabled\) \{\s+name: [^\n]+\s+dependsOn: \[\s+FoundryAccount\s+\]/);
+  assert.match(bicep("base-infra.params.template.json"), /"foundryAccountExisting": \{\s+"value": \$\{FOUNDRY_ACCOUNT_EXISTING\}\s+\}/);
+
+  // The workflows pass the switch from the deploy environment's variables.
+  for (const workflow of ["deploy-azure.yml", "release-tarballs.yml"]) {
+    assert.match(read(`.github/workflows/${workflow}`), /^ {10}FOUNDRY_ACCOUNT_EXISTING: \$\{\{ vars\.FOUNDRY_ACCOUNT_EXISTING \}\}$/m, workflow);
+  }
 });

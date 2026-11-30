@@ -183,24 +183,29 @@ test("an old local env without the node-pool and workspaces keys gets their defa
   }
 });
 
-test("a process variable sets the workspaces and node-pool keys over the file (how the deploy workflows pass GitHub variables)", () => {
+test("a process variable sets the workspaces, node-pool and Foundry account keys over the file (how the deploy workflows pass GitHub variables)", () => {
   cleanup();
-  const keys = ["WORKSPACES_ENABLED", "USER_POOL_MIN_COUNT"];
+  const keys = ["WORKSPACES_ENABLED", "USER_POOL_MIN_COUNT", "FOUNDRY_ACCOUNT_EXISTING"];
   const before = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   try {
     mkdirSync(dirname(TEST_FILE), { recursive: true });
     writeFileSync(TEST_FILE, "RESOURCE_PREFIX=pststenv\nWORKSPACES_ENABLED=false\n");
     process.env.WORKSPACES_ENABLED = "true";
     process.env.USER_POOL_MIN_COUNT = "2";
+    // Not in the file: the built-in default makes the key known, so the variable still reaches the map.
+    process.env.FOUNDRY_ACCOUNT_EXISTING = "true";
     const { env } = loadEnv(TEST_NAME);
     assert.equal(env.WORKSPACES_ENABLED, "true");
     assert.equal(env.USER_POOL_MIN_COUNT, "2");
+    assert.equal(env.FOUNDRY_ACCOUNT_EXISTING, "true");
     // An unset GitHub variable arrives empty and changes nothing.
     process.env.WORKSPACES_ENABLED = "";
     process.env.USER_POOL_MIN_COUNT = "";
+    process.env.FOUNDRY_ACCOUNT_EXISTING = "";
     const unset = loadEnv(TEST_NAME).env;
     assert.equal(unset.WORKSPACES_ENABLED, "false");
     assert.equal(unset.USER_POOL_MIN_COUNT, "1");
+    assert.equal(unset.FOUNDRY_ACCOUNT_EXISTING, "false");
   } finally {
     for (const key of keys) {
       if (before[key] === undefined) delete process.env[key];

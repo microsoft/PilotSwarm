@@ -348,11 +348,23 @@ export function resolveLocalDeploymentPrincipal(env) {
   // GitHub Actions signs in as a managed identity or a service principal. Its
   // object ID must be supplied explicitly; `az ad signed-in-user show` only works
   // for human logins and cannot resolve this principal.
+  //
+  // A person can supply their own object ID the same way, with
+  // DEPLOY_PRINCIPAL_TYPE=User, when the directory lookup below is not
+  // available to the Azure CLI (for example, blocked by a sign-in policy).
   if (env.DEPLOY_PRINCIPAL_ID) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(env.DEPLOY_PRINCIPAL_ID)) {
       throw new Error("DEPLOY_PRINCIPAL_ID must be an Entra object ID (UUID)");
     }
-    return { id: env.DEPLOY_PRINCIPAL_ID, type: "ServicePrincipal", label: "deployment service principal" };
+    const type = String(env.DEPLOY_PRINCIPAL_TYPE ?? "").trim() || "ServicePrincipal";
+    if (type !== "ServicePrincipal" && type !== "User") {
+      throw new Error(`DEPLOY_PRINCIPAL_TYPE must be ServicePrincipal or User, not '${env.DEPLOY_PRINCIPAL_TYPE}'.`);
+    }
+    return {
+      id: env.DEPLOY_PRINCIPAL_ID,
+      type,
+      label: type === "User" ? "deployment user" : "deployment service principal",
+    };
   }
   // `az ad signed-in-user show` only succeeds for User-type logins; SPs
   // intentionally fail this with `Insufficient privileges` so it's a clean
