@@ -362,8 +362,8 @@ async function inspect(main, id, phone) {
     await expect(card).toHaveAttribute("aria-pressed", "true");
     const node = main.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab", { name: "Node", exact: true });
     if (phone) {
-        const sheet = main.locator(".ps-wf-panel.is-sheet");
-        if (!(await sheet.isVisible())) await main.getByRole("button", { name: "Panes", exact: true }).click();
+        const sheet = main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)");
+        if (!(await sheet.isVisible())) await main.getByRole("button", { name: /^Panes — / }).click();
         await expect(sheet).toBeVisible();
         if ((await node.getAttribute("aria-selected")) !== "true") await node.click();
     } else if ((await node.getAttribute("aria-selected")) !== "true") await node.click();
@@ -529,7 +529,7 @@ test("entry points (phone): the failure banner and the Node panel open a bottom 
 
     const panel = await inspect(main, "provision", true);
     await expect(panel.locator('[data-action="rerun-from-node"]')).toHaveCount(0);
-    await main.getByRole("button", { name: "← Graph", exact: true }).click();
+    await main.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
     const stepRerun = main.locator('.ps-wf-bar.is-run [data-action="rerun-step"]');
     expect(Math.min(...Object.values(await stepRerun.boundingBox()).slice(2))).toBeGreaterThanOrEqual(44 - 0.01);
     await stepRerun.click();
@@ -888,11 +888,11 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
         await expect(origin.locator('[data-field="supplied-reason"]')).toHaveText(`Reason ${WHY}`);
         await expect(origin.locator('[data-action="open-rerun-origin"]')).toHaveText("Open in #2");
         await shot(page, `rerun-three-node-${viewport.width}`);
-        if (phone) await main.getByRole("button", { name: "← Graph", exact: true }).click();
+        if (phone) await main.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
 
         // The Log: the reused lines folded into one, the supplied line its own and in view. A phone opens the sheet with Panes
         // (owner, 2026-11-29: no row of panel tabs under the graph).
-        if (phone) await main.getByRole("button", { name: "Panes", exact: true }).click();
+        if (phone) await main.getByRole("button", { name: /^Panes — / }).click();
         await panelTab(main, "Log").click();
         const log = main.getByRole("list", { name: "Workflow log" }).filter({ visible: true });
         const fold = log.locator('li.ps-wf-log-fold[data-log="reused"]');
@@ -1244,17 +1244,17 @@ for (const maximized of [false, true]) {
         for (const name of ["Step re-run", "Run again…"]) await expect(bar.getByRole("button", { name, exact: true })).toBeVisible();
         // No row of panel tabs; Panes controls the sheet, opens it at Node with the focus on its tab, then at the pane shown last.
         await expect(main.getByRole("tablist", { name: "Workflow panel" })).toHaveCount(0);
-        const panes = bar.getByRole("button", { name: "Panes", exact: true });
+        const panes = bar.getByRole("button", { name: /^Panes — / });
         await expect(panes).toHaveAttribute("aria-expanded", "false");
         await panes.click();
-        const sheet = main.locator(".ps-wf-panel.is-sheet");
+        const sheet = main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)");
         await expect(sheet).toHaveAttribute("data-panel", "node");
         await expect(panes).toHaveAttribute("aria-expanded", "true");
         expect(await panes.getAttribute("aria-controls")).toBe(await sheet.getAttribute("id"));
         await expect(panelTab(main, "Node")).toBeFocused();
         await panelTab(main, "Log").click();
         await expect(sheet).toHaveAttribute("data-panel", "log");
-        await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
+        await sheet.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
         await expect(sheet).toHaveCount(0);
         await expect(panes).toBeFocused();
         await panes.click();
@@ -1330,7 +1330,7 @@ for (const maximized of [false, true]) {
         if (maximized) await main.locator(".ps-wf-tab-head").getByRole("button", { name: "Maximize canvas", exact: true }).click();
         const bar = main.locator(".ps-wf-bar.is-run");
         // Owner 2026-11-30T04:30Z: every action at 320 px, each a 44 px target, the row inside the screen.
-        for (const name of ["Pause", "Stop…", "Step re-run", "Run again…", "Panes"]) {
+        for (const name of ["Pause", "Stop…", "Step re-run", "Run again…", /^Panes — /]) {
             const button = bar.getByRole("button", { name, exact: true });
             await expect(button).toBeVisible();
             const box = await button.boundingBox();
@@ -1431,27 +1431,27 @@ test("phone compact Definition view and list (390 x 844): YAML, Compare, Start�
     // Review header-two-rows R3-4: a phone's Rev picker is in row one (as a Workflow's "#2/2"); row two has the actions.
     await expect(head.getByRole("combobox", { name: "Revision", exact: true })).toBeVisible();
     await expect(actions.getByRole("combobox", { name: "Revision", exact: true })).toHaveCount(0);
-    for (const name of ["YAML", "Compare", "Start…", "Delete…", "Panes"]) await expect(actions.getByRole("button", { name, exact: true })).toBeVisible();
+    for (const name of ["YAML", "Compare", "Start…", "Delete…", /^Panes — /]) await expect(actions.getByRole("button", { name, exact: typeof name === "string" })).toBeVisible();
     await expect(main.locator('[data-field="revision-info"] [data-action="delete"], [data-field="latest-workflow"] [data-action="delete"]')).toHaveCount(0);
     await expect(main.getByRole("tablist", { name: "Workflow panel" })).toHaveCount(0);
     const headBox = await head.boundingBox();
     const actionsBox = await actions.boundingBox();
     expect(Math.abs(actionsBox.y - (headBox.y + headBox.height))).toBeLessThan(1);
     // Panes opens Node (focus on its tab); Compare opens the sheet at Revisions, and Panes then reopens it there.
-    const panes = actions.getByRole("button", { name: "Panes", exact: true });
+    const panes = actions.getByRole("button", { name: /^Panes — / });
     await panes.click();
-    const sheet = main.locator(".ps-wf-panel.is-sheet");
+    const sheet = main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)");
     await expect(sheet).toHaveAttribute("data-panel", "node");
     expect(await panes.getAttribute("aria-controls")).toBe(await sheet.getAttribute("id"));
     await expect(panelTab(main, "Node")).toBeFocused();
-    await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
+    await sheet.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
     await expect(panes).toBeFocused();
     await actions.getByRole("button", { name: "Compare", exact: true }).click();
     await expect(sheet).toHaveAttribute("data-panel", "revisions");
-    await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
+    await sheet.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
     await panes.click();
     await expect(sheet).toHaveAttribute("data-panel", "revisions");
-    await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
+    await sheet.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
     expect(await compactChrome(main)).toEqual(CLEAN);
     await shot(page, "phone-compact-definition");
     // Workflows shows the list (owner 2026-11-30T03:17Z: always), whose Start… is in the header; Run shows #2 again.
@@ -1492,7 +1492,7 @@ test("a touch phone's graph strip is − + Fit, with no hand; a desktop keeps it
     // Owner 2026-11-30T03:17Z: no "Back to Workflows" line on a desktop either; Workflows and Run are icons in the header.
     await expect(main.locator('[data-action="back-to-workflows"]')).toHaveCount(0);
     await expect(main.getByRole("tablist", { name: "Workflow panel" })).toBeVisible();
-    await expect(main.getByRole("button", { name: "Panes", exact: true })).toHaveCount(0);
+    await expect(main.getByRole("button", { name: /^Panes — / })).toHaveCount(0);
     await expect(main.locator('[data-action="state-details"]')).toHaveCount(0);
     controls = graphOf(main).getByRole("group", { name: "Graph view" });
     for (const name of ["Zoom in", "Zoom out", "Fit to screen", "Move the graph"]) await expect(controls.getByRole("button", { name, exact: true })).toBeVisible();
@@ -1558,46 +1558,102 @@ for (const size of [{ width: 320, height: 640 }, PHONE]) {
     });
 }
 
-// Review F5, D2: the open sheet's tabs are 44 px both ways; the graph and timeline it covers leave the Tab order (inert), so
-// Shift+Tab from its first tab never reaches them; closed, they are back, and Panes points at no sheet.
-for (const size of [{ width: 320, height: 640 }, PHONE]) {
-    test(`phone Panes sheet (${size.width} px): 44 px tabs, the covered graph and timeline inert while it is open`, async ({ page }) => {
-        await page.setViewportSize(size);
+// Owner 2026-11-30T07:35Z (iPhone, 390 px): "Panes" is an icon toggle; no "← Graph" (× closes the panes); and with the panes
+// open the graph stays live: a split, not an overlay, so nothing is inert. Portrait: header, graph (at least 120 px),
+// timeline, panes. Sideways (844 x 390): the panes beside the graph, on the right. Tapping a node shows it in the Node pane;
+// zoom and Fit move the view; the timeline steps; × and a second Panes close them and give the focus back to Panes; Back
+// closes them. Review F5, D2: the panes' tabs are 44 px both ways.
+// Selector: npx playwright test test/e2e/workflow-rerun.spec.mjs -g "panes open" (from packages/app/web, after build).
+for (const [name, size] of [["390 x 844", PHONE], ["320 x 640", { width: 320, height: 640 }], ["844 x 390", { width: 844, height: 390 }]]) {
+    test(`panes open (${name}): an icon toggle; × closes; the graph, its controls and the timeline stay live beside the panes`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: size, hasTouch: true, isMobile: true });
+        const page = await context.newPage();
         const errors = watchErrors(page);
-        await routeRerun(page, { rerunDone: true, rerunActive: true });
-        const main = await openWorkflow(page, 3);
-        const panes = main.getByRole("button", { name: "Panes", exact: true });
-        await expect(panes).not.toHaveAttribute("aria-controls", /.*/);
+        await routeRerun(page);
+        const main = await openWorkflow(page, 2);
+        const panes = main.getByRole("button", { name: /^Panes — Node, Log/ });
+        // An icon only, 44 px, a toggle.
+        await expect(panes).toHaveAttribute("aria-expanded", "false");
+        await expect(panes).toHaveAttribute("title", /^Panes — Node, Log/);
+        expect((await panes.textContent()).trim()).toBe("");
+        const panesBox = await panes.boundingBox();
+        expect(Math.min(panesBox.width, panesBox.height)).toBeGreaterThanOrEqual(44 - 0.01);
         await panes.click();
-        const sheet = main.locator(".ps-wf-panel.is-sheet");
+        await expect(panes).toHaveAttribute("aria-expanded", "true");
+        const sheet = main.locator(".ps-wf-panel.is-panes");
         await expect(sheet).toBeVisible();
         expect(await panes.getAttribute("aria-controls")).toBe(await sheet.getAttribute("id"));
+        // Panes keeps its place.
+        const openBox = await panes.boundingBox();
+        // (Within its press animation's sub-pixel.)
+        expect(Math.abs(openBox.x - panesBox.x) + Math.abs(openBox.y - panesBox.y), JSON.stringify({ panesBox, openBox })).toBeLessThanOrEqual(1.5);
         const tabs = sheet.getByRole("tab");
-        // Owner 2026-11-30T04:30Z: icon tabs, named by their words, with a hint in the description.
-        expect(await tabs.evaluateAll((list) => list.map((tab) => tab.getAttribute("aria-label")))).toEqual(["Node", "Log", "Variables"]);
-        await expect(tabs.first()).toHaveAccessibleDescription("the selected node's details");
+        await expect(tabs.first()).toBeFocused();
         for (const tab of await tabs.all()) {
             const box = await tab.boundingBox();
             expect(Math.min(box.width, box.height), `${await tab.getAttribute("aria-label")}: 44 px both ways`).toBeGreaterThanOrEqual(44 - 0.01);
         }
-        // One stable wrapper carries `inert` (review F5): the graph and the timeline are both inside it.
-        const stage = main.locator(".ps-wf-body > .ps-wf-stage");
-        await expect(stage).toHaveAttribute("inert", "");
-        for (const part of [".ps-wf-main", ".ps-wf-replay"]) expect(await stage.locator(part).count(), part).toBeGreaterThan(0);
-        await expect(tabs.first()).toBeFocused();
-        for (let press = 0; press < 8; press += 1) {
-            await page.keyboard.press("Shift+Tab");
-            const where = await page.evaluate(() => {
-                const active = document.activeElement;
-                return { covered: Boolean(active?.closest(".ps-wf-main, .ps-wf-replay")), name: active?.getAttribute("aria-label") || active?.textContent?.trim().slice(0, 20) };
-            });
-            expect(where.covered, `Shift+Tab ${press + 1} reached ${where.name}`).toBe(false);
+        await expect(sheet.getByRole("button", { name: "← Graph" })).toHaveCount(0);
+        const close = sheet.getByRole("button", { name: "Close panes", exact: true });
+        const closeBox = await close.boundingBox();
+        expect(Math.min(closeBox.width, closeBox.height)).toBeGreaterThanOrEqual(44 - 0.01);
+        const barBox = await sheet.locator(".ps-wf-panel-bar").boundingBox();
+        expect(closeBox.x + closeBox.width, "× at the bar's right end").toBeGreaterThan(barBox.x + barBox.width - 12);
+        // Nothing is inert, nothing overlaps; the graph keeps 120 px; its strip and badge are inside it.
+        await expect(main.locator("[inert]")).toHaveCount(0);
+        const graphArea = main.locator(".ps-wf-main");
+        const timeline = main.getByRole("group", { name: "Timeline" });
+        const geometry = async () => {
+            const [g, t, p, strip, badge] = await Promise.all([graphArea.boundingBox(), timeline.boundingBox(), sheet.boundingBox(),
+                main.locator(".ps-workflow-graph-controls").boundingBox(), graphOf(main).locator(".ps-wf-graph-status").boundingBox()]);
+            const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
+            const inside = (a, b) => a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.width <= b.x + b.width + 0.5 && a.y + a.height <= b.y + b.height + 0.5;
+            return { graph: Math.round(g.height), apart: apart(g, t) && apart(g, p) && apart(t, p), strip: inside(strip, g), badge: inside(badge, g),
+                beside: p.x >= g.x + g.width - 0.5, inView: p.y + p.height <= size.height + 0.5 && p.x + p.width <= size.width + 0.5 };
+        };
+        const shape = await geometry();
+        expect(shape, JSON.stringify(shape)).toMatchObject({ apart: true, strip: true, badge: true, inView: true });
+        expect(shape.graph).toBeGreaterThanOrEqual(120);
+        if (size.width > size.height) expect(shape.beside, "sideways: the panes beside the graph").toBe(true);
+        await shot(page, `panes-open-${size.width}x${size.height}`);
+        // A tap on a node shows it in the Node pane; nothing opens or closes (after Fit, in the smaller graph).
+        await graphOf(main).getByRole("button", { name: "Fit to screen", exact: true }).click();
+        await page.waitForTimeout(300);
+        const head = sheet.locator(".ps-wf-node-head strong");
+        for (const id of ["validate", "plan"]) {
+            await graphOf(main).getByRole("button", { name: `Inspect ${id}`, exact: true }).tap();
+            await expect(head).toHaveText(id);
+            await expect(sheet).toBeVisible();
         }
-        await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
+        // Zoom in, zoom out and Fit move the view.
+        const view = () => main.locator(".react-flow__viewport").evaluate((element) => element.style.transform);
+        for (const control of ["Zoom in", "Zoom out", "Fit to screen"]) {
+            const before = await view();
+            await graphOf(main).getByRole("button", { name: control, exact: true }).click();
+            await expect.poll(view, { message: control }).not.toBe(before);
+        }
+        // The timeline steps.
+        await timeline.getByRole("button", { name: "Step back", exact: true }).click();
+        await expect(timeline).toHaveAttribute("data-mode", "history");
+        // × closes, and the focus goes back to Panes.
+        await close.click();
         await expect(sheet).toHaveCount(0);
-        await expect(stage).not.toHaveAttribute("inert", /.*/);
-        await expect(panes).not.toHaveAttribute("aria-controls", /.*/);
+        await expect(panes).toBeFocused();
+        await expect(panes).toHaveAttribute("aria-expanded", "false");
+        // Panes twice: open, then closed.
+        await panes.click();
+        await expect(sheet).toBeVisible();
+        await panes.click();
+        await expect(sheet).toHaveCount(0);
+        await expect(panes).toBeFocused();
+        // Back closes them.
+        await panes.click();
+        await expect(sheet).toBeVisible();
+        await page.goBack();
+        await expect(sheet).toHaveCount(0);
+        await expect(main.locator(`.ps-wf-body[data-session-id="${W2}"]`)).toBeVisible();
         expect(errors).toEqual([]);
+        await context.close();
     });
 }
 
@@ -1635,9 +1691,9 @@ for (const size of [{ width: 844, height: 390 }, { width: 320, height: 640 }]) {
     });
 }
 
-// Review F5 (late mounts) and D3: the covered region is one wrapper whose `inert` reaches parts that mount after the sheet
-// opened (the timeline after a slow run read; the YAML editor after Compare); a tablet's panel (800 px) makes nothing inert.
-test("phone sheet: a timeline that mounts after a slow run read, and the YAML editor opened under Compare, are inert", async ({ page }) => {
+// Review F5 (late mounts) and D3; owner 2026-11-30T07:35Z: the panes cover nothing, so parts that mount after they opened
+// (the timeline after a slow run read; the YAML editor after Compare) are live too; nothing is inert.
+test("phone panes: a timeline that mounts after a slow run read, and the YAML editor opened under Compare, are not inert", async ({ page }) => {
     await page.setViewportSize(PHONE);
     const errors = watchErrors(page);
     await routeRerun(page);
@@ -1652,23 +1708,23 @@ test("phone sheet: a timeline that mounts after a slow run read, and the YAML ed
     await main.getByRole("button", { name: "Open provision-cluster #2", exact: true }).click();
     const timeline = main.getByRole("group", { name: "Timeline" });
     await expect(timeline).toHaveCount(0);
-    await main.getByRole("button", { name: "Panes", exact: true }).click();
-    await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
+    await main.getByRole("button", { name: /^Panes — / }).click();
+    await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toBeVisible();
     release();
     await expect(timeline).toHaveCount(1);
-    expect(await timeline.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(true);
-    await main.locator(".ps-wf-panel.is-sheet").getByRole("button", { name: "← Graph", exact: true }).click();
     expect(await timeline.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(false);
-    // The Definition view: Compare opens the sheet; YAML then mounts the editor under it, inert.
+    await main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)").getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
+    expect(await timeline.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(false);
+    // The Definition view: Compare opens the panes; YAML then mounts the editor beside them, live.
     await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Definition", exact: true }).click();
     const actions = main.locator(".ps-wf-bar.is-def-actions");
     await actions.getByRole("button", { name: "Compare", exact: true }).click();
-    await expect(main.locator('.ps-wf-panel.is-sheet[data-panel="revisions"]')).toBeVisible();
+    await expect(main.locator('.ps-wf-panel:is(.is-sheet, .is-panes)[data-panel="revisions"]')).toBeVisible();
     await actions.getByRole("button", { name: "YAML", exact: true }).click();
     const yaml = main.locator(".ps-wf-main.ps-wf-yaml");
     await expect(yaml).toHaveCount(1);
-    expect(await yaml.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(true);
-    await main.locator(".ps-wf-panel.is-sheet").getByRole("button", { name: "← Graph", exact: true }).click();
+    expect(await yaml.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(false);
+    await main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)").getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
     expect(await yaml.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(false);
     expect(errors).toEqual([]);
 });
@@ -2396,7 +2452,7 @@ for (const [sizeName, size, touch] of [["1440x900", { width: 1440, height: 900 }
             await card("plan").click();
             await expect(main.locator(".ps-wf-node-head strong")).toHaveText("plan");
             await tabs.getByRole("tab", { name: "Node", exact: true }).click();
-        } else await main.getByRole("button", { name: "← Graph", exact: true }).click();
+        } else await main.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
         await expect(panel).toHaveCount(0);
         // The timeline: Full rewind, Step back, Play, Step forward, Full forward, then the slider, in one row that never moves.
         const timeline = main.getByRole("group", { name: "Timeline" });

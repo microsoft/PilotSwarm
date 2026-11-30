@@ -44,7 +44,9 @@ for (const mobile of [false, true]) {
         assert.ok(sheet.includes("The build finished."));
         assert.ok(sheet.includes("Try a second path.\n&lt;em&gt;plain text&lt;/em&gt;"));
         assert.ok(!sheet.includes("<em>plain text"));
-        if (mobile) assert.ok(sheet.includes("← Graph"), "phone sheet retains its way back");
+        // Owner 2026-11-30T07:35Z: no "← Graph"; × closes it, as on a desktop.
+        assert.ok(sheet.includes('aria-label="Close the panel"'), "the sheet keeps its way back");
+        assert.ok(!sheet.includes("← Graph"));
         const saved = render(NodeFacts, { node: work });
         assert.ok(saved.includes(stateNotes) && saved.includes("The build finished."), "saved definition has the same notes before a run");
     });
