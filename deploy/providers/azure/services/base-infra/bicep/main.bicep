@@ -119,6 +119,9 @@ param foundryAuthMode string = 'key'
 @description('Optional Azure region for the Foundry account, decoupled from the stamp region. Empty keeps the account co-located with the stamp.')
 param foundryLocation string = ''
 
+@description('Use a Foundry account that already exists instead of creating one. When true, the stamp never creates or updates the account named `<resourceNamePrefix>-aif`: its SKU, region, network and local-auth settings stay as they are (foundrySku, foundryLocation and the local-auth part of foundryAuthMode are ignored). The stamp still manages the model deployments, the Key Vault key secret and the data-plane role. Ignored when foundryEnabled=false.')
+param foundryAccountExisting bool = false
+
 // ----- VPN P2S ingress (additive, optional) ---------------------------------
 // All defaults preserve byte-equivalent param shape for non-VPN stamps.
 
@@ -554,13 +557,31 @@ module KeyVault './keyvault.bicep' = {
 // below. The endpoint flows out via the `foundryEndpoint` output, which
 // the OSS deploy orchestrator aliases to FOUNDRY_ENDPOINT and substitutes
 // into the worker base `model_providers.json` at manifest-staging time.
+//
+// Two files, so that a stamp can use an account it does not own:
+//   foundry-account.bicep   the account itself. Skipped when
+//                           foundryAccountExisting=true, so the stamp sends
+//                           no create or update for the account.
+//   foundry.bicep           what lives inside it. Reads the account as an
+//                           existing resource in both cases.
 
-module Foundry './foundry.bicep' = if (foundryEnabled) {
-  name: '${resourceNamePrefix}-foundry-${dTime}'
+module FoundryAccount './foundry-account.bicep' = if (foundryEnabled && !foundryAccountExisting) {
+  name: '${resourceNamePrefix}-foundry-account-${dTime}'
   params: {
     location: empty(foundryLocation) ? location : toLower(foundryLocation)
     accountName: foundryAccountName
     sku: foundrySku
+    authMode: foundryAuthMode
+  }
+}
+
+module Foundry './foundry.bicep' = if (foundryEnabled) {
+  name: '${resourceNamePrefix}-foundry-${dTime}'
+  dependsOn: [
+    FoundryAccount
+  ]
+  params: {
+    accountName: foundryAccountName
     deployments: foundryDeployments
     keyVaultName: KeyVault.outputs.keyVaultName
     authMode: foundryAuthMode

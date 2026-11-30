@@ -33,8 +33,16 @@ export function classifyFailure(log) {
   }
   if (/Failed to spawn az/.test(nearby)) return "Diagnostic: Azure CLI could not start.";
   // Checked before the authorization patterns: a policy denial can also carry a 403.
+  // The denial names the refused resource's type. Print the type's setting
+  // names only: the policy's own name and the resource name stay private.
   if (/RequestDisallowedByPolicy|failed because of policy violation/.test(nearby)) {
-    return "Diagnostic: Azure Policy refused a resource in the deployment (for an AKS cluster, see AKS_ENTRA_ID_AUTH).";
+    if (/Microsoft\.CognitiveServices\/accounts/i.test(nearby)) {
+      return "Diagnostic: Azure Policy refused the Foundry account (see FOUNDRY_AUTH_MODE and FOUNDRY_ACCOUNT_EXISTING).";
+    }
+    if (/Microsoft\.ContainerService\/managedClusters/i.test(nearby)) {
+      return "Diagnostic: Azure Policy refused the AKS cluster (see AKS_ENTRA_ID_AUTH).";
+    }
+    return "Diagnostic: Azure Policy refused a resource in the deployment (AKS cluster: see AKS_ENTRA_ID_AUTH; Foundry account: see FOUNDRY_AUTH_MODE and FOUNDRY_ACCOUNT_EXISTING).";
   }
   if (/The signed-in identity has no access to the cluster/.test(nearby)) {
     return "Diagnostic: the deployment identity has no role on the cluster.";

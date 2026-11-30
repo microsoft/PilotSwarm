@@ -38,9 +38,27 @@ test("a real start failure is still reported as Azure CLI could not start", () =
 
 test("an Azure Policy denial is named, also when it carries an authorization code", () => {
   const denial = 'ERROR: {"code":"InvalidTemplateDeployment","message":"The template deployment failed because of policy violation. Please see details for more information."}';
-  const expected = "Diagnostic: Azure Policy refused a resource in the deployment (for an AKS cluster, see AKS_ENTRA_ID_AUTH).";
+  const expected = "Diagnostic: Azure Policy refused a resource in the deployment (AKS cluster: see AKS_ENTRA_ID_AUTH; Foundry account: see FOUNDRY_AUTH_MODE and FOUNDRY_ACCOUNT_EXISTING).";
   assert.equal(classifyFailure(failedLog("az deployment group create exited 1", denial)), expected);
   assert.equal(classifyFailure(failedLog("RequestDisallowedByPolicy: Resource 'example' was disallowed by policy. Forbidden 403")), expected);
+});
+
+test("an Azure Policy denial names the refused resource's settings when the denial gives its type", () => {
+  // The shape `az deployment group create` prints: the refused resource's type
+  // is the value of the policy's `type` field expression.
+  const denial = (type) => `ERROR: {"code":"InvalidTemplateDeployment","message":"The template deployment failed because of policy violation.","details":[{"code":"RequestDisallowedByPolicy","target":"example","additionalInfo":[{"type":"PolicyViolation","info":{"evaluationDetails":{"evaluatedExpressions":[{"result":"True","expressionKind":"Field","expression":"type","path":"type","expressionValue":"${type}","targetValue":"${type}","operator":"Equals"}]}}}]}]}`;
+  assert.equal(
+    classifyFailure(failedLog("az deployment group create exited 1", denial("Microsoft.CognitiveServices/accounts"))),
+    "Diagnostic: Azure Policy refused the Foundry account (see FOUNDRY_AUTH_MODE and FOUNDRY_ACCOUNT_EXISTING).",
+  );
+  assert.equal(
+    classifyFailure(failedLog("az deployment group create exited 1", denial("Microsoft.ContainerService/managedClusters"))),
+    "Diagnostic: Azure Policy refused the AKS cluster (see AKS_ENTRA_ID_AUTH).",
+  );
+  // Nothing from the denial itself is printed: no resource name, no policy name.
+  for (const type of ["Microsoft.CognitiveServices/accounts", "Microsoft.ContainerService/managedClusters", "Microsoft.Storage/storageAccounts"]) {
+    assert.doesNotMatch(classifyFailure(failedLog(denial(type))), /example|PolicyViolation/);
+  }
 });
 
 test("cluster sign-in failures are named", () => {

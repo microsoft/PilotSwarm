@@ -166,5 +166,13 @@ test("real base-infra template renders the node-pool settings: the repocache poo
     for (const count of ["0", "11", "2x", "-1"]) {
       assert.throws(() => render({ USER_POOL_MIN_COUNT: count }), /USER_POOL_MIN_COUNT must be a whole number from 1 to 10/);
     }
+    // An existing Foundry account: off in the template and for an env file without the key.
+    assert.equal(render({}).foundryAccountExisting.value, false);
+    for (const [flag, expected] of [["true", true], [" TRUE ", true], ["false", false], ["", false], [undefined, false]]) {
+      assert.equal(render({ FOUNDRY_ACCOUNT_EXISTING: flag }).foundryAccountExisting.value, expected, `FOUNDRY_ACCOUNT_EXISTING=${flag}`);
+    }
+    for (const flag of ["yes", "1"]) {
+      assert.throws(() => render({ FOUNDRY_ACCOUNT_EXISTING: flag }), /FOUNDRY_ACCOUNT_EXISTING must be true or false/);
+    }
   });
 });

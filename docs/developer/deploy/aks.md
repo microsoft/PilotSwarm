@@ -419,10 +419,11 @@ npm run deploy:new-env -- <name> --foundry-enabled y
 npm run deploy -- --env <name>
 ```
 
-`foundry.bicep` provisions one `Microsoft.CognitiveServices/accounts`
-(kind=AIServices) per stamp, each entry as a child
+`foundry-account.bicep` provisions one `Microsoft.CognitiveServices/accounts`
+(kind=AIServices) per stamp. `foundry.bicep` adds each entry as a child
 `accounts/deployments`, and writes `azure-oai-key` directly to KV via
-co-located `listKeys()`. When `FOUNDRY_ENABLED=false`,
+`listKeys()`. With `FOUNDRY_ACCOUNT_EXISTING=true` the account file is
+skipped: the stamp uses an account that already exists and never updates it. When `FOUNDRY_ENABLED=false`,
 `auto-secrets-sentinel.bicep` writes the `__PS_UNSET__` sentinel into
 the same KV secret so the SPC mount still succeeds.
 

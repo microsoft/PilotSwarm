@@ -55,7 +55,10 @@ AZURE    <tenant>
        │    Key Vault            deploy secrets and CI database secrets
        │    Storage account      manifests that Flux applies to the cluster
        │    HorizonDB cluster    the environment's database
-       │    Foundry account      models and embeddings
+       │    Foundry account      models and embeddings. The deploy leaves the
+       │                         account itself as it is
+       │                         (`FOUNDRY_ACCOUNT_EXISTING=true`) and manages
+       │                         only its model deployments and key secret
        │
        ├─ CI DATABASE
        │    HorizonDB cluster    used by live tests only, separate from the

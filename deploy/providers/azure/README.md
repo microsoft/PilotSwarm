@@ -79,6 +79,46 @@ the app URL, then worker and portal mount the versioned URL. Database
 password authentication is independent of Blob managed identity, which
 remains enabled.
 
+## A Foundry account that already exists
+
+By default the stamp owns its Foundry account: every `base-infra` deploy sends
+the account's full definition, and Azure creates or updates it.
+
+Set `FOUNDRY_ACCOUNT_EXISTING=true` when the stamp must not do that. Two
+cases:
+
+- The account belongs to someone else, or was made by hand.
+- The account must stay as it is. Example: a subscription policy now refuses
+  an account that allows key sign-in, but something still uses the key (the
+  HorizonDB embedding loop sends it on every call). A deploy that sends the
+  account again is refused. A deploy that leaves the account alone is not.
+
+```
+FOUNDRY_ACCOUNT_EXISTING=false (default)
+1. base-infra creates or updates the account  <RESOURCE_PREFIX>-aif
+2. base-infra creates the model deployments, the key secret, the role
+
+FOUNDRY_ACCOUNT_EXISTING=true
+1. base-infra does not send the account at all
+2. base-infra creates the model deployments, the key secret, the role
+```
+
+With the switch on:
+
+- The account `<RESOURCE_PREFIX>-aif` must exist in the stamp's resource
+  group. The deploy fails with "resource was not found" when it does not.
+- `FOUNDRY_SKU` and `FOUNDRY_LOCATION` do nothing. The account keeps its SKU,
+  region and network settings.
+- `FOUNDRY_AUTH_MODE` no longer turns key sign-in on or off on the account.
+  It still decides what the stamp uses: `key` copies the account key to the
+  `azure-oai-key` secret (the account must allow keys), `entra` gives the
+  worker identity the Cognitive Services OpenAI User role.
+- Model deployments still follow the stamp's Foundry deployments JSON.
+
+In Actions, set it as a variable of the `azure-deploy` environment. The
+switch can be turned off again: the next deploy then sends the account's
+definition as before.
+
 ## Cluster sign-in with Microsoft Entra ID
 
 `AKS_ENTRA_ID_AUTH=true` turns on Microsoft Entra ID sign-in for the cluster's
