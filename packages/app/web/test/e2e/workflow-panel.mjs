@@ -6,7 +6,7 @@ import { expect } from "@playwright/test";
 export async function openWorkflowPanel(tab, name = "Node") {
     const tabs = tab.getByRole("tablist", { name: "Workflow panel" });
     if (!(await tabs.count())) {
-        const panes = tab.getByRole("button", { name: "Panes", exact: true }).filter({ visible: true });
+        const panes = tab.getByRole("button", { name: /^Panes — / }).filter({ visible: true });
         await expect(panes).toHaveCount(1);
         await panes.click();
     }

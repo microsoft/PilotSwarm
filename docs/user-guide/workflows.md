@@ -246,7 +246,10 @@ row goes back to the list, and **Run** returns to this Workflow):
   then start a new Workflow from the same revision.
 
 **Following and replaying a run:** the bottom panel has three icon tabs:
-**Node**, **Log** and **Variables** (on a phone, **Panes** opens them).
+**Node**, **Log** and **Variables**. On a phone, the **Panes** icon opens and
+closes them, and so does **×** at the right end of their bar. They share the
+screen with the graph (beside it when the phone is sideways), so the graph,
+its zoom and the timeline keep working while they are open.
 Selecting a step on the graph only selects it; open the panel from its tabs.
 The Log lists every step, message and agent turn. The timeline under the graph
 replays the run: **Full rewind** (the first step), **Step back**, **Play**,

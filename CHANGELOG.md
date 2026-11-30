@@ -4,6 +4,15 @@
 
 **Upgrade: deploy the portal.** No migration and no orchestration version.
 
+- Portal (phones): Panes is an icon toggle (its name and tooltip say
+  "Panes — Node, Log, Variables"); it opens the panes at the one shown last
+  and closes them. The panes' bar has × at its right end instead of
+  "← Graph"; Back still closes them, and closing returns the focus to Panes.
+  Open panes no longer cover the graph: they share the screen with it (under
+  the graph and its timeline; beside them, on the right, on a phone held
+  sideways). Nothing is inert: a tap selects a node (an open Node pane shows
+  it), zoom, Fit and the timeline work, and the graph keeps at least 120 px.
+
 - Portal: the Workflow timeline is one row of five icons and the slider: Full
   rewind (the first step, loading older visits as needed), Step back, Play or
   Pause, Step forward and Full forward (the newest). The icons never move; one

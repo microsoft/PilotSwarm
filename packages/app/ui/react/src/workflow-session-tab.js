@@ -396,8 +396,8 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
             // OF-S2-8: who saved the revision shown, when, its version, newest; a package's words, a copy's origin, its last test.
             h(SessionRevisionInfo, { definition, revision, lastTest: lastTest ? { words: lastTest, verdict: shownRevision.lastTest.verdict } : null,
                 update: packageWords?.update ?? null, copied: copiedWords }),
-            compact ? h(PanesButton, { open: Boolean(panel), panes: "Node and Revisions", buttonRef: panesRef, controls: sheetId,
-                onOpen: () => onPanel(panel ?? (panels.includes(tab.definitionPanelLast) ? tab.definitionPanelLast : "node")) }) : null),
+            compact ? h(PanesButton, { open: Boolean(panel), panes: "Node, Revisions", buttonRef: panesRef, controls: sheetId,
+                onOpen: () => onPanel(panel ? null : (panels.includes(tab.definitionPanelLast) ? tab.definitionPanelLast : "node")) }) : null),
         latest ? h("div", { className: "ps-wf-line ps-wf-latest", role: "status", "data-field": "latest-workflow" },
             h("span", { className: "ps-wf-latest-text" },
                 `${latest.text} · `,
@@ -420,7 +420,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
                 : null) },
         h("div", { className: "ps-wf-main", hidden: mode !== "graph" || undefined },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: placesKey, viewport: graphView, onViewport: setGraphView,
-                places, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
+                places, onPlaces, mobile, mode: workflowGraphMode(displayMode, side || compact, Boolean(panel)) })
                 : projection && line ? h("div", { className: "ps-wf-errors" }, h(WorkflowDiagnostics, { diagnostics: projection.diagnostics }))
                 : projection ? h(WorkflowNoGraph, { projection })
                 : h("p", { className: "ps-wf-muted" }, Number.isSafeInteger(revision) ? `Reading revision ${revision}…` : "No revisions yet.")),
