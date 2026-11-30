@@ -13150,7 +13150,11 @@ textarea.ps-link-input {
 /* A plain picker (a Workflow session's Definition picker) is drawn by the page, not the browser: WebKit's own select face
    ignored the theme's ground and showed the theme's light words on white (DEV at bfa03e9b). Its arrow is drawn in its own
    colour at its end. More specific than win95's text wells (which set the ground with the background shorthand). */
-.ps-wf-tab .ps-wf-picker select.ps-workflow-input.ps-wf-picker-select {
+.ps-wf-tab .ps-wf-picker select.ps-workflow-input.ps-wf-picker-select,
+.ps-wf-tab select.ps-workflow-input.ps-wf-compare-select {
+  /* UX test 2026-11-30 (WebKit drew Compare's From and To white with faint words): the same drawn face, and the native
+     parts in the theme's light or dark (web-app's applyDocumentTheme). */
+  color-scheme: var(--wf-color-scheme, normal);
   -webkit-appearance: none;
   appearance: none;
   padding-right: 24px;
@@ -13330,13 +13334,21 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-bar.is-def-actions > .ps-wf-bar-text.is-info {
   display: flex; flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--ps-muted); overflow-wrap: normal;
 }
-.ps-wf-bar.is-def-actions > .ps-wf-bar-text.is-info > .ps-wf-info-part { flex-grow: 0; flex-basis: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-wf-bar.is-def-actions > .ps-wf-bar-text.is-info > .ps-wf-info-part { flex: none; white-space: nowrap; }
+/* UX test 2026-11-30: a part gives way whole (fitInfoParts): out of the row, still read; the first left has no " · ".
+   "not valid" never gives way: it alone may end in an ellipsis. */
+.ps-wf-bar.is-def-actions > .ps-wf-bar-text.is-info > .ps-wf-info-part[data-give-way="0"] { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ps-wf-bar.is-def-actions > .ps-wf-bar-text.is-info.is-measuring > .ps-wf-info-part { flex: none; }
+.ps-wf-bar.is-def-actions > .ps-wf-bar-text.is-info > .ps-wf-info-part[data-gone] {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.ps-wf-bar.is-def-actions > .ps-wf-bar-text.is-info > .ps-wf-info-part[data-lead] > .ps-wf-info-dot { display: none; }
 .ps-wf-info-part > .ps-wf-info-dot { white-space: pre; }
 .ps-wf-bar.is-def-actions.is-stage-one > .ps-wf-bar-text.is-info { display: block; text-overflow: ellipsis; }
 .ps-wf-bar-rev, .ps-wf-bar-clock, .ps-wf-bar-took { white-space: nowrap; }
 /* Each row's words go when that row runs short: the Workflow's row is the fullest (its picker, state, lineage, "Rev 3 ·
-   time · elapsed" and up to five buttons), so its "Workflow" goes first; row one's "Definition" and the Definition view's
-   "Rev" only in a narrow panel. */
+   time · elapsed" and up to five buttons), so its "Workflow" goes first, then row one's "Definition" and the Definition
+   view's "Rev". UX test 2026-11-30 (a 1024 px touch tablet): every label goes before the clock, which says more. */
 @container wf-tab (max-width: 719.98px) {
   .ps-wf-bar.is-run > .ps-wf-picker-group > .ps-wf-picker-label {
     position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
@@ -13347,6 +13359,8 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-wf-body > .ps-wf-bar.is-run:not(.is-compact),
   .ps-wf-body > .ps-wf-bar.is-def-actions { gap: 4px; padding-inline: 6px; }
   .ps-wf-body > .ps-wf-bar.is-run:not(.is-compact) > .ps-wf-bar-actions { gap: 4px; }
+}
+@container wf-tab (max-width: 599.98px) {
   .ps-wf-tab-head .ps-wf-picker-label,
   .ps-wf-bar.is-def-actions > .ps-wf-picker-group > .ps-wf-picker-label {
     position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
@@ -13938,6 +13952,13 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   }
   .ps-wf-tab-head.is-compact .ps-wf-picker-face { padding-inline: 6px; }
 }
+/* UX test 2026-11-30: a phone's Definition picker keeps one width in the Workflow, the Definition view and the list: the
+   room row one leaves it in a Workflow (its "#2/2" picker, the view icons and the modes), so nothing shifts between views.
+   It still gives way to a wider Workflow picker ("#12/12"). */
+.ps-wf-tab.is-compact .ps-wf-tab-head.is-compact > .ps-wf-picker-group:first-child { flex: 0 1 auto; width: calc(100cqw - 270px); min-width: 44px; }
+@container wf-compact (max-width: 339.98px) {
+  .ps-wf-tab.is-compact .ps-wf-tab-head.is-compact > .ps-wf-picker-group:first-child { width: calc(100cqw - 250px); }
+}
 @container wf-compact (max-width: 339.98px) {
   .ps-wf-tab.is-compact .ps-wf-tab-head.is-compact { gap: 2px; padding-inline: 4px; }
   .ps-wf-tab.is-compact .ps-wf-tab-head.is-compact .ps-wf-picker-face { padding-inline: 4px; gap: 2px; }
@@ -13948,7 +13969,9 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-head-actions { gap: 2px; }
   /* The run row of an active Workflow at 304 px (a 320 px phone's inset pane): the state with its whole time, then four
      44 px actions side by side (a segmented group) and Panes. */
-  .ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact { gap: 0; padding-inline: 0; }
+  /* UX test 2026-11-30: row one's padding at its start, so the state is not flush with the screen's edge (its end keeps
+     the six 44 px targets whole). */
+  .ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact { gap: 0; padding-inline: 4px 0; }
   .ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact > .ps-wf-bar-actions { gap: 0; }
   .ps-wf-bar.is-compact .ps-wf-state.has-glyph { padding-inline: 2px; gap: 2px; }
 }
@@ -14066,6 +14089,9 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   :is(.ps-link-modal, .ps-share-modal, .ps-canvas-share-dialog, .ps-budget-sheet) :is(.ps-mini-button, .ps-modal-close) {
     font-size: calc(var(--ps-control-font-size, 0.92rem) - var(--ps-dialog-shrink));
   }
+  /* UX test 2026-11-30: their ✕ is a 44 x 44 px target, as every phone dialog's (Manage session's was 41 px wide). */
+  :is(.ps-link-modal, .ps-share-modal, .ps-canvas-share-dialog, .ps-budget-sheet) .ps-modal-close,
+  .ps-canvas-share-dialog > .ps-canvas-share-title > .ps-mini-button { flex: none; min-width: 44px; min-height: 44px; }
   /* Link copied and Manage session (rem sizes). */
   :is(.ps-link-modal, .ps-share-modal) .ps-share-modal-head { font-size: calc(1.25rem - var(--ps-dialog-shrink)); }
   :is(.ps-link-modal, .ps-share-modal) .ps-link-warn { font-size: calc(0.96rem - var(--ps-dialog-shrink)); }
@@ -14262,7 +14288,12 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 /* Review panes-split F8: an end's focus marker is around its ring, as its selection is. */
 .ps-workflow-node.is-terminal:focus-visible::after { content: none; }
 .ps-workflow-node.is-terminal:focus-visible .ps-workflow-node-ring { outline: 2px dashed var(--ps-foreground); outline-offset: 4px; }
-.ps-workflow-node.is-terminal.is-selected .ps-workflow-node-ring { box-shadow: 0 0 0 3px var(--ps-wf-selected, var(--ps-accent)), 0 0 10px color-mix(in srgb, var(--ps-wf-selected, var(--ps-accent)) 45%, transparent); }
+/* UX test 2026-11-30 (a phone: the selected end read as "a slightly brighter circle"): the 3 px ring stands off the end's own
+   outcome-coloured ring by a 2 px gap in the canvas colour, with a stronger glow. */
+.ps-workflow-node.is-terminal.is-selected .ps-workflow-node-ring {
+  box-shadow: 0 0 0 2px var(--ps-wf-ground, var(--ps-background)), 0 0 0 5px var(--ps-wf-selected, var(--ps-accent)),
+    0 0 14px 3px color-mix(in srgb, var(--ps-wf-selected, var(--ps-accent)) 55%, transparent);
+}
 .ps-workflow-join-bar { display: none; }
 .ps-workflow-join-rule { color: var(--ps-muted); font-weight: 500; }
 .ps-workflow-join.is-blocked .ps-workflow-join-rule,
@@ -14840,6 +14871,10 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* UX test 2026-11-30: the lineage chips that act (Re-run of, Spawned by) show the keyboard's focus as the header's other
+   controls do (inside their box: the run row clips what is outside it). */
+.ps-wf-tab :is(button.ps-wf-rerun-chip, button[data-field="spawned-by"]):focus-visible,
+.ps-wf-state-pop :is(button.ps-wf-rerun-chip, button[data-field="spawned-by"]):focus-visible { outline: 2px solid var(--ps-accent); outline-offset: -2px; }
 .ps-wf-rerun-chip.is-supplied { border-color: var(--ps-wf-supplied, #ffa657); color: var(--ps-wf-supplied, #ffa657); }
 button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 .ps-wf-failure .ps-wf-rerun-button { margin: 0 10px 8px; }

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-    createViewHistory, cleanView, navigationShortcut, reloadReadySessionId, viewKey, workflowTabOnReload, workflowTabPatch,
+    createViewHistory, cleanView, navigationShortcut, reloadReadySessionId, viewKey, workflowScreen, workflowTabOnReload, workflowTabPatch,
 } from "../src/navigation/view-history.js";
 const view = id => cleanView({ mode: "workspace", sessionId: String(id) });
 
@@ -76,15 +76,20 @@ test("UI-D3: a view keeps the Workflow tab's context; Back/Forward and a reload 
         { ownerId: "owner-1", workflowId: null, definition: null, sessionDefinitionId: null, view: null });
     assert.equal(cleanView({ ...base, workflowTab: { workflowId: "wf-b" } }).workflowTab, null, "no owner, no context");
     assert.equal(cleanView(base).workflowTab, null);
-    // Choosing in the tab is not a visit: the same view, its context updated in place.
+    // Choosing within one of the tab's screens is not a visit: the same view, its context updated in place.
     const shown = cleanView({ ...base, workflowTab: tab("wf-b", "watch-flow", "workflows") });
     const other = cleanView({ ...base, workflowTab: tab(null, "report-flow", "definition") });
-    assert.equal(viewKey(shown), viewKey(other));
+    assert.equal(viewKey(shown), viewKey(cleanView({ ...base, workflowTab: tab("wf-c", "report-flow", "workflows") })), "another Workflow");
+    assert.equal(viewKey(other), viewKey(cleanView({ ...base, workflowTab: tab(null, "watch-flow", "definition") })), "another definition");
+    // UX test 2026-11-30: the screens are places of their own: Run, the Workflows list and the Definition view.
+    const list = cleanView({ ...base, workflowTab: tab("wf-b", "watch-flow", "list") });
+    assert.equal(new Set([shown, list, other].map(viewKey)).size, 3);
+    assert.deepEqual([shown, list, other, cleanView({ ...base, workflowTab: tab(null, "watch-flow", "workflows") })].map((view) => workflowScreen(view.workflowTab)),
+        ["run", "list", "definition", "list"]);
     // Back/Forward: the row view (wf-b highlighted), then the parent showing a non-default definition view; Back to the
     // row and Forward again gives the parent's own context back, also through storage.
     const history = createViewHistory(null);
     history.visit(cleanView({ ...base, workflowRowId: "wf-b", workflowTab: tab("wf-b", "watch-flow", "workflows") }));
-    history.visit(shown);
     history.visit(other);
     assert.equal(history.entries.length, 2);
     assert.equal(history.move(-1).workflowRowId, "wf-b");
@@ -179,8 +184,10 @@ test("a view keeps the Workflow row, the right block's tab and the Workflow tab 
         ["wf-1", "workflow", "canvas", false, "wf-1"]);
     assert.notEqual(viewKey(both), viewKey(cleanView({ ...both, workflowRowId: "wf-2" })), "another Workflow, another stop");
     assert.notEqual(viewKey(both), viewKey(cleanView({ ...both, mobilePane: "inspector" })), "another phone pane, another stop");
-    assert.equal(viewKey(both), viewKey(cleanView({ ...both, workflowTab: { ownerId: "owner-1", workflowId: null, definition: "report-flow", view: "definition" } })),
-        "choosing in the Workflow tab is not a visit");
+    assert.equal(viewKey(both), viewKey(cleanView({ ...both, workflowTab: { ownerId: "owner-1", workflowId: "wf-2", definition: "report-flow", view: "workflows" } })),
+        "choosing another Workflow in the Workflow tab is not a visit");
+    assert.notEqual(viewKey(both), viewKey(cleanView({ ...both, workflowTab: { ownerId: "owner-1", workflowId: null, definition: "report-flow", view: "definition" } })),
+        "the Definition view is a place of its own (UX test 2026-11-30)");
     const restored = createViewHistory(JSON.stringify({ version: 1, entries: [both], index: 0 }));
     assert.deepEqual(restored.current, both);
 });

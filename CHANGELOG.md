@@ -15,8 +15,27 @@
   itself.
 - Portal (phones): a long failure's open details scroll in a box measured
   from the room the tab has, maximized or restored, so the timeline stays in
-  view; in a tab too short for the graph's floor as well (a phone held
-  sideways, restored), the graph alone gives way.
+  view; in a tab too short for the graph's 120 px and the timeline (a phone
+  held sideways, restored), the view scrolls and the graph keeps its 120 px.
+- Portal: the Workflow panel's tabs follow the WAI-ARIA tabs pattern (one
+  Tab stop; the arrow keys, Home and End move along them; Enter or Space
+  shows one and the focus stays on it, also when the panel opens or closes).
+  Back and Forward treat Run, the Workflows list and the Definition view as
+  three places. A narrowing header hides "Workflow", then "Definition" and
+  "Rev", and only then the clock. The run row's Re-run of and Spawned by
+  chips show the keyboard's focus. On phones, the ✕ of Link copied, Manage
+  session and Share canvas is a 44 x 44 px target.
+- Portal (phones): opening or closing the panes keeps the graph's zoom (it
+  had fitted the whole graph into the room left, 10 x 3 px nodes on a 320 px
+  phone) and moves the selected step, else the replay's or the latest one,
+  into view; Fit still shows the whole graph. A selected end has the
+  selection's 3 px ring around its own ring, set off by a gap, with a glow.
+  Compare's From and To are drawn in the theme (WebKit drew them white). The
+  Definition view's words give way as whole parts (who saved it, then the
+  version, then the time), never cut. The Definition picker keeps one width
+  in every view. Row two keeps row one's padding at 320 px. A click or tap
+  on the timeline where the visits are not loaded yet loads them and shows
+  the visit begun then (it showed the oldest one loaded).
 
 - Portal (phones): Panes is an icon toggle (its name and tooltip say
   "Panes — Node, Log, Variables"); it opens the panes at the one shown last

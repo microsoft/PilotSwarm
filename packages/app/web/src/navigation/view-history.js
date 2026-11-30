@@ -63,6 +63,18 @@ export function cleanView(value) {
         mobilePane: MOBILE_PANES.includes(value.mobilePane) ? value.mobilePane : null,
     };
 }
+/**
+ * The Workflow tab's screen in a view: "definition", "list" (the Workflows list) or "run" (a Workflow), as the tab shows
+ * it; null without a tab context. UX test 2026-11-30: each screen is a place of its own for Back and Forward, while a
+ * choice within one screen (another definition, another Workflow) is not.
+ */
+export function workflowScreen(tab) {
+    if (!tab) return null;
+    if (tab.view === "definition") return "definition";
+    if (tab.view === "list") return "list";
+    if (tab.view === "workflows") return tab.workflowId ? "run" : "list";
+    return tab.workflowId ? "run" : "definition";
+}
 export function viewKey(view) {
     if (view.mode === "moa") return JSON.stringify([view.mode, view.dashboardId, view.moaZen]);
     if (view.mode !== "workspace") return view.mode;
@@ -73,7 +85,7 @@ export function viewKey(view) {
         // A phone's full-screen preview covers the screen under it: the same
         // preview over chat or over the Files tab is one place.
         view.artifactFullscreen === true ? null : view.mobilePane || null,
-        view.artifactFullscreen === true]);
+        view.artifactFullscreen === true, workflowScreen(view.workflowTab)]);
 }
 export function createViewHistory(saved) {
     let entries = [], index = -1;

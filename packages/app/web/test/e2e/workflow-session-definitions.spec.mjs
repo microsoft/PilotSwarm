@@ -13,7 +13,7 @@
 //
 // Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs (from packages/app/web, after build).
 // PS_E2E_SHOT_DIR, when set, receives screenshots of each state for review.
-import { test, expect } from "@playwright/test";
+import { test, expect, chromium, webkit } from "@playwright/test";
 import { clickNode, openWorkflowPanel } from "./workflow-panel.mjs";
 import fs from "node:fs";
 import path from "node:path";
@@ -1003,6 +1003,61 @@ test("UX2D-F6: a revision saved from another page is known when this page is sho
     await expect(newer).toContainText("Revision 5 was saved after the one you are editing.");
     expect(errors).toEqual([]);
 });
+// UX test 2026-11-30 (WebKit drew Compare's From and To white with faint words): they are drawn as the other Workflow
+// pickers, in the theme's ground and text and its light or dark, in Chromium and in WebKit.
+// Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs -g "From and To" (from packages/app/web, after build).
+test("Compare's From and To are drawn in the theme's ground and text in Chromium and WebKit (390 px)", async () => {
+    test.setTimeout(120_000);
+    for (const [name, type] of [["chromium", chromium], ["webkit", webkit]]) {
+        const browser = await type.launch();
+        try {
+            const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+            const page = await context.newPage();
+            await routeSession(page);
+            const main = await openTab(page);
+            await main.getByRole("combobox", { name: "Revision", exact: true }).selectOption("2");
+            await main.getByRole("button", { name: /^Panes — / }).click();
+            await main.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab", { name: "Revisions", exact: true }).click();
+            for (const field of ["compare-from", "compare-to"]) {
+                const look = await main.locator(`[data-field="${field}"]`).evaluate((element) => {
+                    const style = getComputedStyle(element);
+                    const rgb = (value) => value.match(/[\d.]+/g).slice(0, 3).map(Number);
+                    const luminance = ([r, g, b]) => [r, g, b].map((channel) => { const c = channel / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; })
+                        .reduce((sum, c, at) => sum + c * [0.2126, 0.7152, 0.0722][at], 0);
+                    const [a, b] = [luminance(rgb(style.color)), luminance(rgb(style.backgroundColor))];
+                    const ground = getComputedStyle(document.documentElement).getPropertyValue("--ps-background").trim();
+                    const probe = document.createElement("span"); probe.style.color = ground; document.body.append(probe);
+                    const groundRgb = getComputedStyle(probe).color; probe.remove();
+                    return { appearance: style.appearance || style.webkitAppearance, scheme: style.colorScheme, ground: style.backgroundColor === groundRgb,
+                        contrast: Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 10) / 10 };
+                });
+                expect(look.appearance, `${name} ${field}`).toBe("none");
+                expect(look.scheme, `${name} ${field}`).toBe("dark");
+                expect(look.ground, `${name} ${field}: the theme's ground`).toBe(true);
+                expect(look.contrast, `${name} ${field}: its words`).toBeGreaterThanOrEqual(4.5);
+            }
+            // UX test 2026-11-30 (390 px: "· … · newe…"): the Definition view's words give way as whole parts, in order (who
+            // saved it, the version, the time); nothing is cut and no " · " leads.
+            await main.getByRole("button", { name: "Close panes", exact: true }).click();
+            const parts = await main.locator('[data-field="revision-info"]').evaluate((info) => [...info.children].map((part) => {
+                const box = part.getBoundingClientRect(), dot = part.querySelector(".ps-wf-info-dot");
+                return { key: part.querySelector("[data-field]")?.dataset.field, shown: box.width > 2, cut: part.scrollWidth > Math.ceil(box.width) + 1,
+                    dot: Boolean(dot && dot.getBoundingClientRect().width > 0), inside: box.right <= info.getBoundingClientRect().right + 0.5 };
+            }));
+            const shown = parts.filter((part) => part.shown);
+            expect(shown.length, `${name}: ${JSON.stringify(parts)}`).toBeGreaterThan(0);
+            expect(shown.filter((part) => part.cut || !part.inside), `${name}: whole parts only`).toEqual([]);
+            expect(shown[0].dot, `${name}: no leading " · "`).toBe(false);
+            const order = ["author", "version", "time"];
+            const gone = order.map((key) => parts.find((part) => part.key === key)).filter(Boolean).map((part) => !part.shown);
+            expect(gone, `${name}: the give-way order ${JSON.stringify(parts)}`).toEqual([...gone].sort((a, b) => b - a));
+            await context.close();
+        } finally {
+            await browser.close();
+        }
+    }
+});
+
 // UX round UX2D-F3, F4, F5: on a phone (390 px) every control of a session's definition is a 44 px target: the panel tabs and
 // the Compare pickers, the Start and Delete dialogs' buttons, their Close and Add, the Maximize toggle and the graph's
 // zoom, fit and move buttons (measured raw, within float precision).

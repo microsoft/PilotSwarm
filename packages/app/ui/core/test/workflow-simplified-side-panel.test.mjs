@@ -118,9 +118,10 @@ test("each view that has the panel takes the side place and fits its graph by it
     assert.equal((sessionTab.match(/const side = workflowPanelIsSide\(displayMode, mobile\);/g) ?? []).length, 1, "SessionDefinitionView");
     assert.equal((tab.match(/h\(WorkflowStage, \{ side, sheet: compact, covered: Boolean\(panel\), panel: h\(BottomPanel, \{/g) ?? []).length, 2);
     assert.equal((sessionTab.match(/h\(WorkflowStage, \{ side, sheet: compact, covered: Boolean\(panel\), panel: h\(BottomPanel, \{/g) ?? []).length, 1);
-    // Owner 2026-11-30T07:35Z: a phone's panes split the stage too, so their opening and closing refit an untouched graph.
-    assert.equal((tab.match(/mode: workflowGraphMode\(displayMode, side \|\| compact, Boolean\(panel\)\)/g) ?? []).length, 2);
-    assert.equal((sessionTab.match(/mode: workflowGraphMode\(displayMode, side \|\| compact, Boolean\(panel\)\)/g) ?? []).length, 1);
+    // UX test 2026-11-30: a phone's panes do not refit the graph (it keeps its zoom; WorkflowFlow keeps its focus in view);
+    // only a desktop's side panel does.
+    assert.equal((tab.match(/mode: workflowGraphMode\(displayMode, side, Boolean\(panel\)\)/g) ?? []).length, 2);
+    assert.equal((sessionTab.match(/mode: workflowGraphMode\(displayMode, side, Boolean\(panel\)\)/g) ?? []).length, 1);
     // Every BottomPanel is given its place.
     for (const source of [tab, sessionTab]) {
         const uses = source.match(/h\(BottomPanel, \{[^}]*\}/g) ?? [];

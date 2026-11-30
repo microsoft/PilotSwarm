@@ -420,7 +420,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
                 : null) },
         h("div", { className: "ps-wf-main", hidden: mode !== "graph" || undefined },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: placesKey, viewport: graphView, onViewport: setGraphView,
-                places, onPlaces, mobile, mode: workflowGraphMode(displayMode, side || compact, Boolean(panel)) })
+                places, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
                 : projection && line ? h("div", { className: "ps-wf-errors" }, h(WorkflowDiagnostics, { diagnostics: projection.diagnostics }))
                 : projection ? h(WorkflowNoGraph, { projection })
                 : h("p", { className: "ps-wf-muted" }, Number.isSafeInteger(revision) ? `Reading revision ${revision}…` : "No revisions yet.")),
@@ -496,7 +496,46 @@ function SessionRevisionPicker({ definition, revision, onChoose }) {
  */
 const INFO_GIVE_WAY = Object.freeze({ author: 1000, "copied-from": 300, version: 100, time: 10, test: 5, update: 5, package: 2, "not-valid": 0, newest: 1, older: 1 });
 
+/**
+ * UX test 2026-11-30 (390 px: "· … · newe…"): the words give way as whole parts, never cut: in INFO_GIVE_WAY's order, a
+ * part that does not fit leaves (seen no more, still read), and the first part left has no " · " before it. Only "not
+ * valid", which never gives way, may end in an ellipsis. Set on the elements, so a measure never renders again.
+ */
+function fitInfoParts(box) {
+    if (!box || getComputedStyle(box).display !== "flex") return;
+    const parts = [...box.children];
+    for (const part of parts) { part.removeAttribute("data-gone"); part.removeAttribute("data-lead"); }
+    box.classList.add("is-measuring");
+    const width = part => part.getBoundingClientRect().width;
+    const dot = part => { const mark = part.querySelector(":scope > .ps-wf-info-dot"); return mark ? width(mark) : 0; };
+    const sizes = new Map(parts.map(part => [part, { whole: width(part), dot: dot(part) }]));
+    box.classList.remove("is-measuring");
+    const room = box.clientWidth;
+    const shown = new Set(parts);
+    const used = () => {
+        const left = parts.filter(part => shown.has(part));
+        return left.reduce((sum, part) => sum + sizes.get(part).whole, 0) - (left.length ? sizes.get(left[0]).dot : 0);
+    };
+    const order = parts.filter(part => Number(part.dataset.giveWay) > 0)
+        .sort((a, b) => Number(b.dataset.giveWay) - Number(a.dataset.giveWay) || parts.indexOf(b) - parts.indexOf(a));
+    for (const part of order) {
+        if (used() <= room + 0.5) break;
+        shown.delete(part);
+        part.setAttribute("data-gone", "");
+    }
+    parts.find(part => shown.has(part))?.setAttribute("data-lead", "");
+}
+
 function SessionRevisionInfo({ definition, revision, lastTest = null, update = null, copied = null }) {
+    const infoRef = React.useRef(null);
+    React.useLayoutEffect(() => fitInfoParts(infoRef.current));
+    React.useEffect(() => {
+        const box = infoRef.current;
+        if (!box || typeof ResizeObserver === "undefined") return undefined;
+        const observer = new ResizeObserver(() => fitInfoParts(box));
+        observer.observe(box);
+        return () => observer.disconnect();
+    }, [Boolean(infoRef.current)]);
     const created = definition.revisions.find(item => item.revision === revision)?.createdAt ?? null;
     const parts = sessionRevisionInfoWords(definition, revision, { time: created ? shownTime(created) : null, timeTitle: created ? shownTimeTitle(created) : null });
     if (parts.length && Number.isSafeInteger(revision) && revision !== definition.currentRevision && !parts.some(part => part.key === "newest")) {
@@ -510,10 +549,10 @@ function SessionRevisionInfo({ definition, revision, lastTest = null, update = n
     // "not valid" leads and never gives way: it says why Start is off.
     parts.sort((a, b) => (b.key === "not-valid") - (a.key === "not-valid"));
     const whole = parts.map(part => part.text).join(" · ");
-    return h("span", { className: "ps-wf-bar-text is-info ps-wf-info", role: "status", "data-field": "revision-info", title: whole },
-        // Each part with the " · " before it gives way as one (its wrapper's flex-shrink).
+    return h("span", { ref: infoRef, className: "ps-wf-bar-text is-info ps-wf-info", role: "status", "data-field": "revision-info", title: whole },
+        // Each part with the " · " before it gives way as one (fitInfoParts).
         parts.map((part, at) => h("span", { key: part.key, className: "ps-wf-info-part",
-            style: { flexShrink: INFO_GIVE_WAY[part.key === "package-update" ? "update" : part.key] ?? 1 } },
+            "data-give-way": INFO_GIVE_WAY[part.key === "package-update" ? "update" : part.key] ?? 1 },
             at ? h("span", { className: "ps-wf-info-dot", "aria-hidden": "true" }, " · ") : null,
             h("span", { "data-field": part.key,
                 className: [part.key === "not-valid" ? "ps-wf-info-error" : null, part.key === "test" ? `ps-wf-last-test is-${part.verdict}` : null]
@@ -663,7 +702,7 @@ function SessionCompare({ controller, ownerId, definition, shown }) {
     const read = number => (Number.isSafeInteger(number) ? reads?.[sessionDefinitionReadKey(definition.definitionId, number)] ?? null : null);
     const compared = sessionRevisionCompare(read(from), read(to), from, to);
     const pick = (label, value, onChange, field) => h("label", { style: { display: "inline-flex", alignItems: "center", gap: 4 } }, label,
-        h("select", { className: "ps-workflow-input", value: value ?? "", "data-field": field, onChange: event => onChange(Number(event.target.value)) },
+        h("select", { className: "ps-workflow-input ps-wf-compare-select", value: value ?? "", "data-field": field, onChange: event => onChange(Number(event.target.value)) },
             definition.revisions.map(item => h("option", { key: item.revision, value: item.revision },
                 `Revision ${item.revision}${item.revision === definition.currentRevision ? " · newest" : ""}`))));
     return h(CompareView, { label: "Compare revisions", from, to, compared, kind: "revisions",

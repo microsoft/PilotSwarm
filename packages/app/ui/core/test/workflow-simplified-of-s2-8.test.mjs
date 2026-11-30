@@ -111,7 +111,8 @@ test("two rows: Definition and its picker, the view icons, full screen; then Rev
 });
 
 // Owner 2026-11-30T04:30Z: the words are the end of the Definition view's second row (no line of their own), muted, and give
-// way in order (who, then the version, then the time; newest or older last: their flex-shrink); the whole is the tooltip.
+// way in order (who, then the version, then the time; newest or older last: their data-give-way, whole parts, fitInfoParts);
+// the whole is the tooltip.
 const infoOf = html => {
     const at = html.lastIndexOf("<span", html.indexOf('data-field="revision-info"'));
     const rest = html.slice(at);
@@ -129,8 +130,8 @@ test("the Definition view's words in its second row: who, when without seconds, 
     assert.match(words, /^not valid · by the session · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} · version 1\.0\.0 · newest$/);
     assert.match(line, /<span data-field="not-valid" class="ps-wf-info-error">not valid<\/span>/, "not valid keeps the danger colour");
     assert.match(line, /^<span class="ps-wf-bar-text is-info ps-wf-info" role="status" data-field="revision-info" title="not valid · by the session · [^"]+ · newest">/);
-    assert.match(line, /<span class="ps-wf-info-part" style="flex-shrink:1000"><span class="ps-wf-info-dot" aria-hidden="true"> · <\/span><span data-field="author">/);
-    assert.match(line, /<span class="ps-wf-info-part" style="flex-shrink:0"><span data-field="not-valid"/, "not valid leads and never gives way");
+    assert.match(line, /<span class="ps-wf-info-part" data-give-way="1000"><span class="ps-wf-info-dot" aria-hidden="true"> · <\/span><span data-field="author">/);
+    assert.match(line, /<span class="ps-wf-info-part" data-give-way="0"><span data-field="not-valid"/, "not valid leads and never gives way");
     const row = html.slice(html.indexOf('<div class="ps-wf-bar is-def-actions"'));
     assert.ok(row.indexOf('data-field="revision-info"') < row.indexOf("</div>"), "on the second row");
     // An older revision chosen: its own author and version, no "newest".

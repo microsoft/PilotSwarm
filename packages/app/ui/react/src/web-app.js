@@ -1304,6 +1304,9 @@ function applyDocumentTheme(themeId) {
         if (workflow[name]) root.style.setProperty(`--ps-wf-${name}`, workflow[name]);
         else root.style.removeProperty(`--ps-wf-${name}`);
     }
+    // UX test 2026-11-30: the Workflow viewer's selects draw their native parts (WebKit's open list, a phone's) in the
+    // theme's light or dark.
+    root.style.setProperty("--wf-color-scheme", isThemeLight(theme) ? "light" : "dark");
     // Expose the theme id so a theme can carry CHROME, not just colours. Win95
     // is defined by its bevels — raised faces, inset wells, square corners —
     // and none of that is expressible as a palette entry.

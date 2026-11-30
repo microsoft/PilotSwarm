@@ -580,7 +580,8 @@ lists them; a connection without them keeps the stage 1 grouping above):
   it began, between the run's start (its session's creation) and the newest
   visit (UXP-TL-04). A visit therefore keeps its place while older visits
   load and new ones arrive; only the scale's growth at the right end moves it
-  a little to the left.
+  a little to the left. A click or tap on the track before the oldest visit
+  loaded loads the older visits and shows the one begun at that moment.
   - **Live** is the default. The slider's right end is the newest visit; the
     graph shows the Workflow as it is now and follows new visits. Live never
     changes the step a person selected.
@@ -757,7 +758,9 @@ workflow, a link) instead of its cron.
   an unrelated step. The graph is fitted to its area once, the first time it
   is shown. After that, when the area changes size (a pane opens, closes or is
   resized), the zoom stays and the graph's top-left stays in place; only **Fit
-  to screen** fits it again. Its zoom and position are kept for this workflow,
+  to screen** fits it again. On a phone, opening or closing the panes keeps
+  the zoom too, and moves the selected step (else the replay's or the latest
+  one) into view when it is not. Its zoom and position are kept for this workflow,
   so switching tabs, panels or sessions and back shows it exactly as you left
   it. Use **Zoom in**, **Zoom out** and **Fit to screen** at its bottom left. With **Move the
   graph** (the hand, on by default) drag the background to move the graph,

@@ -55,6 +55,7 @@ export async function dialogReach(dialog, parts) {
             frameScrolls: regions.includes(frame), reachable: Boolean(hit && (hit === action || action.contains(hit))), action: action.textContent.trim().slice(0, 32),
             enabled: !action.matches(":disabled") && action.getAttribute("aria-disabled") !== "true",
             oneRow: closeBox.top < titleBox.bottom && titleBox.top < closeBox.bottom,
+            closeSize: [Math.round(closeBox.width * 10) / 10, Math.round(closeBox.height * 10) / 10],
             sideways: all.some((element) => element.scrollWidth > element.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(element).overflowX)),
             sidewaysWho: all.filter((element) => element.scrollWidth > element.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(element).overflowX))
                 .map((element) => `${element.tagName.toLowerCase()}.${[...element.classList].join(".")} ${element.scrollWidth}>${element.clientWidth}`),
@@ -87,6 +88,8 @@ export function expectDialogContract(expect, label, reach, { list = false, touch
     soft(reach.frameTop, detail).toBeGreaterThanOrEqual(0);
     soft(reach.frameBottom, detail).toBeLessThanOrEqual(reach.viewport);
     if (oneRow) soft(reach.oneRow, `${detail} — title and ✕ on one row`).toBe(true);
+    // UX test 2026-11-30: on a touch screen ✕ is a 44 x 44 px target (Manage session's was 41 px wide at 320 px).
+    if (touch) soft(Math.min(...reach.closeSize ?? [0]), `${detail} — ✕ is 44 x 44 px`).toBeGreaterThanOrEqual(43.5);
 }
 
 /**

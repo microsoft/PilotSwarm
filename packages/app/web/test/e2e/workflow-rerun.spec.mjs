@@ -1558,6 +1558,95 @@ for (const size of [{ width: 320, height: 640 }, PHONE]) {
     });
 }
 
+// UX test 2026-11-30 (a 320 px phone: opening the panes fitted the whole graph into the 120 px left, its nodes 10 x 3 px):
+// opening and closing the panes keeps the zoom, and the selected step is moved into view; Fit still shows the whole graph.
+// Selector: npx playwright test test/e2e/workflow-rerun.spec.mjs -g "keeps the zoom" (from packages/app/web, after build).
+for (const [name, size] of [["320 x 640", { width: 320, height: 640 }], ["390 x 844", PHONE]]) {
+    test(`panes (${name}): opening and closing them keeps the zoom; the selected step stays in view`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: size, hasTouch: true, isMobile: true });
+        const page = await context.newPage();
+        const errors = watchErrors(page);
+        await routeRerun(page);
+        const main = await openWorkflow(page, 2);
+        const graph = graphOf(main);
+        const flow = graph.locator(".react-flow").first();
+        // The lowest step: the one the shorter graph leaves out of view.
+        const lowest = await graph.locator(".ps-workflow-node:not(.is-terminal)").evaluateAll((cards) =>
+            cards.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0].dataset.nodeId);
+        const card = graph.locator(`.ps-workflow-node[data-node-id="${lowest}"]`);
+        await card.tap();
+        await expect(card).toHaveClass(/\bis-selected\b/);
+        const look = async () => {
+            const [box, area] = [await card.boundingBox(), await flow.boundingBox()];
+            return { width: Math.round(box.width * 10) / 10, height: Math.round(box.height * 10) / 10,
+                inView: box.x >= area.x - 0.5 && box.x + box.width <= area.x + area.width + 0.5 && box.y >= area.y - 0.5 && box.y + box.height <= area.y + area.height + 0.5 };
+        };
+        const before = await look();
+        expect(before.inView).toBe(true);
+        const panes = main.getByRole("button", { name: /^Panes — Node, Log/ });
+        await panes.click();
+        await expect(main.locator(".ps-wf-panel.is-panes")).toBeVisible();
+        await page.waitForTimeout(400);
+        const open = await look();
+        expect(open, `${name}: open (before ${JSON.stringify(before)})`).toEqual({ width: before.width, height: before.height, inView: true });
+        await main.getByRole("button", { name: "Close panes", exact: true }).click();
+        await page.waitForTimeout(400);
+        expect(await look(), `${name}: closed`).toEqual({ width: before.width, height: before.height, inView: true });
+        // Fit still shows the whole graph (the owner's rule), smaller with the panes open.
+        await panes.click();
+        await page.waitForTimeout(300);
+        await graph.getByRole("button", { name: "Fit to screen", exact: true }).click();
+        await expect.poll(async () => (await card.boundingBox()).width).toBeLessThan(before.width);
+        expect(errors).toEqual([]);
+        await context.close();
+    });
+}
+
+// UX test 2026-11-30 (a phone: the selected end read as "a slightly brighter circle"): a selected end has the selection's
+// 3 px ring and glow around its own ring, painted (counted in the screenshot's pixels, not read from its style).
+// Selector: npx playwright test test/e2e/workflow-rerun.spec.mjs -g "selected end" (from packages/app/web, after build).
+test("graph (390 x 844): a selected end paints the selection's ring around its own", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: PHONE, hasTouch: true, isMobile: true });
+    const page = await context.newPage();
+    await routeRerun(page);
+    const main = await openWorkflow(page, 2);
+    const graph = graphOf(main);
+    const end = graph.locator(".ps-workflow-node.is-terminal").first();
+    const ring = end.locator(".ps-workflow-node-ring");
+    const painted = async () => {
+        const box = await ring.boundingBox();
+        const png = await page.screenshot({ clip: { x: box.x - 10, y: box.y - 10, width: box.width + 20, height: box.height + 20 } });
+        return page.evaluate(async (data) => {
+            const selected = getComputedStyle(document.documentElement).getPropertyValue("--ps-wf-selected").trim();
+            const probe = document.createElement("span");
+            probe.style.color = selected;
+            document.body.append(probe);
+            const [r, g, b] = getComputedStyle(probe).color.match(/\d+/g).map(Number);
+            probe.remove();
+            const image = new Image();
+            image.src = `data:image/png;base64,${data}`;
+            await image.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = image.width; canvas.height = image.height;
+            const context2d = canvas.getContext("2d");
+            context2d.drawImage(image, 0, 0);
+            const pixels = context2d.getImageData(0, 0, canvas.width, canvas.height).data;
+            let count = 0;
+            for (let at = 0; at < pixels.length; at += 4) {
+                if (Math.abs(pixels[at] - r) + Math.abs(pixels[at + 1] - g) + Math.abs(pixels[at + 2] - b) <= 60) count += 1;
+            }
+            return count;
+        }, png.toString("base64"));
+    };
+    const plain = await painted();
+    await end.tap();
+    await expect(end).toHaveClass(/\bis-selected\b/);
+    await page.waitForTimeout(200);
+    const shown = await painted();
+    expect(shown, `selection-coloured pixels: ${plain} plain, ${shown} selected`).toBeGreaterThanOrEqual(Math.max(40, plain * 4));
+    await context.close();
+});
+
 // Owner 2026-11-30T07:35Z (iPhone, 390 px): "Panes" is an icon toggle; no "← Graph" (× closes the panes); and with the panes
 // open the graph stays live: a split, not an overlay, so nothing is inert. Portrait: header, graph (at least 120 px),
 // timeline, panes. Sideways (844 x 390): the panes beside the graph, on the right. Tapping a node shows it in the Node pane;
@@ -2289,6 +2378,9 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
                 expect(small, `${sizeName}: the timeline's 44 px targets`).toEqual([]);
             }
             const switchInRun = await switchBox();
+            // UX test 2026-11-30: the Definition picker keeps one width in the Workflow, the list and the Definition view.
+            const definitionWidth = () => main.locator(".ps-wf-tab-head > .ps-wf-picker-group").first().evaluate((element) => Math.round(element.getBoundingClientRect().width));
+            const pickerInRun = await definitionWidth();
             // The Workflow picker: in row one on a phone (its row two is full at 320 px), in the Workflow's row elsewhere.
             const numberPicker = main.getByRole("combobox", { name: "Workflow", exact: true });
             await expect(numberPicker).toHaveCount(1);
@@ -2312,11 +2404,22 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
                     return { revShown: rev.top >= box.top - 1 && rev.bottom <= box.bottom + 1 && rev.right <= box.right + 1, chipCut: chip.scrollWidth > chip.clientWidth + 1 };
                 });
                 expect(lead.chipCut, `${sizeName}: the state is whole`).toBe(false);
+                // UX test 2026-11-30: row two has row one's inline padding (the state was flush with the edge at 320 px).
+                const inset = await bar.evaluate((row) => Math.round(row.querySelector(".ps-wf-bar-lead").getBoundingClientRect().left - row.closest(".ps-wf-tab").getBoundingClientRect().left));
+                expect(inset, `${sizeName}: the state's inset`).toBeGreaterThanOrEqual(4);
                 // A running Workflow's row is full at 320 px; a phone held sideways has room.
                 if (sizeName === "320x640") expect(lead.revShown).toBe(false);
                 if (sizeName === "844x390") expect(lead.revShown).toBe(true);
             }
             if (!compact) {
+                // UX test 2026-11-30 (1024 x 768 touch): the labels ("Workflow", "Definition") give way before the clock.
+                const seen = (locator) => locator.evaluateAll((list) => list.some((element) => {
+                    const box = element.getBoundingClientRect(); return box.width > 2 && box.height > 2;
+                }));
+                if (!(await seen(bar.locator(".ps-wf-bar-clock")))) {
+                    expect({ workflow: await seen(bar.locator(".ps-wf-picker-label")), definition: await seen(main.locator(".ps-wf-tab-head .ps-wf-picker-label")) },
+                        `${sizeName}: every label goes before the clock`).toEqual({ workflow: false, definition: false });
+                }
                 await expect(bar.locator(".ps-wf-bar-rev [aria-hidden=true]")).toHaveText("Rev 3");
                 await expect(bar.locator(".ps-wf-bar-rev .ps-sr-only")).toHaveText("Saved definition revision 3");
                 await expect(bar.locator(".ps-wf-bar-took")).toBeVisible();
@@ -2361,6 +2464,7 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
             const inList = await headerRows(main);
             expect(inList, `${sizeName}: the list's header`).toMatchObject({ headOneLine: true, sideways: false, backLink: 0 });
             expect(await switchBox(), `${sizeName}: the view icons in the list`).toEqual(switchInRun);
+            expect(await definitionWidth(), `${sizeName}: the Definition picker in the list`).toBe(pickerInRun);
             if (touch) expect(inList.small).toEqual([]);
             await shot(page, `header-${sizeName}${maximized ? "-max" : ""}-list`);
             await run.click();
@@ -2378,6 +2482,7 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
             const inDefinition = await headerRows(main);
             expect(inDefinition, `${sizeName}: the Definition view's header`).toMatchObject({ headOneLine: true, secondOneLine: true, secondUnderHead: true, sideways: false });
             expect(await switchBox(), `${sizeName}: the view icons in the Definition view`).toEqual(switchInRun);
+            expect(await definitionWidth(), `${sizeName}: the Definition picker in the Definition view`).toBe(pickerInRun);
             if (touch) expect(inDefinition.small).toEqual([]);
             await shot(page, `header-${sizeName}${maximized ? "-max" : ""}-definition`);
             expect(errors).toEqual([]);
@@ -2422,9 +2527,10 @@ for (const [sizeName, size, touch] of HEADER_SIZES.filter(([name]) => ["1440x900
     });
 }
 
-// Review header-two-rows F7: real pane widths around each word's threshold (720: "Workflow"; 560: the clock; 480:
-// "Definition" and "Rev"), set by dragging the right column's seam on a desktop, not by the window's width alone.
-test("header at pane widths around 720, 560 and 480 px: the words give way in order, two rows, nothing sideways", async ({ page }) => {
+// Review header-two-rows F7: real pane widths around each word's threshold (720: "Workflow"; 600: "Definition" and "Rev";
+// 560: the clock, after every label: UX test 2026-11-30), set by dragging the right column's seam on a desktop, not by the
+// window's width alone.
+test("header at pane widths around 720, 600 and 560 px: the words give way in order, two rows, nothing sideways", async ({ page }) => {
     test.setTimeout(90_000);
     await page.setViewportSize({ width: 1920, height: 900 });
     await routeRerun(page, { rerunDone: true, rerunActive: true });
@@ -2454,7 +2560,8 @@ test("header at pane widths around 720, 560 and 480 px: the words give way in or
         rev: await shown(bar.locator(".ps-wf-bar-rev")), took: await shown(bar.locator(".ps-wf-bar-took")),
     });
     for (const [target, expected] of [[760, { workflow: true, clock: true, definition: true }], [700, { workflow: false, clock: true, definition: true }],
-        [540, { workflow: false, clock: false, definition: true }], [470, { workflow: false, clock: false, definition: false }]]) {
+        [580, { workflow: false, clock: true, definition: false }], [540, { workflow: false, clock: false, definition: false }],
+        [470, { workflow: false, clock: false, definition: false }]]) {
         const width = await setWidth(target);
         expect(Math.abs(width - target), `the pane reached ${target} px (it is ${width})`).toBeLessThanOrEqual(6);
         await expect(main).not.toHaveClass(/\bis-compact\b/);
@@ -2479,6 +2586,31 @@ test("header at pane widths around 720, 560 and 480 px: the words give way in or
         await expect(bar).toBeVisible();
         await shot(page, `header-pane-${target}`);
     }
+});
+
+// UX test 2026-11-30: the Re-run of chip shows the keyboard's focus as the header's tool buttons do (2 px, the accent).
+// Selector: npx playwright test test/e2e/workflow-rerun.spec.mjs -g "chip shows the keyboard" (from packages/app/web, after build).
+test("header: the Re-run of chip shows the keyboard's focus as the tool buttons do", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await routeRerun(page, { rerunDone: true });
+    const main = await openWorkflow(page, 3);
+    const bar = main.locator(`.ps-wf-body[data-session-id="${W3}"] > .ps-wf-bar.is-run`);
+    const chip = bar.locator('button[data-field="rerun-of"]');
+    await expect(chip).toBeEnabled();
+    const ring = (locator) => locator.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return { focus: element.matches(":focus-visible"), style: style.outlineStyle, width: style.outlineWidth, color: style.outlineColor };
+    });
+    const tool = bar.locator(".ps-workflow-tool-button").first();
+    await page.keyboard.press("Shift");
+    await tool.focus();
+    const toolRing = await ring(tool);
+    await chip.focus();
+    const chipRing = await ring(chip);
+    expect(chipRing, JSON.stringify(chipRing)).toMatchObject({ focus: true, style: "solid", width: "2px", color: toolRing.color });
+    const shotFocused = await chip.screenshot();
+    await page.evaluate(() => document.activeElement?.blur());
+    expect(shotFocused.equals(await chip.screenshot()), "the ring paints").toBe(false);
 });
 
 // Review header-two-rows F2: Run never points at a Workflow that is gone: deleting the one shown leaves the list and Run off.

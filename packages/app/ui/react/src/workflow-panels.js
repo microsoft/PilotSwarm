@@ -1475,7 +1475,7 @@ export function WorkflowRevisionCompare({ controller, sessionId, latest, reads }
     const compared = workflowRevisionCompare(reads, from, to);
     const options = Array.from({ length: latest }, (_, index) => index + 1);
     const pick = (label, value, onChange, field) => h("label", { style: { display: "inline-flex", alignItems: "center", gap: 4 } }, label,
-        h("select", { className: "ps-workflow-input", value, "data-field": field, onChange: event => onChange(Number(event.target.value)) },
+        h("select", { className: "ps-workflow-input ps-wf-compare-select", value, "data-field": field, onChange: event => onChange(Number(event.target.value)) },
             options.map(revision => h("option", { key: revision, value: revision }, `Revision ${revision}${revision === latest ? " (latest)" : ""}`))));
     return h(CompareView, { label: "Compare versions", from, to, compared, pickers: [pick("From", from, setFrom, "compare-from"), pick("To", to, setTo, "compare-to")],
         unparsed: " A revision that does not parse is shown as saved." });
@@ -1505,7 +1505,7 @@ export function WorkflowVersionCompare({ controller, versions, chosen }) {
     }, [controller, before?.sessionId, before?.revision, after?.sessionId, after?.revision]);
     const compared = workflowVersionCompare({ version: before?.label ?? null, read: before?.read ?? null }, { version: after?.label ?? null, read: after?.read ?? null });
     const pick = (label, value, onChange, field) => h("label", { style: { display: "inline-flex", alignItems: "center", gap: 4 } }, label,
-        h("select", { className: "ps-workflow-input", value: value ?? "", "data-field": field, onChange: event => onChange(event.target.value) },
+        h("select", { className: "ps-workflow-input ps-wf-compare-select", value: value ?? "", "data-field": field, onChange: event => onChange(event.target.value) },
             list.map(item => h("option", { key: item.key, value: item.key }, `Version ${item.label ?? item.version}`))));
     return h(CompareView, { label: "Compare two versions", from: before?.label ?? "", to: after?.label ?? "", compared, kind: "versions",
         pickers: [pick("From", from, setFrom, "compare-from-version"), pick("To", to, setTo, "compare-to-version")],

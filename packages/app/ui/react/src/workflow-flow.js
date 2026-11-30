@@ -220,24 +220,45 @@ const panZoomReady = state => Boolean(state.panZoom);
  * (UXP-TL-02): every fit leaves the controls' strip at the bottom of the area (`host`, the flow's element) clear.
  */
 function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, onReset, refit = 0, onInteract = null, phone = false, host = null,
-    notes = null }) {
+    notes = null, focusBox = null }) {
     const flow = useReactFlow();
     const ready = useStore(panZoomReady);
     const panel = React.useRef(null);
     // A touch phone pinches and drags with the hand always on; a narrow window with a mouse keeps the hand's toggle.
     const touch = useMediaQuery(COARSE_POINTER_QUERY);
-    const fit = React.useCallback(options => {
-        if (!area) return;
-        touched.current = false;
-        // Review R3-5: the status on the graph's top-left (Live, Latest, Replay) and the controls along its bottom (the
-        // phone's strip at the right, the desktop's box at the left) are both kept clear.
+    // Review R3-5: the status on the graph's top-left (Live, Latest, Replay) and the controls along its bottom (the phone's
+    // strip at the right, the desktop's box at the left) are both kept clear.
+    const insets = () => {
         const box = host?.current?.getBoundingClientRect?.() ?? null;
         const inset = {};
         if (box && panel.current) inset.bottom = box.bottom - panel.current.getBoundingClientRect().top + FIT_CONTROLS_GAP_PX;
         const status = host?.current?.closest?.(".ps-workflow-graph")?.querySelector?.(":scope > .ps-wf-graph-status");
         if (box && status) inset.top = status.getBoundingClientRect().bottom - box.top + FIT_CONTROLS_GAP_PX;
-        flow.setViewport(workflowFitInset(room => workflowFitViewport(bounds, room), area, inset), options);
+        return inset;
+    };
+    const fit = React.useCallback(options => {
+        if (!area) return;
+        touched.current = false;
+        flow.setViewport(workflowFitInset(room => workflowFitViewport(bounds, room), area, insets()), options);
     }, [flow, bounds, area, touched, host]);
+    // UX test 2026-11-30: a phone's new area (its panes opened or closed) keeps the zoom; the focus node (the selected one,
+    // else the replay's or the latest step) is moved into view when it is not wholly in it.
+    const focusRef = React.useRef(focusBox);
+    focusRef.current = focusBox;
+    const keepInView = () => {
+        const node = focusRef.current;
+        if (!node || !area) return;
+        const view = flow.getViewport();
+        const inset = insets();
+        const top = Math.max(0, inset.top ?? 0), bottom = area.height - Math.max(0, inset.bottom ?? 0);
+        const left = node.x * view.zoom + view.x, right = left + node.width * view.zoom;
+        const upper = node.y * view.zoom + view.y, lower = upper + node.height * view.zoom;
+        if (left >= 0 && right <= area.width && upper >= top && lower <= bottom) return;
+        const room = Math.max(0, bottom - top);
+        const height = node.height * view.zoom;
+        const y = height <= room ? top + (room - height) / 2 - node.y * view.zoom : top - node.y * view.zoom;
+        flow.setViewport({ x: area.width / 2 - (node.x + node.width / 2) * view.zoom, y, zoom: view.zoom });
+    };
     React.useEffect(() => {
         if (!ready || !area || fitted.current) return;
         fitted.current = true;
@@ -245,8 +266,9 @@ function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, o
     }, [ready, area, fit, fitted]);
     // F8: the area's size after a change of display mode.
     React.useEffect(() => {
-        if (!ready || !area || !fitted.current || touched.current) return;
-        if (Date.now() - modeChanged.current < MODE_REFIT_MS) fit();
+        if (!ready || !area || !fitted.current) return;
+        if (!touched.current && Date.now() - modeChanged.current < MODE_REFIT_MS) fit();
+        else if (phone) keepInView();
     }, [ready, area]);
     // UI-6: the one hydration fit, when the person's saved places arrived after the first fit (see WorkflowFlow).
     React.useEffect(() => {
@@ -455,6 +477,14 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
         latest.current.onPlaces?.(null);
     }, []);
     const bounds = React.useMemo(() => workflowGraphBounds(layout, moved), [layout, moved]);
+    // The node a phone keeps in view when its area changes: the selected one, else the replay's or the latest step; where
+    // it is drawn (a step in a branch box is placed relative to the box).
+    const focusId = selectedId ?? lit?.current ?? null;
+    const focusPlace = focusId ? shown.get(focusId) : null;
+    const focusSize = focusId ? layout.positions.get(focusId) : null;
+    const focusParent = focusPlace?.parent ? shown.get(focusPlace.parent) : null;
+    const focusBox = focusPlace && focusSize ? { x: focusPlace.at.x + (focusParent?.at.x ?? 0), y: focusPlace.at.y + (focusParent?.at.y ?? 0),
+        width: focusSize.width, height: focusSize.height } : null;
     return h(ReactFlow, {
         ref: hostRef,
         nodes: flowNodes, edges: flowEdges, nodeTypes: NODE_TYPES, edgeTypes: EDGE_TYPES,
@@ -480,5 +510,5 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
     },
     h(Background, { variant: BackgroundVariant.Dots, gap: 18, size: 1 }),
     h(GraphView, { bounds, area, fitted, touched, modeChanged, hand, onHand: setHand, onReset: moved.size ? reset : null, refit, onInteract, phone,
-        host: hostRef, notes }));
+        host: hostRef, notes, focusBox }));
 }

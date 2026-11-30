@@ -602,13 +602,59 @@ export function PanesButton({ open = false, onOpen, panes = "Node, Log, Variable
             "aria-controls": open && controls ? controls : undefined, onClick: onOpen }));
 }
 
-/** The panel's tab buttons: one per panel; a second click on the shown one closes it (not on a phone, whose sheet has Back). */
+/** The tab a keyboard or click activated, focused again once the panel's tabs are drawn anew (opening or closing the
+ * panel draws them in another place, which dropped the focus to the page). */
+let activatedPanelTab = null;
+
+/**
+ * The panel's tab buttons: one per panel; a second click on the shown one closes it (not on a phone, whose sheet has Back).
+ * UX test 2026-11-30: the WAI-ARIA tabs keyboard pattern: one tab in the Tab order (a roving tabindex: the shown one, else
+ * the first), the arrow keys move along the tabs (Left and Right; Up and Down when they stand in a column), Home and End
+ * to the first and last; Enter or Space shows one, and the focus stays on it.
+ */
 function PanelTabs({ panels, panel, onPanel, mobile = false, vertical = false }) {
+    const listRef = React.useRef(null);
+    const [roving, setRoving] = React.useState(null);
+    React.useEffect(() => setRoving(null), [panel]);
+    const stop = panels.includes(roving) ? roving : panels.includes(panel) ? panel : panels[0];
+    const tabOf = id => listRef.current?.querySelector(`[role="tab"][data-panel="${id}"]`) ?? null;
+    React.useLayoutEffect(() => {
+        if (!activatedPanelTab || typeof document === "undefined") return;
+        const tab = tabOf(activatedPanelTab);
+        if (!tab) return;
+        activatedPanelTab = null;
+        const active = document.activeElement;
+        if (!active || active === document.body || !active.isConnected) tab.focus();
+    });
+    const steps = vertical ? { ArrowUp: -1, ArrowDown: 1 } : { ArrowLeft: -1, ArrowRight: 1 };
+    const onKeyDown = event => {
+        const tab = event.target?.closest?.('[role="tab"]');
+        if (!tab || !listRef.current?.contains(tab)) return;
+        const at = panels.indexOf(tab.dataset.panel);
+        const next = event.key in steps ? (at + steps[event.key] + panels.length) % panels.length
+            : event.key === "Home" ? 0 : event.key === "End" ? panels.length - 1 : null;
+        if (next === null || at < 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setRoving(panels[next]);
+        tabOf(panels[next])?.focus();
+    };
+    const onFocus = event => {
+        const id = event.target?.closest?.('[role="tab"]')?.dataset.panel;
+        if (panels.includes(id)) setRoving(id);
+    };
     // Owner 2026-11-30T04:30Z: icons (codicon style), each named by its word, its hint in the tooltip and the description.
-    return h("div", { className: "ps-wf-panel-tabs is-icons", role: "tablist", "aria-label": "Workflow panel", ...(vertical ? { "aria-orientation": "vertical" } : {}) },
+    return h("div", { ref: listRef, className: "ps-wf-panel-tabs is-icons", role: "tablist", "aria-label": "Workflow panel", onKeyDown, onFocus,
+        ...(vertical ? { "aria-orientation": "vertical" } : {}) },
         panels.map(id => h(WorkflowToolButton, { key: id, label: WORKFLOW_PANEL_TABS[id].label, glyph: `pane-${id}`, title: WORKFLOW_PANEL_TABS[id].hint,
-            role: "tab", "aria-selected": panel === id, "data-panel": id, tipAbove: !vertical,
-            onClick: () => onPanel(panel === id && !mobile ? null : id) })));
+            role: "tab", "aria-selected": panel === id, "data-panel": id, tipAbove: !vertical, tabIndex: id === stop ? 0 : -1,
+            onClick: event => {
+                if (typeof document !== "undefined" && document.activeElement === event.currentTarget) {
+                    activatedPanelTab = id;
+                    setTimeout(() => { if (activatedPanelTab === id) activatedPanelTab = null; }, 0);
+                }
+                onPanel(panel === id && !mobile ? null : id);
+            } })));
 }
 
 /** The panel tabs' words and hints (owner, 2026-11-30T04:30Z: icons with tooltips). */
@@ -825,8 +871,9 @@ export function WorkflowStage({ side, panel, children, sheet = false, covered = 
     return h("div", { className: "ps-wf-split", "data-panel-place": "side" }, h("div", { className: "ps-wf-split-graph" }, ...parts), panel);
 }
 
-/** The graph's display mode as it fits itself (F8): with a side panel, or a phone's panes (owner 2026-11-30T07:35Z: they
- * split the stage), their opening and closing change the area too, and an untouched graph fits it again. */
+/** The graph's display mode as it fits itself (F8): with a desktop's side panel, its opening and closing change the area
+ * too, and an untouched graph fits it again. A phone's panes do not (UX test 2026-11-30: fitted into the 120 px left above
+ * them, a 320 px phone's nodes were 10 x 3 px): the graph keeps its zoom and moves its focus node into view (WorkflowFlow). */
 export function workflowGraphMode(displayMode, side, panelOpen) {
     return side ? `${displayMode}${panelOpen ? ":panel" : ""}` : displayMode;
 }
@@ -947,7 +994,7 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted
                     : null) },
         h("div", { className: "ps-wf-main", hidden: mode !== "graph" || undefined },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: sessionId, viewport: view.graphView ?? null, onViewport: onGraphView,
-                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side || compact, Boolean(panel)) })
+                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
                 // No graph to draw: the line above says why; its errors are listed under it (folded while the session writes).
                 : projection && line ? (line.calm
                     ? h("details", { className: "ps-wf-errors" }, h("summary", null, "Errors so far"), h(WorkflowDiagnostics, { diagnostics: projection.diagnostics }))
@@ -1250,6 +1297,17 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     // visit seen when that is later or not known) and the newest visit, so a visit keeps its place while older visits load.
     const createdMs = typeof session?.createdAt === "number" ? session.createdAt : Date.parse(session?.createdAt ?? "");
     const startMs = frames.length ? (Number.isFinite(createdMs) ? Math.min(createdMs, frames[0].atMs) : frames[0].atMs) : null;
+    // UX test 2026-11-30 (a tap at the track's middle showed the first step): a place on the track before the oldest visit
+    // loaded, while older ones exist, is a moment whose visit is not read yet: the oldest loaded shows at once, the older
+    // pages load (as a Step back's), and the visit begun by then shows once it is loaded.
+    const [seekTo, setSeekTo] = React.useState(null);
+    React.useEffect(() => {
+        if (seekTo === null) return;
+        if (seekTo.token !== intent.current) { setSeekTo(null); return; }
+        if (!frames.length || (frames[0].atMs > seekTo.value && onOlder && !seekTo.done)) return;
+        setSeekTo(null);
+        goTo(timelineIndexAt(frames, seekTo.value));
+    }, [seekTo, frames]);
     const replay = timeline ? {
         frames, index: frame ? replayIndex : null, playing, ended, startMs,
         onGo: index => {
@@ -1264,6 +1322,16 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 return;
             }
             goTo(index);
+        },
+        onSeek: value => {
+            setPlaying(false);
+            setStepBackFrom(null);
+            const token = navigate();
+            goTo(0);
+            if (!onOlder || !frames.length) return;
+            setSeekTo({ value, token, done: false });
+            Promise.resolve(loadBefore(value, Boolean(projection?.historyStale))).catch(() => {})
+                .finally(() => setSeekTo(current => (current?.token === token ? { ...current, done: true } : current)));
         },
         onPlay: () => { navigate(); if (frame !== null) setPlaying(true); },
         onPause: () => { navigate(); setPlaying(false); },
@@ -1552,7 +1620,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 : null) },
         h("div", { className: "ps-wf-main" },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: sessionId, viewport: view.graphView ?? null, onViewport: onGraphView,
-                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side || compact, Boolean(panel)), lit,
+                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)), lit,
                 status: graphStatus ? { ...graphStatus, announce: announced } : null })
                 : projection ? h(WorkflowNoGraph, { projection })
                 : h("p", { className: "ps-wf-muted" }, view.error || "Loading the Workflow…")),
@@ -1645,7 +1713,7 @@ export function timelineVisitAt(frames, index) {
  * that cannot act is off, never gone: Full rewind at the start, Step forward and Full forward at the newest. Play steps
  * on every REPLAY_STEP_MS in history and rejoins Live at the right end. With no visit yet every control is off.
  */
-export function ReplayBar({ frames, index, playing, ended = false, startMs = null, onGo, onPlay, onPause, onFirst = null, canOlder = false, rerun = null,
+export function ReplayBar({ frames, index, playing, ended = false, startMs = null, onGo, onSeek = null, onPlay, onPause, onFirst = null, canOlder = false, rerun = null,
     rewinding = false, short = null }) {
     const id = `wf-replay-${React.useId().replace(/:/g, "")}`;
     const count = frames.length;
@@ -1654,7 +1722,8 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
     const position = live ? Math.max(0, newest) : index;
     // UXP-TL-04: the slider's scale is time (timelineScale): each visit at its start, the right end the newest (Live).
     const scale = timelineScale(frames, startMs);
-    const slide = value => onGo(timelineIndexAt(frames, value));
+    // UX test 2026-11-30: a moment before the oldest visit loaded, while older ones exist, is sought (onSeek loads them).
+    const slide = value => (canOlder && onSeek && count && value < frames[0].atMs ? onSeek(value) : onGo(timelineIndexAt(frames, value)));
     const keys = event => {
         const to = { ArrowLeft: position - 1, ArrowDown: position - 1, ArrowRight: position + 1, ArrowUp: position + 1,
             PageDown: Math.max(0, position - 10), PageUp: position + 10, Home: 0, End: newest }[event.key];

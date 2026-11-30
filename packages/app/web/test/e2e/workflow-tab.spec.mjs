@@ -4512,11 +4512,20 @@ test("focus marker: focus and selection look different on a node, an end and the
         return { focus: element.matches(":focus-visible"), selected: element.classList.contains("is-selected"), shadow: getComputedStyle(target).boxShadow,
             marker: after.content !== "none" ? after.borderTopStyle : "none", outline: getComputedStyle(target).outlineStyle };
     }, part);
-    const byKeyboard = async (locator) => { await page.keyboard.press("Shift"); await locator.focus(); };
-    // A node: focused, not selected: the dashed marker, no ring.
+    // UX test 2026-11-30: the focus comes by the Tab key (the card itself is the focused element, not React Flow's wrapper).
+    const isFocused = (locator) => locator.evaluate((element) => element === document.activeElement && element.matches(":focus-visible"));
+    const byKeyboard = async (locator) => {
+        await locator.focus();
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("Tab");
+        await expect.poll(() => isFocused(locator)).toBe(true);
+    };
+    // A node: focused, not selected: the dashed marker, no ring. Reached from the graph's start by the Tab key alone.
     const cardId = await graph.locator(".ps-workflow-node.is-kind-script:not(.is-selected)").first().getAttribute("data-node-id");
     const card = graph.locator(`.ps-workflow-node[data-node-id="${cardId}"]`).first();
-    await byKeyboard(card);
+    await graph.locator(".react-flow__pane").first().click({ position: { x: 4, y: 4 } });
+    for (let presses = 0; presses < 40 && !(await isFocused(card)); presses += 1) await page.keyboard.press("Tab");
+    expect(await isFocused(card), "the Tab key reaches the card").toBe(true);
     let shown = await look(card);
     expect(shown, JSON.stringify(shown)).toMatchObject({ focus: true, selected: false, marker: "dashed" });
     expect(shown.shadow).not.toMatch(/2\.5px/);
@@ -4556,6 +4565,141 @@ test("focus marker: focus and selection look different on a node, an end and the
     await byKeyboard(join);
     shown = await look(join);
     expect(shown, JSON.stringify(shown)).toMatchObject({ focus: true, outline: "dashed" });
+    expect(errors).toEqual([]);
+});
+
+// UX test 2026-11-30 (the desktop tester saw only the lit trail's outline on a focused card): on a lit card of the replay,
+// reached by the Tab key, the focus marker paints inside it, with the trail's outline outside it.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "lit card" (from packages/app/web, after build).
+test("focus marker: a lit card reached by the Tab key shows the marker inside the trail's outline", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const { events, model } = replayFixture();
+    await routeApi(page, {
+        workflowEvents: events,
+        workflowState: { title: "Workflow: watch-flow", status: "completed" },
+        onReadWorkflow: (route) => route.fulfill({ json: { ok: true, result: model } }),
+    });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const graph = workflowTab(page).getByRole("group", { name: "Workflow graph" });
+    await flowReady(graph);
+    const card = graph.locator('.ps-workflow-node[data-lit]:not(.is-selected):not(.is-terminal)').first();
+    await expect(card).toBeVisible();
+    await graph.locator(".react-flow__pane").first().click({ position: { x: 4, y: 4 } });
+    const isFocused = () => card.evaluate((element) => element === document.activeElement && element.matches(":focus-visible"));
+    for (let presses = 0; presses < 40 && !(await isFocused()); presses += 1) await page.keyboard.press("Tab");
+    expect(await isFocused(), "the Tab key reaches the lit card").toBe(true);
+    const look = await card.evaluate((element) => {
+        const after = getComputedStyle(element, "::after"), style = getComputedStyle(element);
+        return { marker: after.content !== "none" ? after.borderTopStyle : "none", trail: style.outlineStyle };
+    });
+    expect(look).toEqual({ marker: "dashed", trail: "solid" });
+    const focusedShot = await card.screenshot();
+    await page.evaluate(() => document.activeElement?.blur());
+    expect(focusedShot.equals(await card.screenshot()), "the marker paints inside the lit card").toBe(false);
+});
+
+// UX test 2026-11-30 (a tap at the track's middle showed the first step): a tap or click on the timeline's track shows the
+// visit at that moment; the track's middle is about the middle of the run (visits at 0, 10, 40 and 50 s: 25 s is the
+// visit begun at 10 s).
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "middle of the timeline" (from packages/app/web, after build).
+test("timeline: a click at the middle of the timeline's track shows the visit at the run's middle, not the first", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const { events, model } = replayFixture();
+    await routeApi(page, {
+        workflowEvents: events,
+        workflowState: { title: "Workflow: watch-flow", status: "completed" },
+        onReadWorkflow: (route) => route.fulfill({ json: { ok: true, result: model } }),
+    });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const { slider } = timelineOf(workflowTab(page));
+    await expect(slider).toHaveValue(sliderAt(50));
+    const box = await slider.boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(slider).toHaveValue(sliderAt(10));
+});
+
+// UX test 2026-11-30: the cause on a long run: the track starts at the run's start (UXP-TL-04: a visit keeps its place while
+// older ones load), and a place before the oldest visit loaded showed that visit. Now that place is sought: the older
+// pages load and the visit begun by then shows (40 visits 2 s apart, the newest 4 loaded; a click a quarter along).
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "not loaded yet" (from packages/app/web, after build).
+test("timeline: a click on the track where the visits are not loaded yet loads them and shows the visit begun then", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 40);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const { bar, slider } = timelineOf(workflowTab(page));
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    const [min, max] = await slider.evaluate((input) => [Number(input.min), Number(input.max)]);
+    const box = await slider.boundingBox();
+    await page.mouse.click(box.x + box.width / 4, box.y + box.height / 2);
+    const target = min + (max - min) / 4;
+    // The visit begun by then (2 s apart): within one visit and a thumb's width of the place clicked.
+    await expect.poll(async () => Number(await slider.inputValue()), { timeout: 10_000 }).toBeLessThanOrEqual(target + 1_000);
+    const shown = Number(await slider.inputValue());
+    expect(shown, `shown ${shown}, clicked about ${target}`).toBeGreaterThan(target - 4_000);
+    expect(state.reads, "older pages were read").toBeGreaterThan(0);
+    expect(errors).toEqual([]);
+});
+
+// UX test 2026-11-30: the panel's tabs keep the focus on the tab Enter shows (opening or closing the panel drew them anew
+// and dropped it to the page), and follow the WAI-ARIA tabs pattern: one Tab stop, the arrow keys, Home and End.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "panel tabs: Enter" (from packages/app/web, after build).
+test("panel tabs: Enter keeps the focus on the tab; the arrow keys, Home and End move along them; one Tab stop", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeWorkflow(page, { onCommand: (route, command) => accept(route, command) });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    await flowReady(workflowTab(page).getByRole("group", { name: "Workflow graph" }));
+    const list = workflowTab(page).getByRole("tablist", { name: "Workflow panel" });
+    const tabs = list.getByRole("tab");
+    await expect(tabs.first()).toBeVisible();
+    const names = await tabs.evaluateAll((all) => all.map((tab) => tab.dataset.panel));
+    expect(names.length).toBeGreaterThanOrEqual(3);
+    const tab = (id) => list.locator(`[role="tab"][data-panel="${id}"]`);
+    const focused = () => page.evaluate(() => document.activeElement?.closest?.('[role="tab"]')?.dataset.panel ?? document.activeElement?.tagName);
+    const stops = () => tabs.evaluateAll((all) => all.filter((element) => element.tabIndex === 0).map((element) => element.dataset.panel));
+    expect(await stops(), "one Tab stop").toHaveLength(1);
+    // Reached with the Tab key from the control before the tabs.
+    await page.keyboard.press("Shift");
+    const first = (await stops())[0];
+    await tab(first).focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect.poll(focused).toBe(first);
+    // Enter shows the first tab (or closes it, if it was shown) and the focus stays on it.
+    for (const id of [names[0], names[1]]) {
+        await tab(id).focus();
+        const wasShown = await tab(id).getAttribute("aria-selected") === "true";
+        await page.keyboard.press("Enter");
+        await expect(tab(id)).toHaveAttribute("aria-selected", wasShown ? "false" : "true");
+        await expect.poll(focused, `${id}: Enter`).toBe(id);
+        expect(await stops()).toEqual([id]);
+    }
+    // Enter on the shown tab closes the panel; the focus stays on that tab in the closed strip, then opens it again.
+    await page.keyboard.press("Enter");
+    await expect(tab(names[1])).toHaveAttribute("aria-selected", "false");
+    await expect.poll(focused, "closed by Enter").toBe(names[1]);
+    await page.keyboard.press("Enter");
+    await expect(tab(names[1])).toHaveAttribute("aria-selected", "true");
+    await expect.poll(focused, "opened by Enter").toBe(names[1]);
+    // The arrow keys move the focus (not the panel), wrapping at the ends; Home and End go to the first and last.
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(focused).toBe(names[2]);
+    await expect(tab(names[1])).toHaveAttribute("aria-selected", "true");
+    expect(await stops()).toEqual([names[2]]);
+    await page.keyboard.press("Home");
+    await expect.poll(focused).toBe(names[0]);
+    await page.keyboard.press("ArrowLeft");
+    await expect.poll(focused).toBe(names.at(-1));
+    await page.keyboard.press("End");
+    await expect.poll(focused).toBe(names.at(-1));
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(focused).toBe(names[0]);
+    await page.keyboard.press(" ");
+    await expect(tab(names[0])).toHaveAttribute("aria-selected", "true");
+    await expect.poll(focused, "Space").toBe(names[0]);
     expect(errors).toEqual([]);
 });
 
@@ -4965,9 +5109,14 @@ test("UI-D3: the Workflow shown under its parent, the tab's definition and view 
     await picker.selectOption("report-flow");
     await viewSwitch(main, "Definition").click();
     await expect(viewSwitch(main, "Definition")).toHaveAttribute("aria-pressed", "true");
-    // Back to #2's row view, Forward to the parent's: its definition and view come back, not #2.
+    // Back: report-flow's Workflows list (choosing report-flow left #2 for that list; a place of its own, UX test
+    // 2026-11-30), then the parent showing #2; Forward twice: report-flow's definition and view come back, not #2.
+    await back.click();
+    await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
+    await expect(picker).toHaveValue("report-flow");
     await back.click();
     await expect(shown).toHaveValue(OWNED.failed);
+    await forward.click();
     await forward.click();
     await expect(picker).toHaveValue("report-flow");
     await expect(viewSwitch(main, "Definition")).toHaveAttribute("aria-pressed", "true");
@@ -5003,6 +5152,49 @@ test("UI-D3: the Workflow shown under its parent, the tab's definition and view 
     await expect(parentRow).toHaveClass(/is-selected/);
     await expect(terminatedRow(page)).toHaveAttribute("aria-expanded", "false");
     await expect(failedRow).toBeHidden();
+    expect(errors).toEqual([]);
+});
+
+// UX test 2026-11-30: Run, the Workflows list and the Definition view are three places for the portal's Back and Forward
+// (the list had shared the Workflow's place, so Back from the Definition view skipped it).
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "three places" (from packages/app/web, after build).
+test("Back and Forward: Run, the Workflows list and the Definition view are three places", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeOwned(page);
+    const profile = await routeProfileSaves(page);
+    profile.stored = { sessionOwnerFilter: { all: true } };
+    await routeViewer(page, TEST_OWNER);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+    const back = page.getByRole("button", { name: /^Back.*\((Alt|Option)\+/ });
+    const forward = page.getByRole("button", { name: /^Forward.*\((Alt|Option)\+/ });
+    const main = workflowTab(page);
+    await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
+    const shown = main.getByRole("combobox", { name: "Workflow", exact: true });
+    const pressed = async () => {
+        for (const name of ["Definition", "Workflows"]) if (await viewSwitch(main, name).getAttribute("aria-pressed") === "true") return name;
+        return (await main.locator('[data-action="show-run"]').getAttribute("aria-pressed")) === "true" ? "Run" : null;
+    };
+    await main.getByRole("combobox", { name: "Workflow definition", exact: true }).selectOption("watch-flow");
+    await viewSwitch(main, "Workflows").click();
+    await main.getByRole("table", { name: "Workflows of watch-flow" }).getByRole("button", { name: "Open watch-flow #2", exact: true }).click();
+    await expect(shown).toHaveValue(OWNED.failed);
+    await expect.poll(pressed).toBe("Run");
+    await viewSwitch(main, "Workflows").click();
+    await expect.poll(pressed).toBe("Workflows");
+    await viewSwitch(main, "Definition").click();
+    await expect.poll(pressed).toBe("Definition");
+    await back.click();
+    await expect.poll(pressed).toBe("Workflows");
+    await back.click();
+    await expect.poll(pressed).toBe("Run");
+    await expect(shown).toHaveValue(OWNED.failed);
+    await forward.click();
+    await expect.poll(pressed).toBe("Workflows");
+    await forward.click();
+    await expect.poll(pressed).toBe("Definition");
+    await expect(forward).toBeDisabled();
     expect(errors).toEqual([]);
 });
 
