@@ -93,7 +93,22 @@ function normalizeSessionPageOptions(params) {
         cursor = { updatedAt, sessionId };
     }
 
-    return { limit, cursor, includeDeleted, systemFilter };
+    let updatedAfter = null;
+    if (params.updatedAfter != null) {
+        const numericUpdatedAfter = Number(params.updatedAfter);
+        if (!Number.isFinite(numericUpdatedAfter)) {
+            throw new Error("listSessionsPage updatedAfter must be a finite number");
+        }
+        updatedAfter = numericUpdatedAfter;
+    }
+
+    return {
+        limit,
+        cursor,
+        includeDeleted,
+        systemFilter,
+        ...(updatedAfter != null ? { updatedAfter } : {}),
+    };
 }
 
 function normalizeTopEventEmitterOptions(params) {
@@ -242,6 +257,7 @@ export class PortalRuntime {
         this.mode = mode;
         this.started = false;
         this.startPromise = null;
+        this._liveEventWakeConnected = false;
         this.authz = loadAuthzConfig();
         // Throttle repeated break-glass audit rows for the same actor+session
         // (the portal polls events continuously while a session is open).
@@ -698,12 +714,26 @@ export class PortalRuntime {
         };
     }
 
+    notifySessionEventWake(sessionId, maxSeq = null) {
+        if (!this.started) return;
+        this.transport.notifySessionEventWake?.(sessionId, maxSeq);
+    }
+
+    setLiveEventWakeConnected(connected) {
+        this._liveEventWakeConnected = Boolean(connected);
+        if (this.started) {
+            this.transport.setLiveEventWakeConnected?.(this._liveEventWakeConnected);
+        }
+    }
+
     async start() {
         if (this.started) return;
         if (!this.startPromise) {
             this.startPromise = this.transport.start()
                 .then(() => {
                     this.started = true;
+                    const wakeConnected = this._liveEventWakeConnected || Boolean(this.livePlane?.isConnected?.());
+                    this.transport.setLiveEventWakeConnected?.(wakeConnected);
                 })
                 .finally(() => {
                     this.startPromise = null;
@@ -762,7 +792,7 @@ export class PortalRuntime {
                 ? this.transport.getSessionCreationPolicy()
                 : null,
             // Ownership/visibility posture (security model) so clients (portal,
-            // MCP, TUI) can explain why a session isn't listed or a send was
+            // MCP) can explain why a session isn't listed or a send was
             // refused, and default the share UI correctly.
             authz: {
                 adminScope: this.authz.adminScope ?? "unrestricted",
@@ -1894,7 +1924,7 @@ export class PortalRuntime {
     _buildSender(authContext, snapshot, { isAdmin = false, origin } = {}) {
         const principal = normalizeSessionOwner(authContext);
         if (!principal) return undefined;
-        const allowedOrigins = new Set(["portal", "tui", "mcp", "api"]);
+        const allowedOrigins = new Set(["portal", "mcp", "api"]);
         return {
             kind: "user",
             provider: principal.provider,

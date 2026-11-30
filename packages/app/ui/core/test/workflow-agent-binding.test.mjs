@@ -1,5 +1,5 @@
 // An agent state's workflow interface and its pin (design 03, 04, 09; R09, R18; mock M17 "Inspect package pin") in
-// the portal's node details and the TUI's workflow view, from the read model readWorkflowView returns: the interface
+// the portal's node details and the host's workflow view, from the read model readWorkflowView returns: the interface
 // the state names (describeWorkflowState's invoke.interface) and the pin of the shown run. That is the publication's
 // (definition.publishedAgentPins, migration 0103) for the published revision, a real-agent test run's own
 // (run.test.agentPins, migration 0105) when it tested the graph's revision, and none for a mocked test run. A pin shows
@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
-    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore, selectWorkflowViewModal,
+    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore,
 } from "../src/index.js";
 import { projectWorkflow, workflowAgentBindingRows, workflowAgentTask } from "../src/workflow-view.js";
 import { WorkflowNodeContent } from "../../react/src/workflow-panels.js";
@@ -120,21 +120,3 @@ function harness(view) {
     store.dispatch({ type: "ui/workflowView", sessionId: "wf", view });
     return { controller, store, calls };
 }
-const detailTexts = store => selectWorkflowViewModal(store.getState(), 110).detailsLines.map(line => line.text);
-
-test("the TUI's workflow view shows the agent, its interface and its pin as the portal does, reading only", async () => {
-    const live = harness({ readModel: published(), readModelRunId: null });
-    await live.controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    const lines = detailTexts(live.store);
-    for (const text of ["Agent: code-reviewer · review-kit 1.2.0", "Interface: review_change@1",
-        "Pinned: review-kit 1.2.0", "Interface fingerprint: review_change@1"]) {
-        assert.ok(lines.includes(text), `${text}\n${lines.join("\n")}`);
-    }
-    assert.ok(live.calls.every(call => call[0] === "readWorkflow"));
-
-    const mocked = harness({ selectedRunId: RUN, readModel: tested({ ...TEST, agentMode: "mocked", agentPins: null }), readModelRunId: RUN });
-    await mocked.controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    const mockedLines = detailTexts(mocked.store);
-    assert.ok(mockedLines.includes("Agent: Mocked"), mockedLines.join("\n"));
-    assert.ok(!mockedLines.some(line => line.startsWith("Pinned")), mockedLines.join("\n"));
-});

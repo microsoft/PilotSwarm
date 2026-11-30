@@ -39,6 +39,11 @@ import type { ManagedSession } from "./managed-session.js";
 import type { AgentConfig } from "./agent-loader.js";
 import { systemChildAgentUUID } from "./agent-loader.js";
 import { PilotSwarmClient } from "./client.js";
+import {
+    extractSessionOrchestrationVersion,
+    isRetiredSessionOrchestrationVersion,
+    retiredSessionOrchestrationError,
+} from "./orchestration-version.js";
 import { buildStoredSessionTitle, getNamedAgentTitlePrefix, PilotSwarmManagementClient, type SessionOrchestrationStats } from "./management-client.js";
 import { replyInternalSessionMessage, sendInternalSessionMessage } from "./session-messages.js";
 import { loadKnowledgeIndexFromFactStore } from "./knowledge-index.js";
@@ -46,7 +51,7 @@ import { mergePromptSections } from "./prompt-layering.js";
 import { approvePermissionForSession } from "./permissions.js";
 import { formatSessionTimestamp, sessionTimestampMillis } from "./session-list-timestamps.js";
 import { formatSessionOwnerLabel, getSessionOwnerKind, matchesSessionOwnerFilters } from "./session-owner-utils.js";
-import { cmsRetryBestEffort, cmsRetryCritical } from "./cms-retry.js";
+import { cmsRetryBestEffort, cmsRetryCritical, isTransientCmsError } from "./cms-retry.js";
 import {
     archiveName,
     artifactExists,
@@ -106,6 +111,249 @@ import { admitWorkflowIntake, WorkflowIntakeAdmissionError } from "./workflow/in
 import type { SpawnWorkflowToolArgs } from "./workflow/tool-spec.js";
 
 const SYSTEM_AGENT_IDS = new Set(["pilotswarm", "sweeper", "resourcemgr", "facts-manager"]);
+
+const TURN_EVENT_BATCH_WINDOW_MS = 12;
+const TURN_EVENT_BATCH_MAX_SIZE = 32;
+const TURN_EVENT_BATCH_MAX_SLICE_SIZE = 128;
+const TURN_EVENT_BATCH_FLUSH_TIMEOUT_MS = 10_000;
+const TURN_EVENT_IMMEDIATE_FLUSH_TYPES = new Set([
+    "session.wait_started",
+    "session.input_required_started",
+    "session.turn_completed",
+    "session.error",
+    "assistant.turn_end",
+]);
+
+function snapshotEventData(data: unknown): unknown {
+    if (data === null || data === undefined || typeof data !== "object") return data;
+    try {
+        return structuredClone(data);
+    } catch {
+        try {
+            return JSON.parse(JSON.stringify(data));
+        } catch {
+            return data;
+        }
+    }
+}
+
+export interface TurnEventBatcherOptions {
+    windowMs?: number;
+    maxBatchSize?: number;
+    maxWriteSliceSize?: number;
+    flushTimeoutMs?: number;
+    isTransientError?: (err: unknown) => boolean;
+    writeBatch: (events: { eventType: string; data: unknown }[]) => Promise<unknown>;
+    writeSingle?: (event: { eventType: string; data: unknown }) => Promise<unknown>;
+    onError?: (err: unknown, events: { eventType: string; data: unknown }[]) => void;
+    onFlushPromise?: (promise: Promise<unknown>) => void;
+}
+
+/**
+ * Per-turn coalescing batcher for durable `session_events` writes.
+ *
+ * Snapshots event payloads on `enqueue`, groups rapid non-terminal turn events
+ * within `windowMs` (default 12 ms), and drives a single-pump writer loop so
+ * events arriving while a DB write or retry is in flight accumulate into one
+ * bounded follow-up slice (up to `maxWriteSliceSize`, default 128) instead of
+ * multiplying serial retry windows. On non-transient batch failure with
+ * `slice.length > 1`, replays the slice event-by-event so one invalid payload
+ * cannot drop valid neighbors; on transient exhaustion, drops and reports the
+ * slice once instead of serializing 128 single timeouts. Call `await flush()`
+ * before recovery-path direct writes and `await close()` before
+ * `completeTurnWriteback` so no late straggler re-arms a timer or lands after
+ * `session.turn_completed`.
+ */
+export class TurnEventBatcher {
+    private readonly windowMs: number;
+    private readonly maxBatchSize: number;
+    private readonly maxWriteSliceSize: number;
+    private readonly flushTimeoutMs: number;
+    private readonly isTransientError: (err: unknown) => boolean;
+    private readonly writeBatch: (events: { eventType: string; data: unknown }[]) => Promise<unknown>;
+    private readonly writeSingle?: (event: { eventType: string; data: unknown }) => Promise<unknown>;
+    private readonly onError?: (err: unknown, events: { eventType: string; data: unknown }[]) => void;
+    private readonly onFlushPromise?: (promise: Promise<unknown>) => void;
+    private pendingBuffer: { eventType: string; data: unknown }[] = [];
+    private timer: ReturnType<typeof setTimeout> | null = null;
+    private pumpPromise: Promise<void> | null = null;
+    private flushRequested = false;
+    private immediatePending = false;
+    private closed = false;
+
+    constructor(options: TurnEventBatcherOptions) {
+        this.windowMs = Math.max(0, options.windowMs ?? TURN_EVENT_BATCH_WINDOW_MS);
+        this.maxBatchSize = Math.max(1, options.maxBatchSize ?? TURN_EVENT_BATCH_MAX_SIZE);
+        this.maxWriteSliceSize = Math.max(
+            this.maxBatchSize,
+            options.maxWriteSliceSize ?? TURN_EVENT_BATCH_MAX_SLICE_SIZE,
+        );
+        this.flushTimeoutMs = Math.max(1, options.flushTimeoutMs ?? TURN_EVENT_BATCH_FLUSH_TIMEOUT_MS);
+        this.isTransientError = options.isTransientError ?? isTransientCmsError;
+        this.writeBatch = options.writeBatch;
+        this.writeSingle = options.writeSingle;
+        this.onError = options.onError;
+        this.onFlushPromise = options.onFlushPromise;
+    }
+
+    enqueue(event: { eventType: string; data: unknown }): void {
+        const snapshot = {
+            eventType: event.eventType,
+            data: snapshotEventData(event.data),
+        };
+        if (this.closed) {
+            this.onError?.(new Error("TurnEventBatcher is closed; late event dropped"), [snapshot]);
+            return;
+        }
+        this.pendingBuffer.push(snapshot);
+        const isImmediate = TURN_EVENT_IMMEDIATE_FLUSH_TYPES.has(snapshot.eventType);
+        if (isImmediate) {
+            this.immediatePending = true;
+        }
+        if (this.pumpPromise) {
+            // Single-pump invariant: accumulate in pendingBuffer while the active write runs.
+            return;
+        }
+        if (this.pendingBuffer.length >= this.maxBatchSize || isImmediate) {
+            this._startPump();
+            return;
+        }
+        this._armTimer();
+    }
+
+    private _armTimer(): void {
+        if (this.timer || this.closed) return;
+        this.timer = setTimeout(() => {
+            this.timer = null;
+            if (!this.closed && this.pendingBuffer.length > 0 && !this.pumpPromise) {
+                this._startPump();
+            }
+        }, this.windowMs);
+        (this.timer as any).unref?.();
+    }
+
+    private _startPump(): void {
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+        if (this.pumpPromise || this.pendingBuffer.length === 0) return;
+
+        const run = (async () => {
+            try {
+                while (this.pendingBuffer.length > 0) {
+                    const slice = this.pendingBuffer.splice(0, this.maxWriteSliceSize);
+                    this.immediatePending = false;
+                    await this._writeSliceWithFallback(slice);
+                    if (this.pendingBuffer.length === 0) break;
+                    if (
+                        this.flushRequested
+                        || this.closed
+                        || this.immediatePending
+                        || this.pendingBuffer.length >= this.maxBatchSize
+                    ) {
+                        continue;
+                    }
+                    this._armTimer();
+                    break;
+                }
+            } finally {
+                this.pumpPromise = null;
+            }
+        })();
+        this.pumpPromise = run;
+        this.onFlushPromise?.(run);
+    }
+
+    private async _writeSliceWithFallback(slice: { eventType: string; data: unknown }[]): Promise<void> {
+        try {
+            await this.writeBatch(slice);
+        } catch (batchErr) {
+            // Only replay event-by-event for non-transient errors (e.g. invalid
+            // payload/constraint). On transient outage exhaustion, report once
+            // and drop the slice instead of serializing up to 128 timeouts.
+            if (slice.length <= 1 || this.isTransientError(batchErr)) {
+                this.onError?.(batchErr, slice);
+                return;
+            }
+            for (const ev of slice) {
+                try {
+                    if (this.writeSingle) {
+                        await this.writeSingle(ev);
+                    } else {
+                        await this.writeBatch([ev]);
+                    }
+                } catch (singleErr) {
+                    this.onError?.(singleErr, [ev]);
+                }
+            }
+        }
+    }
+
+    async flush(timeoutMs: number = this.flushTimeoutMs): Promise<void> {
+        this.flushRequested = true;
+        const deadline = Date.now() + Math.max(1, timeoutMs);
+        try {
+            while (this.pendingBuffer.length > 0 || this.pumpPromise) {
+                if (!this.pumpPromise && this.pendingBuffer.length > 0) {
+                    this._startPump();
+                }
+                const activePump = this.pumpPromise;
+                if (!activePump) break;
+                const remainingMs = deadline - Date.now();
+                if (remainingMs <= 0) {
+                    this.onError?.(
+                        new Error(`TurnEventBatcher flush timed out after ${timeoutMs}ms`),
+                        this.pendingBuffer.slice(),
+                    );
+                    break;
+                }
+                let timedOut = false;
+                let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+                try {
+                    await Promise.race([
+                        activePump,
+                        new Promise<void>((resolve) => {
+                            timeoutHandle = setTimeout(() => {
+                                timedOut = true;
+                                resolve();
+                            }, remainingMs);
+                            (timeoutHandle as any).unref?.();
+                        }),
+                    ]);
+                } finally {
+                    if (timeoutHandle) clearTimeout(timeoutHandle);
+                }
+                if (timedOut) {
+                    this.onError?.(
+                        new Error(`TurnEventBatcher flush timed out after ${timeoutMs}ms`),
+                        this.pendingBuffer.slice(),
+                    );
+                    break;
+                }
+            }
+        } finally {
+            this.flushRequested = false;
+        }
+    }
+
+    async close(timeoutMs: number = this.flushTimeoutMs): Promise<void> {
+        this.closed = true;
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+        await this.flush(timeoutMs);
+    }
+
+    dispose(): void {
+        this.closed = true;
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+    }
+}
 
 /** The trimmed agent definition both resolution paths hand to their callers. */
 export interface ResolvedAgentDefinition {
@@ -698,10 +946,6 @@ function stripMissingSessionStatePrefix(message?: string): string {
     return normalized.slice(index + SESSION_STATE_MISSING_PREFIX.length).trim();
 }
 
-function isMissingDehydrateSnapshotErrorMessage(message?: string): boolean {
-    return /Session state directory not ready during dehydrate/i.test(String(message || ""));
-}
-
 function buildUnrecoverableSessionLossMessage(sessionId: string, detail: string): string {
     return `${SESSION_STATE_MISSING_PREFIX} unrecoverable live Copilot session loss for ${sessionId}. ` +
         `The runtime attempted to resume or rehydrate the session, but recovery failed. ` +
@@ -885,38 +1129,32 @@ function observeToolCompletion(event: { eventType: string; data: unknown }): voi
     } catch {}
 }
 
-async function tryReadSnapshotSizeBytes(sessionStore: SessionStateStore | null | undefined, sessionId: string): Promise<number | undefined> {
-    if (!sessionStore) return undefined;
-
+async function readTargetOrchestrationVersion(
+    duroxideClient: any,
+    targetOrchId: string,
+): Promise<string | null> {
+    if (!duroxideClient || typeof duroxideClient.getInstanceInfo !== "function") return null;
     try {
-        const store = sessionStore as any;
-        if (typeof store.getSnapshotSizeBytes === "function") {
-            const sizeBytes = finiteMetricNumber(await store.getSnapshotSizeBytes(sessionId));
-            if (sizeBytes != null) return sizeBytes;
-        }
+        const info = await duroxideClient.getInstanceInfo(targetOrchId);
+        return extractSessionOrchestrationVersion(info);
+    } catch {
+        return null;
+    }
+}
 
-        if (typeof store.metaPath === "function") {
-            const metadataPath = store.metaPath(sessionId);
-            if (metadataPath && fs.existsSync(metadataPath)) {
-                const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
-                const sizeBytes = finiteMetricNumber(metadata?.sizeBytes);
-                if (sizeBytes != null) return sizeBytes;
-            }
-        }
-    } catch {}
-
-    try {
-        const store = sessionStore as any;
-        if (typeof store.tarPath === "function") {
-            const tarPath = store.tarPath(sessionId);
-            if (tarPath && fs.existsSync(tarPath)) {
-                const sizeBytes = finiteMetricNumber(fs.statSync(tarPath).size);
-                if (sizeBytes != null) return sizeBytes;
-            }
-        }
-    } catch {}
-
-    return undefined;
+async function assertTargetOrchestrationSupported(
+    duroxideClient: any,
+    targetOrchId: string,
+    targetSessionId: string,
+    operation: string,
+): Promise<void> {
+    const version = await readTargetOrchestrationVersion(duroxideClient, targetOrchId);
+    if (isRetiredSessionOrchestrationVersion(version)) {
+        throw retiredSessionOrchestrationError(version!, {
+            sessionId: targetSessionId,
+            operation,
+        });
+    }
 }
 
 // ─── SessionProxy ────────────────────────────────────────────────
@@ -1050,27 +1288,9 @@ export function createSessionProxy(
                 ...(legacyToolNames ? { legacyToolNames: true } : {}),
             }, affinityKey));
         },
-        dehydrate(reason: string, eventData?: Record<string, unknown>) {
-            return ctx.scheduleActivityOnSession(
-                "dehydrateSession",
-                {
-                    sessionId,
-                    reason,
-                    ...(eventData && Object.keys(eventData).length > 0 ? { eventData } : {}),
-                },
-                affinityKey,
-            );
-        },
         hydrate() {
             return ctx.scheduleActivityOnSession(
                 "hydrateSession",
-                { sessionId },
-                affinityKey,
-            );
-        },
-        needsHydration() {
-            return ctx.scheduleActivityOnSession(
-                "needsHydrationSession",
                 { sessionId },
                 affinityKey,
             );
@@ -1097,13 +1317,6 @@ export function createSessionProxy(
                 { sessionId, ...args },
                 affinityKey,
             ));
-        },
-        checkpoint() {
-            return ctx.scheduleActivityOnSession(
-                "checkpointSession",
-                { sessionId },
-                affinityKey,
-            );
         },
         /**
          * Stop-turn fast-path interrupt: lands on the worker owning the warm
@@ -2623,6 +2836,9 @@ export function registerActivities(
             && (!workflowTurnVisit.open || !workflowTurnVisit.inherited));
         // Review S4/S5 (#376): set when this attempt's body exits (runBody); the control-tool bridge checks it.
         let controlBridgeClosed = false;
+        let activeEventBatcher: TurnEventBatcher | null = null;
+        let activeDrainPendingEventWrites: (() => Promise<void>) | null = null;
+        let activeClosePendingEventWrites: (() => Promise<void>) | null = null;
         const executeTurnBody = async (): Promise<TurnResult> => {
         let session: any = null;
         let effectivePrompt = input.prompt;
@@ -3269,15 +3485,21 @@ export function registerActivities(
                     }
 
                     const target = await catalog!.getSession(targetId).catch(() => null);
+                    const sdkClient = await getInlineClient();
+                    const targetOrchId = `session-${targetId}`;
+                    await assertTargetOrchestrationSupported(
+                        (sdkClient as any)._getDuroxideClient(),
+                        targetOrchId,
+                        targetId,
+                        "message_agent_session",
+                    );
                     if (target && ["failed", "terminated"].includes(String(target.state))) {
                         return `[SYSTEM: message_agent_session failed — session ${targetId.slice(0, 8)} is ${target.state} and cannot accept messages.]`;
                     }
-
-                    const sdkClient = await getInlineClient();
                     bridgeStep("message_agent_session", "queueing the message");
                     // FU-9: an agent's words, from this session, never merged with a person's.
                     await (sdkClient as any)._getDuroxideClient().enqueueEvent(
-                        `session-${targetId}`,
+                        targetOrchId,
                         "messages",
                         JSON.stringify({ prompt: message, sender: agentSender(input.sessionId, `agent ${input.sessionId.slice(0, 8)}`) }),
                     );
@@ -3321,27 +3543,35 @@ export function registerActivities(
 
                     const target = await catalog!.getSession(targetId).catch(() => null);
                     const sdkClient = await getInlineClient();
+                    const targetOrchId = `session-${targetId}`;
+                    const targetVersion = await readTargetOrchestrationVersion(sdkClient._getDuroxideClient(), targetOrchId);
+                    const targetRetired = isRetiredSessionOrchestrationVersion(targetVersion);
                     const reason = args.reason ?? `${action} requested by agent-manager`;
 
                     if (action === "delete") {
-                        // A terminal session has no live orchestration to ask,
-                        // so the row is removed directly — mirroring
-                        // deleteAgent rather than inventing a second rule.
-                        if (target && ["completed", "failed", "cancelled", "terminated"].includes(String(target.state))) {
+                        // A terminal or retired session has no supported live
+                        // orchestration to ask, so the row is removed directly.
+                        if (targetRetired || (target && ["completed", "failed", "cancelled", "terminated"].includes(String(target.state)))) {
                             bridgeStep("manage_agent_session", "deleting the session");
                             await sdkClient.deleteSession(targetId);
-                            return `[SYSTEM: session ${targetId.slice(0, 8)} was already ${target.state} and has been deleted. Reason: ${reason}]`;
+                            return `[SYSTEM: session ${targetId.slice(0, 8)} was already ${targetRetired ? `retired (${targetVersion})` : target!.state} and has been deleted. Reason: ${reason}]`;
                         }
                         const deleteCommand = { type: "cmd", cmd: "delete", id: `delete-mgr-${Date.now()}`, args: { reason } };
                         // S7-DX2 follow-up: a workflow is deleted in its store at once; any other session gets the command queued.
                         bridgeStep("manage_agent_session", "applying the delete");
                         if (!await operatorCommandApplied(sdkClient, targetId, deleteCommand)) {
                             bridgeStep("manage_agent_session", "queueing the delete");
-                            await sdkClient._getDuroxideClient().enqueueEvent(`session-${targetId}`, "messages", JSON.stringify(deleteCommand));
+                            await sdkClient._getDuroxideClient().enqueueEvent(targetOrchId, "messages", JSON.stringify(deleteCommand));
                         }
                         return `[SYSTEM: graceful deletion requested for ${targetId}. It cancels its descendants first, then deletes itself. Poll read_session_info to confirm. Reason: ${reason}]`;
                     }
 
+                    if (targetRetired) {
+                        throw retiredSessionOrchestrationError(targetVersion!, {
+                            sessionId: targetId,
+                            operation: `manage_agent_session:${action}`,
+                        });
+                    }
                     const cmd = action === "complete" ? "done" : "cancel";
                     const command = { type: "cmd", cmd, id: `${cmd}-mgr-${Date.now()}`, args: { reason } };
                     // S7-DX2 follow-up: a workflow's active run ends in its store at once; the command is then queued only when
@@ -3352,7 +3582,7 @@ export function registerActivities(
                         // The mark and its command are one step for the fence, so it never leaves a mark without its command.
                         bridgeStep("manage_agent_session", `queueing the ${action}`);
                         if (catalog) await recordSessionEndRequested(catalog, targetId, command, input.sessionId);
-                        await sdkClient._getDuroxideClient().enqueueEvent(`session-${targetId}`, "messages", JSON.stringify(command));
+                        await sdkClient._getDuroxideClient().enqueueEvent(targetOrchId, "messages", JSON.stringify(command));
                     }
                     return `[SYSTEM: ${action} requested for ${targetId}. It settles on its own schedule — poll read_session_info to confirm. Reason: ${reason}]`;
                 } catch (error: any) {
@@ -3463,8 +3693,12 @@ export function registerActivities(
                         store: host.store,
                         authorizeNotice: (workflowSessionId, parentSessionId) => authorizeWorkflowTestNotice(
                             id => catalog!.getSession(id), workflowSessionId, parentSessionId),
-                        notice: (parentSessionId, prompt, clientMessageId) => host.duroxideClient.enqueueEvent(`session-${parentSessionId}`, "messages",
-                            JSON.stringify({ prompt, sender: { kind: "system", display: "workflow test" }, clientMessageIds: [clientMessageId] })),
+                        notice: async (parentSessionId, prompt, clientMessageId) => {
+                            const parentOrchId = `session-${parentSessionId}`;
+                            await assertTargetOrchestrationSupported(host.duroxideClient, parentOrchId, parentSessionId, "workflowTestNotice");
+                            await host.duroxideClient.enqueueEvent(parentOrchId, "messages",
+                                JSON.stringify({ prompt, sender: { kind: "system", display: "workflow test" }, clientMessageIds: [clientMessageId] }));
+                        },
                     }, workflowTestScope, input.sessionId)(tool, args);
                 },
             } : {}),
@@ -4133,6 +4367,12 @@ export function registerActivities(
                 try {
                     const child = await resolveManagedChild(args.agent_id);
                     const sdkClient = await getInlineClient();
+                    await assertTargetOrchestrationSupported(
+                        sdkClient._getDuroxideClient(),
+                        child.orchId,
+                        child.sessionId,
+                        "regenerate_agent",
+                    );
                     bridgeStep("regenerate_agent", "queueing the regeneration");
                     await sdkClient._getDuroxideClient().enqueueEvent(
                         child.orchId,
@@ -4198,6 +4438,12 @@ export function registerActivities(
                     }
                     const queue = async () => {
                         const sdkClient = await getInlineClient();
+                        await assertTargetOrchestrationSupported(
+                            sdkClient._getDuroxideClient(),
+                            child.orchId,
+                            child.sessionId,
+                            "message_agent",
+                        );
                         bridgeStep("message_agent", "queueing the message");
                         await sdkClient._getDuroxideClient().enqueueEvent(
                             child.orchId,
@@ -4419,6 +4665,12 @@ export function registerActivities(
                         );
                     }
                     const sdkClient = await getInlineClient();
+                    await assertTargetOrchestrationSupported(
+                        sdkClient._getDuroxideClient(),
+                        child.orchId,
+                        child.sessionId,
+                        "complete_agent",
+                    );
                     const cmdId = `done-inline-${Date.now()}`;
                     const command = { type: "cmd", cmd: "done", id: cmdId, args: { reason: "Completed by parent" }, requestedBy: input.sessionId };
                     // S7-DX2: a workflow child's command goes through the store first, as the orchestration's path sends it.
@@ -4463,6 +4715,12 @@ export function registerActivities(
                         );
                     }
                     const sdkClient = await getInlineClient();
+                    await assertTargetOrchestrationSupported(
+                        sdkClient._getDuroxideClient(),
+                        child.orchId,
+                        child.sessionId,
+                        "cancel_agent",
+                    );
                     const cmdId = `cancel-inline-${Date.now()}`;
                     const command = { type: "cmd", cmd: "cancel", id: cmdId, args: { reason: args.reason ?? "Cancelled by parent" }, requestedBy: input.sessionId };
                     // S7-DX2: a workflow child's command goes through the store first, as the orchestration's path sends it.
@@ -4500,7 +4758,8 @@ export function registerActivities(
                 try {
                     const child = await resolveManagedChild(args.agent_id);
                     const sdkClient = await getInlineClient();
-                    if (child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
+                    const childVersion = await readTargetOrchestrationVersion(sdkClient._getDuroxideClient(), child.orchId);
+                    if (isRetiredSessionOrchestrationVersion(childVersion) || child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
                         bridgeStep("delete_agent", "deleting the child");
                         await sdkClient.deleteSession(child.sessionId);
                         return `[SYSTEM: Sub-agent ${child.orchId} has been deleted.${args.reason ? ` Reason: ${args.reason}` : ""}]`;
@@ -4564,6 +4823,53 @@ export function registerActivities(
                 if (!promise || typeof (promise as Promise<unknown>).then !== "function") return;
                 pendingEventWrites.push((promise as Promise<unknown>).catch(() => {}));
             };
+            const eventBatcher = catalog
+                ? new TurnEventBatcher({
+                    windowMs: TURN_EVENT_BATCH_WINDOW_MS,
+                    maxBatchSize: TURN_EVENT_BATCH_MAX_SIZE,
+                    maxWriteSliceSize: TURN_EVENT_BATCH_MAX_SLICE_SIZE,
+                    writeBatch: async (events) => {
+                        let lastErr: unknown = null;
+                        const ok = await cmsRetryBestEffort(
+                            `runTurn.onEvent recordEvents (${events.length} events) session=${input.sessionId}`,
+                            async () => {
+                                try {
+                                    await catalog.recordEvents(input.sessionId, events, workerNodeId);
+                                    return true;
+                                } catch (err) {
+                                    lastErr = err;
+                                    throw err;
+                                }
+                            },
+                            (msg) => activityCtx.traceInfo(msg),
+                        );
+                        if (ok !== true) {
+                            throw lastErr ?? new Error("recordEvents batch write failed");
+                        }
+                    },
+                    writeSingle: async (event) => {
+                        await catalog.recordEvents(input.sessionId, [event], workerNodeId);
+                    },
+                    onError: (err, events) => {
+                        activityCtx.traceInfo(
+                            `[runTurn.onEvent] dropped ${events.length} event(s) (${events.map((e) => e.eventType).join(",")}) for session=${input.sessionId}: ${(err as any)?.message ?? err}`,
+                        );
+                    },
+                })
+                : null;
+            const drainPendingEventWrites = async () => {
+                if (eventBatcher) await eventBatcher.flush();
+                const pending = pendingEventWrites.splice(0);
+                if (pending.length > 0) await Promise.allSettled(pending);
+            };
+            const closePendingEventWrites = async () => {
+                if (eventBatcher) await eventBatcher.close();
+                const pending = pendingEventWrites.splice(0);
+                if (pending.length > 0) await Promise.allSettled(pending);
+            };
+            activeEventBatcher = eventBatcher;
+            activeDrainPendingEventWrites = drainPendingEventWrites;
+            activeClosePendingEventWrites = closePendingEventWrites;
             // The CLI's model.* trace events are recorded only while the
             // debug.enable_model_event_logging feature is on for the session
             // owner. Resolved once per turn from the in-memory feature cache.
@@ -4716,18 +5022,19 @@ export function registerActivities(
                     } else if (event.eventType === "tool.execution_complete" && isFailureToolCompletion(event.data)) {
                         turnTelemetry.toolErrors += 1;
                     }
-                    // Best-effort with one transient retry. trackEventWrite tracks
-                    // the wrapped promise so the post-turn barrier waits for the
-                    // retry to settle before emitting turn_completed.
-                    const writePromise = cmsRetryBestEffort(
-                        `runTurn.onEvent recordEvent ${persistedEvent.eventType} session=${input.sessionId}`,
-                        () => catalog.recordEvents(input.sessionId, [persistedEvent], workerNodeId),
-                        (msg) => activityCtx.traceInfo(msg),
-                    );
                     // Task summaries are a redundant UI projection. The
-                    // original tool/lifecycle events still use the barrier;
+                    // original tool/lifecycle events coalesce through
+                    // eventBatcher and flush at the post-turn barrier;
                     // a stuck projection write must not delay turn commit.
-                    if (event.eventType !== "native.task_updated") trackEventWrite(writePromise);
+                    if (event.eventType === "native.task_updated") {
+                        void cmsRetryBestEffort(
+                            `runTurn.onEvent recordEvent ${persistedEvent.eventType} session=${input.sessionId}`,
+                            () => catalog.recordEvents(input.sessionId, [persistedEvent], workerNodeId),
+                            (msg) => activityCtx.traceInfo(msg),
+                        );
+                    } else {
+                        eventBatcher?.enqueue(persistedEvent);
+                    }
                 }
                 : undefined;
 
@@ -4937,7 +5244,7 @@ export function registerActivities(
                     tc.earlyStop = true;
                     tc.startCursor = start;
                     tc.carriedTaken = tc.carried.length > 0;
-                    await Promise.allSettled(pendingEventWrites.splice(0));
+                    await drainPendingEventWrites();
                     notRunAtAdmission = Boolean(decided);
                     activityCtx.traceInfo(decided && !started.stopped && !openStop
                         ? `[turn-control] session=${input.sessionId} turn=${tc.turn} not run: its workflow visit ${decided} is decided`
@@ -4983,7 +5290,7 @@ export function registerActivities(
                 const decided = await decidedAtAdmission();
                 if (decided) {
                     session.closeWorkflowTools();
-                    await Promise.allSettled(pendingEventWrites.splice(0));
+                    await drainPendingEventWrites();
                     notRunAtAdmission = true;
                     activityCtx.traceInfo(`[runTurn] session=${input.sessionId} not run: its workflow visit ${decided} is decided`);
                     return { type: "stopped", reason: `The workflow already ended cycle ${decided}; this turn was not run.` } as TurnResult;
@@ -5350,6 +5657,7 @@ export function registerActivities(
                 });
 
                 if (catalog) {
+                    await drainPendingEventWrites();
                     await cmsRetryBestEffort(
                         `runTurn.recordEvent system.message-recovery session=${input.sessionId}`,
                         () => catalog!.recordEvents(input.sessionId, [{
@@ -5433,6 +5741,7 @@ export function registerActivities(
                     activityCtx.traceInfo(`[runTurn] stored-session reset failed (non-fatal): ${err?.message ?? err}`);
                 });
 
+                await drainPendingEventWrites();
                 await recordLossyHandoffEvent(
                     catalog,
                     input.sessionId,
@@ -5532,10 +5841,7 @@ export function registerActivities(
             // larger sleep.
             if (catalog) {
                 await new Promise((resolve) => setTimeout(resolve, 100));
-                const pendingWritesAtBarrier = pendingEventWrites.splice(0);
-                if (pendingWritesAtBarrier.length > 0) {
-                    await Promise.allSettled(pendingWritesAtBarrier);
-                }
+                await closePendingEventWrites();
                 // Deliberately do not await the live publisher here: an
                 // ephemeral database write must never extend the durable turn
                 // commit path. Its in-flight promise retains the publisher
@@ -5710,6 +6016,9 @@ export function registerActivities(
             } finally {
                 // Review S5 (#376): a bridge call still in flight after the attempt's body ends takes no further step.
                 controlBridgeClosed = true;
+                // Flush and close any buffered turn events on every exit/error path so no timer stays armed.
+                await activeClosePendingEventWrites?.().catch(() => {});
+                activeEventBatcher?.dispose();
             }
         };
         const fullBodyResult: TurnResult = (runConfig as ManagedSessionConfig).workspaceAttach
@@ -6129,187 +6438,12 @@ export function registerActivities(
         return result;
     });
 
-    // ── LEGACY LIFECYCLE ACTIVITIES (compat surface, not dead code) ──
-    //
-    // dehydrateSession / hydrateSession / needsHydrationSession /
-    // checkpointSession are scheduled ONLY by frozen orchestration versions
-    // (≤ 1.0.56: their processPrompt probes needsHydrationSession before
-    // every turn, their wait policy dehydrates, their warm continue-as-new
-    // checkpoints) and by 1.0.57's one-shot normalization of a legacy CAN
-    // input (hydrateSession when input.needsHydration=true). The lifecycle
-    // protocol itself never schedules any of them — hydrate/commit live
-    // inside the runTurn activity (P5).
-    //
-    // Retirement condition: when the ≤1.0.56 handlers are dropped from
-    // DURABLE_SESSION_ORCHESTRATION_REGISTRY, delete these registrations
-    // (and the session-proxy methods that schedule them) in the same
-    // change. Until then they must stay byte-compatible.
-
-    // ── dehydrateSession ────────────────────────────────────
-    runtime.registerActivity("dehydrateSession", async (
-        activityCtx: any,
-        input: { sessionId: string; reason?: string; eventData?: Record<string, unknown> },
-    ): Promise<{ lossyHandoff?: Record<string, unknown> } | void> => {
-        const reason = input.reason ?? "unknown";
-        const eventData = normalizeEventData(input.eventData);
-        const trace = activityTrace(activityCtx, "dehydrateSession");
-        const finishDehydrationMetrics = runtimeMetrics().startLifecycle("dehydration");
-        let dehydrationResult: "completed" | "error" | "lossy_handoff" | "checkpoint_fallback" | "unpublished" = "error";
-        let checkpointFallback = false;
-        const dehydrationSpan = otelTrace.getTracer("pilotswarm-lifecycle").startSpan("session.dehydration", {
-            attributes: {
-                "pilotswarm.session_id": input.sessionId,
-                "pilotswarm.dehydration_reason": reason,
-                "pilotswarm.worker_node_id": workerNodeId,
-            },
-        });
-        trace(`session=${input.sessionId} start reason=${reason}`);
-
-        let dehydrateOutcome: { unpublished: string } | void;
-        try {
-            try {
-                dehydrateOutcome = await sessionManager.dehydrate(input.sessionId, reason, {
-                    trace,
-                    onCheckpointFallback: () => { checkpointFallback = true; },
-                });
-            } catch (err: any) {
-                const message = err?.message || String(err);
-                if (isMissingDehydrateSnapshotErrorMessage(message)) {
-                    const sessionStoreAttemptCount = Number(err?.sessionStoreAttemptCount) || undefined;
-                    const lossyHandoffData = {
-                        ...(eventData ?? {}),
-                        reason,
-                        cause: "missing_local_session_state_during_dehydrate",
-                        message:
-                            `Worker lost local Copilot session state before dehydrate completed for ${input.sessionId}. ` +
-                            "The next turn will recreate a fresh Copilot session and continue with possible data loss.",
-                        detail:
-                            "Local session files were unavailable during dehydrate, so the latest live Copilot state " +
-                            "could not be durably archived.",
-                        error: message,
-                        recoveryMode: "fresh_session_replay",
-                        nextStep: "recreate_copilot_session_on_next_turn",
-                        ...(sessionStoreAttemptCount ? { sessionStoreAttemptCount } : {}),
-                        ...(typeof err?.sessionStoreError === "string" ? { sessionStoreError: err.sessionStoreError } : {}),
-                    };
-                    trace(`session=${input.sessionId} lossy handoff reason=${reason} error=${message}`);
-                    dehydrationResult = "lossy_handoff";
-                    dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "lossy_handoff");
-                    dehydrationSpan.setAttribute("pilotswarm.lossy_handoff", true);
-                    dehydrationSpan.setStatus({ code: SpanStatusCode.ERROR, message });
-                    await recordLossyHandoffEvent(
-                        catalog,
-                        input.sessionId,
-                        workerNodeId,
-                        lossyHandoffData,
-                        (failureMessage) => activityCtx.traceInfo(`[dehydrateSession] ${failureMessage}`),
-                    );
-                    return { lossyHandoff: lossyHandoffData };
-                }
-                trace(`session=${input.sessionId} failed reason=${reason} error=${message}`);
-                dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "error");
-                dehydrationSpan.recordException(err);
-                dehydrationSpan.setStatus({ code: SpanStatusCode.ERROR, message });
-                if (catalog) {
-                    const sessionStoreAttemptCount = Number(err?.sessionStoreAttemptCount) || undefined;
-                    await catalog.recordEvents(input.sessionId, [{
-                        eventType: "session.error",
-                        data: {
-                            ...(eventData ?? {}),
-                            reason,
-                            message,
-                            ...(sessionStoreAttemptCount ? { sessionStoreAttemptCount } : {}),
-                            ...(typeof err?.sessionStoreError === "string" ? { sessionStoreError: err.sessionStoreError } : {}),
-                        },
-                    }], workerNodeId).catch((catalogErr: any) => {
-                        activityCtx.traceInfo(`[dehydrateSession] CMS failure event write failed: ${catalogErr}`);
-                    });
-                    await catalog.updateSession(input.sessionId, {
-                        lastError: message,
-                        lastActiveAt: new Date(),
-                    }).catch((catalogErr: any) => {
-                        activityCtx.traceInfo(`[dehydrateSession] CMS lastError update failed: ${catalogErr}`);
-                    });
-                }
-                throw err;
-            }
-
-            // Review M1 (#376): the local files held an uncommitted turn and were not published. The store keeps its
-            // last commit, and the next turn resumes from it, as after the lost turn itself; nothing was dehydrated.
-            const unpublished = dehydrateOutcome?.unpublished;
-            if (unpublished) {
-                trace(`session=${input.sessionId} unpublished reason=${reason} cause=${unpublished}`);
-                dehydrationResult = "unpublished";
-                dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "unpublished");
-                if (catalog) {
-                    await cmsRetryBestEffort(
-                        `dehydrateSession.recordEvent snapshot-unpublished session=${input.sessionId}`,
-                        () => catalog!.recordEvents(input.sessionId, [{
-                            eventType: "session.snapshot_unpublished",
-                            data: {
-                                ...(eventData ?? {}),
-                                reason: unpublished,
-                                dehydrateReason: reason,
-                                modelMemoryCommitted: false,
-                                message: "Dehydrate did not publish the local session files: they hold a turn that never "
-                                    + "committed. The store keeps its last committed snapshot; the next turn resumes from it.",
-                            },
-                        }], workerNodeId),
-                        (msg) => activityCtx.traceInfo(msg),
-                    );
-                }
-                return;
-            }
-
-            trace(`session=${input.sessionId} complete reason=${reason}`);
-            dehydrationResult = checkpointFallback ? "checkpoint_fallback" : "completed";
-
-            dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "completed");
-            if (catalog) {
-                const snapshotSizeBytes = await tryReadSnapshotSizeBytes(sessionStore, input.sessionId);
-                if (snapshotSizeBytes != null) {
-                    dehydrationSpan.setAttribute("pilotswarm.snapshot_size_bytes", snapshotSizeBytes);
-                }
-                await catalog.upsertSessionMetricSummary(input.sessionId, {
-                    ...(snapshotSizeBytes != null ? { snapshotSizeBytes } : {}),
-                    dehydrationCountIncrement: 1,
-                    lastDehydratedAt: true,
-                }).catch((err: any) => {
-                    activityCtx.traceInfo(`[dehydrateSession] CMS summary update failed: ${err}`);
-                });
-                await catalog.recordEvents(input.sessionId, [{
-                    eventType: "session.dehydrated",
-                    data: {
-                        reason,
-                        ...(eventData ?? {}),
-                    },
-                }], workerNodeId).catch((err: any) => {
-                    activityCtx.traceInfo(`[dehydrateSession] CMS success event write failed: ${err}`);
-                });
-            }
-        } finally {
-            finishDehydrationMetrics(dehydrationResult);
-            dehydrationSpan.end();
-        }
-    });
-
-    runtime.registerActivity("needsHydrationSession", async (
-        activityCtx: any,
-        input: { sessionId: string },
-    ): Promise<boolean> => {
-        const trace = activityTrace(activityCtx, "needsHydrationSession");
-        trace(`session=${input.sessionId} start`);
-        try {
-            const result = await sessionManager.needsHydration(input.sessionId, { trace });
-            trace(`session=${input.sessionId} result=${result}`);
-            return result;
-        } catch (error: unknown) {
-            trace(`session=${input.sessionId} failed error=${errorMessage(error)}`);
-            throw error;
-        }
-    });
-
     // ── hydrateSession ──────────────────────────────────────
+    // Still referenced by retained 1.0.82..1.0.86 turn.ts when a carried
+    // continue-as-new input arrives with `needsHydration: true`.
+    // Legacy <=1.0.57-only activities (`dehydrateSession`,
+    // `needsHydrationSession`, `checkpointSession`) were retired alongside
+    // orchestration_1_0_26..81; see docs/developer/legacy-orchestration-build.md.
     runtime.registerActivity("hydrateSession", async (
         activityCtx: any,
         input: { sessionId: string },
@@ -6460,32 +6594,6 @@ export function registerActivities(
             );
         }
         return result;
-    });
-
-    // ── checkpointSession ───────────────────────────────────
-    runtime.registerActivity("checkpointSession", async (
-        activityCtx: any,
-        input: { sessionId: string },
-    ): Promise<void> => {
-        const checkpointOutcome = await sessionManager.checkpoint(input.sessionId);
-        // Review M1 (#376): files holding an uncommitted turn were not checkpointed; nothing new is in the store.
-        if (checkpointOutcome?.unpublished) {
-            activityCtx.traceInfo?.(`[checkpointSession] session=${input.sessionId} not checkpointed (${checkpointOutcome.unpublished})`);
-            return;
-        }
-        if (catalog) {
-            const snapshotSizeBytes = await tryReadSnapshotSizeBytes(sessionStore, input.sessionId);
-            // Best-effort: metric summary is observability only. The blob has
-            // already been written by sessionManager.checkpoint above.
-            await cmsRetryBestEffort(
-                `checkpointSession.upsertSummary session=${input.sessionId}`,
-                () => catalog!.upsertSessionMetricSummary(input.sessionId, {
-                    ...(snapshotSizeBytes != null ? { snapshotSizeBytes } : {}),
-                    lastCheckpointAt: true,
-                }),
-                (msg) => activityCtx.traceInfo(msg),
-            );
-        }
     });
 
     // ── listModels ──────────────────────────────────────────
@@ -6976,6 +7084,13 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
+            const orchestrationId = `session-${input.sessionId}`;
+            await assertTargetOrchestrationSupported(
+                (sdkClient as any).duroxideClient,
+                orchestrationId,
+                input.sessionId,
+                "sendToSession",
+            );
             const info = await (sdkClient as any)._getSessionInfo(input.sessionId);
             if (info?.status === "failed") {
                 throw new Error(
@@ -6995,7 +7110,6 @@ export function registerActivities(
             }
             // Enqueue directly to the orchestration's event queue. FU-9: the calling orchestration is an agent session
             // (a parent's message_agent, a child's failure report), so its prompt is an agent's, never a person's.
-            const orchestrationId = `session-${input.sessionId}`;
             const sender = agentSender(sessionIdOfInstance(activityCtx?.instanceId),
                 input.message.startsWith("[CHILD_UPDATE") ? "sub-agent" : "parent agent");
             await (sdkClient as any).duroxideClient.enqueueEvent(
@@ -7069,6 +7183,23 @@ export function registerActivities(
         try {
             await startInternalClient(sdkClient);
             const orchestrationId = `session-${input.sessionId}`;
+            const targetVersion = await readTargetOrchestrationVersion(
+                (sdkClient as any).duroxideClient,
+                orchestrationId,
+            );
+            if (isRetiredSessionOrchestrationVersion(targetVersion)) {
+                if (input.command?.cmd === "delete") {
+                    await sdkClient.deleteSession(input.sessionId);
+                    activityCtx.traceInfo(
+                        `[sendCommandToSession] deleted retired session ${input.sessionId} (${targetVersion})`,
+                    );
+                    return;
+                }
+                throw retiredSessionOrchestrationError(targetVersion!, {
+                    sessionId: input.sessionId,
+                    operation: "sendCommandToSession",
+                });
+            }
             await (sdkClient as any).duroxideClient.enqueueEvent(
                 orchestrationId,
                 "messages",
@@ -7221,6 +7352,8 @@ export function registerActivities(
         if (!provider) throw new Error("No provider available");
         const { Client } = (await import("node:module")).createRequire(import.meta.url)("duroxide");
         const client = new Client(provider);
+        const parentSessionId = input.parentOrchId.replace(/^session-/, "");
+        await assertTargetOrchestrationSupported(client, input.parentOrchId, parentSessionId, "notifyParent");
         await client.enqueueEvent(
             input.parentOrchId,
             "child_updates",
@@ -7486,8 +7619,15 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
+            const distillerOrchId = `session-${distillerSessionId}`;
+            await assertTargetOrchestrationSupported(
+                (sdkClient as any).duroxideClient,
+                distillerOrchId,
+                distillerSessionId,
+                `distiller:${cmd}`,
+            );
             await (sdkClient as any).duroxideClient.enqueueEvent(
-                `session-${distillerSessionId}`,
+                distillerOrchId,
                 "messages",
                 JSON.stringify({ type: "cmd", cmd, id: `${idPrefix}-${randomUUID()}` }),
             );

@@ -185,7 +185,7 @@ an image-only variant of the deploy, with no data reset or config refresh.
 
 6. Verify model-surface changes when env keys changed.
    - If a provider key was added or removed, do not stop at "pods are Running".
-   - Verify the live selector surface in the TUI or through `list_available_models`.
+   - Verify the live selector surface in the portal or through `list_available_models`.
   - Inspect the embedded runtime catalog too; compiled metadata support does not prove the image contains the intended catalog values.
    - For Anthropic removal specifically, confirm Anthropic entries no longer appear after the restart.
 

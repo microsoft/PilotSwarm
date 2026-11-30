@@ -45,13 +45,13 @@ It should also ship PilotSwarm's built-in runtime assets:
 
 ### `pilotswarm-cli`
 
-The terminal UI package.
+The console client package.
 
 It should:
 
 - depend on `pilotswarm-sdk`
 - provide the `pilotswarm` CLI binary
-- ship CLI/TUI code and optional CLI-specific assets
+- ship CLI/portal code and optional CLI-specific assets
 - avoid duplicating PilotSwarm framework prompt content already owned by `pilotswarm-sdk`
 
 ---
@@ -108,9 +108,9 @@ If we keep the current `plugins/` folder name instead of introducing `embedded/`
 ```text
 pilotswarm-cli
 ├── bin/
-│   └── tui.js
+│   └── palette.js
 ├── cli/
-│   └── tui.js
+│   └── palette.js
 └── README.md
 ```
 
@@ -280,7 +280,7 @@ Publish the CLI entrypoints plus any CLI-only assets.
 {
   "name": "pilotswarm-cli",
   "bin": {
-    "pilotswarm": "./bin/tui.js"
+    "pilotswarm": "./bin/palette.js"
   },
   "files": [
     "bin/**/*",

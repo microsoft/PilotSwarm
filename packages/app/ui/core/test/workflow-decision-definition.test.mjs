@@ -1,7 +1,7 @@
-// A Decision node's definition in the Node panels and the TUI (owner 2026-11-20: "Just like script and other nodes have
+// A Decision node's definition in the Node panels and the host (owner 2026-11-20: "Just like script and other nodes have
 // icons, I want decision nodes to have icons as well. Also the node tab should display, like the script node, full info
 // (maybe collapsed) on the decision prompts etc."). One model (workflowDecisionDefinition) for the Definition view's Node
-// panel, a Workflow's Node panel and the TUI, in the same words; the question as the compiler's IR writes it
+// panel, a Workflow's Node panel and the host, in the same words; the question as the compiler's IR writes it
 // (packages/sdk/src/workflow/compiler.ts, WorkflowIRDecisionQuestion).
 // Run: node --test packages/app/ui/core/test/workflow-decision-definition.test.mjs
 import test from "node:test";
@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { WORKFLOW_DECISION_TYPE_LABELS, workflowDecisionDefinition, workflowDecisionTypeLabel } from "../src/workflow-decision.js";
 import {
-    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore, selectWorkflowViewModal,
+    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore,
 } from "../src/index.js";
 import { projectWorkflow } from "../src/workflow-view.js";
 import { NodeFacts } from "../../react/src/workflow-tab.js";
@@ -219,63 +219,4 @@ test("a Workflow's Node panel shows the same question, closed, beside its result
     // A section of its own: the same component, from the node or from its definition.
     assert.equal(render(DecisionQuestionSection, { node: selected }), render(DecisionQuestionSection, { definition: workflowDecisionDefinition(selected) }));
     assert.equal(render(DecisionQuestionSection, {}), "");
-});
-
-async function tuiLines(states, { run = true, capability = CAPABILITY } = {}) {
-    const stateId = states[0].id;
-    const shown = run
-        ? readModel({ graph: { revision: 1, initial: stateId, states }, nodeExecutions: [],
-            run: { agentModels: { [stateId]: { model: "shared-decision:review-decision" } } } })
-        : readModel({ graph: { revision: 1, initial: stateId, states }, noRun: true });
-    const transport = { getSessionEventsBefore: async () => [], readWorkflow: async () => shown };
-    const store = createStore(appReducer, createInitialState({ mode: "local" }));
-    const controller = new PilotSwarmUiController({ store, transport });
-    store.dispatch({ type: "ui/workflowDecision", decision: capability });
-    store.dispatch({ type: "sessions/loaded", sessions: [
-        { sessionId: "owner", title: "Triage session", status: "idle", model: "shared-chat:gpt-chat" },
-        { sessionId: "wf", title: "Workflow: triage", status: "running", sessionKind: "workflow", parentSessionId: "owner" },
-    ] });
-    store.dispatch({ type: "sessions/selected", sessionId: "wf" });
-    store.dispatch({ type: "history/set", sessionId: "wf", history: buildHistoryModel([]) });
-    store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { readModel: shown, readModelRunId: null } });
-    await controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    store.dispatch({ type: "ui/modal", modal: { ...store.getState().ui.modal, selectedNodeId: stateId, detailsScroll: 0 } });
-    return selectWorkflowViewModal(store.getState(), 120).detailsLines.map(line => line.text);
-}
-
-test("the TUI says the same question in the same words, as plain lines", async () => {
-    const lines = await tuiLines([CHOICE, DONE], { run: false });
-    const at = lines.indexOf("Decision question · Choice · 3 options");
-    assert.ok(at >= 0, lines.join("\n"));
-    assert.deepEqual(lines.slice(at, at + 11), [
-        "Decision question · Choice · 3 options",
-        "Instructions:",
-        "  Which team should handle this ticket? Read the whole ticket, not only its title.",
-        "  Route outages to engineering even when the customer mentions a refund.",
-        "Options:",
-        "  engineering — Bugs and outages",
-        "  billing — Payments and refunds",
-        "  support — Account access",
-        "Confidence threshold: Below 80% confidence → uncertain",
-        "Limit: 30 s",
-        `Model: ${DEFAULT_MODEL} · Cluster Decision Default`,
-    ]);
-
-    const score = await tuiLines([SCORE, DONE], { run: false });
-    const from = score.indexOf("Decision question · Score · 4 levels");
-    assert.ok(from >= 0, score.join("\n"));
-    assert.deepEqual(score.slice(from + 1, from + 9), ["Instructions:", "  How severe is this incident?", "Levels:",
-        "  0 — Cosmetic", "  1 — Minor", "  2 — Major", "  3 — Critical", "  The score is a number from 0 (Cosmetic) to 3 (Critical)."]);
-    assert.ok(!score.some(line => line.startsWith("Confidence threshold:")));
-
-    const noul = await tuiLines([NOUL_PLAIN, DONE], { run: false, capability: UNAVAILABLE });
-    assert.ok(noul.includes("Decision question · Yes or no"), noul.join("\n"));
-    assert.ok(noul.includes("  No descriptions of yes and no: the instructions alone decide."));
-    assert.ok(noul.includes("Model: No eligible Cluster Decision Default"));
-    assert.ok(!noul.some(line => /noul/i.test(line)));
-
-    // In a run, the run's own model line (the Decision summary's) is the only one.
-    const inRun = await tuiLines([CHOICE, DONE]);
-    assert.ok(inRun.includes("Decision question · Choice · 3 options"), inRun.join("\n"));
-    assert.deepEqual(inRun.filter(line => line.startsWith("Model:")), ["Model: shared-decision:review-decision"]);
 });

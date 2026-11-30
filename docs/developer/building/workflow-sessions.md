@@ -158,12 +158,12 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   error) as formatted JSON. A Decision visit's Output is its semantic result
   in words (`Uncertain · selected engineering · 75% confidence · threshold
   80% · …`), never its raw output. Live it is the node's current visit (a
-  chosen branch's, or the visit chosen with the TUI's `[` `]`); while that
+  chosen branch's, or the visit chosen with the portal's `[` `]`); while that
   visit runs, the latest earlier result is shown apart as `Result · visit 1`.
   Each node execution row of a read has `inputPreview` (500 characters, as
   `outputPreview`); a cut preview says "Start only." and **Show all** reads
   the visit's whole input and output with one execution read
-  (`execution.input` beside `execution.result`). The TUI's details show the
+  (`execution.input` beside `execution.result`). The portal's details show the
   same visit's `Input:` line beside its `Output:` line, and `f` reads a cut
   input whole.
 - **Agent sessions: `session: continue | new`** (owner 2026-11-09; I8). `continue`
@@ -365,7 +365,7 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   **Load older** (that session's older page); **Load older visits** reads the
   run's older history. A later visit of a continued agent session names the visit whose base
   instructions it carries instead of repeating them.
-- **Removed** from the Workflow tab, the session list and the terminal UI:
+- **Removed** from the Workflow tab and the session list:
   the Notices bell and the Publish review (and the draft and publish words of
   the YAML editors). Each notice moved to where it applies (the revision line,
   one line over the graph, the Workflow state, the Log) or went away. The
@@ -376,7 +376,7 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   its time ("Running · 2:45"): the Workflow picker shortens first, and when
   the row still cannot hold them, the run's buttons move to a line of their
   own. Fitting the graph keeps it clear of its zoom controls at the bottom.
-- **Terminal UI:** the same model. `w` opens the Workflow pane for the session
+- **Shared controller:** the same projection model underpins the portal Workflow tab
   (its selected Workflow, an agent session's own Workflow at that node, else
   its newest Workflow); Esc goes back to the session. In the session list, `c`,
   `d` and `D` act on the highlighted Workflow row (`c` and `d` open its
@@ -483,7 +483,7 @@ from the session). The Node panel and the node's tooltip show it
 (`Model: … · chosen at start` or `· from the session`); before a visit has run,
 an inherited model reads `from the session · now …`, the session's current one.
 The agent's Log shows the model each visit's agent session used (`Model now: …` when
-only the session's current one is known), the TUI's node details have a
+only the session's current one is known), the portal's node details have a
 `Model:` line, the start receipt names the chosen models, and a person's
 Start dialog lists what each agent node will use (a person does not choose
 models there; Run again reuses its Workflow's). A session leaves the map out unless the person asks for a model or the
@@ -570,23 +570,63 @@ lists them; a connection without them keeps the stage 1 grouping above):
   YAML, and the input schema and errors without what their author wrote; Start,
   Delete and Run again are off and say why.
 - **Timeline** (the replay of stage 2.4, FU-26, as a viewing mode). Every
-  Workflow, running or ended, has a timeline under its graph: **Step back**,
-  **Play**/**Pause**, **Step on**, a slider over its visits (arrow keys, Page
-  Up and Page Down by ten, Home, End) and **Live**, which reads **Latest**
-  once the run has ended. With no visit yet its controls are off and it says
-  "No steps yet". The slider's scale is time: each visit sits at the moment
+  Workflow, running or ended, has a timeline under its graph: five icons
+  that never move (**Full rewind**, **Step back**, **Play**/**Pause**, **Step
+  forward**, **Full forward**), then a slider over its visits (arrow keys, Page
+  Up and Page Down by ten, Home, End). A control that cannot act is off, not
+  hidden. A status on the graph's top-left says **● Live**, **Latest** (an
+  ended run at its end) or **Replay · time · step visit n**. Its words are read
+  aloud from a separate status line that changes only when the mode changes
+  (Live, Latest, Replay) or after a step the person moved to, not on Play's
+  steps or new live visits. A fit keeps the graph clear of the status and of
+  the zoom controls in any graph height; to do so it may zoom out as far as
+  0.05. With no visit yet the controls are off and the slider's
+  value says "No steps yet". The slider's scale is time: each visit sits at the moment
   it began, between the run's start (its session's creation) and the newest
   visit (UXP-TL-04). A visit therefore keeps its place while older visits
   load and new ones arrive; only the scale's growth at the right end moves it
-  a little to the left. The words beside the slider have a width of their
-  own, so the slider's length does not change with them.
+  a little to the left. A click or tap on the track before the oldest visit
+  loaded loads the older visits and shows the one begun at that moment.
   - **Live** is the default. The slider's right end is the newest visit; the
     graph shows the Workflow as it is now and follows new visits. Live never
     changes the step a person selected.
   - **History.** **Step back** from Live shows the visit before the newest;
-    **Step back** and **Step on** move one visit, and the slider any. **Step
-    on** from the visit before the newest, the slider at its right end, End, or
-    **Live** returns to Live. At a visit the graph shows each step as it stood
+    **Step back** and **Step forward** move one visit, and the slider any.
+    **Step forward** from the visit before the newest, the slider at its right
+    end, End, or **Full forward** returns to Live. **Full rewind** shows the
+    first visit, loading older ones first (at most 25 pages per press). It
+    reaches the start only when the server says no older page is left and the
+    timeline still keeps the first visit (it keeps 20,000).
+  - **Seeking older visits.** A tap on the track before the oldest visit
+    loaded, **Full rewind** (the run's start) and **Step back** from the
+    oldest visit loaded (the visit sorted just before it, by its id: time,
+    then visit number, then id, so one begun in the same millisecond is not
+    skipped) are one kind of step: a seek (`workflow-timeline-seek.js`, one
+    pure reducer that also owns the loader: one read at a time, by
+    generation). While it loads, the view stays where it was (Live, Latest or
+    the visit shown), the thumb waits at the moment sought, and **Full
+    forward** is on (also from Live) to end it. Each read joins one already
+    under way (the controller answers a second caller with the read in
+    flight; there is no polling). A newer seek replaces the moment sought and
+    the read goes on; only the latest moves the view. Where a seek lands is
+    read from the visits the timeline KEEPS (at most 20,000), after each
+    render and each read answered: a moment is reached when a kept visit began
+    before it (every visit of a millisecond is then loaded) or none older is
+    left. A moment older than the oldest visit kept, once older ones were let
+    go, lands on the oldest kept at once, never reading on. If a page fails,
+    25 pages run out or the moment was let go, the seek ends and the status
+    adds "— the start could not be loaded", with the reason in its tooltip;
+    another press goes on. Full forward, Live, Play, a step or a node
+    chosen ends a seek; so does leaving the run (another Workflow, another
+    view). Pages that arrive afterwards only load. The guarantee: after that
+    cleanup the UI starts no new paging batch. A
+    controller request already in flight may still finish reading its
+    sections (executions, then any other section with an older cursor); its
+    answer is kept for that run and does not move the view. The status
+    line read aloud empties a few seconds after each announcement; the badge
+    is the current status while browsing. The timeline never
+    selects a node: the Node panel and **Step re-run** use the node the person
+    selected, and only without one the visit shown. At a visit the graph shows each step as it stood
     when that visit began (a visit that ended later is shown running, one that
     began later is not reached, and a send's delivery and the recipient's check
     show only from when they happened), and the Node panel follows that visit:
@@ -626,13 +666,13 @@ lists them; a connection without them keeps the stage 1 grouping above):
     reads older events, page by page, until it is there (the portal keeps at
     most about 3,000 events of a session); otherwise it says "This visit's
     line is not among the Log lines loaded".
-  - The timeline reads the stored visits only; **Load older visits** reads a
-    long run's older ones (a running run's too). It keeps every visit of the
+  - The timeline reads the stored visits only; **Full rewind** and **Step
+    back** read a long run's older ones (a running run's too). It keeps every visit of the
     run it has seen, so a visit shown never leaves it while the loaded pages
     and events move on with a long run; **Step back** from the oldest visit
     seen loads the older ones first, then shows the one before.
   - On a phone the timeline is one row of 44 px targets ("Older" for **Load
-    older visits**). The terminal UI draws no graph, so it has no timeline and
+    older visits**).
     no lit transitions; its run views are unchanged.
 
 **An agent's test of a revision, on request (stage 2.2).** Testing is
@@ -704,9 +744,9 @@ whether the caller may change it); a person's changes are
 `saveSessionWorkflowDefinition`, `startSessionWorkflowDefinition` and
 `deleteSessionWorkflowDefinition` (see the [API reference](../../api/reference.md)).
 
-**Known limits:** the terminal UI still groups a session's Workflows by name, as
+**Known limits:** legacy views group a session's Workflows by name, as
 in stage 1, and has no revision picker, save or Compare. A person (via Web API,
-portal, TUI, or MCP `workflow_definition` `start`) starts a Workflow of a
+portal, or MCP `workflow_definition` `start`) starts a Workflow of a
 session's definition with no captured session tool grant: literal `callTool`
 requirements (other than `child_workflows`) fail at Start with
 `409 WORKFLOW_TOOLS_UNAVAILABLE`, and successful MCP starts of revisions with a
@@ -738,7 +778,9 @@ workflow, a link) instead of its cron.
   an unrelated step. The graph is fitted to its area once, the first time it
   is shown. After that, when the area changes size (a pane opens, closes or is
   resized), the zoom stays and the graph's top-left stays in place; only **Fit
-  to screen** fits it again. Its zoom and position are kept for this workflow,
+  to screen** fits it again. On a phone, opening or closing the panes keeps
+  the zoom too, and moves the selected step (else the replay's or the latest
+  one) into view when it is not. Its zoom and position are kept for this workflow,
   so switching tabs, panels or sessions and back shows it exactly as you left
   it. Use **Zoom in**, **Zoom out** and **Fit to screen** at its bottom left. With **Move the
   graph** (the hand, on by default) drag the background to move the graph,
@@ -781,7 +823,7 @@ workflow, a link) instead of its cron.
   Everyone who can read the graph can read its labels and notes: do not put
   secrets there. The graph's Notes marker has a hover title; the Node panel
   shows the complete state and route notes on desktop and phone. Definition
-  notes open above the graph. The TUI details and structured tool reads also
+  notes open above the graph. The portal details and structured tool reads also
   include notes. Agents must preserve these fields when rewriting YAML unless
   asked to change them.
   Optional fields stay absent when unwritten, so old compiled hashes stay
@@ -1000,7 +1042,7 @@ gate on top. The write-time check stays authoritative. It is the one field every
 surface reads (agent, SDK, Web, MCP, portal), on the overview, history pages
 and a single execution alike; there is no second copy. An
 unqualified direct read never assumes consent authority. The portal shows the full proposal before its
-controls. The TUI directs the person to the portal. Test answers are simulated
+controls. The portal directs the person to the portal. Test answers are simulated
 interceptions and create no live consent audit. Consent does not grant
 permission for downstream protected operations.
 
@@ -1310,8 +1352,10 @@ The local fields `definition.currentRevision`,
 use them. A Workflow without the stored session-definition pin returns
 `definition.source: null`. Do not infer a source from a matching name or
 the owner's current definition. Portal and terminal labels say
-"Saved definition revision 2"; a local number beside it is called
-"Workflow copy revision 1".
+"Saved definition revision 2" (the portal's Workflow header shows "Rev 2",
+with the full words as its tooltip and accessible name; a narrow phone shows
+it in the state's details); a local number
+beside it is called "Workflow copy revision 1".
 
 ## Finite change watchers
 
@@ -1714,7 +1758,7 @@ Design for this: keep the coordinator alive and idle (the model and pattern 1), 
 ### Workflows are always on, with the full engine
 
 Workflows need no setting (owner decisions, 2026-11-08): every worker, the
-portal, the MCP server and the terminal UI have them, with the full engine.
+portal and the MCP server have them, with the full engine.
 Every worker serves session orchestration 1.0.83 (the latest version) and
 the Workflow controller (1.1.0 for new runs, and 1.0.0 for runs started at
 it), so every Workflow can use agent, parallel and
@@ -1738,7 +1782,7 @@ and a person can send workflow commands.
   `workflow-testing` only with test mode. `load_skill` serves them to every
   session. The skills index lists them where Workflows are on in the session (a
   Base V1 session's index, and Base V2's), and not while they are off.
-- The portal and the terminal UI always show the Workflow button, tab, pane,
+- The portal always shows the Workflow button, tab, pane,
   `w` key and Workflow rows.
 - MCP always registers `read_workflow`, `list_creatable_workflows`,
   `create_session_for_workflow`, and `read_workflow_skill`, projects
@@ -1821,7 +1865,7 @@ and its tests stay. One deployment flag shows it again:
 
 | Setting | Effect |
 |---|---|
-| `PILOTSWARM_WORKFLOW_TEST_MODE=on` (exactly `on`; off by default) | The `update_workflow` operations `test`, `test_respond` and `test_advance` are declared to agents and taken from them; a person's workflow commands (Web API, MCP) take them and the bootstrap lists them, so the portal and the terminal UI show test controls and test runs. The base guidance mentions the test notice. |
+| `PILOTSWARM_WORKFLOW_TEST_MODE=on` (exactly `on`; off by default) | The `update_workflow` operations `test`, `test_respond` and `test_advance` are declared to agents and taken from them; a person's workflow commands (Web API, MCP) take them and the bootstrap lists them, so the portal show test controls and test runs. The base guidance mentions the test notice. |
 
 Off, agents are not declared the test operations, and an agent's tool answers
 one exactly as an operation that does not exist (the unknown operation's
@@ -1829,7 +1873,7 @@ refusal, with no word of testing); so does a person's command (Web API, MCP).
 "Absent" means an unknown operation, not an unknown route: there is no test
 route, so `POST /api/v1/sessions/{id}/workflow/commands` with a test operation
 answers `400 WORKFLOW_COMMAND_INVALID`, exactly as any unknown operation does
-(an unknown route would be 404). The portal and the terminal UI show no test
+(an unknown route would be 404). the portal show no test
 control or test run: a workflow read says `testMode: true` only while the flag
 is on, and the screens show test runs only on that word. Stored test
 runs are kept but not shown: the workflow read (SDK, Web API, MCP) does not

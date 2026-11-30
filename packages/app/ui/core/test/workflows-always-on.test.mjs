@@ -1,4 +1,4 @@
-// Workflows are always on (owner 2026-11-08T08:03Z): the portal's and the terminal UI's shared model shows them with no
+// Workflows are always on (owner 2026-11-08T08:03Z): the portal's shared model shows them with no
 // opt-in. There is no switch in the state, a stale `ui/workflowsEnabled` action changes nothing, Workflow rows are kept,
 // the side pane shows its Workflow tab, the terminal's w opens the Workflow view and its help names the Workflow keys,
 // and the attention refresh reads a running Workflow.
@@ -69,20 +69,6 @@ test("the side pane shows its Workflow tab with no opt-in", () => {
     assert.equal(shownSidePaneTab(store.getState()), "workflow");
     store.dispatch({ type: "ui/sidePaneTab", tab: "workspace" });
     assert.equal(shownSidePaneTab(store.getState()), "workspace");
-});
-
-test("the terminal's w opens the Workflow view, and its help names the Workflow keys, with no opt-in", async () => {
-    const { controller, store } = harness();
-    store.dispatch({ type: "sessions/loaded", sessions: ROWS });
-    store.dispatch({ type: "sessions/selected", sessionId: "r1" });
-    await controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    assert.equal(store.getState().ui.modal?.type ?? null, "workflowView");
-    await controller.handleCommand(UI_COMMANDS.CLOSE_MODAL);
-    store.dispatch({ type: "ui/modal", modal: { type: "help" } });
-    const text = selectHelpModal(store.getState()).rows.map(row => row.map(run => run.text).join("")).join("\n");
-    assert.match(text, /Workflow pane for this session/);
-    assert.match(text, /workflow view:/);
-    assert.match(text, /new session \/ refresh/);
 });
 
 test("the attention refresh reads the running Workflow with no opt-in", async () => {

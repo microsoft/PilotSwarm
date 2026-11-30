@@ -328,7 +328,7 @@ enforced by tests here:
 ### user-token-manager (published package — the user's tool)
 
 - Package at `agent-packages/user-token-manager/` (agent.md + manifest),
-  published shared: `node packages/app/tui/bin/tui.js agents push
+  published shared: `node packages/app/cli/bin/cli.js agents push
   ./agent-packages/user-token-manager --shared` (dev:
   `PILOTSWARM_DEV_USER=ada PILOTSWARM_API_URL=…`).
 - The session-manager gate attaches the SAME `createQuotaTools`, with

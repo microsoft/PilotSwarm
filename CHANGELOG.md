@@ -2,9 +2,6 @@
 
 ## Unreleased
 
-No CMS migration and no session orchestration or Workflow controller version
-change.
-
 ### A Start refused by a definition delete no longer holds a child slot
 
 A Start of a session's Workflow definition that ran at the same moment as a
@@ -13,6 +10,159 @@ and made no run, but the Workflow session it had claimed still counted against
 the session's 50 running sub-agents and Workflows (#409). The same was true of
 a Start interrupted before its admission whose definition was deleted later.
 Such a claim can never run, and it is no longer counted.
+
+### Workflow portal layout, timeline and dialogs
+
+- Portal: a selected Workflow node's ring is thicker (2.5 px inside, 1 px
+  outside, with a soft glow; 3 px on an end and a join bar) and its colour
+  is the theme's cyan a quarter of the way to its text: brighter on a dark
+  theme, darker on a light one (github-dark 10.3:1, github-light 6.2:1 on the
+  graph's ground). The node does not move. The keyboard's focus has its own
+  marker, a dashed line in the foreground colour, so a focused node never
+  looks selected and a focused, selected node shows both; an end shows it
+  around its ring, and a parallel's join shows its selection and focus on
+  itself.
+- Portal (phones): a long failure's open details scroll in a box measured
+  from the room the tab has, maximized or restored, so the timeline stays in
+  view; in a tab too short for the graph's 120 px and the timeline (a phone
+  held sideways, restored), the view scrolls and the graph keeps its 120 px.
+- Portal: the Workflow panel's tabs follow the WAI-ARIA tabs pattern (one
+  Tab stop; the arrow keys, Home and End move along them; Enter or Space
+  shows one and the focus stays on it, also when the panel opens or closes).
+  Back and Forward treat Run, the Workflows list and the Definition view as
+  three places. A narrowing header hides "Workflow", then "Definition" and
+  "Rev", and only then the clock. The run row's Re-run of and Spawned by
+  chips show the keyboard's focus. On phones, the ✕ of Link copied, Manage
+  session and Share canvas is a 44 x 44 px target.
+- Portal: Back and Forward keep one place per screen shown (Definition, the
+  Workflows list or Run, keyed on what the Workflow tab rendered, a Run
+  opened from the session list too). The current place is reconciled to what
+  is shown; a deleted Workflow's Runs are dropped, while a Definition or list
+  reached from it stays (under its owner); places next to each other that
+  become the same are merged, keeping the newest, also after a reload. A
+  place keeps the definition and revision it displayed, so Back shows it even
+  if another definition has become the default since.
+- Portal (phones): opening or closing the panes keeps the graph's zoom (it
+  had fitted the whole graph into the room left, 10 x 3 px nodes on a 320 px
+  phone) and moves the selected step, else the replay's or the latest one,
+  into view; Fit still shows the whole graph. A selected end has the
+  selection's 3 px ring around its own ring, set off by a gap, with a glow.
+  Compare's From and To are drawn in the theme (WebKit drew them white). The
+  Definition view's words give way as whole parts (who saved it, then the
+  version, then the time), never cut. The Definition picker keeps one width
+  in every view. Row two keeps row one's padding at 320 px. A click or tap
+  on the timeline where the visits are not loaded yet loads them and shows
+  the visit begun then (it showed the oldest one loaded); the view stays
+  and the thumb waits at that place while they load, and a newer step (a
+  second place, Full forward) wins.
+
+- Portal (phones): Panes is an icon toggle (its name and tooltip say
+  "Panes — Node, Log, Variables"); it opens the panes at the one shown last
+  and closes them. The panes' bar has × at its right end instead of
+  "← Graph"; Back still closes them, and closing returns the focus to Panes.
+  Open panes no longer cover the graph: they share the screen with it (under
+  the graph and its timeline; beside them, on the right, on a phone held
+  sideways). Nothing is inert: a tap selects a node (an open Node pane shows
+  it), zoom, Fit and the timeline work, and the graph keeps at least 120 px.
+  Every close (×, Panes, Back) returns the focus to Panes; a long failure's
+  open details scroll in their own box. A tablet's overlay panel (800 px) has
+  × instead of "← Graph" too.
+
+- Portal: the Workflow timeline is one row of five icons and the slider: Full
+  rewind (the first step, loading older visits as needed), Step back, Play or
+  Pause, Step forward and Full forward (the newest). The icons never move; one
+  that cannot act is off. On a touch screen (a tablet too) they are 44 px. The
+  words beside the slider, Latest, Load older visits and the timeline's Re-run
+  from here… are gone. A status on the graph's top-left says "● Live" (a
+  running Workflow following new steps), "Latest" (an ended run at its end) or
+  "Replay · 19:11:51 · pr_ready visit 1". A screen reader hears it when the
+  mode changes or after a step you moved to, not on each step Play shows. Fit
+  keeps the graph clear of the status and of the zoom controls, even in a short
+  graph. Full rewind reaches the start only when every older page is read.
+  Full rewind, a Step back from the oldest step loaded and a tap on the track
+  before it are one seek of older steps: the view stays where it was while
+  they load (Full forward, on also from Live, ends it), a newer seek replaces
+  the moment sought, and only the latest moves the view. If a page fails or
+  25 pages run out, the view stays and the status adds "the start could not
+  be loaded" (press again to go on). A moment older than the 20,000 steps the
+  timeline keeps shows the oldest kept at once, with the same words. Step back
+  shows the step just before, also one begun in the same millisecond. A node
+  selected, another Workflow or leaving the view also ends a seek; pages
+  arriving after it only load.
+- Portal: a Workflow's Re-run split (⟳ ▾) is two icons at the end of its
+  second header row, in the style of VS Code's debug toolbar: Step re-run
+  ("Re-run from <node> (visit n)…") and Full re-run (Run again…, Restart in
+  the success colour) at the right end. Step re-run uses the node you selected;
+  only with no node selected does it use the step a replay shows. It is off
+  when neither applies. The timeline no longer selects a node. The Node panel no longer has Re-run
+  from here…; the failure banner keeps its own.
+- Portal: selecting a node (a click, a tap, a second tap or the keyboard) only
+  selects it. The Node, Log and Variables panel opens only from its tabs (Panes
+  on a phone); an open Node panel shows the node selected. The panel's tabs are
+  icons (Node, Log, Variables; Revisions and Test in the Definition view), each
+  named by its word, with a hint in its tooltip.
+- Portal: the Definition view has two header rows. Its second row holds Rev,
+  YAML, Compare, Start…, Delete… and, when they apply, Make a copy and Use it
+  for the next Workflow as icons; then the revision's words ("by the session ·
+  23:41 · version 1.0.2 · newest"), muted. The words give way in order (who
+  saved it, the version, the time; newest or older last), and the whole is the
+  tooltip. The line of words under the row is gone. The stage 1 view's "Not the
+  newest: show the newest" is an icon in its row.
+- Portal (phones only, maximized or not): the Workflow screen gives the graph
+  more room. A Workflow's controls are two rows: the Definition picker, the
+  Workflow picker ("#2/2"), the view icons and maximize; then the state with
+  its time, "Rev 3" only when it fits beside the whole state (for example an
+  ended Workflow at 390 px, or a phone held sideways; never at 320 px), Pause,
+  Stop…, Step re-run, Full re-run and Panes,
+  all 44 px targets at 320 px too. The state is a
+  button: a tap shows the whole state, the start, the revision and the
+  Workflow's lineage (Re-run of, Re-run as, Spawned by). Each state has its own
+  shape, so colour is never the only cue. Panes opens the bottom sheet at the pane shown
+  last and moves the focus to its tab; Node, Log and Variables are tabs inside
+  it, and the row of tabs under the graph is gone. The Definition view has the
+  same two rows (Rev in the first, next to the Definition picker; YAML,
+  Compare, Start…, Delete… and Panes in the second; a package's Make a copy and
+  Use it for the next Workflow, when both apply, behind one Package icon), and
+  the Workflows list has Start… in its header. The graph's controls are one
+  strip at its bottom-right corner: Zoom out, Zoom in, Fit and ⓘ for the
+  definition's notes, without the React Flow label. At 390 × 844, maximized, the graph of a running Workflow grows from
+  559 px to 693 px.
+- Portal (every layout: desktop, tablet and phone, maximized or not): the
+  Workflow panel's header is two rows. The view icons are Definition,
+  Workflows and Run, at the end of the first row in every view. Workflows
+  (and "All Workflows" in the Workflow picker) always shows the list of
+  Workflows, and Run opens the Workflow shown last again, as its row in the
+  list does: its row is selected and Back returns to the list. Run is off
+  until a Workflow is opened, and again when that Workflow is deleted. They
+  replace the "Back to Workflows" line and the phone's ‹. Outside the
+  phone's compact layout, the Workflow's second row has the Workflow picker,
+  the state and "Rev 3 · 19:11:33 · 0:19" instead of "Saved definition
+  revision 3 · …"; the full words are its tooltip and its name. Re-run sits
+  at the end of that row instead of on a line of its own. The Definition
+  view's Rev picker, YAML, Compare, Start… and Delete… are its second row.
+  When the panel is narrow, the words "Workflow" (under 720 px), then the
+  clock time (under 560 px), then "Definition" and "Rev" (under 480 px) go
+  first; Rev, the time taken and the buttons stay, and the buttons do not
+  move when the state changes. Back, Forward and a reload keep the
+  definition a list shows. On a touch screen, Zen and Full screen in the
+  panel's header are 44 px targets.
+- Portal: a dialog taller than the screen scrolls again, so its main action
+  stays reachable. The dialog's frame stays put and its body scrolls between
+  the title and the buttons. Before, the Start and Run again dialogs of a
+  Workflow with many inputs cut off Start, also on a desktop. Link copied,
+  Share canvas and the budget sheets keep the same pinned frame, and
+  Regenerate Context and Session Lifecycle scroll as one body. On a phone, the
+  title and ✕ share one row, and the text of every dialog (Link copied,
+  Manage session, Share canvas, the budget sheets, the Master of Agents
+  dialogs and the Message of the day too) is 1 px smaller. On any touch
+  screen, a tablet too, dialog fields are 16 px or more, so iOS does not
+  zoom; before, Regenerate Context's text box was 13 px, Share canvas's access
+  select about 11 px and the budget sheets' inputs 13 px. Tablet text keeps
+  its size. While the phone's bottom sheet is open, the
+  graph and the timeline under it are out of the Tab order, also when they
+  appear after it opened; a tablet's panel leaves them working. A Re-run item
+  that cannot be offered because the Workflow could not be read, or was not
+  found, says so.
 
 ## 0.8.20 — 2026-11-29
 

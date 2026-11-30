@@ -1,4 +1,4 @@
-// Workflow Simplified stage 2.1c, FU-17: an agent node's tool limit in words, the same in the portal and the TUI, from
+// Workflow Simplified stage 2.1c, FU-17: an agent node's tool limit in words, from
 // the graph's `tools` (describeWorkflowState shows it only for a state that sets one): "None (it can only finish the
 // step)" for `tools: none`, the names for a list, and nothing for a state without a limit.
 //
@@ -7,9 +7,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import {
-    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore, selectWorkflowViewModal,
-} from "../src/index.js";
 import { projectWorkflow, workflowAgentTools } from "../src/workflow-view.js";
 import { workflowNodeSummary } from "../src/workflow-node-summary.js";
 import { WorkflowNodeContent } from "../../react/src/workflow-panels.js";
@@ -41,17 +38,4 @@ test("the tool limit in words, from the graph; the Node details say it only for 
         if (words === null) assert.ok(!html.includes("Tools"), id);
         else assert.ok(html.includes("Tools") && html.includes(words), `${id}: ${words}`);
     }
-});
-
-test("the TUI's node details say the tool limit as the portal does", async () => {
-    const transport = { getSessionEventsBefore: async () => [], readWorkflow: async () => model };
-    const store = createStore(appReducer, createInitialState({ mode: "local" }));
-    const controller = new PilotSwarmUiController({ store, transport });
-    store.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "wf", title: "Workflow: limited", status: "running", sessionKind: "workflow" }] });
-    store.dispatch({ type: "sessions/selected", sessionId: "wf" });
-    store.dispatch({ type: "history/set", sessionId: "wf", history: buildHistoryModel([]) });
-    store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { readModel: model, readModelRunId: null } });
-    await controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    const lines = selectWorkflowViewModal(store.getState(), 110).detailsLines.map(line => line.text);
-    assert.ok(lines.includes("Tools: None"), lines.join("\n"));
 });

@@ -2,14 +2,14 @@
 
 For installation and runnable local/CI setup steps, see [Local tests and CI setup](local-ci-and-tests.md).
 
-This guide is for contributors changing PilotSwarm itself: the SDK runtime, worker/session plumbing, TUI, plugins, prompts, or deployment story.
+This guide is for contributors changing PilotSwarm itself: the SDK runtime, worker/session plumbing, portal, plugins, prompts, or deployment story.
 
 ## Repo Map
 
 The two most important packages are:
 
 - `packages/sdk/` — durable runtime, worker, client, orchestration, CMS, plugin loading, model providers
-- `packages/app/tui/` — shipped TUI/CLI wrapper around the SDK
+- `packages/app/host/` — shipped portal/CLI wrapper around the SDK
 
 The rest of the repo mostly supports those two packages:
 
@@ -42,23 +42,22 @@ Files that matter most:
 - [`packages/sdk/src/management-client.ts`](../../../packages/sdk/src/management-client.ts)
 - [`packages/sdk/src/types.ts`](../../../packages/sdk/src/types.ts)
 
-### TUI / CLI
+### Portal / Host / CLI
 
-Touch `packages/app/tui/` when you are changing:
+Touch `packages/app/host/`, `packages/app/cli/`, `packages/app/ui/`, or `packages/app/web/` when you are changing:
 
-- layout and rendering
-- observer/poller lifecycle
-- session switching behavior
-- slash commands and input handling
-- local vs remote TUI boot flow
+- browser portal layout, components, and rendering
+- observer/poller lifecycle and session switching
+- portal server host glue (`NodeSdkTransport`, `plugin-config`, embedded workers)
+- headless CLI commands (`pilotswarm auth`, `pilotswarm agents`)
 
 Files that matter most:
 
-- [`packages/app/tui/src/app.js`](../../../packages/app/tui/src/app.js)
-- [`packages/app/tui/src/platform.js`](../../../packages/app/tui/src/platform.js)
-- [`packages/app/tui/src/index.js`](../../../packages/app/tui/src/index.js)
-- [`packages/app/tui/bin/tui.js`](../../../packages/app/tui/bin/tui.js)
-- [`packages/app/tui/package.json`](../../../packages/app/tui/package.json)
+- [`packages/app/host/src/index.js`](../../../packages/app/host/src/index.js)
+- [`packages/app/host/src/node-sdk-transport.js`](../../../packages/app/host/src/node-sdk-transport.js)
+- [`packages/app/cli/bin/cli.js`](../../../packages/app/cli/bin/cli.js)
+- [`packages/app/web/server.js`](../../../packages/app/web/server.js)
+- [`packages/app/package.json`](../../../packages/app/package.json)
 
 ### Prompt / Plugin Surface
 
@@ -146,25 +145,25 @@ shared activity guards and identical recorded schedules. Never reset durable sta
 controller upgrade. See [Duroxide's versioning best practices](https://github.com/microsoft/duroxide/blob/main/docs/versioning-best-practices.md);
 its explicit version-pin option is the Workflow policy described here.
 
-### Changing the TUI
+### Changing the portal
 
-The TUI is a shared stack across:
+The portal is a shared stack across:
 
 - `packages/app/ui/core/` — controller, reducer, selectors, shared formatting
 - `packages/app/ui/react/` — shared React component tree
-- `packages/app/tui/` — terminal host, input handling, platform adapter, boot flow
+- `packages/app/host/` — terminal host, input handling, platform adapter, boot flow
 
 Start with:
 
-- [TUI Architecture](../../architecture/tui.md)
-- [TUI Design And Implementor Guide](./tui-implementor-guide.md)
+- [portal Architecture](../../architecture/system.md)
+- [portal Design And Implementor Guide](./working-on-pilotswarm.md)
 
 Before changing rendering behavior:
 
 - identify whether the issue lives in shared state/view models vs terminal-host rendering
 - check session-switch paths and observer lifecycle
 - check whether the change also affects portal/shared rendering helpers
-- keep keybinding docs and TUI maintenance notes in sync
+- keep keybinding docs and portal maintenance notes in sync
 
 ### Changing prompts, tool contracts, or agent behavior
 
@@ -212,15 +211,15 @@ npm run build --workspace=packages/sdk
 ./scripts/run-tests.sh                         # full test suite (vitest)
 ./scripts/run-tests.sh --suite=smoke           # just smoke tests
 cd packages/sdk && npx vitest run test/local/smoke-basic.test.js  # single file
-node --check packages/app/tui/bin/tui.js
+node --check packages/app/cli/bin/cli.js
 ```
 
 For the broader local-only runtime test matrix, see [Local Integration Test Plan](./local-integration-test-plan.md).
 
 Useful end-to-end flows:
 
-- `npm run tui` — local embedded workers
-- `npm run tui:remote` — client-only TUI against remote workers
+- `npm run portal:start` — local embedded workers
+- `npm run portal:start` — client-only portal against remote workers
 - `node --env-file=.env packages/sdk/examples/chat.js`
 - `node --env-file=.env.remote packages/sdk/examples/worker.js`
 

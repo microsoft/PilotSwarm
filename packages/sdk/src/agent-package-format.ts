@@ -595,7 +595,7 @@ export function stageAgentPackageDir(rootDir: string): StagedAgentPackage {
     // The changelog ships whether or not the manifest remembered to declare
     // it. Manifest mode is otherwise strict — only declared paths are staged —
     // which silently dropped every CHANGELOG.md not listed in `include`, the
-    // one file the portal and TUI render per package and the one the Agent
+    // one file the portal renders per package and the one the Agent
     // Manager refuses to publish without. Enforcing an entry and then dropping
     // the file is the worst combination: the check passes and the artifact
     // ships without it.

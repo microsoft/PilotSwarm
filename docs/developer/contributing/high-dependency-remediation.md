@@ -17,7 +17,7 @@ Refresh both before implementing: advisories and available fixed versions change
 | 1: portal/MCP runtime | `fast-uri@3.1.2` via app -> MCP SDK -> `ajv` | `3.1.6`; evaluate the existing `3.1.8` dependency PR | 78, 77, 76, 54, 50, 48 |
 | 1 | `ip-address@10.2.0` via app -> MCP SDK -> `express-rate-limit` | `10.3.1` | 57 |
 | 1 | `hono@4.12.18` direct in app and via MCP SDK/`@hono/node-server` | `4.12.25`; evaluate the existing `4.13.5` dependency PR | 39 |
-| 1 | `ws@8.19.0` direct in app and via Ink | `8.21.0` | 28 |
+| 1 | `ws@8.19.0` direct in app | `8.21.0` | 28 |
 | 1 | `path-to-regexp@8.3.0` via app -> Express -> router | `8.4.0` | 5 |
 | 2 | `@grpc/grpc-js@1.14.3` via OpenTelemetry gRPC exporters | `1.14.4` | 26, 25 |
 | 2 | `protobufjs@8.0.1` via OpenTelemetry transformer; `7.5.8` via gRPC proto-loader | **Both** `8.4.1` and `7.6.1`, on their respective major lines | 35, 34, 16, 14, 13, 12 |
@@ -51,7 +51,7 @@ files and dev servers can be exposed accidentally.
    versions meeting every applicable advisory, including newly published ones.
 2. Regenerate the lockfile without unrelated major bumps. Run `npm ci` and the
    workspace build. Check all duplicate/nested entries, not just hoisted modules.
-3. Batch 1: run SDK API/unit tests and the app's TUI, Web API, shared UI and MCP
+3. Batch 1: run SDK API/unit tests and the app's portal, Web API, shared UI and MCP
    suites, including authentication, transport, URL/import guards and WebSocket
    behavior. Do not infer exploitability solely from an advisory's title.
 4. Batch 2: exercise telemetry registration and shutdown with local OTLP

@@ -4,7 +4,7 @@
  * Provides public APIs for listing sessions, renaming, cancelling,
  * deleting, model listing, session dumps, and status watching.
  *
- * This is the management surface for TUI and admin tools.
+ * This is the management surface for the portal and admin tools.
  * It replaces direct usage of private client internals, raw duroxide
  * client handles, and raw CMS catalog handles.
  *
@@ -12,6 +12,13 @@
  */
 
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
+import {
+    DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH,
+    ORCHESTRATION_VERSION_RETIRED_CODE,
+    extractSessionOrchestrationVersion,
+    isRetiredSessionOrchestrationVersion,
+    retiredSessionOrchestrationError,
+} from "./orchestration-version.js";
 import {
     RESPONSE_LATEST_KEY,
     commandResponseKey,
@@ -373,6 +380,7 @@ function isIgnorableCancelError(error: unknown): boolean {
 }
 
 function isIgnorableRestartCommandError(error: unknown): boolean {
+    if ((error as any)?.code === ORCHESTRATION_VERSION_RETIRED_CODE) return true;
     const message = String((error as any)?.message || error || "");
     return isIgnorableCancelError(error) || /not started|status=(?:missing|notfound|unknown)/i.test(message);
 }
@@ -576,6 +584,7 @@ function sessionViewFromCmsRow(row: SessionRow): PilotSwarmSessionView {
         orchestrationVersion: undefined,
         createdAt: row.createdAt.getTime(),
         updatedAt: row.updatedAt?.getTime(),
+        ...(row.deletedAt ? { deletedAt: row.deletedAt.getTime() } : {}),
         iterations: row.currentIteration ?? 0,
         parentSessionId: row.parentSessionId ?? undefined,
         viewerGroupId: row.groupId ?? undefined,
@@ -618,6 +627,7 @@ export interface PilotSwarmSessionView {
     orchestrationVersion?: string;
     createdAt: number;
     updatedAt?: number;
+    deletedAt?: number;
     iterations?: number;
     parentSessionId?: string;
     /** The requesting viewer's private group placement for this session's root. */
@@ -692,6 +702,20 @@ export interface ListSessionsPageOptions {
     includeDeleted?: boolean;
     /** Restrict the page to system sessions, regular sessions, or keep both. */
     systemFilter?: "all" | "only" | "exclude";
+    /**
+     * Optional inclusive lower bound (epoch ms or Date) on `updated_at` for
+     * incremental delta sync.
+     *
+     * Delta callers MUST:
+     * 1. Pass `includeDeleted: true` to receive soft-delete tombstones (`deletedAt`),
+     *    because soft deletion updates both `deleted_at` and `updated_at` and the
+     *    default `includeDeleted: false` hides deleted rows.
+     * 2. Subtract a safety overlap window (`>= 2,000 ms`, e.g. `lastCutoffMs - 2_000`)
+     *    and deduplicate by `sessionId`, because `sessions.updated_at` uses
+     *    PostgreSQL transaction-start `now()` so a transaction that started before
+     *    the cutoff and committed after it carries `updated_at < cutoff`.
+     */
+    updatedAfter?: number | Date | null;
     /** When set, restrict rows to what this principal can read (viewer-scoped listing). */
     viewer?: { provider: string; subject: string; systemVisible?: boolean } | null;
     /** When set, root rows carry this principal's private group placement as viewerGroupId. */
@@ -1027,6 +1051,7 @@ export class PilotSwarmManagementClient {
     private _catalog: SessionCatalog | null = null;
     private _factStore: FactStore | null = null;
     private _graphStore: GraphStore | null = null;
+    private _provider: any = null;
     private _duroxideClient: any = null;
     private _modelProviders: ModelProviderRegistry | null = null;
     private _systemAgents: AgentConfig[] = [];
@@ -1089,6 +1114,7 @@ export class PilotSwarmManagementClient {
         } else {
             throw new Error(`Unsupported duroxide store URL: ${storage.duroxide.url}`);
         }
+        this._provider = provider;
         this._duroxideClient = new Client(provider);
 
         // Create CMS catalog
@@ -1156,7 +1182,24 @@ export class PilotSwarmManagementClient {
             this._catalog = null;
         }
         this._duroxideClient = null;
+        this._provider = null;
         this._started = false;
+    }
+
+    /**
+     * @internal Expose initialized storage pools so a co-located PilotSwarmClient
+     * can bind via `_startOnShared(...)` without opening duplicate PG pools.
+     */
+    _sharedClientStorage(): { provider: any; catalog: SessionCatalog; factStore: FactStore } {
+        this._ensureStarted();
+        if (!this._provider || !this._catalog || !this._factStore) {
+            throw new Error("PilotSwarmManagementClient shared storage is not initialized.");
+        }
+        return {
+            provider: this._provider,
+            catalog: this._catalog,
+            factStore: this._factStore,
+        };
     }
 
     private async _readJsonValue<T>(sessionId: string, key: string): Promise<T | null> {
@@ -1338,12 +1381,21 @@ export class PilotSwarmManagementClient {
             if (!cursorSessionId) throw new Error("cursor.sessionId must be a non-empty string");
         }
 
+        let updatedAfterDate: Date | null = null;
+        if (opts.updatedAfter != null) {
+            updatedAfterDate = opts.updatedAfter instanceof Date
+                ? opts.updatedAfter
+                : new Date(opts.updatedAfter);
+            assertValidDate(updatedAfterDate, "updatedAfter");
+        }
+
         const rows = await this._catalog!.listSessionsPage({
             limit: limit + 1,
             cursorUpdatedAt,
             cursorSessionId,
             includeDeleted: opts.includeDeleted,
             systemFilter,
+            updatedAfter: updatedAfterDate,
             viewer: opts.viewer ?? null,
             placement: opts.placement ?? null,
         });
@@ -1600,6 +1652,18 @@ export class PilotSwarmManagementClient {
             latestResponseType: latestResponse?.type,
         };
 
+        const existingLastError = typeof row.lastError === "string" && row.lastError.trim()
+            ? row.lastError.trim()
+            : null;
+        const preserveRetiredLastError = Boolean(
+            existingLastError
+            && (
+                existingLastError.includes(ORCHESTRATION_VERSION_RETIRED_CODE)
+                || existingLastError.includes("retired orchestration version")
+                || existingLastError.includes(DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH)
+            ),
+        );
+
         if (shouldSyncCompletedStatus(terminalStatusInput)) {
             await this._catalog!.updateSession(sessionId, {
                 state: "completed",
@@ -1607,12 +1671,11 @@ export class PilotSwarmManagementClient {
                 waitReason: null,
             }).catch(() => {});
         } else if (shouldSyncFailedStatus(terminalStatusInput)) {
-            const failureMessage =
-                (typeof customStatus?.error === "string" && customStatus.error.trim())
+            const failureMessage = preserveRetiredLastError
+                ? existingLastError
+                : (typeof customStatus?.error === "string" && customStatus.error.trim())
                     ? customStatus.error.trim()
-                    : (typeof row.lastError === "string" && row.lastError.trim())
-                        ? row.lastError.trim()
-                        : null;
+                    : existingLastError;
             await this._catalog!.updateSession(sessionId, {
                 state: "failed",
                 waitReason: null,
@@ -1644,7 +1707,7 @@ export class PilotSwarmManagementClient {
         }
 
         const effectiveError = (liveStatus === "error" || liveStatus === "failed")
-            ? (customStatus.error ?? row.lastError ?? undefined)
+            ? (preserveRetiredLastError ? existingLastError! : (customStatus.error ?? row.lastError ?? undefined))
             : undefined;
 
         return {
@@ -1936,9 +1999,12 @@ export class PilotSwarmManagementClient {
             throw systemSessionProtectedError("delete");
         }
         const deleteReason = reason ?? "Deleted by management client";
+        const orchVersion = await this._readOrchestrationVersion(`session-${sessionId}`);
+        const isRetiredOrchestration = isRetiredSessionOrchestrationVersion(orchVersion);
 
         if (
-            session.status === "pending"
+            isRetiredOrchestration
+            || session.status === "pending"
             || session.orchestrationStatus === "Unknown"
             || session.orchestrationStatus == null
             || session.status === "completed"
@@ -2773,7 +2839,7 @@ export class PilotSwarmManagementClient {
      * Phase 4 / Stage 2.3: Create a coordinating session for a package Workflow Definition `<package>/<name>`:
      * prepare (version-pinned) -> createSession -> attachSessionWorkflowPackage (delete on failure, S2SF-F3) -> kickoff send.
      *
-     * Callers that already hold a started `PilotSwarmClient` (TUI, Portal, MCP direct mode) should pass `options.client`
+     * Callers that already hold a started `PilotSwarmClient` (Portal, MCP direct mode) should pass `options.client`
      * to avoid the per-call cost of starting and initializing a temporary `PilotSwarmClient`.
      */
     async createSessionForWorkflow(ref: string, options: CreateSessionForWorkflowOptions = {}): Promise<CreatedWorkflowCoordinatingSession> {
@@ -3658,6 +3724,7 @@ export class PilotSwarmManagementClient {
                 { code: "REGENERATE_UNSUPPORTED" },
             );
         }
+        await this._assertOrchestrationVersionSupported(`session-${sessionId}`, sessionId, "regenerateSession");
         const store = this._requireProviders();
         if (!this._modelProviders) throw new Error("Provider type catalog is unavailable");
         const actor = session.owner ? await store.lookupUserId(session.owner) : null;
@@ -3797,6 +3864,7 @@ export class PilotSwarmManagementClient {
         }
         // A person's steer into a workflow agent state's subtree is refused; a parent agent's (agent-stamped) passes.
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "steer", opts?.caller?.sender);
+        await this._assertOrchestrationVersionSupported(`session-${sessionId}`, sessionId, "steerSessionTurn");
         // The flag gates new steers only. The catalog checks it under the
         // session row lock after its request-id retry lookup, so a retry of
         // an already recorded request id still gets its first answer (or
@@ -3851,6 +3919,7 @@ export class PilotSwarmManagementClient {
         if (target?.sessionKind === "workflow") {
             return { outcome: "no_active_turn", detail: "a Workflow session has no turn; stop or cancel its Workflow instead" };
         }
+        await this._assertOrchestrationVersionSupported(`session-${sessionId}`, sessionId, "stopSessionTurn");
         const added = await this._turnControlAdd(sessionId, "stop", reason, requestId, opts?.caller);
         if ("refused" in added) {
             if (added.refused === "legacy_turn") {
@@ -5292,6 +5361,11 @@ export class PilotSwarmManagementClient {
         }
         // A workflow agent state's subtree takes no human prompts (R13); an agent-stamped message passes.
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "prompt", options?.sender);
+        const orchId = `session-${sessionId}`;
+        // Boundary 3: check retired version BEFORE terminal-state checks so a
+        // session already failed by a retired sentinel still returns the
+        // actionable ORCHESTRATION_VERSION_RETIRED error.
+        await this._assertOrchestrationVersionSupported(orchId, sessionId, "sendMessage");
         if (session.status === "failed" || session.status === "cancelled") {
             throw new Error(
                 `Session ${sessionId.slice(0, 8)} is a terminal orchestration and cannot accept new messages.`,
@@ -5308,7 +5382,6 @@ export class PilotSwarmManagementClient {
                 `Session ${sessionId.slice(0, 8)} is a completed terminal orchestration and cannot accept new messages.`,
             );
         }
-        const orchId = `session-${sessionId}`;
         await this._assertOrchestrationLive(orchId, sessionId, "sendMessage");
         await this._catalog!.updateSession(sessionId, {
             state: "running",
@@ -5347,6 +5420,29 @@ export class PilotSwarmManagementClient {
      * caller sees an actionable error and can retry through the start-aware
      * path (`PilotSwarmSession.send` → `_ensureOrchestrationAndSend`).
      */
+    private async _readOrchestrationVersion(orchId: string): Promise<string | null> {
+        if (!this._duroxideClient || typeof this._duroxideClient.getInstanceInfo !== "function") {
+            return null;
+        }
+        try {
+            const info = await this._duroxideClient.getInstanceInfo(orchId);
+            return extractSessionOrchestrationVersion(info);
+        } catch {
+            return null;
+        }
+    }
+
+    private async _assertOrchestrationVersionSupported(
+        orchId: string,
+        sessionId: string,
+        operation: string,
+    ): Promise<void> {
+        const version = await this._readOrchestrationVersion(orchId);
+        if (isRetiredSessionOrchestrationVersion(version)) {
+            throw retiredSessionOrchestrationError(version!, { sessionId, operation });
+        }
+    }
+
     private async _assertOrchestrationLive(
         orchId: string,
         sessionId: string,
@@ -5375,6 +5471,7 @@ export class PilotSwarmManagementClient {
                 `Use PilotSwarmSession.send (which starts the orchestration on the first turn) instead of the management enqueue path.`,
             ), { orchestrationNotStarted: true });
         }
+        await this._assertOrchestrationVersionSupported(orchId, sessionId, operation);
     }
 
     /**

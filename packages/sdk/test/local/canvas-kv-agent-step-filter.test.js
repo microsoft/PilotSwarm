@@ -43,7 +43,7 @@ import { FilesystemArtifactStore } from "../../src/index.ts";
 import { compileWorkflow } from "../../src/workflow/compiler.ts";
 import { WORKFLOW_CONTROLLER_VERSION, workflowLiveControllerInstanceId } from "../../src/workflow/runtime.ts";
 import { nodeExecutionIdFor } from "../../src/workflow/store.ts";
-import { NodeSdkTransport } from "../../../app/tui/src/node-sdk-transport.js";
+import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { canvasArtifactFilename } from "../../api/src/canvas-slots.js";
 import { writeCanvasKv } from "../../dist/canvas-kv.js";
 import { createCanvasOperations } from "../../dist/canvas-operations.js";

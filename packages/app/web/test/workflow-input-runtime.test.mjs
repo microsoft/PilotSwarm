@@ -136,7 +136,7 @@ test("answer, steer and event to an agent state's subtree keep the SDK refusal; 
     await assert.rejects(runtime.call("sendSessionEvent", { sessionId: "child", eventName: "nudge", data: { a: 1 } }, as("alice")), deniedExactly("child"));
 
     await runtime.call("sendAnswer", { sessionId: "plain", answer: "yes", options: { expectedQuestion: "q-1", sender: { kind: "agent", sessionId: "forged" } } }, as("alice"));
-    await runtime.call("steerSessionTurn", { sessionId: "plain", options: { prompt: "faster", origin: "tui", caller: { sender: { kind: "agent" }, viewer: { principal: { provider: "dev", subject: "mallory" } } } } }, as("alice"));
+    await runtime.call("steerSessionTurn", { sessionId: "plain", options: { prompt: "faster", origin: "api", caller: { sender: { kind: "agent" }, viewer: { principal: { provider: "dev", subject: "mallory" } } } } }, as("alice"));
     await runtime.call("sendSessionEvent", { sessionId: "plain", eventName: "nudge", data: { a: 1 } }, as("alice"));
 
     const [, , answer, answerOptions] = calls.find(([m, s]) => m === "sendAnswer" && s === "plain");
@@ -152,7 +152,7 @@ test("answer, steer and event to an agent state's subtree keep the SDK refusal; 
     assert.equal(steerOptions.prompt, "faster");
     assert.equal(steerOptions.caller.sender.kind, "user");
     assert.equal(steerOptions.caller.sender.subject, "alice");
-    assert.equal(steerOptions.caller.sender.origin, "tui");
+    assert.equal(steerOptions.caller.sender.origin, "api");
     // The viewer is the runtime's own (normalizeOwnerPrincipal of the signed-in caller: provider, subject, email, displayName)
     // and its role decision; nothing of the forged caller survives anywhere in what reaches the transport.
     assert.deepEqual(Object.keys(steerOptions.caller).sort(), ["sender", "viewer"]);

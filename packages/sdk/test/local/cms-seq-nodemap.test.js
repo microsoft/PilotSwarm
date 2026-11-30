@@ -150,7 +150,7 @@ async function testMgmtGetSessionEvents(env) {
         console.log(`  Response: "${response?.slice(0, 60)}"`);
         assertNotNull(response, "Should get a response");
 
-        // Use management client to read events (same API the TUI will use)
+        // Use management client to read events (same API the host will use)
         const { PilotSwarmManagementClient } = await import("pilotswarm-sdk");
         const mgmt = new PilotSwarmManagementClient({
             store: env.store,

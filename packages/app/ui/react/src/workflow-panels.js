@@ -557,16 +557,16 @@ export function workflowNodeDetailsVisit(node, { runId, selection, branch, repla
  * value when the preview was cut short); for an agent node how its session works, what its agent is told (folded) and Open
  * the agent session; a parallel node's For each and branches; and Next, one line per outcome in words, each selecting the
  * node it names, then what happens when it fails. Its visits, one by one, are in the Log. From the shared model
- * (workflowNodeSummary), as the TUI says it.
+ * (workflowNodeSummary), as the host says it.
  *
  * Owner 2026-11-20: the visit shown, with its Input and Output (WorkflowVisitSection): live, the visit chosen for exactly
- * this run and node (`selection`, the view's selectedExecution, as the TUI's [ ] choose it), else the node's current visit
+ * this run and node (`selection`, the view's selectedExecution, as the host's [ ] choose it), else the node's current visit
  * (a chosen branch's); while the timeline shows a moment (`replay`: { frame, picked }, picked when a branch was chosen
  * then), the replayed visit itself on its own node, else the node's latest visit by then. `visits`: every loaded visit as
  * recorded, for the output a visit recorded after the moment shown. Its output is the node's result; only live, while
- * the visit shown runs, is an earlier visit's result shown apart, said as that visit's. Phase 3 I7: `rerun` ({ stateOf(visit,
- * node), open(executionId, mode), numberOf, workflowNumber }) offers Re-run from here… for the visit shown, and numbers the
- * Workflows a reused or supplied visit came from.
+ * the visit shown runs, is an earlier visit's result shown apart, said as that visit's. Phase 3 I7: `rerun` ({ numberOf,
+ * workflowNumber }) numbers the Workflows a reused or supplied visit came from (owner 2026-11-30T04:30Z: Re-run from here… is
+ * the header's Step re-run, not a button here).
  */
 export function WorkflowNodeSummary({ selected, nodes, select, openSession = null, runId = null, executionValues = null, onReadWholeValue = null,
     branchIndex = null, onBranch = null, onLog = null, sections = null, replay = null, visits = null, selection = null, sessionName = null, rerun = null }) {
@@ -581,7 +581,6 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
         ? workflowNodeSummary(selected, { execution: visit ?? current, sessionName }).receive : null;
     const io = visit ? workflowVisitIo(selected, visit, { recorded: workflowRecordedVisit(visits, visit), atMs: replay?.frame?.atMs ?? null,
         numberOf: rerun?.numberOf ?? null, workflowNumber: rerun?.workflowNumber ?? null }) : null;
-    const rerunState = rerun && visit ? rerun.stateOf(workflowRecordedVisit(visits, visit) ?? visit, selected) : null;
     const apart = summary.result && (!io || (!replay && io.output.kind === "pending" && summary.result.executionId !== io.id)) ? summary.result : null;
     const apartVisit = apart && io ? (selected.executions ?? []).find(item => item?.id === apart.executionId) : null;
     const result = apart ? { ...apart, label: `${apart.label}${Number.isSafeInteger(apartVisit?.ordinal) ? ` · visit ${apartVisit.ordinal}` : ""}` } : null;
@@ -590,8 +589,6 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
     const canRead = Boolean(result?.truncated && onReadWholeValue && runId && result.executionId);
     const known = id => nodes.some(node => node.id === id);
     return h("div", { className: "ps-wf-summary" },
-        rerunState ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-node", "data-execution": visit.id,
-            disabled: !rerunState.enabled, title: rerunState.title, onClick: () => rerun.open(visit.id, rerunState.mode) }, "Re-run from here…") : null,
         summary.what ? h("p", { className: "ps-wf-what", "data-node-what": "true" }, summary.what) : null,
         summary.notes ? h("section", { className: "ps-workflow-notes", "aria-label": "Notes" },
             h("h3", null, "Notes"), h("div", null, summary.notes)) : null,
@@ -852,7 +849,7 @@ export function WorkflowNodeContent({ tab, selected, nodes, select, runOutput, r
 // `ui.workflowViews[sessionId].selectedRunId`, where null is the live run. Nothing here fetches: the controller's
 // ensureWorkflowReadModel reads the selected run, and the projection overlays only that run's own model.
 
-// The options, labels and notes are the shared run picker model (ui-core), so the portal and the TUI show the same runs.
+// The options, labels and notes are the shared run picker model (ui-core), so the portal show the same runs.
 export { workflowRunPickerModel };
 
 /** Select a run (null for the live run). Only the selection changes; the controller reads that run's model for it. */
@@ -1478,7 +1475,7 @@ export function WorkflowRevisionCompare({ controller, sessionId, latest, reads }
     const compared = workflowRevisionCompare(reads, from, to);
     const options = Array.from({ length: latest }, (_, index) => index + 1);
     const pick = (label, value, onChange, field) => h("label", { style: { display: "inline-flex", alignItems: "center", gap: 4 } }, label,
-        h("select", { className: "ps-workflow-input", value, "data-field": field, onChange: event => onChange(Number(event.target.value)) },
+        h("select", { className: "ps-workflow-input ps-wf-compare-select", value, "data-field": field, onChange: event => onChange(Number(event.target.value)) },
             options.map(revision => h("option", { key: revision, value: revision }, `Revision ${revision}${revision === latest ? " (latest)" : ""}`))));
     return h(CompareView, { label: "Compare versions", from, to, compared, pickers: [pick("From", from, setFrom, "compare-from"), pick("To", to, setTo, "compare-to")],
         unparsed: " A revision that does not parse is shown as saved." });
@@ -1508,7 +1505,7 @@ export function WorkflowVersionCompare({ controller, versions, chosen }) {
     }, [controller, before?.sessionId, before?.revision, after?.sessionId, after?.revision]);
     const compared = workflowVersionCompare({ version: before?.label ?? null, read: before?.read ?? null }, { version: after?.label ?? null, read: after?.read ?? null });
     const pick = (label, value, onChange, field) => h("label", { style: { display: "inline-flex", alignItems: "center", gap: 4 } }, label,
-        h("select", { className: "ps-workflow-input", value: value ?? "", "data-field": field, onChange: event => onChange(event.target.value) },
+        h("select", { className: "ps-workflow-input ps-wf-compare-select", value: value ?? "", "data-field": field, onChange: event => onChange(event.target.value) },
             list.map(item => h("option", { key: item.key, value: item.key }, `Version ${item.label ?? item.version}`))));
     return h(CompareView, { label: "Compare two versions", from: before?.label ?? "", to: after?.label ?? "", compared, kind: "versions",
         pickers: [pick("From", from, setFrom, "compare-from-version"), pick("To", to, setTo, "compare-to-version")],

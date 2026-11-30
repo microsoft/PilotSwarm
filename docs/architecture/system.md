@@ -11,7 +11,7 @@ PilotSwarm is a **transparent durability layer underneath the GitHub Copilot SDK
 
 The API surface mirrors the Copilot SDK exactly. Internally, each SDK call is "remoted" through a duroxide orchestration to a worker node where a real `CopilotSession` runs. The developer never sees orchestrations, activities, event queues, or blob stores.
 
-For the main session state machine itself, see [Main Orchestration Loop](./orchestration/loop.md). For the terminal UI architecture, see [TUI Architecture](./tui.md). For the client-facing Web API (`/api/v1`), see the [Web API reference](../api/reference.md).
+For the main session state machine itself, see [Main Orchestration Loop](./orchestration/loop.md). For the client-facing Web API (`/api/v1`), see the [Web API reference](../api/reference.md).
 
 ### Core Principles
 
@@ -103,7 +103,7 @@ Five components, three data stores:
 - **SessionProxy** (one per active session) wraps a real **Copilot SDK/CLI Session**. Executes LLM turns and returns results to the orchestration.
 - **CMS** (PostgreSQL) holds the session catalog — metadata, state, titles, timestamps, and session events. The **client** writes lifecycle metadata and the **worker** writes runtime events. Duroxide orchestration state is eventually consistent with CMS. CMS is accessed through the `SessionCatalogProvider` interface, allowing alternative backends (e.g. CosmosDB) in the future.
 
-**The Web API edge.** In deployed environments, client apps do not open SQL connections. The portal server hosts a versioned Web API — HTTP `/api/v1` plus WebSocket `/api/v1/ws` — and performs the client-side CMS/duroxide operations above on the caller's behalf. The TUI (`pilotswarm remote --api-url <portal-url>`), the browser portal, and SDK clients in web mode (`new PilotSwarmClient({ apiUrl })`) all ride this API; the isomorphic `pilotswarm-sdk/api` package provides the transport. Workers are unchanged — `PilotSwarmWorker` always connects directly to the datastore with `{ store }`. Direct `{ store }` client construction remains for portal-host/worker embedding and internal testing only. See the [Web API reference](../api/reference.md).
+**The Web API edge.** In deployed environments, client apps do not open SQL connections. The portal server hosts a versioned Web API — HTTP `/api/v1` plus WebSocket `/api/v1/ws` — and performs the client-side CMS/duroxide operations above on the caller's behalf. The browser portal, headless CLI (`pilotswarm auth` / `pilotswarm agents`), MCP server, and SDK clients in web mode (`new PilotSwarmClient({ apiUrl })`) all ride this API; the isomorphic `pilotswarm-sdk/api` package provides the transport. Workers are unchanged — `PilotSwarmWorker` always connects directly to the datastore with `{ store }`. Direct `{ store }` client construction remains for portal-host/worker embedding and internal testing only. See the [Web API reference](../api/reference.md).
 
 ### 3.1.1 Activities as the SessionProxy
 
@@ -210,7 +210,7 @@ All activity bodies are one-liners. All logic lives in `ManagedSession` (turn ex
 +----------------------+       +---------------------------+       +-------------------------------+
 |  Laptop / Browser    |       |  Portal Server (:3001)    |       |  PostgreSQL                   |
 |                      | HTTPS |                           |       |                               |
-|  TUI (--api-url)     |<----->|  Web API                  |<----->|  duroxide_copilot schema      |
+|  portal (--api-url)     |<----->|  Web API                  |<----->|  duroxide_copilot schema      |
 |  SDK web client      |/api/v1|  /api/v1 + /api/v1/ws     |  SQL  |    (orchestration history,    |
 |  ({ apiUrl })        | (+ws) |  (embeds direct client)   |       |     work items, timers)       |
 |  Browser portal      |       |                           |       |                               |
@@ -245,7 +245,7 @@ All activity bodies are one-liners. All logic lives in `ManagedSession` (turn ex
                                   +-------------------+
 ```
 
-The Web API is part of the existing portal process (port 3001), not a separate service — existing ingress covers `/api/v1` and `/api/v1/ws`, and readiness stays `/api/health`. A TUI or SDK user needs exactly one value: the portal URL. Workers never go through the API — they speak SQL and blob directly. Operators can still point a client straight at the store (`pilotswarm remote --store "$DATABASE_URL"`), but that is an internal/operator path, not the client-app path.
+The Web API is part of the existing portal process (port 3001), not a separate service — existing ingress covers `/api/v1` and `/api/v1/ws`, and readiness stays `/api/health`. A portal or SDK user needs exactly one value: the portal URL. Workers never go through the API — they speak SQL and blob directly. Operators can still pass `--store "$DATABASE_URL"` to `pilotswarm agents` as a break-glass path, but Web API mode is the supported path.
 
 ### 3.3 Data Flow Summary
 
@@ -747,7 +747,7 @@ complete_agent / cancel_agent / delete_agent:
 
 Child sessions communicate with their parent via `sendToSession` — a general-purpose activity that enqueues a message on any session's event queue. Children also report completion status through their orchestration's `customStatus`, which the parent polls via `getStatus()`.
 
-The CMS tracks parent–child relationships via the `parentSessionId` column on the sessions table. The TUI uses this to render a tree view of sessions.
+The CMS tracks parent–child relationships via the `parentSessionId` column on the sessions table. The portal uses this to render a tree view of sessions.
 
 ### 8.6 Data Flow
 

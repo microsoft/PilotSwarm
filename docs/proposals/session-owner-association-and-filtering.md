@@ -2,7 +2,7 @@
 
 **Status:** Draft  
 **Date:** 2026-04-20  
-**Scope:** shared session catalog, management surfaces, shared TUI/web UI
+**Scope:** shared session catalog, management surfaces, shared portal/web UI
 
 ## Summary
 
@@ -47,7 +47,7 @@ When auth is disabled:
 - inherit owner metadata to child sessions spawned from a user-owned parent
 - keep system sessions explicitly unowned
 - expose owner metadata through the existing management/session-list surfaces
-- add owner-aware filtering in the shared TUI/web UI
+- add owner-aware filtering in the shared portal/web UI
 - avoid mutating stored session titles just to show initials
 
 ## Non-Goals

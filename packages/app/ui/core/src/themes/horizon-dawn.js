@@ -87,7 +87,7 @@ const horizonDawnTheme = createTheme({
         brightCyan: "#8fe1fb",
         brightWhite: "#ffffff",
     },
-    tui: {
+    palette: {
         surface: PANEL,
         border: BORDER,
         selectionBackground: "#153d59",

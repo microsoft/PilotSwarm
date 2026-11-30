@@ -33,6 +33,25 @@
 export { PilotSwarmClient, PilotSwarmSession } from "./client.js";
 export type { SessionEventHandler } from "./client.js";
 export { PilotSwarmWorker } from "./worker.js";
+export {
+    DURABLE_SESSION_LATEST_VERSION,
+    DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION,
+    DURABLE_SESSION_RETIRED_MIN_VERSION,
+    DURABLE_SESSION_RETIRED_MAX_VERSION,
+    DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH,
+    DURABLE_SESSION_LEGACY_ARCHIVE_URL,
+    DURABLE_SESSION_LEGACY_BUILD_DOC,
+    ORCHESTRATION_VERSION_RETIRED_CODE,
+    extractSessionOrchestrationVersion,
+    isRetiredSessionOrchestrationVersion,
+    retiredSessionOrchestrationError,
+} from "./orchestration-version.js";
+export type { RetiredSessionOrchestrationError } from "./orchestration-version.js";
+export {
+    DURABLE_SESSION_ORCHESTRATION_NAME,
+    DURABLE_SESSION_ORCHESTRATION_REGISTRY,
+    DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS,
+} from "./orchestration-registry.js";
 export { FEATURE_ALWAYS_ON_NOTICE, FEATURE_FLAGS, FeatureFlagError, FeatureFlagResolutionError, isAlwaysOn } from "./feature-flags.js";
 export type { FeatureKey, FeatureDecision, FeatureDefinition, FeatureSetting, ResolveOptions } from "./feature-flags.js";
 export { FeatureFlagCache } from "./feature-flag-cache.js";
@@ -73,6 +92,8 @@ export type {
 } from "./management-client.js";
 export { SessionManager } from "./session-manager.js";
 export { ManagedSession } from "./managed-session.js";
+export { TurnEventBatcher } from "./session-proxy.js";
+export type { TurnEventBatcherOptions } from "./session-proxy.js";
 export { SessionBlobStore, createSessionBlobStore } from "./blob-store.js";
 export { FilesystemSessionStore, FilesystemArtifactStore } from "./session-store.js";
 export { PgFactStore, createFactStoreForUrl, createGraphStoreForUrl, resolveFactsTarget, isEnhancedFactStore, EnhancedFactsUnsupportedError } from "./facts-store.js";

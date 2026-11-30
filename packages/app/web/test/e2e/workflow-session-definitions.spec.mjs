@@ -13,7 +13,8 @@
 //
 // Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs (from packages/app/web, after build).
 // PS_E2E_SHOT_DIR, when set, receives screenshots of each state for review.
-import { test, expect } from "@playwright/test";
+import { test, expect, chromium, webkit } from "@playwright/test";
+import { clickNode, openWorkflowPanel } from "./workflow-panel.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { startStubServer } from "./stub-server.mjs";
@@ -53,7 +54,7 @@ test.beforeAll(async () => { stub = await startStubServer(0, { sessionCount: 1 }
 test.afterAll(async () => { await new Promise((resolve) => stub.server.close(resolve)); });
 
 const workflowTab = (page) => page.locator(".ps-wf-tab").filter({ visible: true }).first();
-const viewSwitch = (tab, name) => tab.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name, exact: true });
+const viewSwitch = (tab, name) => tab.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name, exact: true });
 
 /**
  * The session, its two definitions (hn-top-watch: revision 1 by the session, 2 by Affan Dar, 3 by the session with errors; Workflows
@@ -288,10 +289,11 @@ test("session definitions: one option per definition; each revision says who sav
     expect(state.starts[0]).toMatchObject({ definitionId: "def-hn", revision: 2, runAgainOf: null, inputs: { topic: "ai agents" } });
     expect(state.starts[0].operationId).toMatch(/^ui-start-/);
     // The new Workflow is shown once its row is read: #3, running revision 2.
-    await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
     await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible({ timeout: 15_000 });
+    // Owner 2026-11-30T03:17Z: Start presses Run (the Workflow shown); the row says "Rev 2".
+    await expect(main.locator('[data-action="show-run"]')).toHaveAttribute("aria-pressed", "true");
     await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#3 of 3");
-    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^revision 2/);
+    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^Rev 2/);
     expect(errors).toEqual([]);
 });
 
@@ -436,7 +438,7 @@ test("a Workflow says the revision it runs; Run again… starts that revision; D
     await expect(list.locator(`[data-session-id="${W1}"] .ps-wf-list-version`)).toHaveText("revision 1");
     await list.getByRole("button", { name: "Open hn-top-watch #1", exact: true }).click();
     await expect(main.locator(`.ps-wf-body[data-session-id="${W1}"]`)).toBeVisible();
-    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^revision 1/);
+    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^Rev 1Saved definition revision 1/);
     // Its read model is in (its graph is drawn), so its inputs are known.
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
     // Run again: the same revision, filled with #1's inputs; the request names #1, not a revision (Q10).
@@ -453,7 +455,7 @@ test("a Workflow says the revision it runs; Run again… starts that revision; D
     expect(state.starts).toHaveLength(1);
     expect(state.starts[0]).toMatchObject({ definitionId: "def-hn", runAgainOf: W1, revision: null, inputs: { topic: "rust" } });
     await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible({ timeout: 15_000 });
-    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^revision 1/);
+    await expect(main.locator(".ps-wf-bar.is-run .ps-wf-bar-text")).toHaveText(/^Rev 1Saved definition revision 1/);
 
     // Delete… asks first; Keep it sends nothing.
     await viewSwitch(main, "Definition").click();
@@ -670,6 +672,11 @@ async function routePackages(page) {
         }
         if (pathname.endsWith(`/sessions/${COORD_ID}/workflow-definitions/update-package`) && req.method() === "POST") {
             state.updates.push(req.postDataJSON());
+            // Review R5-1: a test may hold the update (`updateGate`) or refuse it (`updateRefused`).
+            if (state.updateGate) await state.updateGate;
+            if (state.updateRefused) {
+                return route.fulfill({ status: 409, json: { ok: false, error: { code: "PACKAGE_CHANGED", message: "The package changed; read it again." } } });
+            }
             state.locked.revisions.push(pkgRevision(2, "1.3.0"));
             state.locked.currentRevision = 2;
             state.locked.newestValidRevision = 2;
@@ -767,25 +774,163 @@ test("the picker card's safety words are wholly visible as the details open, at 
 });
 
 // Review S2UI-F8: on a phone a package definition's Make a copy and Use it for the next Workflow are 44 px targets.
-test("S2UI-F8: at 390 px the locked definition's Make a copy and Use it for the next Workflow are 44 px targets", async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    const errors = [];
-    page.on("pageerror", collectPageErrors(errors));
-    const state = await routePackages(page);
-    state.made = true;
-    await page.goto(`http://127.0.0.1:${stub.port}/?session=${COORD_ID}`);
-    const main = await showPanel(page);
-    const banner = main.locator('[data-session-definition="locked"]');
-    await expect(banner.locator('[data-field="package"]')).toHaveText("from release-tools 1.2.0 · locked");
-    for (const action of ["copy", "use-newer"]) {
-        const box = await banner.locator(`[data-action="${action}"]`).boundingBox();
-        expect(box.width, action).toBeGreaterThanOrEqual(44 - 0.01);
-        expect(box.height, action).toBeGreaterThanOrEqual(44 - 0.01);
+// Review header-two-rows R3-4: a phone's Definition view has Rev in row one, and a package with a newer version, which the
+// person may change, has one Package icon in row two for Make a copy and Use it for the next Workflow (YAML, Compare,
+// Start…, Package, Delete… and Panes: six 44 px targets fit a 320 px phone's row). Package opens both, two taps away;
+// Escape returns to it.
+// Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs -g "R3-4" (from packages/app/web, after build).
+for (const [width, height] of [[320, 640], [390, 844], [844, 390]]) {
+    test.describe(`R3-4: a phone (${width} x ${height}, touch)`, () => {
+        test.use({ hasTouch: true, isMobile: true });
+        test(`R3-4: at ${width} px a locked package with a newer version keeps every action reachable at 44 px, in two rows`, async ({ page }) => {
+            await page.setViewportSize({ width, height });
+            const errors = [];
+            page.on("pageerror", collectPageErrors(errors));
+            const state = await routePackages(page);
+            state.made = true;
+            await page.goto(`http://127.0.0.1:${stub.port}/?session=${COORD_ID}`);
+            const main = await showPanel(page);
+            const row = main.locator('.ps-wf-bar.is-def-actions[data-session-definition="locked"]');
+            await expect(row.locator('[data-field="package"]')).toHaveText("from release-tools 1.2.0 · locked");
+            // Rev is in row one, beside the Definition picker.
+            const rev = main.getByRole("combobox", { name: "Revision", exact: true });
+            await expect(rev).toHaveCount(1);
+            expect(await rev.evaluate((element) => element.closest(".ps-wf-tab-head, .ps-wf-bar")?.classList.contains("ps-wf-tab-head"))).toBe(true);
+            const pack = row.locator('[data-action="package"]');
+            await expect(pack).toBeVisible();
+            await expect(pack).toHaveAccessibleName("Package");
+            await expect(pack).toHaveAttribute("aria-expanded", "false");
+            // Row two: one line, nothing sideways, every action whole, in view and 44 px.
+            const measured = await main.evaluate((tab) => {
+                const out = [];
+                const tabBox = tab.getBoundingClientRect();
+                for (const row of tab.querySelectorAll(":scope > header.ps-wf-tab-head, .ps-wf-body > .ps-wf-bar.is-def-actions")) {
+                    for (const element of row.querySelectorAll("button, select")) {
+                        if (!element.getClientRects().length || element.closest("[hidden]")) continue;
+                        const box = element.getBoundingClientRect();
+                        const target = element.tagName === "SELECT" ? element.closest(".ps-wf-picker")?.getBoundingClientRect() ?? box : box;
+                        out.push({ name: element.getAttribute("aria-label") ?? element.dataset.action ?? element.textContent.trim(),
+                            small: target.width < 43.5 || target.height < 43.5, outside: box.left < tabBox.left - 0.5 || box.right > tabBox.right + 0.5 });
+                    }
+                }
+                return { controls: out, sideways: tab.scrollWidth > tab.clientWidth + 1 || document.documentElement.scrollWidth > window.innerWidth + 1 };
+            });
+            expect(measured.sideways, "no sideways overflow").toBe(false);
+            expect(measured.controls.filter((item) => item.small || item.outside), JSON.stringify(measured.controls)).toEqual([]);
+            for (const name of ["YAML", "Compare", "Start…", "Delete…"]) await expect(row.getByRole("button", { name, exact: true })).toBeVisible();
+            await expect(row.locator('[data-action="panes"]')).toBeVisible();
+            // Package opens both, each a 44 px target in view; Escape closes it and returns to Package.
+            await pack.click();
+            await expect(pack).toHaveAttribute("aria-expanded", "true");
+            const group = row.getByRole("group", { name: "Package" });
+            for (const action of ["copy", "use-newer"]) {
+                const item = group.locator(`[data-action="${action}"]`);
+                await expect(item).toBeVisible();
+                const box = await item.boundingBox();
+                expect(box.width, action).toBeGreaterThanOrEqual(44 - 0.01);
+                expect(box.height, action).toBeGreaterThanOrEqual(44 - 0.01);
+                expect(box.x + box.width, `${action} in view`).toBeLessThanOrEqual(width + 0.5);
+            }
+            await expect(group.locator('[data-action="copy"]')).toBeFocused();
+            await shot(page, `r3-4-package-${width}`);
+            await page.keyboard.press("Escape");
+            await expect(group).toBeHidden();
+            await expect(pack).toBeFocused();
+            // Review R4-3: a refused Use it for the next Workflow leaves the row as it was, and the focus on Package.
+            state.updateRefused = true;
+            await pack.click();
+            await group.locator('[data-action="use-newer"]').click();
+            await expect.poll(() => state.updates.length).toBe(1);
+            await expect(main.locator('[data-field="package-notice"]')).toContainText("Update refused");
+            await expect(pack).toBeFocused();
+            // Use it for the next Workflow, two taps away, takes the newer version; the newer version shown has no newer one,
+            // so Package gives way to Make a copy, which takes the focus (review R6-1).
+            state.updateRefused = false;
+            await pack.click();
+            await group.locator('[data-action="use-newer"]').click();
+            await expect.poll(() => state.updates.length).toBe(2);
+            await expect(row.locator('[data-action="package"]')).toHaveCount(0);
+            await expect(row.locator('[data-action="copy"]')).toBeVisible();
+            await expect(row.locator('[data-action="copy"]')).toBeFocused();
+            expect(errors).toEqual([]);
+        });
+    });
+}
+
+// Review header-two-rows R5-1, R6-1, R6-2: the Definition row owns the focus after a package action (Package on a phone, its
+// own button on a desktop). One table, on a phone and on a desktop:
+//   (a) Use newer succeeds: the button pressed is gone; the focus lands on Make a copy.
+//   (b) Use newer is refused: the focus stays where the action left it (Package; the desktop's Use newer).
+//   (c) the person moves the focus to Compare while it is pending, then it is refused: the focus stays on Compare.
+//   (d) the person switches to another definition while it is pending, then it succeeds: no focus moves in the view shown.
+// Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs -g "R6 focus" (from packages/app/web, after build).
+for (const [layout, size, touch] of [["390", { width: 390, height: 844 }, true], ["1440", { width: 1440, height: 900 }, false]]) {
+    for (const [name, outcome] of [["(a) success", "success"], ["(b) refused", "refused"], ["(c) focus moved to Compare, refused", "moved"],
+        ["(d) another definition, success", "switched"]]) {
+        test(`R6 focus (${layout}) ${name}: the package action's focus handoff`, async ({ browser }) => {
+            const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+            const page = await context.newPage();
+            const errors = [];
+            page.on("pageerror", collectPageErrors(errors));
+            const state = await routePackages(page);
+            state.made = true;
+            await page.goto(`http://127.0.0.1:${stub.port}/?session=${COORD_ID}`);
+            const main = await showPanel(page);
+            const row = main.locator('.ps-wf-body > .ps-wf-bar.is-def-actions');
+            const locked = main.locator('.ps-wf-bar.is-def-actions[data-session-definition="locked"]');
+            const definitions = main.getByRole("combobox", { name: "Definition", exact: true });
+            const act = async (action) => {
+                if (touch) {
+                    await locked.locator('[data-action="package"]').click();
+                    await locked.getByRole("group", { name: "Package" }).locator(`[data-action="${action}"]`).click();
+                } else await locked.locator(`[data-action="${action}"]`).click();
+            };
+            if (outcome === "switched") {
+                // A second definition to switch to: Make a copy shows the copy; then back to the locked one.
+                await act("copy");
+                await expect.poll(() => state.copies.length).toBe(1);
+                await expect(main).toHaveAttribute("data-definition", "release-watch");
+                await definitions.selectOption("def-pkg");
+                await expect(main).toHaveAttribute("data-definition", "release-tools/release-watch");
+            }
+            let release;
+            state.updateGate = new Promise((resolve) => { release = resolve; });
+            state.updateRefused = outcome === "refused" || outcome === "moved";
+            await act("use-newer");
+            await expect.poll(() => state.updates.length).toBe(1);
+            const left = touch ? locked.locator('[data-action="package"]') : locked.locator('[data-action="use-newer"]');
+            if (outcome === "moved") {
+                await row.getByRole("button", { name: "Compare", exact: true }).focus();
+            } else if (outcome === "switched") {
+                await definitions.selectOption("def-copy");
+                await expect(main).toHaveAttribute("data-definition", "release-watch");
+                await page.evaluate(() => document.activeElement?.blur());
+            } else {
+                await expect(left).toBeFocused();
+            }
+            release();
+            if (outcome === "success") {
+                await expect(row.locator('[data-action="use-newer"]')).toHaveCount(0);
+                await expect(row.locator('[data-action="package"]')).toHaveCount(0);
+                await expect(row.locator('[data-action="copy"]')).toBeFocused();
+            } else if (outcome === "refused") {
+                await expect(main.locator('[data-field="package-notice"]')).toContainText("Update refused");
+                await page.waitForTimeout(300);
+                await expect(left).toBeFocused();
+            } else if (outcome === "moved") {
+                await expect(main.locator('[data-field="package-notice"]')).toContainText("Update refused");
+                await page.waitForTimeout(300);
+                await expect(row.getByRole("button", { name: "Compare", exact: true })).toBeFocused();
+            } else {
+                await page.waitForTimeout(800);
+                expect(await page.evaluate(() => document.activeElement === document.body), "no focus moved into the definition shown").toBe(true);
+                await expect(main).toHaveAttribute("data-definition", "release-watch");
+            }
+            expect(errors).toEqual([]);
+            await context.close();
+        });
     }
-    expect(errors).toEqual([]);
-});
-
-
+}
 
 // Final review FUI-F1: on a phone held sideways (844 x 390, a touch screen) a session's definition keeps its 44 px targets as at
 // 390 px: the Start dialog's controls (portalled out of the tab), the Delete… at the end of the line under the pickers, and a
@@ -807,7 +952,9 @@ test.describe("FUI-F1: a session's definition on a phone held sideways (844 x 39
         await routeSession(page);
         const main = await openTab(page);
         await main.getByRole("combobox", { name: "Revision", exact: true }).selectOption("2");
-        await target(main.locator('[data-field="latest-workflow"] [data-action="delete"]'), "Delete…");
+        // A phone's Delete… is in the compact header's second row (owner, 2026-11-29), not on the latest-workflow line.
+        await expect(main.locator('[data-field="latest-workflow"]')).toBeVisible();
+        await target(main.locator('.ps-wf-bar.is-def-actions [data-action="delete"]'), "Delete…");
         await main.locator('.ps-wf-head-actions [data-action="start"]').click();
         const start = page.getByRole("dialog", { name: "Start hn-top-watch", exact: true });
         await expect(start).toBeVisible();
@@ -820,19 +967,7 @@ test.describe("FUI-F1: a session's definition on a phone held sideways (844 x 39
         expect(errors).toEqual([]);
     });
 
-    test("FUI-F1 sideways: a locked definition's Make a copy and Use it for the next Workflow are 44 px targets", async ({ page }) => {
-        await page.setViewportSize({ width: 844, height: 390 });
-        const errors = [];
-        page.on("pageerror", collectPageErrors(errors));
-        const state = await routePackages(page);
-        state.made = true;
-        await page.goto(`http://127.0.0.1:${stub.port}/?session=${COORD_ID}`);
-        const main = await showPanel(page);
-        const banner = main.locator('[data-session-definition="locked"]');
-        await expect(banner.locator('[data-field="package"]')).toHaveText("from release-tools 1.2.0 · locked");
-        for (const action of ["copy", "use-newer"]) await target(banner.locator(`[data-action="${action}"]`), action);
-        expect(errors).toEqual([]);
-    });
+    // A locked definition's Make a copy and Use it for the next Workflow sideways: the R3-4 tests at 844 x 390.
 });
 
 // UX2D-F6: a revision saved from another page (the session's row and its Workflows do not change) was not known here until
@@ -868,6 +1003,92 @@ test("UX2D-F6: a revision saved from another page is known when this page is sho
     await expect(newer).toContainText("Revision 5 was saved after the one you are editing.");
     expect(errors).toEqual([]);
 });
+// Review ux-tester-fixes 8: a Definition view's place in Back and Forward keeps the revision chosen in it: an older revision,
+// then a Workflow (which shows its own), then Back to the list and to the Definition view: that revision again.
+// Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs -g "keeps the revision" (from packages/app/web, after build).
+test("Back to a Definition view keeps the revision chosen in it", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeSession(page);
+    await page.route("**/api/v1/bootstrap", (route) => route.fulfill({ json: { ok: true, result: {
+        auth: { principal: { provider: "none", subject: "test", email: "test@example.com", displayName: "Test User" },
+            authorization: { allowed: true, role: "user", reason: "test", matchedGroups: [] } },
+        workflows: { schema: 1, enabled: true } } } }));
+    const main = await openTab(page);
+    const views = main.getByRole("group", { name: "Definition, Workflows or Run" });
+    const revision = main.getByRole("combobox", { name: "Revision", exact: true });
+    await views.locator('[data-action="show-definition"]').click();
+    await revision.selectOption("2");
+    await expect(revision).toHaveValue("2");
+    await views.locator('[data-action="show-workflows"]').click();
+    const open = main.getByRole("button", { name: /^Open hn-top-watch #\d+$/ }).first();
+    await open.click();
+    await expect(views.locator('[data-action="show-run"]')).toHaveAttribute("aria-pressed", "true");
+    const back = page.getByRole("button", { name: /^Back.*\((Alt|Option)\+/ });
+    await back.click();
+    await expect(views.locator('[data-action="show-workflows"]')).toHaveAttribute("aria-pressed", "true");
+    await back.click();
+    await expect(views.locator('[data-action="show-definition"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(revision).toHaveValue("2");
+    expect(errors).toEqual([]);
+});
+
+// UX test 2026-11-30 (WebKit drew Compare's From and To white with faint words): they are drawn as the other Workflow
+// pickers, in the theme's ground and text and its light or dark, in Chromium and in WebKit.
+// Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs -g "From and To" (from packages/app/web, after build).
+test("Compare's From and To are drawn in the theme's ground and text in Chromium and WebKit (390 px)", async () => {
+    test.setTimeout(120_000);
+    for (const [name, type] of [["chromium", chromium], ["webkit", webkit]]) {
+        const browser = await type.launch();
+        try {
+            const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+            const page = await context.newPage();
+            await routeSession(page);
+            const main = await openTab(page);
+            await main.getByRole("combobox", { name: "Revision", exact: true }).selectOption("2");
+            await main.getByRole("button", { name: /^Panes — / }).click();
+            await main.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab", { name: "Revisions", exact: true }).click();
+            for (const field of ["compare-from", "compare-to"]) {
+                const look = await main.locator(`[data-field="${field}"]`).evaluate((element) => {
+                    const style = getComputedStyle(element);
+                    const rgb = (value) => value.match(/[\d.]+/g).slice(0, 3).map(Number);
+                    const luminance = ([r, g, b]) => [r, g, b].map((channel) => { const c = channel / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; })
+                        .reduce((sum, c, at) => sum + c * [0.2126, 0.7152, 0.0722][at], 0);
+                    const [a, b] = [luminance(rgb(style.color)), luminance(rgb(style.backgroundColor))];
+                    const ground = getComputedStyle(document.documentElement).getPropertyValue("--ps-background").trim();
+                    const probe = document.createElement("span"); probe.style.color = ground; document.body.append(probe);
+                    const groundRgb = getComputedStyle(probe).color; probe.remove();
+                    return { appearance: style.appearance || style.webkitAppearance, scheme: style.colorScheme, ground: style.backgroundColor === groundRgb,
+                        contrast: Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 10) / 10 };
+                });
+                expect(look.appearance, `${name} ${field}`).toBe("none");
+                expect(look.scheme, `${name} ${field}`).toBe("dark");
+                expect(look.ground, `${name} ${field}: the theme's ground`).toBe(true);
+                expect(look.contrast, `${name} ${field}: its words`).toBeGreaterThanOrEqual(4.5);
+            }
+            // UX test 2026-11-30 (390 px: "· … · newe…"): the Definition view's words give way as whole parts, in order (who
+            // saved it, the version, the time); nothing is cut and no " · " leads.
+            await main.getByRole("button", { name: "Close panes", exact: true }).click();
+            const parts = await main.locator('[data-field="revision-info"]').evaluate((info) => [...info.children].map((part) => {
+                const box = part.getBoundingClientRect(), dot = part.querySelector(".ps-wf-info-dot");
+                return { key: part.querySelector("[data-field]")?.dataset.field, shown: box.width > 2, cut: part.scrollWidth > Math.ceil(box.width) + 1,
+                    dot: Boolean(dot && dot.getBoundingClientRect().width > 0), inside: box.right <= info.getBoundingClientRect().right + 0.5 };
+            }));
+            const shown = parts.filter((part) => part.shown);
+            expect(shown.length, `${name}: ${JSON.stringify(parts)}`).toBeGreaterThan(0);
+            expect(shown.filter((part) => part.cut || !part.inside), `${name}: whole parts only`).toEqual([]);
+            expect(shown[0].dot, `${name}: no leading " · "`).toBe(false);
+            const order = ["author", "version", "time"];
+            const gone = order.map((key) => parts.find((part) => part.key === key)).filter(Boolean).map((part) => !part.shown);
+            expect(gone, `${name}: the give-way order ${JSON.stringify(parts)}`).toEqual([...gone].sort((a, b) => b - a));
+            await context.close();
+        } finally {
+            await browser.close();
+        }
+    }
+});
+
 // UX round UX2D-F3, F4, F5: on a phone (390 px) every control of a session's definition is a 44 px target: the panel tabs and
 // the Compare pickers, the Start and Delete dialogs' buttons, their Close and Add, the Maximize toggle and the graph's
 // zoom, fit and move buttons (measured raw, within float precision).
@@ -893,13 +1114,17 @@ test("UX2D-F3, F4, F5: at 390 px the panel tabs, Compare pickers, dialog buttons
     await expect(controls.first()).toBeVisible();
     expect(await controls.count()).toBeGreaterThan(2);
     for (const button of await controls.all()) await target(button, `graph control ${await button.getAttribute("aria-label")}`);
+    // A phone has no row of panel tabs (owner, 2026-11-29): Panes opens the sheet, whose tabs are the panels.
+    const panes = main.getByRole("button", { name: /^Panes — / });
+    await target(panes, "Panes");
+    await panes.click();
     const tabs = main.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab");
     for (const tab of await tabs.all()) await target(tab, `panel tab ${await tab.textContent()}`);
     await main.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab", { name: "Revisions", exact: true }).click();
     for (const field of ["compare-from", "compare-to"]) await target(main.locator(`[data-field="${field}"]`), field);
     for (const tab of await main.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab").all()) await target(tab, `sheet tab ${await tab.textContent()}`);
     await shot(page, "ux2d-f3-compare-390");
-    await main.getByRole("button", { name: "← Graph", exact: true }).click();
+    await main.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
     // The Start dialog: Start, Cancel, Close and Add.
     await main.locator('.ps-wf-head-actions [data-action="start"]').click();
     const start = page.getByRole("dialog", { name: "Start hn-top-watch", exact: true });
@@ -928,23 +1153,26 @@ test("UX2D-F3, F4, F5: at 390 px the panel tabs, Compare pickers, dialog buttons
 const centerY = (box) => box.y + box.height / 2;
 async function headParts(main, { phone = false } = {}) {
     const head = main.locator(".ps-wf-tab-head");
+    // Owner, 2026-11-30T03:17Z: the Definition view's Rev picker, YAML, Compare, Start… and Delete… are its second row.
+    const row = main.locator(".ps-wf-body > .ps-wf-bar.is-def-actions");
     return {
+        row,
         head,
         definitionLabel: head.locator("label", { hasText: /^Definition$/ }),
         definitions: main.getByRole("combobox", { name: "Definition", exact: true }),
         definitionFace: head.locator(".ps-wf-picker.is-definition .ps-wf-picker-face"),
-        revLabel: head.locator("label", { hasText: /^Rev$/ }),
+        revLabel: row.locator("label", { hasText: /^Rev$/ }),
         revisions: main.getByRole("combobox", { name: "Revision", exact: true }),
-        revisionFace: head.locator(".ps-wf-picker.is-revision .ps-wf-picker-face"),
-        icons: head.getByRole("group", { name: "Definition or Workflows" }),
-        start: head.locator('.ps-wf-head-actions [data-action="start"]'),
+        revisionFace: row.locator(".ps-wf-picker.is-revision .ps-wf-picker-face"),
+        icons: head.getByRole("group", { name: "Definition, Workflows or Run" }),
+        start: row.locator('.ps-wf-head-actions [data-action="start"]'),
         // Full screen at the end of the row: a desktop's "Full screen canvas", a phone's "Maximize canvas".
         maximize: head.getByRole("button", { name: phone ? "Maximize canvas" : "Full screen canvas", exact: true }),
         info: main.locator('[data-field="revision-info"]'),
     };
 }
 
-test("OF-S2-8: at 1440 px Definition, Rev, the view icons, YAML, Compare and Start… are one labelled row; the detail is the line under it", async ({ page }) => {
+test("OF-S2-8: at 1440 px Definition, the view icons and full screen are one labelled row; Rev, YAML, Compare and Start… the row under it", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
@@ -958,18 +1186,20 @@ test("OF-S2-8: at 1440 px Definition, Rev, the view icons, YAML, Compare and Sta
     await expect.poll(() => parts.definitions.locator("option").allTextContents()).toEqual(["alpha", "hn-top-watch"]);
     // The open list keeps each revision's detail.
     await expect(parts.revisions.locator("option").first()).toHaveText(/^Revision 3 · newest · by the session · .+ · not valid · version 1\.2\.0$/);
-    // One line, in the owner's order.
+    // Two rows, each in the owner's order (2026-11-30T03:17Z).
     const boxes = {};
     for (const name of ["definitionLabel", "definitionFace", "revLabel", "revisionFace", "icons", "start", "maximize"]) boxes[name] = await parts[name].boundingBox();
-    const order = ["definitionLabel", "definitionFace", "revLabel", "revisionFace", "icons", "start", "maximize"];
-    for (let index = 1; index < order.length; index += 1) {
-        expect(boxes[order[index]].x, `${order[index]} after ${order[index - 1]}`).toBeGreaterThan(boxes[order[index - 1]].x);
-        expect(Math.abs(centerY(boxes[order[index]]) - centerY(boxes.definitionFace)), `${order[index]} on the same line`).toBeLessThanOrEqual(4);
+    for (const [order, anchor] of [[["definitionLabel", "definitionFace", "icons", "maximize"], "definitionFace"], [["revLabel", "revisionFace", "start"], "revisionFace"]]) {
+        for (let index = 1; index < order.length; index += 1) {
+            expect(boxes[order[index]].x, `${order[index]} after ${order[index - 1]}`).toBeGreaterThan(boxes[order[index - 1]].x);
+            expect(Math.abs(centerY(boxes[order[index]]) - centerY(boxes[anchor])), `${order[index]} on the same line`).toBeLessThanOrEqual(4);
+        }
     }
+    expect(boxes.revisionFace.y, "Rev on the row under the header").toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
     // The revision's face is short.
     expect(boxes.revisionFace.width).toBeLessThan(80);
-    // The dimmed line: who, when (no seconds), version, newest, not valid.
-    await expect(parts.info).toHaveText(/^by the session · \d{1,2}:\d{2} · version 1\.2\.0 · newest · not valid/);
+    // The words on the row: not valid first (it never gives way), then who, when (no seconds), version, newest.
+    await expect(parts.info).toHaveText(/^not valid · by the session · \d{1,2}:\d{2} · version 1\.2\.0 · newest/);
     await expect(parts.info.locator('[data-field="not-valid"]')).toBeVisible();
     expect((await parts.info.boundingBox()).y).toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
     // Real labels: a click on one focuses its picker.
@@ -990,47 +1220,58 @@ test("OF-S2-8: at 1440 px Definition, Rev, the view icons, YAML, Compare and Sta
     await expect(parts.definitionLabel).toBeVisible();
     await expect(parts.revLabel).toHaveCount(0);
     await expect(parts.start).toHaveCount(0);
-    // A Workflow opened: its picker says "Workflow" in words, and the label is its name.
+    // A Workflow opened: its picker says "Workflow" in words (its label is its name); in a pane under 720 px the word
+    // gives way first (owner, 2026-11-30T03:17Z) and stays the picker's name.
     await main.getByRole("button", { name: "Open hn-top-watch #2", exact: true }).click();
     const workflowLabel = main.locator(".ps-wf-bar.is-run label", { hasText: /^Workflow$/ });
-    await expect(workflowLabel).toBeVisible();
+    await expect(workflowLabel).toHaveCount(1);
+    if ((await main.evaluate((tab) => tab.getBoundingClientRect().width)) >= 720) await expect(workflowLabel).toBeVisible();
+    else await expect(workflowLabel).toHaveCSS("position", "absolute");
     await expect(main.getByRole("combobox", { name: "Workflow", exact: true })).toBeVisible();
     await expect(main.locator(".ps-wf-picker.is-number .ps-wf-picker-face")).toHaveText("#2 of 2");
     await shot(page, "of-s2-8-workflow-label-1440");
     expect(errors).toEqual([]);
 });
 
-test("OF-S2-8: at 390 px the row wraps to two lines, Definition with full screen, then Rev, the icons and Start…; not valid stays in view", async ({ page }) => {
+// Owner 2026-11-29: a phone's compact header replaces the two wrapped lines: the pickers (their words are their names), the
+// view icons and full screen in one row; YAML, Compare, Start…, Delete… and Panes in the row under it. Review header-two-rows
+// R3-4: Rev is in row one, after the Definition picker (as a Workflow's "#2/2").
+test("OF-S2-8: at 390 px the compact header: Definition, Rev, the icons and full screen; then Start… in the row under it; not valid stays in view", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
     await routeSession(page);
     const main = await openTab(page);
     const parts = await headParts(main, { phone: true });
+    parts.start = main.locator('.ps-wf-bar.is-def-actions [data-action="start"]');
+    parts.revisionFace = parts.head.locator(".ps-wf-picker.is-revision .ps-wf-picker-face");
+    parts.revLabel = parts.head.locator("label", { hasText: /^Rev$/ });
+    await expect(parts.row.locator(".ps-wf-picker.is-revision")).toHaveCount(0);
     await expect(parts.revisionFace).toHaveText("3");
+    // The labels are the pickers' names, not shown.
+    await expect(parts.definitionLabel).toHaveCSS("position", "absolute");
+    await expect(parts.revLabel).toHaveCSS("position", "absolute");
     const boxes = {};
-    for (const name of ["definitionLabel", "definitionFace", "maximize", "revLabel", "revisionFace", "icons", "start"]) boxes[name] = await parts[name].boundingBox();
-    // First line: Definition and full screen.
-    expect(Math.abs(centerY(boxes.maximize) - centerY(boxes.definitionFace))).toBeLessThanOrEqual(4);
-    expect(Math.abs(centerY(boxes.definitionLabel) - centerY(boxes.definitionFace))).toBeLessThanOrEqual(4);
-    // Second line: Rev, the icons and Start…, below the first.
-    for (const name of ["revLabel", "revisionFace", "icons", "start"]) {
-        expect(boxes[name].y, `${name} on the second line`).toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
-        expect(Math.abs(centerY(boxes[name]) - centerY(boxes.revisionFace)), `${name} on one line with Rev`).toBeLessThanOrEqual(4);
+    for (const name of ["definitionFace", "maximize", "revisionFace", "icons", "start"]) boxes[name] = await parts[name].boundingBox();
+    // First row: Definition, Rev, the icons and full screen, in that order; Start… in the row under it.
+    const order = ["definitionFace", "revisionFace", "icons", "maximize"];
+    for (let index = 1; index < order.length; index += 1) {
+        expect(boxes[order[index]].x, `${order[index]} after ${order[index - 1]}`).toBeGreaterThan(boxes[order[index - 1]].x);
+        expect(Math.abs(centerY(boxes[order[index]]) - centerY(boxes.definitionFace)), `${order[index]} on the first row`).toBeLessThanOrEqual(4);
     }
-    // The boxes keep their size: the definition's name is not cut to make room, and every target is 44 px.
-    expect(boxes.definitionFace.width).toBeGreaterThan(200);
+    // Start… in the row under it.
+    expect(boxes.start.y).toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
     for (const name of ["definitionFace", "revisionFace", "start", "maximize"]) expect(boxes[name].height, name).toBeGreaterThanOrEqual(44 - 0.01);
-    for (const box of [boxes.definitionFace, boxes.revisionFace, boxes.start, boxes.maximize]) expect(box.x + box.width).toBeLessThanOrEqual(390);
-    // Two lines only.
-    const head = await parts.head.boundingBox();
-    expect(head.height).toBeLessThan(2 * 44 + 30);
-    // "not valid" is on the line under the row, wholly in view.
+    for (const box of Object.values(boxes)) expect(box.x + box.width).toBeLessThanOrEqual(390);
+    // One row each.
+    expect((await parts.head.boundingBox()).height).toBeLessThan(44 + 16);
+    expect((await main.locator(".ps-wf-bar.is-def-actions").boundingBox()).height).toBeLessThan(44 + 16);
+    // Owner 2026-11-30T04:30Z: "not valid" leads the words at the end of the second row and never gives way: wholly in view.
     const notValid = parts.info.locator('[data-field="not-valid"]');
     await expect(notValid).toBeVisible();
     const box = await notValid.boundingBox();
     expect(box.x + box.width).toBeLessThanOrEqual(390);
-    await expect(parts.info).toHaveText(/^by the session · \d{1,2}:\d{2} · version 1\.2\.0 · newest · not valid/);
+    await expect(parts.info).toHaveText(/^not valid · by the session · \d{1,2}:\d{2} · version 1\.2\.0 · newest/);
     await shot(page, "of-s2-8-definition-rows-390");
     expect(errors).toEqual([]);
 });
@@ -1112,17 +1353,17 @@ test("OF-S2-8: a script node's Node panel shows its script and sample input and 
     state.workflowYaml = SCRIPT_YAML;
     const main = await openTab(page);
     await main.getByRole("combobox", { name: "Revision", exact: true }).selectOption("2");
-    await main.getByRole("button", { name: "Inspect poll", exact: true }).click();
+    await clickNode(main.getByRole("button", { name: "Inspect poll", exact: true }));
     const panel = main.locator('section[aria-label="Node"]');
     await checkNodeSections(page, panel);
     // A wait node has no script and no schema: no sections.
-    await main.getByRole("button", { name: "Inspect pause", exact: true }).click();
+    await clickNode(main.getByRole("button", { name: "Inspect pause", exact: true }));
     await expect(main.locator('section[aria-label="Node"] details[data-section]')).toHaveCount(0);
     await shot(page, "of-s2-8-node-sections-1440");
     // The same sections in a Workflow's Node panel (its own YAML, read once).
     await viewSwitch(main, "Workflows").click();
     await main.getByRole("button", { name: "Open hn-top-watch #2", exact: true }).click();
-    await main.getByRole("button", { name: "Inspect poll", exact: true }).click();
+    await clickNode(main.getByRole("button", { name: "Inspect poll", exact: true }));
     const runPanel = main.locator('section[aria-label="Node details"]');
     await checkNodeSections(page, runPanel);
     expect(state.workflowYamlReads).toBe(1);
@@ -1233,7 +1474,7 @@ const viewerContrast = (page) => page.evaluate(() => {
     };
     // Final review FUI-F2: the danger words (a failed last test, a failed Workflow's reason in the list, an error result, a
     // Log's error line and an agent Log's) and every code box's highlighted code (a result's, a whole value's, the variables').
-    const TEXT = [".ps-wf-picker-label", ".ps-wf-picker-face-text", '[data-field="revision-info"] > .ps-wf-info-text > span', ".ps-workflow-node-name",
+    const TEXT = [".ps-wf-picker-label", ".ps-wf-picker-face-text", '[data-field="revision-info"] > span', ".ps-workflow-node-name",
         ".ps-workflow-node-meta", ".ps-workflow-node-start > span", ".ps-wf-what", ".ps-wf-fact span", ".ps-wf-fact strong", ".ps-wf-more > summary",
         ".ps-wf-sample-note", ".ps-wf-code span[class^='ps-code-']", ".ps-workflow-yaml-paint span[class^='ps-code-']", ".ps-wf-panel-tabs button",
         ".ps-wf-line.is-error", ".ps-wf-bar-text", ".ps-wf-last-test.is-failed", ".ps-wf-list-reason", ".ps-wf-result.is-error pre",
@@ -1288,7 +1529,7 @@ for (const theme of listThemes()) {
         await expect(page.locator("html")).toHaveAttribute("data-ps-theme", theme.id);
         // The Definition view: revision 2's graph, the poll node's panel with its script and sample open.
         await main.getByRole("combobox", { name: "Revision", exact: true }).selectOption("2");
-        await main.getByRole("button", { name: "Inspect poll", exact: true }).click();
+        await clickNode(main.getByRole("button", { name: "Inspect poll", exact: true }));
         const panel = main.locator('section[aria-label="Node"]');
         await panel.locator('details[data-section="script"] > summary').click();
         await expect(panel.locator('[data-field="script-text"]')).toHaveAttribute("data-highlighted", "true");
@@ -1360,7 +1601,7 @@ for (const theme of listThemes()) {
         // #1: its failed step's error result, then its Log.
         await list.getByRole("button", { name: "Open hn-top-watch #1", exact: true }).click();
         await expect(main.locator(`.ps-wf-body[data-session-id="${W1}"]`)).toBeVisible();
-        await main.getByRole("group", { name: "Workflow graph" }).getByRole("button", { name: "Inspect poll", exact: true }).click();
+        await clickNode(main.getByRole("group", { name: "Workflow graph" }).getByRole("button", { name: "Inspect poll", exact: true }));
         await expect(main.locator(".ps-wf-result.is-error pre")).toBeVisible();
         await page.mouse.move(2, 400);
         const result = await viewerContrast(page);
@@ -1471,7 +1712,8 @@ test("UX2D-F12: at 390 px the Workflows list wraps nothing, and the run bar's pi
     // The run bar: the pill keeps the time whole.
     await list.getByRole("button", { name: "Open hn-top-watch #2", exact: true }).click();
     const pill = main.locator(".ps-wf-bar.is-run .ps-wf-state");
-    await expect(pill).toHaveText(/^Running · 2:03:\d{2}$/);
+    // A phone's compact chip (owner, 2026-11-29): a shape, the word, the time.
+    await expect(pill).toHaveText(/^●Running 2:03:\d{2}$/);
     const time = pill.locator(".ps-wf-state-time");
     const [pillBox, timeBox] = [await pill.boundingBox(), await time.boundingBox()];
     expect(timeBox.width).toBeGreaterThan(20);
@@ -1505,14 +1747,22 @@ test.describe("UXP-TL-01: a phone (390 x 844, touch)", () => {
         const buttons = ["Pause", "Stop…", "Run again…"].map((name) => bar.getByRole("button", { name, exact: true }));
         for (const button of buttons) await expect(button).toBeVisible();
         const chip = bar.locator(".ps-wf-state");
-        await expect(chip).toHaveText(/^Running · 2:03:\d{2}$/);
+        // A phone's compact chip (owner, 2026-11-29): a shape, the word, the time.
+        await expect(chip).toHaveText(/^●Running 2:03:\d{2}$/);
         await expect(chip.locator(".ps-wf-state-label")).toHaveText("Running");
+        // The inset pane (374 px, under about 380) shows the shape and the time; the word is read and in the tooltip, never cut.
+        await expect(chip.locator(".ps-wf-state-label")).toHaveCSS("position", "absolute");
+        await expect(chip.locator(".ps-wf-state-glyph")).toBeVisible();
+        // The state is a button named and titled by the whole state (review F6).
+        await expect(bar.locator(".ps-wf-state-button")).toHaveAttribute("aria-label", /^Running · 2:03:\d{2}$/);
+        await expect(bar.locator(".ps-wf-state-button")).toHaveAttribute("title", /^Running/);
         const cut = (locator) => locator.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
-        for (const part of [chip, chip.locator(".ps-wf-state-label"), chip.locator(".ps-wf-state-time")]) {
+        for (const part of [chip, chip.locator(".ps-wf-state-time")]) {
             const size = await cut(part);
             expect(size.scroll, `not cut: ${JSON.stringify(size)}`).toBeLessThanOrEqual(size.client + 1);
         }
-        const face = bar.locator(".ps-wf-picker.is-number");
+        // The Workflow picker is in the header's first row on a phone (owner, 2026-11-29).
+        const face = main.locator(".ps-wf-tab-head .ps-wf-picker.is-number");
         const boxes = [await face.boundingBox(), await chip.boundingBox(), ...await Promise.all(buttons.map((button) => button.boundingBox()))];
         for (const box of boxes) expect(box.x + box.width, "inside the screen").toBeLessThanOrEqual(390 + 0.5);
         const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
@@ -1587,7 +1837,7 @@ test("stage 2.3: a package's definition is locked: where it comes from, read-onl
     // Review CO-1: while revision 2 is read, Make a copy and Delete… stay as the last read said (they do not go and come back).
     await expect(main.locator(".ps-wf-yaml").getByText("Reading revision 2…", { exact: true })).toBeVisible();
     await expect(banner.locator('[data-action="copy"]')).toBeVisible({ timeout: 300 });
-    await expect(main.locator('.ps-wf-info [data-action="delete"]')).toBeVisible({ timeout: 300 });
+    await expect(main.locator('.ps-wf-bar.is-def-actions [data-action="delete"]')).toBeVisible({ timeout: 300 });
     await expect(main.locator('[data-field="yaml-read-only"]')).toBeVisible();
     // Make a copy (by the keyboard): the session's own release-watch is shown, editable.
     await banner.locator('[data-action="copy"]').focus();
@@ -2024,4 +2274,47 @@ test("OF-S2-5-F1: the mark stays on screen right after a long title and an untit
     }
     await shot(page, "of-s2-5-f1-rows-390");
     expect(errors).toEqual([]);
+});
+
+// Review header-two-rows F5: a saved list view keeps the session definition it lists (not the one chosen last, nor the
+// default): Back/Forward and a reload show that definition's list.
+test("header-two-rows F5: a list's session definition comes back with Back/Forward and a reload", async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await routeSession(page);
+    // Back/Forward history is kept per signed-in person: name one, and list every owner's sessions (these rows have none).
+    await page.route("**/me/profile", (route) => route.fulfill({ json: { ok: true, result: { isAdmin: false, profileSettings: { sessionOwnerFilter: { all: true } } } } }));
+    await page.route("**/api/v1/bootstrap", (route) => route.fulfill({ json: { ok: true, result: {
+        auth: { principal: { provider: "none", subject: "test", email: "test@example.com", displayName: "Test User" },
+            authorization: { allowed: true, role: "user", reason: "test", matchedGroups: [] } },
+        workflows: { schema: 1, enabled: true } } } }));
+    const saved = () => page.evaluate(() => {
+        const key = Object.keys(sessionStorage).find((k) => k.startsWith("pilotswarm.view-history.v1:"));
+        return key ? JSON.parse(sessionStorage.getItem(key)) : null;
+    });
+    const main = await openTab(page);
+    await expect.poll(async () => Boolean(await saved())).toBe(true);
+    const back = page.getByRole("button", { name: /^Back.*\((Alt|Option)\+/ });
+    const forward = page.getByRole("button", { name: /^Forward.*\((Alt|Option)\+/ });
+    // hn-top-watch's #1 (a stop of its own), then the list (another), then alpha chosen in that list.
+    await viewSwitch(main, "Workflows").click();
+    await main.getByRole("button", { name: "Open hn-top-watch #1", exact: true }).click();
+    await expect(main.locator(`.ps-wf-body[data-session-id="${W1}"]`)).toBeVisible();
+    await viewSwitch(main, "Workflows").click();
+    await expect(main.getByRole("table", { name: "Workflows of hn-top-watch" })).toBeVisible();
+    await main.getByRole("combobox", { name: "Definition", exact: true }).selectOption("def-alpha");
+    await expect(main).toHaveAttribute("data-definition-id", "def-alpha");
+    await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(async () => { const value = await saved(); return value?.entries[value.index]?.workflowTab?.sessionDefinitionId ?? null; }).toBe("def-alpha");
+    // Back to #1, Forward to alpha's list.
+    await back.click();
+    await expect(main.locator(`.ps-wf-body[data-session-id="${W1}"]`)).toBeVisible();
+    await forward.click();
+    await expect(main).toHaveAttribute("data-definition-id", "def-alpha");
+    await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
+    // A reload shows alpha's list again, not the definition saved most recently (hn-top-watch).
+    await page.reload();
+    const again = await showPanel(page);
+    await expect(again).toHaveAttribute("data-definition-id", "def-alpha");
+    await expect(viewSwitch(again, "Workflows")).toHaveAttribute("aria-pressed", "true");
 });

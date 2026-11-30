@@ -5,7 +5,7 @@ import express from "express";
 
 import { PortalRuntime } from "../runtime.js";
 import { createApiRouter } from "../api/router.js";
-import { NodeSdkTransport } from "../../tui/src/node-sdk-transport.js";
+import { NodeSdkTransport } from "../../host/src/node-sdk-transport.js";
 
 function runtimeForTest() {
     const prior = process.env.AUTHZ_ADMIN_SCOPE;

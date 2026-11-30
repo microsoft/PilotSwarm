@@ -1,5 +1,5 @@
 /**
- * Phase 3 I7 Task 8a: re-run from a step over the Web API, the SDK web client and the TUI transports:
+ * Phase 3 I7 Task 8a: re-run from a step over the Web API, the SDK web client and the host transports:
  * - GET .../workflow?rerunPlan=<json> reaches the read with the signed-in caller (OQ1/OQ5 are decided for that caller), and
  *   a shared reader reads only the revision's fit (OQ2);
  * - POST .../workflow-definitions/start forwards rerunFrom and Boolean(viaMcp); each re-run refusal keeps its HTTP status;
@@ -390,7 +390,7 @@ test("the web client's generated ops and HttpApiTransport fail closed the same w
     ]);
 });
 
-test("the TUI transports forward rerunFrom and rerunPlan: NodeSdkTransport with its user, HttpApiTransport on the wire", async () => {
+test("the host transports forward rerunFrom and rerunPlan: NodeSdkTransport with its user, HttpApiTransport on the wire", async () => {
     const calls = [];
     const mgmt = {
         readWorkflow: async (...args) => { calls.push(["read", ...args]); return {}; },

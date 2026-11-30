@@ -30,8 +30,47 @@ function glyph(...children) {
         strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true", focusable: "false" }, ...children);
 }
 
+/**
+ * Owner 2026-11-30T04:30Z: a 16-unit thin-stroke glyph in the style of VS Code's codicons (the debug toolbar), drawn inline:
+ * the panes' icons, the timeline's controls and the re-run icons.
+ */
+function codicon(...children) {
+    return h("svg", { className: "ps-share-glyph is-codicon", viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: "1.2",
+        strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true", focusable: "false" }, ...children);
+}
+
 /** The workflow screen's toolbar glyphs, by what each button does (of-04). */
 export const WORKFLOW_TOOL_GLYPHS = Object.freeze({
+    // Owner 2026-11-30T04:30Z (codicon style). The panes: Node (a step's box with its port), Log (codicon "output": lines in
+    // a window), Variables (codicon "symbol-variable": [x]), Revisions (a clock turned back), Test (a flask).
+    "pane-node": () => codicon(h("rect", { x: "1.6", y: "4.1", width: "9", height: "7.8", rx: "1.4" }), h("path", { d: "M4 7h4.2" }), h("path", { d: "M4 9.2h2.6" }),
+        h("path", { d: "M10.6 8h2" }), h("circle", { cx: "13.8", cy: "8", r: "1.3" })),
+    "pane-log": () => codicon(h("rect", { x: "1.6", y: "2.6", width: "12.8", height: "10.8", rx: "1.2" }), h("path", { d: "M4.2 6h7.6" }),
+        h("path", { d: "M4.2 8.4h7.6" }), h("path", { d: "M4.2 10.8h4.6" })),
+    "pane-variables": () => codicon(h("path", { d: "M4.6 2.8H2.6v10.4h2" }), h("path", { d: "M11.4 2.8h2v10.4h-2" }), h("path", { d: "M6 6l4 4" }),
+        h("path", { d: "M10 6l-4 4" })),
+    "pane-revisions": () => codicon(h("path", { d: "M2.6 8a5.4 5.4 0 1 0 1.6-3.8" }), h("path", { d: "M2.4 2.4v2.4h2.4" }), h("path", { d: "M8 5.2V8l2 1.4" })),
+    "pane-test": () => codicon(h("path", { d: "M6 1.8h4" }), h("path", { d: "M6.8 1.8v4.4L3 12.6a1.1 1.1 0 0 0 1 1.6h8a1.1 1.1 0 0 0 1-1.6L9.2 6.2V1.8" }),
+        h("path", { d: "M4.6 10h6.8" })),
+    // The Definition view's row (owner, 2026-11-30T04:30Z): Make a copy (codicon "copy"), Use the newer version (an arrow up
+    // to a line), Show the newest (an arrow to the end).
+    copy: () => codicon(h("rect", { x: "5.4", y: "5.4", width: "8.4", height: "8.4", rx: "1.2" }), h("path", { d: "M10.6 5.2V3.4a1.2 1.2 0 0 0-1.2-1.2H3.4a1.2 1.2 0 0 0-1.2 1.2v6a1.2 1.2 0 0 0 1.2 1.2h1.8" })),
+    "use-newer": () => codicon(h("path", { d: "M3 2.6h10" }), h("path", { d: "M8 13.4V5.4" }), h("path", { d: "M4.8 8.4L8 5.2l3.2 3.2" })),
+    // Review R3-4: a phone's one icon for a package's Make a copy and Use the newer version (codicon "package").
+    package: () => codicon(h("path", { d: "M8 1.8l5.8 3v6.4L8 14.2l-5.8-3V4.8z" }), h("path", { d: "M2.2 4.8L8 7.8l5.8-3" }), h("path", { d: "M8 7.8v6.4" })),
+    newest: () => codicon(h("path", { d: "M2.6 8h8.8" }), h("path", { d: "M8.4 4.8L11.6 8l-3.2 3.2" }), h("path", { d: "M13.6 3v10" })),
+    // The timeline (codicon "debug-step-back"-like marks): Full rewind |◁◁, Step back |◁, Play ▷, Pause ‖, Step forward ▷|,
+    // Full forward ▷▷|.
+    "rewind-full": () => codicon(h("path", { d: "M2.4 3.5v9" }), h("path", { d: "M8.6 4L4.6 8l4 4z" }), h("path", { d: "M13.6 4L9.6 8l4 4z" })),
+    "replay-back": () => codicon(h("path", { d: "M3.6 3.5v9" }), h("path", { d: "M12.4 3.6L6.2 8l6.2 4.4z" })),
+    "replay-play": () => codicon(h("path", { d: "M4.6 3.2l8 4.8-8 4.8z" })),
+    "replay-pause": () => codicon(h("path", { d: "M5.6 3.4v9.2" }), h("path", { d: "M10.4 3.4v9.2" })),
+    "replay-forward": () => codicon(h("path", { d: "M12.4 3.5v9" }), h("path", { d: "M3.6 3.6L9.8 8l-6.2 4.4z" })),
+    "forward-full": () => codicon(h("path", { d: "M13.6 3.5v9" }), h("path", { d: "M2.4 4l4 4-4 4z" }), h("path", { d: "M7.4 4l4 4-4 4z" })),
+    // The re-runs (VS Code's debug toolbar): Full re-run is Restart (a turned arrow); Step re-run a curved arrow back to a dot.
+    "rerun-full": () => codicon(h("path", { d: "M3 8.4A5 5 0 1 0 4.6 4.6" }), h("path", { d: "M2.8 2.2v3h3" })),
+    "rerun-step": () => codicon(h("path", { d: "M13 11.4A5 5 0 0 0 4.4 7" }), h("path", { d: "M2.6 5.4L4.4 7.6 6.8 6" }),
+        h("circle", { cx: "4.2", cy: "12.4", r: "1.5", fill: "currentColor", stroke: "none" })),
     pause: () => glyph(h("path", { d: "M9 5v14" }), h("path", { d: "M15 5v14" })),
     resume: () => glyph(h("path", { d: "M7 4l12 8-12 8z" })),
     stop: () => glyph(h("rect", { x: "6", y: "6", width: "12", height: "12", rx: "1" })),
@@ -76,6 +115,9 @@ export const WORKFLOW_TOOL_GLYPHS = Object.freeze({
         h("circle", { cx: "12", cy: "18", r: "2.6" }), h("path", { d: "M8.6 6h6.8" }), h("path", { d: "M7.4 8.3l3.2 7.4" }), h("path", { d: "M16.6 8.3l-3.2 7.4" })),
     workflows: () => glyph(h("path", { d: "M9 6h11" }), h("path", { d: "M9 12h11" }), h("path", { d: "M9 18h11" }),
         h("path", { d: "M4.5 6h.01" }), h("path", { d: "M4.5 12h.01" }), h("path", { d: "M4.5 18h.01" })),
+    // Owner, 2026-11-30T03:17Z: the run shown: two nodes of a graph and a play mark (it is running, or ran).
+    run: () => glyph(h("circle", { cx: "6", cy: "6", r: "2.6" }), h("circle", { cx: "6", cy: "18", r: "2.6" }), h("path", { d: "M6 8.6v6.8" }),
+        h("path", { d: "M12.5 7.5l8 4.5-8 4.5z" })),
     "start-another": () => glyph(h("path", { d: "M20 12a8 8 0 1 1-2.3-5.7" }), h("path", { d: "M20 4v4h-4" }), h("path", { d: "M10 9l5 3-5 3z" })),
     "chevron-down": () => glyph(h("path", { d: "m7 10 5 5 5-5" })),
     yaml: () => glyph(h("path", { d: "M8 7l-5 5 5 5" }), h("path", { d: "M16 7l5 5-5 5" }), h("path", { d: "M14 4l-4 16" })),
@@ -86,6 +128,10 @@ export const WORKFLOW_TOOL_GLYPHS = Object.freeze({
     // Stage 2.4 (FU-26): the replay's steps, a bar beside a play mark.
     "step-back": () => glyph(h("path", { d: "M6 5v14" }), h("path", { d: "M18 5l-9 7 9 7z" })),
     "step-on": () => glyph(h("path", { d: "M18 5v14" }), h("path", { d: "M6 5l9 7-9 7z" })),
+    // The phone's compact header (2026-11-29): back to the Workflows list, the definition's notes, and the panes sheet.
+    back: () => glyph(h("path", { d: "M15 5l-7 7 7 7" })),
+    info: () => glyph(h("circle", { cx: "12", cy: "12", r: "9" }), h("path", { d: "M12 11v6" }), h("path", { d: "M12 7.5v.5" })),
+    panes: () => glyph(h("rect", { x: "3", y: "4", width: "18", height: "16", rx: "2" }), h("path", { d: "M3 13h18" }), h("path", { d: "M7 16.5h6" })),
     // Stage 2.1b: delete a session's definition (a bin).
     delete: () => glyph(h("path", { d: "M4 7h16" }), h("path", { d: "M9 7V4h6v3" }), h("path", { d: "M6 7l1 13h10l1-13" }), h("path", { d: "M10 11v6" }),
         h("path", { d: "M14 11v6" })),

@@ -8,17 +8,21 @@
  * frozen handler, so no recorded history is needed.
  */
 import { DURABLE_SESSION_ORCHESTRATION_NAME, DURABLE_SESSION_ORCHESTRATION_REGISTRY } from "../../src/orchestration-registry.ts";
+import { isRetiredSessionOrchestrationVersion, retiredSessionOrchestrationError } from "../../src/orchestration-version.ts";
 
 /**
  * Pin session starts on a started client to `version`.
  *
  * @param {object} client  - a started PilotSwarmClient
- * @param {string} version - a registered version, for example "1.0.78"
+ * @param {string} version - a registered version, for example "1.0.82"
  * @param {object} [opts]
  * @param {string} [opts.sessionId] - pin only this session; default: every session
  * @returns {{ starts: Array<{ orchestrationId, requested, used }>, restore: () => void }}
  */
 export function pinSessionStartVersion(client, version, { sessionId } = {}) {
+    if (isRetiredSessionOrchestrationVersion(version)) {
+        throw retiredSessionOrchestrationError(version, { operation: "pinSessionStartVersion" });
+    }
     if (!DURABLE_SESSION_ORCHESTRATION_REGISTRY.some((entry) => entry.version === version)) {
         throw new Error(`orchestration version ${version} is not registered`);
     }

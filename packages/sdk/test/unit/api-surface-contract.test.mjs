@@ -86,8 +86,8 @@ test("agent-package and worker operations stay behind management clients", () =>
         assert.equal(web.has(name), true, `web management missing ${name}`);
     }
 
-    const cli = readFileSync(`${root}/packages/app/tui/src/agents-cli.js`, "utf8");
-    const transport = readFileSync(`${root}/packages/app/tui/src/node-sdk-transport.js`, "utf8");
+    const cli = readFileSync(`${root}/packages/app/cli/src/agents-cli.js`, "utf8");
+    const transport = readFileSync(`${root}/packages/app/host/src/node-sdk-transport.js`, "utf8");
     const mcp = readFileSync(`${root}/packages/app/mcp/src/tools/agent-packages.ts`, "utf8");
     const httpTransport = classMethods(
         "packages/sdk/api/src/http-api-transport.js", "HttpApiTransport", ts.ScriptKind.JS,
@@ -95,7 +95,7 @@ test("agent-package and worker operations stay behind management clients", () =>
     assert.equal(direct.has("downloadAgentPackage"), true, "direct management missing package download");
     assert.equal(web.has("downloadAgentPackage"), true, "web management missing package download");
     assert.equal(httpTransport.has("downloadAgentPackage"), true, "HTTP transport missing package download");
-    for (const [surface, source] of [["agents CLI", cli], ["TUI transport", transport]]) {
+    for (const [surface, source] of [["agents CLI", cli], ["host transport", transport]]) {
         assert.doesNotMatch(source, /PgSessionCatalog/, `${surface} must not construct the catalog`);
         assert.doesNotMatch(source, /\.ops\.(?:listAgentPackages|uploadAgentPackage|getAgentPackage|setAgentPackage|pinAgentPackage|deleteAgentPackage|republishAgentPackage)/,
             `${surface} must use management methods, not generated ops`);

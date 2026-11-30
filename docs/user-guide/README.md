@@ -9,22 +9,20 @@ The guide is **scenario-based** and goes from a single-message chat all the
 way to multi-hour multi-agent workflows. Each scenario is self-contained so
 you can skim or jump.
 
-PilotSwarm has two front-ends. They surface the same sessions and the same
-runtime — pick the one you're using:
+The browser portal surfaces your sessions, live activity, canvas, and
+workflows:
 
-→ **Terminal UI** (keyboard, fast, works over SSH): [user-guide/tui.md](./tui.md)
-
-→ **Browser portal** (mouse + keyboard, mobile-friendly): [user-guide/portal.md](./portal.md)
+→ **Browser portal** (desktop + mobile): [user-guide/portal.md](./portal.md)
 
 → **Workflows** (hand a fixed procedure to the server, watch it as a graph): [user-guide/workflows.md](./workflows.md)
 
 If you haven't installed PilotSwarm yet, start with the
 [local setup guide](../quickstart/local.md).
 
-## What both surfaces share
+## Core concepts
 
-These concepts show up in both the TUI and the portal — knowing them up
-front makes the rest read faster:
+These concepts appear throughout the portal — knowing them up front makes the
+rest read faster:
 
 **Sessions** are individual agent conversations. Each has a state badge:
 
@@ -84,9 +82,8 @@ The advanced scenarios deliberately include real durability moments —
 
 ## Reference
 
-- [Workflows: a guided tour](./workflows.md) — why and when to use a Workflow, a walkthrough in the portal, sharing one in a package, working with Workflows from the SDK, the HTTP API, the MCP server and the terminal, and a reference for agents
+- [Workflows: a guided tour](./workflows.md) — why and when to use a Workflow, a walkthrough in the portal, sharing one in a package, working with Workflows from the SDK, the HTTP API, and the MCP server, and a reference for agents
 - [Access, sharing & security](./security-and-sharing.md) — who can see and act on a session, visibility levels, targeted shares, roles, and admin break-glass
-- [Keybindings cheat sheet](./keybindings.md) — every TUI key in one table
 - [Working in folders and repos](./workspaces.md) — repo clones, your own folder, the shared folder, and loading agents and skills from files
 - [Configuration](../developer/reference/configuration.md) — environment variables, blob storage, worker/client options
 - [Architecture](../architecture/system.md) — what's underneath the UI

@@ -24,12 +24,12 @@ export interface MessageSender {
     /** kind=agent: the sending session id. */
     sessionId?: string;
     /** Which surface sent it (display metadata, client-declared). */
-    origin?: "portal" | "tui" | "mcp" | "api";
+    origin?: "portal" | "mcp" | "api";
 }
 
 const SENDER_KINDS = new Set(["user", "agent", "system"]);
 const SENDER_RELATIONS = new Set(["owner", "collaborator", "admin"]);
-const SENDER_ORIGINS = new Set(["portal", "tui", "mcp", "api"]);
+const SENDER_ORIGINS = new Set(["portal", "mcp", "api"]);
 
 function clampString(value: unknown, maxLength: number): string | undefined {
     if (typeof value !== "string") return undefined;
