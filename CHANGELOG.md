@@ -27,6 +27,15 @@
   the words beside the slider but keeps their room, so the slider does not
   move. At 390 × 844, maximized, the graph of a running Workflow grows from
   559 px to 693 px. The desktop does not change.
+- Portal: a dialog taller than the screen scrolls again, so its main action
+  stays reachable. The dialog's frame stays put and its body scrolls between
+  the title and the buttons. Before, the Start and Run again dialogs of a
+  Workflow with many inputs cut off Start, also on a desktop. On a phone, the
+  title and ✕ share one row, and dialog text is 1 px smaller; inputs stay at
+  16 px, so iOS does not zoom. While the phone's bottom sheet is open, the
+  graph and the timeline under it are out of the Tab order, also when they
+  appear after it opened; a tablet's panel leaves them working. A Re-run item
+  that cannot be offered because the Workflow could not be read says so.
 
 ## 0.8.20 — 2026-11-29
 

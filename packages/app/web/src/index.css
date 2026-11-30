@@ -13793,10 +13793,50 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-wf-dialog select.ps-workflow-input { min-height: 44px; }
 }
 
+/* Review F5: the graph and timeline's wrapper has no box; it only carries `inert` while a phone's sheet covers them. */
+.ps-wf-stage { display: contents; }
+
 /* Dialogs: Start (11) and Stop (W9). */
 .ps-wf-dialog-body { display: grid; gap: 12px; padding: 12px 20px; }
 .ps-wf-dialog-sub { padding: 0; }
-.ps-wf-dialog-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 20px 16px; }
+.ps-wf-dialog-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 20px 16px; flex: none; }
+
+/* Owner, 2026-11-29 23:49Z ("I can't scroll this dialog up or down to see the start button"): the frame (.ps-modal) is
+   pinned and never scrolls, so a dialog's body is the part that does: it takes the height the header and the footer leave
+   and scrolls inside, so Start (or the dialog's main action) stays on screen. Every width; a list dialog's grid already
+   scrolls its own list and details, so it is not one of these. */
+.ps-modal > .ps-modal-body,
+.ps-modal > .ps-wf-dialog-body,
+.ps-modal > .ps-filter-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+/* A scrolling body must not also scroll sideways: its one column is the room it has, and an input fills that room
+   rather than keeping its default width (at 320 px that default was 6 px wider than the room). */
+.ps-modal > .ps-wf-dialog-body { grid-template-columns: minmax(0, 1fr); }
+.ps-wf-dialog-body .ps-workflow-input { min-width: 0; max-width: 100%; }
+/* Phones (upright, or held sideways): the title and ✕ share one row, the title wrapping in its own room and ✕ a 44 px
+   target at the top right; and every dialog's text is 1 px smaller (inputs keep 16 px, so iOS does not zoom). */
+@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .ps-modal > .ps-modal-header { flex-wrap: nowrap; align-items: flex-start; }
+  .ps-modal > .ps-modal-header > .ps-modal-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; align-self: center; }
+  .ps-modal > .ps-modal-header > .ps-modal-close { flex: none; min-width: 44px; min-height: 44px; }
+  .ps-modal { font-size: calc(var(--ps-font-size-base, 13.5px) - 1px); }
+  .ps-modal .ps-modal-title,
+  .ps-modal .ps-modal-details-title,
+  .ps-modal .ps-filter-title { font-size: calc(1.25rem - 1px); }
+  .ps-modal .ps-mini-button,
+  .ps-modal .ps-modal-button,
+  .ps-modal .ps-modal-close,
+  .ps-modal .ps-filter-option,
+  .ps-modal .ps-tab { font-size: calc(var(--ps-control-font-size, 0.92rem) - 1px); }
+  /* 0.92em of the text before the 1 px came off, less 1 px. */
+  .ps-modal .ps-wf-label,
+  .ps-modal .ps-wf-field > label { font-size: calc((1em + 1px) * 0.92 - 1px); }
+}
 .ps-wf-dialog-foot .ps-wf-muted { padding: 0; margin-left: auto; }
 .ps-wf-field { display: grid; gap: 4px; }
 .ps-wf-field > label,
