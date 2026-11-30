@@ -15,6 +15,7 @@ import { isWorkflowTestBench } from "./workflow/test-bench.js";
 import {
     DURABLE_SESSION_LEGACY_ARCHIVE_BRANCH,
     ORCHESTRATION_VERSION_RETIRED_CODE,
+    extractSessionOrchestrationVersion,
     isRetiredSessionOrchestrationVersion,
     retiredSessionOrchestrationError,
 } from "./orchestration-version.js";
@@ -5425,10 +5426,7 @@ export class PilotSwarmManagementClient {
         }
         try {
             const info = await this._duroxideClient.getInstanceInfo(orchId);
-            const version = typeof info?.orchestrationVersion === "string"
-                ? info.orchestrationVersion.trim()
-                : "";
-            return version || null;
+            return extractSessionOrchestrationVersion(info);
         } catch {
             return null;
         }

@@ -134,10 +134,19 @@ runs.
 1. The **Workflow** panel opens on the right the first time the session has a
    definition. Later, open it with the **Workflow** button in the top toolbar.
    The panel shares the right side with the canvas; one shows at a time.
-2. The panel's header has the definition picker, the revision picker
-   (**Rev**) and icon buttons. Hover over an icon to see its name: **Definition**
-   (the graph), **Workflows** (the runs), **YAML**, **Compare** and **Start…**.
-   Select **Definition**.
+2. The panel's header has two rows. The first row has the definition picker
+   and, at its end, three view icons. Hover over an icon to see its name:
+   - **Definition** shows the definition's graph.
+   - **Workflows** shows the list of its Workflows.
+   - **Run** shows the Workflow you opened last. It is off until you open one,
+     and again if that Workflow is deleted.
+   The second row belongs to the view. In the Definition view it has the
+   revision picker (**Rev**), **YAML**, **Compare**, **Start…** and **Delete…**.
+   In a Workflow it has the Workflow picker, the state, "Rev 3 · time ·
+   elapsed" and the Workflow's actions. On a phone the Workflow picker
+   ("#2/3") is in the first row instead; the second row has the state with
+   the time taken, "Rev 3" when there is room, the actions and **Panes**. Tap
+   the state to see the start time and the revision. Select **Definition**.
 3. Use **Full screen** (top right of the panel) to give the graph room, and
    read it from the green **Start** marker:
    - the dashed box is the parallel node: the steps inside it run at the
@@ -218,7 +227,8 @@ question.
 
    ![A completed Workflow](images/workflows/completed.jpg)
 
-**Controls in the Workflow's header:**
+**Controls in the Workflow's header** (its second row; **Workflows** in the first
+row goes back to the list, and **Run** returns to this Workflow):
 - **Pause** (‖) stops new steps from starting; **Resume** continues. An
   accepted pause shows **Paused**: started work and timers continue. Both
   actions wake the controller without waiting for its collection backstop.
@@ -227,17 +237,34 @@ question.
 
   ![The Stop dialog](images/workflows/stop-dialog.jpg)
 
-- **Run again…** opens the Start form filled in with this Workflow's inputs
-  and models. Change them if you like, then start a new Workflow from the
-  same revision.
+- **Step re-run** (a curved arrow back to a dot) re-runs from the step you
+  selected on the graph; see [Go on from a step that failed](#go-on-from-a-step-that-failed).
+  The step you selected always wins. Only when no step is selected does it use
+  the step the timeline's replay shows. With neither, it is off.
+- **Run again…** (Restart, in green, at the right end) opens the Start form
+  filled in with this Workflow's inputs and models. Change them if you like,
+  then start a new Workflow from the same revision.
 
-**Following and replaying a run:** the bottom panel has **Node**, **Log** and
-**Variables**. The Log lists every step, message and agent turn. The timeline
-under the graph replays the run: **Step back**, **Play** and the slider move
-the graph through the steps in the order they happened, and the Log follows.
-Selecting a step's line in the Log shows that moment on the graph. The Node
-panel shows the selected step's visit with its **Input** and **Output**; as
-you move through the timeline it shows the visit of that moment. An output
+**Following and replaying a run:** the bottom panel has three icon tabs:
+**Node**, **Log** and **Variables**. On a phone, the **Panes** icon opens and
+closes them, and so does **×** at the right end of their bar. They share the
+screen with the graph (beside it when the phone is sideways), so the graph,
+its zoom and the timeline keep working while they are open.
+Selecting a step on the graph only selects it; open the panel from its tabs.
+The Log lists every step, message and agent turn. The timeline under the graph
+replays the run: **Full rewind** (the first step), **Step back**, **Play**,
+**Step forward**, **Full forward** (the newest) and the slider move the graph
+through the steps in the order they happened, and the Log follows. A status on
+the graph's top-left says **● Live** while it follows a running Workflow,
+**Latest** at the end of a finished one, and **Replay** with the moment shown
+anywhere earlier.
+Selecting a step's line in the Log shows that moment on the graph. Moving the
+timeline never selects a step. The Node panel shows the step you selected
+(with none selected, the step the replay shows), with its **Input** and
+**Output** as they were at that moment.
+If **Full rewind** cannot load the run's start (a page failed, or it stopped
+after 25 pages), it stays at the oldest step loaded and the status says so;
+press it again to go on. An output
 that was recorded after that moment is still shown, with the time it was
 recorded.
 
@@ -353,12 +380,12 @@ on from the failed step without doing that work again.
 
 **Steps:**
 
-1. Open the Workflow that failed. Use the **Re-run options** arrow next to
-   **Run again…**. It offers the visit shown in timeline history, then the
-   selected node's visit, or the failure when no node is selected. You can
-   also select **Re-run from here…** in the failure line, at the top of the
-   Node panel, or above the timeline on desktop. Or ask the session
-   "re-run it from the failed step".
+1. Open the Workflow that failed. Select the step on the graph, then use
+   **Step re-run**, the icon just left of **Run again…**. Its tooltip names the
+   step and visit. If no step is selected, it uses the step the timeline shows,
+   so you can also move the timeline to that step. You can also select
+   **Re-run from here…** in the failure line. Or ask the session "re-run it
+   from the failed step".
 2. Choose how the step goes on (**Mode**):
    - **Run this step again:** the step runs again. Use it after a fix or for a
      temporary error.
@@ -597,7 +624,7 @@ client with these Workflow methods. Results are plain JSON objects.
 `read_workflow`) returns `definition.source` with `ownerSessionId`,
 `definitionId` and `revision` when the Workflow started from a saved session
 definition. The portal and terminal call this **Saved definition revision
-2**. Later saves do not change that pin. The Workflow's own copy can still
+2** (the portal's header shows it as **Rev 2**). Later saves do not change that pin. The Workflow's own copy can still
 be revision 1: `definition.currentRevision`, `definition.publishedRevision`
 and `runs[].revision` keep their existing local meaning. A legacy Workflow
 without a stored source pin returns `definition.source: null`.

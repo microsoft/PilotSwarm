@@ -42,6 +42,7 @@ export {
     DURABLE_SESSION_LEGACY_ARCHIVE_URL,
     DURABLE_SESSION_LEGACY_BUILD_DOC,
     ORCHESTRATION_VERSION_RETIRED_CODE,
+    extractSessionOrchestrationVersion,
     isRetiredSessionOrchestrationVersion,
     retiredSessionOrchestrationError,
 } from "./orchestration-version.js";

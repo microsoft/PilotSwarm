@@ -726,3 +726,86 @@ test("I-R3-1: live store update at t=50_000 during backfill drain does not jump 
         "session that moved ahead of page-1 keyset cursor during drain must be delivered on the next delta poll",
     );
 });
+
+test("cold boot rejects broken repeating or cursorless paged streams synchronously without applying partial state", async () => {
+    // 1. Empty page 1 repeating the same cursor forever.
+    {
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        const controller = new PilotSwarmUiController({
+            store,
+            transport: {
+                async listSessionsPage(opts) {
+                    return {
+                        sessions: [],
+                        hasMore: true,
+                        nextCursor: { updatedAt: 1, sessionId: `${opts.systemFilter}-same-cursor` },
+                    };
+                },
+                async getSessionEvents() { return []; },
+                subscribeSession: () => () => {},
+            },
+        });
+        await assert.rejects(
+            () => controller.refreshSessions(),
+            /repeated its next cursor/,
+        );
+        assert.equal(store.getState().sessions.listingSeen, false);
+        assert.deepEqual(store.getState().sessions.byId, {});
+    }
+
+    // 2. Page 1 reporting hasMore: true with missing nextCursor.
+    {
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        const controller = new PilotSwarmUiController({
+            store,
+            transport: {
+                async listSessionsPage() {
+                    return {
+                        sessions: [{ sessionId: "s-1", title: "One", status: "idle", updatedAt: 10 }],
+                        hasMore: true,
+                        nextCursor: null,
+                    };
+                },
+                async getSessionEvents() { return []; },
+                subscribeSession: () => () => {},
+            },
+        });
+        await assert.rejects(
+            () => controller.refreshSessions(),
+            /without a next cursor/,
+        );
+        assert.equal(store.getState().sessions.listingSeen, false);
+        assert.deepEqual(store.getState().sessions.byId, {});
+    }
+
+    // 3. Positive slow-path control: page 1 filtered to 0 rows with a valid
+    //    cursor drains page 2 synchronously and sets listingSeen = true.
+    {
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        const controller = new PilotSwarmUiController({
+            store,
+            transport: {
+                async listSessionsPage({ cursor, systemFilter }) {
+                    if (systemFilter === "only") return { sessions: [], hasMore: false, nextCursor: null };
+                    if (!cursor) {
+                        return {
+                            sessions: [],
+                            hasMore: true,
+                            nextCursor: { updatedAt: 50, sessionId: "filtered-head" },
+                        };
+                    }
+                    return {
+                        sessions: [{ sessionId: "s-page-2", title: "Page Two", status: "idle", updatedAt: 40 }],
+                        hasMore: false,
+                        nextCursor: null,
+                    };
+                },
+                async getSessionEvents() { return []; },
+                subscribeSession: () => () => {},
+            },
+        });
+        await controller.refreshSessions();
+        assert.equal(store.getState().sessions.listingSeen, true);
+        assert.ok(store.getState().sessions.byId["s-page-2"]);
+    }
+});

@@ -11,8 +11,7 @@ import { durableSessionOrchestration_1_0_84 } from "./orchestration_1_0_84/index
 import { durableSessionOrchestration_1_0_85 } from "./orchestration_1_0_85/index.js";
 import { durableSessionOrchestration_1_0_86 } from "./orchestration/index.js";
 
-export const DURABLE_SESSION_ORCHESTRATION_NAME = "durable-session-v2";
-export { DURABLE_SESSION_LATEST_VERSION } from "./orchestration-version.js";
+export { DURABLE_SESSION_ORCHESTRATION_NAME, DURABLE_SESSION_LATEST_VERSION } from "./orchestration-version.js";
 
 export const DURABLE_SESSION_ORCHESTRATION_REGISTRY: ReadonlyArray<{
     version: string;

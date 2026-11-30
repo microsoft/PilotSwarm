@@ -1,5 +1,7 @@
 import { test, expect } from "@playwright/test";
+import fs from "node:fs";
 import { fixture, message } from "./motd-fixture.mjs";
+import { DIALOG_SIZES, dialogFontShift, expectPhoneFontShift } from "./dialog-reach.mjs";
 const splash = page => page.getByRole("dialog", { name: "Message of the day", exact: true });
 async function openAdmin(page) {
     await page.getByRole("button", { name: "Admin console", exact: true }).click();
@@ -169,3 +171,20 @@ test("an empty current-message reply does not break the portal", async ({ page }
         expect(errors).toEqual([]);
     } finally { await f.stop(); }
 });
+
+// Review D12: the Message of the day is a dialog too: on a phone its text (14 px body, 22 px heading, its kicker, window
+// note and button) is 1 px smaller; the desktop keeps its sizes.
+for (const [sizeName, size, touch] of DIALOG_SIZES.filter(([name]) => name !== "320x640")) {
+    test(`dialog shell Message of the day at ${sizeName}: ${touch ? "each text 1 px smaller" : "sizes as before"}`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+        const page = await context.newPage();
+        const f = await fixture(page, { current: message({ bodyMd: "## Welcome\n### Today\nUse the portal.", toAt: "2090-01-01T00:00:00Z" }) });
+        try {
+            await expect(splash(page)).toBeVisible();
+            const parts = await dialogFontShift(splash(page));
+            // PS_DIALOG_AUDIT records the numbers too; it never stands in for the assertions.
+            if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ font: "Message of the day", size: sizeName, parts })}\n`);
+            expectPhoneFontShift(expect, `Message of the day|${sizeName}`, parts, { phone: touch });
+        } finally { await f.stop(); await context.close(); }
+    });
+}

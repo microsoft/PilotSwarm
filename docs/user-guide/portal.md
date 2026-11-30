@@ -674,7 +674,10 @@ etc.) work inside the portal too when no input is focused.
 
 Desktop view history remembers the last ten deliberate destinations in this browser tab:
 sessions, MoA dashboards, canvases, artifact previews, Settings and Budget. Back and Forward
-restore the view; opening a new destination after Back replaces the forward branch.
+restore the view; opening a new destination after Back replaces the forward branch. In the
+Workflow tab, the Definition view, the Workflows list and a Run are separate stops, each shown
+again as it was (its definition and revision). A deleted Workflow's Run is skipped; the stops
+reached from it stay.
 Background refreshes and agent activity do not create entries. History stores only view
 references, scoped to the signed-in account and site, and survives a tab refresh. The controls
 and shortcuts are unavailable on mobile layouts. Browser zoom shortcuts remain unchanged.

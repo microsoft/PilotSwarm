@@ -26,7 +26,7 @@ import {
     WORKFLOW_AGENT_LOG_VISITS, workflowAgentLogSessions, workflowAgentNodeLog, workflowBaseInstructionsMatch, workflowBaseInstructionsReadable,
 } from "../../core/src/workflow-agent-log.js";
 import {
-    selectWorkflowTabContext, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowElapsedText, workflowFailure,
+    selectWorkflowTabContext, workflowTabScreenOf, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowElapsedText, workflowFailure,
     workflowPanelHeight, workflowPanelIsSide, workflowPanelWidth, workflowPickerFace, workflowPickerGroupLabel, workflowPickerOptionLabel, workflowRunTimes, workflowStarted,
     workflowStateOf, workflowChildDefinitionFacts, workflowDefinitionHeaderText, workflowDefinitionOptionLabel, workflowListVersionText,
     workflowUnstartedChildren, workflowUnstartedLine, workflowChosenVersion, workflowDefinitionVersions, workflowVersionFromOptionValue,
@@ -47,7 +47,10 @@ import {
     workflowRerunLogRows, workflowRerunReruns, workflowRerunSelectionKey, workflowRerunSheet, workflowRerunStartRequest, workflowRerunSupplyFields,
     workflowRerunTimeline,
 } from "../../core/src/workflow-rerun.js";
-import { WorkflowToolButton } from "./workflow-tool-button.js";
+import { WORKFLOW_TOOL_GLYPHS, WorkflowToolButton } from "./workflow-tool-button.js";
+import { SEEK_START, TIMELINE_OLDER_PAGES_MAX, timelineFullForwardOn, timelineIndexAt, timelineSeekInitial, timelineSeekReduce } from "./workflow-timeline-seek.js";
+
+export { TIMELINE_OLDER_PAGES_MAX, timelineIndexAt };
 import { workflowRecordedVisit } from "../../core/src/workflow-visit-io.js";
 import { DecisionQuestionSection, NodeCodeSections } from "./workflow-code.js";
 import { workflowDecisionDefinition } from "../../core/src/workflow-decision.js";
@@ -133,12 +136,80 @@ export function shownTimeTitle(value) {
  * The tone class of a state chip. `text` replaces its label; `time` (a phone: the time taken) follows the label in a part
  * of its own that never gives way, so a narrow bar cuts the label, never the time (UX2D-F12); `title` says more on hover.
  */
-export function StateChip({ state, className = "", text = null, title = null, time = null }) {
+export function StateChip({ state, className = "", text = null, title = null, time = null, glyph = false }) {
     if (!state) return null;
-    return h("span", { className: `ps-wf-state is-${state.tone}${time ? " has-time" : ""}${className ? ` ${className}` : ""}`, "data-state": state.key,
-        title: title || state.title || undefined },
-        time ? h(React.Fragment, null, h("span", { className: "ps-wf-state-label" }, text ?? state.label), h("span", { className: "ps-wf-state-time" }, ` · ${time}`))
-            : text ?? state.label);
+    // The phone's compact header (2026-11-29): a shape per state before the words ("● Running 4:08:25"); a narrow header
+    // hides the words from sight only, so the shape and the time say the state and its name still says the word.
+    const mark = glyph ? h("span", { className: "ps-wf-state-glyph", "aria-hidden": "true" }, workflowStateGlyph(state)) : null;
+    return h("span", { className: `ps-wf-state is-${state.tone}${time ? " has-time" : ""}${glyph ? " has-glyph" : ""}${className ? ` ${className}` : ""}`,
+        "data-state": state.key, title: title || state.title || undefined },
+        mark,
+        time ? h(React.Fragment, null, h("span", { className: "ps-wf-state-label" }, text ?? state.label),
+            h("span", { className: "ps-wf-state-time" }, glyph ? ` ${time}` : ` · ${time}`))
+            : glyph ? h("span", { className: "ps-wf-state-label" }, text ?? state.label) : text ?? state.label);
+}
+
+/**
+ * Review F6: a shape of its own per state for the compact chip, so the state never rests on its colour alone: ● Running,
+ * ○ Waiting, ◑ Pausing, ‖ Paused, □ Canceling, ■ Canceled, ✓ Completed, △ Completed with another outcome ("Completed ·
+ * blocked"), ✕ Failed, ? Not certain. Pure.
+ */
+export function workflowStateGlyph(state) {
+    if (state?.key === "completed" && state.outcome && state.outcome !== "succeeded") return "\u25B3";
+    return STATE_GLYPHS[state?.key] ?? "?";
+}
+const STATE_GLYPHS = Object.freeze({
+    running: "\u25CF", waiting: "\u25CB", pausing: "\u25D1", paused: "\u2016", canceling: "\u25A1", canceled: "\u25A0", stopped: "\u25A0",
+    completed: "\u2713", failed: "\u2715",
+});
+
+/**
+ * Review F4, F6 (phone's compact header): the state chip is a button. Its name is the whole state ("Running · 2:03:09");
+ * a tap shows the whole state, its start and revision, and the Workflow's lineage ("Re-run of #2…", "Re-run as #3",
+ * "Spawned by …"), which leaves the row so the actions and the time always fit. Escape or a tap outside closes it.
+ */
+function StateDisclosure({ chip, name, details = [], lineage = [], fullWords = null }) {
+    const [open, setOpen] = React.useState(false);
+    const id = `wf-state-${React.useId().replace(/:/g, "")}`;
+    const wrap = React.useRef(null);
+    const button = React.useRef(null);
+    React.useEffect(() => {
+        if (!open || typeof document === "undefined") return undefined;
+        const dismiss = event => { if (!wrap.current?.contains(event.target)) setOpen(false); };
+        document.addEventListener("pointerdown", dismiss, true);
+        return () => document.removeEventListener("pointerdown", dismiss, true);
+    }, [open]);
+    const close = () => { setOpen(false); button.current?.focus(); };
+    // Review F4: the details never run past the tab: their height is the room left under the row, and they scroll.
+    const pop = React.useRef(null);
+    React.useLayoutEffect(() => {
+        if (!open || typeof window === "undefined") return undefined;
+        const fit = () => {
+            const box = pop.current, tab = box?.closest(".ps-wf-tab");
+            if (!box || !tab) return;
+            const bottom = Math.min(tab.getBoundingClientRect().bottom, window.visualViewport?.height ?? window.innerHeight);
+            box.style.maxHeight = `${Math.max(88, Math.floor(bottom - box.getBoundingClientRect().top - 8))}px`;
+        };
+        fit();
+        window.addEventListener("resize", fit);
+        return () => window.removeEventListener("resize", fit);
+    }, [open]);
+    return h("span", { ref: wrap, className: "ps-wf-state-wrap",
+        onKeyDown: event => { if (open && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); } } },
+        // `fullWords`: a short line's words in full ("Rev 3": "Saved definition revision 3"), for the tooltip and its name.
+        h("button", { ref: button, type: "button", className: "ps-wf-state-button", "aria-label": name,
+            title: details.map(line => fullWords?.[line] ?? line).join(" · ") || undefined,
+            "aria-expanded": open, "aria-controls": id,
+            "data-action": "state-details", onClick: () => setOpen(current => !current) }, chip),
+        // Review F4: the state's word, then the lineage, then the longer words (a failure's reason, the start, the revision).
+        h("div", { ref: pop, id, className: "ps-wf-state-pop", role: "group", "aria-label": "Workflow state", hidden: !open || undefined },
+            details.length ? h("p", { className: "ps-wf-state-pop-head" }, details[0]) : null,
+            lineage.map(item => item.onOpen
+                ? h("button", { key: item.key, type: "button", className: `ps-mini-button ps-wf-rerun-chip${item.supplied ? " is-supplied" : ""}`, ...item.data,
+                    title: item.title ?? undefined, disabled: item.disabled || undefined, onClick: () => { close(); item.onOpen(); } }, item.text)
+                : h("span", { key: item.key, className: "ps-wf-rerun-chip", ...item.data }, item.text)),
+            details.slice(1).map((line, index) => h("p", { key: index, className: "ps-wf-muted" },
+                fullWords?.[line] ? [h("span", { key: "short", "aria-hidden": "true" }, line), h("span", { key: "full", className: "ps-sr-only" }, fullWords[line])] : line))));
 }
 
 /**
@@ -185,6 +256,17 @@ export function WorkflowTab(props) {
     return h(StageOneWorkflowTab, props);
 }
 
+/**
+ * Round 3 (B): tell the store what this Workflow tab renders (ui/workflowTabShown), for the portal's Back and Forward. Round
+ * 4 (B): with the definition and revision it resolved, and `field`, the tab field its definition is kept in.
+ */
+export function useWorkflowTabShown(controller, ownerId, shown) {
+    const { screen, runId, definitionId, revision, field } = shown;
+    React.useLayoutEffect(() => {
+        if (ownerId) controller.dispatch({ type: "ui/workflowTabShown", ownerId, shown: { screen, runId, definitionId, revision, field } });
+    }, [controller, ownerId, screen, runId, definitionId, revision, field]);
+}
+
 /** The stage 1 Workflow tab: a session's Workflows grouped by definition name, each version its own child. */
 function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, displayMode = "normal" }) {
     // Owner, 2026-11-06T13:43Z: on a phone (600 px or less) the graph gets the height: two header rows, no meta line.
@@ -201,6 +283,7 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     const byId = useControllerSelector(controller, state => state.sessions.byId);
     const views = useControllerSelector(controller, state => state.ui.workflowViews);
     const tabs = useControllerSelector(controller, state => state.ui.workflowTabs);
+    const goneIds = useControllerSelector(controller, state => state.sessions.goneIds);
     const ownerId = context.ownerId;
     const shownId = context.workflowId;
     const shownSession = shownId ? byId?.[shownId] ?? null : null;
@@ -221,8 +304,13 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     const shownName = shownSession ? workflowDefinitionName(shownSession, views?.[shownId] ?? null) : null;
     const definition = definitions.find(item => item.name === (tab.definition ?? shownName)) ?? definitions.find(item => item.name === shownName)
         ?? definitions[0] ?? null;
-    const view = tab.view === "definition" || tab.view === "workflows" ? tab.view : shownId ? "workflows" : "definition";
+    // Owner, 2026-11-30T03:17Z: "list" is the Workflows icon (the list, the Workflow shown kept); "workflows" (a Workflow
+    // row chosen, the Run icon) shows the Workflow when there is one, else the list.
     const workflow = shownId && definition ? definition.workflows.find(item => item.sessionId === shownId) ?? null : null;
+    // Round 3 (B): the one rule for what the tab shows (workflowTabScreenOf), also for the portal's Back and Forward.
+    const shownScreen = workflowTabScreenOf({ tabView: tab.view ?? null, runId: shownId ?? null, found: Boolean(workflow) });
+    const listed = shownScreen.listed;
+    const view = shownScreen.view;
     // F9 (owner, 2026-11-06T19:40Z): the Definition view shows the definition's newest child, or one not started that the
     // person chose from the Workflows view (every child that has not started is reachable there).
     // Owner, 2026-11-07T00:03Z: versions are first-class. The picker lists each version of a name (review UI3-F9: and each
@@ -230,7 +318,9 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     // Start… follow the entry chosen there (its newest child). Review UI3-F9: with none chosen, the Definition view shows the
     // Workflow shown (or last shown) itself, never a sibling of the same version; else the definition's newest child.
     const versions = React.useMemo(() => (definition ? workflowDefinitionVersions(byId, definition, views) : []), [definition, byId, views]);
-    const runShown = view === "workflows" && Boolean(workflow);
+    const runShown = shownScreen.screen === "run";
+    useWorkflowTabShown(controller, key, { screen: shownScreen.screen, runId: shownScreen.runId, definitionId: definition?.name ?? null, revision: null,
+        field: "definition" });
     // Review UI4-F2: while a Workflow is shown, the picker and the Definition view describe it, never a child shown before.
     const chosenChild = !runShown && definition && typeof tab.definitionChild === "string" && definition.children.includes(tab.definitionChild)
         ? tab.definitionChild : null;
@@ -268,14 +358,16 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     // A failed Workflow counts on the badge until it is opened (O6).
     const shownState = workflow ? workflowStateOf(shownSession, views?.[shownId] ?? null) : null;
     React.useEffect(() => {
-        if (workflow && view === "workflows" && shownState?.key === "failed") controller.dispatch({ type: "ui/workflowSeen", sessionId: workflow.sessionId });
-    }, [controller, workflow?.sessionId, view, shownState?.key]);
-    // Opening one Workflow, here or in the session list, selects its row (W2); going back to the list selects the session.
+        if (runShown && shownState?.key === "failed") controller.dispatch({ type: "ui/workflowSeen", sessionId: workflow.sessionId });
+    }, [controller, workflow?.sessionId, runShown, shownState?.key]);
+    // Opening one Workflow, here or in the session list, selects its row (W2).
     const openWorkflow = React.useCallback(id => {
+        // Review header-two-rows F2: a Workflow known gone (deleted) is never stored, nor put over the one remembered.
+        if (id && goneIds?.includes?.(id)) return;
         setTab({ view: "workflows", workflowId: id, definition: definition?.name ?? null, definitionChild: null, versionChild: null });
         const target = id ?? ownerId;
         if (target) controller.dispatch({ type: "sessions/selected", sessionId: target });
-    }, [controller, setTab, ownerId, definition?.name]);
+    }, [controller, setTab, ownerId, definition?.name, goneIds]);
     const askSession = React.useCallback(text => {
         controller.setPrompt(text, text.length);
         if (typeof document !== "undefined") document.querySelector(".ps-prompt-input")?.focus?.();
@@ -289,36 +381,80 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
                 h("p", { className: "ps-wf-empty-title" }, "No definitions yet."),
                 h("p", null, "Ask the session to create one.")));
     }
-    return h("section", { className: `ps-wf-tab${mobile ? " is-mobile" : ""}${phone ? " is-phone" : ""}`, "aria-label": "Workflow", "data-view": view,
-        "data-definition": definition.name, "data-version": chosenVersion?.version ?? undefined },
-        h("header", { className: "ps-wf-tab-head" },
-            h(DefinitionPicker, { definitions, chosen: definition, versions, chosenVersion, byId, views,
+    // Review F7: the phone's compact header here too: the Workflow picker ("#2/2") in a Workflow; the list's Start… in the
+    // header; the Definition view's and the Workflow's own bars are the second row, with Panes.
+    const compact = phone;
+    const listShown = view === "workflows" && !runShown;
+    const listStart = compact && listShown && definition.workflows.length > 0;
+    const onListStart = () => setTab({ view: "definition", start: true, definitionChild: definition.newestId, versionChild: null });
+    const onListAnother = () => setTab({ view: "definition", another: true, definitionChild: definition.newestId, versionChild: null });
+    // Review header-two-rows F2: the Run icon's Workflow is the one shown (also while the list is), else the one opened
+    // last while this definition still lists it and its session is loaded; never one known gone or of another definition.
+    const rememberedId = workflow?.sessionId ?? (typeof tab.workflowId === "string" ? tab.workflowId : null);
+    const runTarget = rememberedId && !goneIds?.includes?.(rememberedId) && byId?.[rememberedId]
+        ? definition.workflows.find(item => item.sessionId === rememberedId) ?? null : null;
+    const runSwitch = runTarget ? { number: runTarget.number, state: workflowStateOf(byId?.[runTarget.sessionId], views?.[runTarget.sessionId] ?? null) } : null;
+    // The Workflows icon and the Workflow picker's "All Workflows": the list (the session's row selected, as "Back to
+    // Workflows" did, W2); Run remembers the Workflow shown.
+    const showList = () => {
+        setTab({ view: "list", definition: definition.name, ...(workflow ? { workflowId: workflow.sessionId } : {}) });
+        if (workflow && ownerId) controller.dispatch({ type: "sessions/selected", sessionId: ownerId });
+    };
+    const listStartButton = listStart ? (definition.startable
+        ? h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start", tipAbove: true,
+            title: workflowTabButtonTip("start", { number: definition.workflows.length + 1 }), onClick: onListStart })
+        : h(WorkflowToolButton, { label: "Start another…", glyph: "start-another", "data-action": "start-another", tipAbove: true,
+            title: workflowTabButtonTip("start-another", { name: definition.name, number: definition.workflows.length + 1 }), onClick: onListAnother }))
+        : null;
+    return h("section", { className: `ps-wf-tab${mobile ? " is-mobile" : ""}${phone ? " is-phone" : ""}${compact ? " is-compact" : ""}`, "aria-label": "Workflow",
+        "data-view": view, "data-definition": definition.name, "data-version": chosenVersion?.version ?? undefined },
+        h("header", { className: `ps-wf-tab-head${compact ? " is-compact" : ""}` },
+            h(DefinitionPicker, { definitions, chosen: definition, versions, chosenVersion, byId, views, compact,
                 onChoose: value => setTab(workflowPickerChoicePatch(value, { definitions, definition, versions, byId, views })) }),
-            // Owner, 2026-11-06T13:43Z (F1): two icon toggles with tooltips; no count beside the definition (F2: it is in the
-            // Workflow picker).
-            h("div", { className: "ps-wf-switch is-icons", role: "group", "aria-label": "Definition or Workflows" },
-                h(WorkflowToolButton, { label: "Definition", glyph: "definition", title: workflowTabButtonTip("definition"),
-                    "aria-pressed": view === "definition", onClick: () => setTab({ view: "definition" }) }),
-                h(WorkflowToolButton, { label: "Workflows", glyph: "workflows", title: workflowTabButtonTip("workflows"),
-                    "aria-pressed": view === "workflows", onClick: () => setTab({ view: "workflows" }) })),
+            compact && runShown
+                ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, onAll: showList, phone, compact: true }) : null,
+            // Owner, 2026-11-06T13:43Z (F1): icon toggles with tooltips; no count beside the definition (F2: it is in the
+            // Workflow picker). Owner, 2026-11-30T03:17Z: Definition | Workflows | Run. Review header-two-rows F1: the icons
+            // and the modes keep their place at the row's end in every view; a phone list's Start… is to their left.
+            h("span", { className: "ps-wf-head-rest" }, listStartButton,
+                // Review F3: Run opens the Workflow as its row in the list does (its row selected, a view of its own in Back).
+                h(WorkflowViewSwitch, { view, runShown, run: runSwitch, onDefinition: () => setTab({ view: "definition" }), onList: showList,
+                    onRun: () => (runTarget ? openWorkflow(runTarget.sessionId) : null) })),
             modeButtons ? h("span", { className: "ps-wf-tab-modes" }, modeButtons) : null),
         view === "definition"
-            ? h(DefinitionView, { key: shownDefinition.newestId, controller, definition: shownDefinition, tab, setTab, mobile, displayMode,
+            ? h(DefinitionView, { key: shownDefinition.newestId, controller, definition: shownDefinition, tab, setTab, mobile, displayMode, compact,
                 // "Not the newest" only for a child the person chose that is not its entry's newest (one of the same definition).
                 newestId: chosenChild ? chosenVersion?.newestId ?? definition.newestId : shownChildId,
                 onShowNewest: () => setTab({ definitionChild: null, versionChild: chosenVersion?.newestId ?? null }),
                 ownerTitle: byId?.[ownerId]?.title ?? null, gone: Boolean(choice?.gone) && !chosenChild,
                 versions: versionSides(versions, views, byId, madeNumbersOf(byId, definition, views)), chosenVersion: chosenVersion?.key ?? null,
                 ownerWorking: ownerId ? workflowParentWorking(byId?.[ownerId]) : false, onStarted: id => openWorkflow(id), askSession })
-            : workflow
-                ? h(WorkflowRunView, { key: workflow.sessionId, controller, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen: openWorkflow,
-                    nodeStateId: context.nodeStateId })
-                : h(WorkflowList, { controller, definition, byId, views, onOpen: openWorkflow,
+            : runShown
+                ? h(WorkflowRunView, { key: workflow.sessionId, controller, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen: openWorkflow, onList: showList,
+                    nodeStateId: context.nodeStateId, compactHead: compact })
+                : h(WorkflowList, { controller, definition, byId, views, onOpen: openWorkflow, compact,
                     // The list is the whole name: its Start… and Start another… are the definition's newest child's.
                     onStart: () => setTab({ view: "definition", start: true, definitionChild: definition.newestId, versionChild: null }),
                     onAnother: () => setTab({ view: "definition", another: true, definitionChild: definition.newestId, versionChild: null }),
                     // F9: a child not started, shown in the Definition view (and its Start form opened, `start`).
                     onShowChild: (id, { start = false } = {}) => setTab({ view: "definition", definitionChild: id, ...(start ? { start: true } : {}) }) }));
+}
+
+/**
+ * Owner, 2026-11-30T03:17Z: the view switch, three icons in this order: Definition (its graph), Workflows (ALWAYS the list
+ * of its Workflows; the Workflow shown stays remembered) and Run (the Workflow shown, or the one shown last: `run`, its
+ * { number, state } or null). Before any Workflow was opened, Run is off, not gone, so nothing beside it moves.
+ */
+export function WorkflowViewSwitch({ view, runShown, run, onDefinition, onList, onRun }) {
+    const runName = run ? [`Workflow #${run.number}`, run.state?.label ?? null].filter(Boolean).join(" · ") : null;
+    // UX2P-F3: the header's tooltips show above their buttons, so they never cover the lines under them.
+    return h("div", { className: "ps-wf-switch is-icons", role: "group", "aria-label": "Definition, Workflows or Run" },
+        h(WorkflowToolButton, { label: "Definition", glyph: "definition", title: workflowTabButtonTip("definition"), tipAbove: true,
+            "aria-pressed": view === "definition", "data-action": "show-definition", onClick: onDefinition }),
+        h(WorkflowToolButton, { label: "Workflows", glyph: "workflows", title: workflowTabButtonTip("workflows"), tipAbove: true,
+            "aria-pressed": view === "workflows" && !runShown, "data-action": "show-workflows", onClick: onList }),
+        h(WorkflowToolButton, { label: runName ?? "Workflow shown", glyph: "run", tipAbove: true, disabled: !run,
+            title: run ? "show this Workflow; Workflows shows them all" : "Open a Workflow from the list", "aria-pressed": runShown, "data-action": "show-run", onClick: onRun }));
 }
 
 /**
@@ -328,7 +464,7 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
  * No count of Workflows beside the definition (owner, 2026-11-06T13:43Z): the Workflow picker says how many. The chosen
  * definition's versions are `versions`; another definition's are worked out here from the same rows.
  */
-function DefinitionPicker({ definitions, chosen, versions, chosenVersion, byId, views, onChoose }) {
+function DefinitionPicker({ definitions, chosen, versions, chosenVersion, byId, views, onChoose, compact = false }) {
     const id = `wf-def-${React.useId().replace(/:/g, "")}`;
     const options = [];
     for (const definition of definitions) {
@@ -346,9 +482,11 @@ function DefinitionPicker({ definitions, chosen, versions, chosenVersion, byId, 
         }
     }
     const value = options.find(option => option.chosen)?.value ?? chosen.name;
+    // Review F7: a phone's compact header titles it as the session's own Definition picker: "Definition — <the option>".
+    const label = options.find(option => option.value === value)?.label ?? chosen.name;
     return h("span", { className: "ps-wf-picker" },
         h("label", { htmlFor: id, className: "ps-sr-only" }, "Workflow definition"),
-        h("select", { id, className: "ps-workflow-input ps-wf-picker-select", value,
+        h("select", { id, className: "ps-workflow-input ps-wf-picker-select", value, title: compact ? `Definition — ${label}` : undefined,
             onChange: event => onChoose(event.target.value) },
             options.map(option => h("option", { key: option.value, value: option.value }, option.label))));
 }
@@ -447,6 +585,11 @@ const PANEL_STEP = 16;
 const PANEL_BIG_STEP = 64;
 /** What stays above the bottom panel: the graph's minimum (L5) and the bars over it. */
 const PANEL_ROOM_ABOVE = 190;
+/** Owner 2026-11-30T07:35Z: the least height the phone's graph keeps above its panes, and the panes' own least height. */
+const PANES_GRAPH_MIN = 120;
+const PANES_MIN_HEIGHT = 56;
+/** Review panes-split F3: the least a failure keeps on a phone (its one line). */
+const FAILURE_LINE_MIN = 44;
 
 /**
  * The bottom panel (L5): one panel at a time, closed by default; a phone shows it as a sheet with a way back (12). Open,
@@ -456,21 +599,100 @@ const PANEL_ROOM_ABOVE = 190;
  * height is remembered per device class in the profile settings (workflowPanelHeights). With `side` (OF-S2-1: a desktop
  * in full screen or zen, workflowPanelIsSide), the same panel is a column to the right of the graph instead (SidePanel).
  */
-export function BottomPanel({ controller, panels, panel, onPanel, mobile, children, extra = null, side = false }) {
+export function BottomPanel({ controller, panels, panel, onPanel, mobile, children, extra = null, side = false, panes = null }) {
     if (side && !mobile) return h(SidePanel, { controller, panels, panel, onPanel, extra }, children);
-    return h(UnderPanel, { controller, panels, panel, onPanel, mobile, extra }, children);
+    return h(UnderPanel, { controller, panels, panel, onPanel, mobile, extra, panes }, children);
 }
 
-/** The panel's tab buttons: one per panel; a second click on the shown one closes it (not on a phone, whose sheet has Back). */
+/**
+ * The phone's compact header (owner, 2026-11-29): one button in place of the panel's tab row. Owner 2026-11-30T07:35Z: an
+ * icon only, and a toggle: it opens the panes at the one shown last (Node first) and closes them (`onOpen` does both);
+ * aria-expanded says which. The panes' × closes them too.
+ */
+export function PanesButton({ open = false, onOpen, panes = "Node, Log, Variables", buttonRef = null, controls = null }) {
+    // Review panes-split F7: a tool button like its neighbours (a long-press shows its tooltip on a phone). `buttonRef` is
+    // the button itself, where closing the panes puts the focus.
+    const wrap = React.useRef(null);
+    React.useLayoutEffect(() => { if (buttonRef) buttonRef.current = wrap.current?.querySelector("button") ?? null; });
+    return h("span", { ref: wrap, className: "ps-wf-panes" },
+        h(WorkflowToolButton, { label: `Panes — ${panes}`, glyph: "panes", "data-action": "panes", "aria-expanded": open,
+            title: open ? "close the panes" : "open the panes at the one shown last",
+            "aria-controls": open && controls ? controls : undefined, onClick: onOpen }));
+}
+
+/** The tab a keyboard or click activated, focused again once the panel's tabs are drawn anew (opening or closing the
+ * panel draws them in another place, which dropped the focus to the page). */
+let activatedPanelTab = null;
+
+/**
+ * The panel's tab buttons: one per panel; a second click on the shown one closes it (not on a phone, whose sheet has Back).
+ * UX test 2026-11-30: the WAI-ARIA tabs keyboard pattern: one tab in the Tab order (a roving tabindex: the shown one, else
+ * the first), the arrow keys move along the tabs (Left and Right; Up and Down when they stand in a column), Home and End
+ * to the first and last; Enter or Space shows one, and the focus stays on it.
+ */
 function PanelTabs({ panels, panel, onPanel, mobile = false, vertical = false }) {
-    const labels = { node: "Node", log: "Log", variables: "Variables", revisions: "Revisions", test: "Test" };
-    return h("div", { className: "ps-wf-panel-tabs", role: "tablist", "aria-label": "Workflow panel", ...(vertical ? { "aria-orientation": "vertical" } : {}) },
-        panels.map(id => h("button", { key: id, type: "button", role: "tab", "aria-selected": panel === id, className: panel === id ? "is-on" : "",
-            onClick: () => onPanel(panel === id && !mobile ? null : id) }, labels[id])));
+    const listRef = React.useRef(null);
+    const [roving, setRoving] = React.useState(null);
+    React.useEffect(() => setRoving(null), [panel]);
+    const stop = panels.includes(roving) ? roving : panels.includes(panel) ? panel : panels[0];
+    const tabOf = id => listRef.current?.querySelector(`[role="tab"][data-panel="${id}"]`) ?? null;
+    React.useLayoutEffect(() => {
+        if (!activatedPanelTab || typeof document === "undefined") return;
+        const tab = tabOf(activatedPanelTab);
+        if (!tab) return;
+        activatedPanelTab = null;
+        const active = document.activeElement;
+        if (!active || active === document.body || !active.isConnected) tab.focus();
+    });
+    const steps = vertical ? { ArrowUp: -1, ArrowDown: 1 } : { ArrowLeft: -1, ArrowRight: 1 };
+    const onKeyDown = event => {
+        const tab = event.target?.closest?.('[role="tab"]');
+        if (!tab || !listRef.current?.contains(tab)) return;
+        const at = panels.indexOf(tab.dataset.panel);
+        const next = event.key in steps ? (at + steps[event.key] + panels.length) % panels.length
+            : event.key === "Home" ? 0 : event.key === "End" ? panels.length - 1 : null;
+        if (next === null || at < 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setRoving(panels[next]);
+        tabOf(panels[next])?.focus();
+    };
+    const onFocus = event => {
+        const id = event.target?.closest?.('[role="tab"]')?.dataset.panel;
+        if (panels.includes(id)) setRoving(id);
+    };
+    // Review ux-tester-fixes 7: leaving the tabs, the Tab stop goes back to the shown tab.
+    const onBlur = event => { if (!listRef.current?.contains(event.relatedTarget)) setRoving(null); };
+    // Owner 2026-11-30T04:30Z: icons (codicon style), each named by its word, its hint in the tooltip and the description.
+    return h("div", { ref: listRef, className: "ps-wf-panel-tabs is-icons", role: "tablist", "aria-label": "Workflow panel", onKeyDown, onFocus, onBlur,
+        ...(vertical ? { "aria-orientation": "vertical" } : {}) },
+        panels.map(id => h(WorkflowToolButton, { key: id, label: WORKFLOW_PANEL_TABS[id].label, glyph: `pane-${id}`, title: WORKFLOW_PANEL_TABS[id].hint,
+            role: "tab", "aria-selected": panel === id, "data-panel": id, tipAbove: !vertical, tabIndex: id === stop ? 0 : -1,
+            onClick: event => {
+                if (typeof document !== "undefined" && document.activeElement === event.currentTarget) {
+                    activatedPanelTab = id;
+                    setTimeout(() => { if (activatedPanelTab === id) activatedPanelTab = null; }, 0);
+                }
+                onPanel(panel === id && !mobile ? null : id);
+            } })));
 }
 
-/** The bottom panel, as it was (normal mode, and a phone's sheet). */
-function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extra = null }) {
+/** The panel tabs' words and hints (owner, 2026-11-30T04:30Z: icons with tooltips). */
+export const WORKFLOW_PANEL_TABS = Object.freeze({
+    node: { label: "Node", hint: "the selected node's details" },
+    log: { label: "Log", hint: "what the Workflow did, line by line" },
+    variables: { label: "Variables", hint: "the run's variables now" },
+    revisions: { label: "Revisions", hint: "compare two revisions" },
+    test: { label: "Test", hint: "test this definition" },
+});
+
+/**
+ * The bottom panel, as it was (normal mode, and a phone's sheet). `panes` (the phone's compact header, 2026-11-29): closed,
+ * it shows no tab row; the header's Panes button opens the sheet, whose tabs switch the pane. `panes.id` is the sheet's id
+ * (the button's aria-controls); opening moves the focus to the sheet's shown tab, and closing puts it back on
+ * `panes.returnRef` (review F5) when it was in the sheet.
+ */
+function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extra = null, panes = null }) {
     const sheetRef = React.useRef(null);
     const device = mobile ? "phone" : "desktop";
     const stored = useControllerSelector(controller, state => state.ui.workflowPanelHeights?.[device] ?? null);
@@ -482,13 +704,32 @@ function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extr
         if (!box) return undefined;
         const measure = () => {
             const height = box.getBoundingClientRect().height;
-            if (height > 0) setRoom(current => (current === height - PANEL_ROOM_ABOVE ? current : Math.max(WORKFLOW_PANEL_HEIGHT_MIN, height - PANEL_ROOM_ABOVE)));
+            // Owner 2026-11-30T07:35Z: the phone's panes split the stage with the graph, which keeps PANES_GRAPH_MIN above
+            // them, plus the timeline under it.
+            let above = PANEL_ROOM_ABOVE;
+            if (panes) {
+                const graph = box.querySelector(":scope > .ps-wf-stage-graph");
+                const main = graph?.querySelector(":scope > .ps-wf-main:not([hidden])");
+                above = PANES_GRAPH_MIN + (graph && main ? graph.getBoundingClientRect().height - main.getBoundingClientRect().height : 0);
+            }
+            if (height > 0) setRoom(current => (current === height - above ? current : Math.max(WORKFLOW_PANEL_HEIGHT_MIN, height - above)));
         };
         measure();
         if (typeof ResizeObserver === "undefined") return undefined;
         const observer = new ResizeObserver(measure);
-        observer.observe(box);
-        return () => observer.disconnect();
+        // Review panes-split F5: the phone's panes also watch the graph's column and its parts (a timeline that mounts
+        // later takes room from them).
+        const column = panes ? box.querySelector(":scope > .ps-wf-stage-graph") : null;
+        const watch = () => {
+            observer.disconnect();
+            observer.observe(box);
+            if (column) for (const part of column.children) observer.observe(part);
+            measure();
+        };
+        watch();
+        const mounts = column && typeof MutationObserver !== "undefined" ? new MutationObserver(watch) : null;
+        mounts?.observe(column, { childList: true });
+        return () => { observer.disconnect(); mounts?.disconnect(); };
     }, [Boolean(panel)]);
     const height = workflowPanelHeight({ [device]: dragHeight ?? stored ?? undefined }, device, room);
     const keep = next => controller.dispatch({ type: "ui/workflowPanelHeight", device,
@@ -506,8 +747,16 @@ function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extr
             if (!closedByBack && window.history.state?.psWorkflowSheet) window.history.back();
         };
     }, [mobile, Boolean(panel)]);
+    const opened = React.useRef(false);
+    React.useLayoutEffect(() => {
+        if (!panes) return;
+        if (panel && !opened.current) sheetRef.current?.querySelector('[role="tab"][aria-selected="true"]')?.focus();
+        // Review panes-split F2: every close (×, the Panes toggle, Back) puts the focus on Panes, wherever it was.
+        if (!panel && opened.current && panes.returnRef?.current?.isConnected) panes.returnRef.current.focus();
+        opened.current = Boolean(panel);
+    }, [Boolean(panes), panel]);
     const tabs = h(PanelTabs, { panels, panel, onPanel, mobile });
-    if (!panel) return h("div", { ref: sheetRef, className: "ps-wf-panel is-closed" }, tabs, extra);
+    if (!panel) return panes ? null : h("div", { ref: sheetRef, className: "ps-wf-panel is-closed" }, tabs, extra);
     const onPointerDown = event => {
         if (event.button !== undefined && event.button !== 0) return;
         event.preventDefault();
@@ -534,16 +783,20 @@ function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extr
         else if (event.key === "Home") { event.preventDefault(); keep(WORKFLOW_PANEL_HEIGHT_MIN); }
         else if (event.key === "End") { event.preventDefault(); keep(Number.isFinite(room) ? room : height + PANEL_BIG_STEP * 4); }
     };
-    return h("div", { ref: sheetRef, className: `ps-wf-panel${mobile ? " is-sheet" : ""}`, "data-panel": panel, style: { height: `${height}px` } },
+    // Owner 2026-11-30T07:35Z: the phone's panes (`panes`) are not a sheet over the graph but a split under it (beside it on
+    // a phone held sideways, CSS): nothing is covered, so the graph, its controls and the timeline stay live.
+    return h("div", { ref: sheetRef, id: panes?.id ?? undefined, className: `ps-wf-panel${panes ? " is-panes" : mobile ? " is-sheet" : ""}`, "data-panel": panel,
+        style: { height: `${height}px` } },
         h("div", { className: "ps-wf-panel-resize", role: "separator", tabIndex: 0, "aria-orientation": "horizontal",
             "aria-label": "Resize the bottom panel", "aria-valuemin": WORKFLOW_PANEL_HEIGHT_MIN,
             "aria-valuemax": Number.isFinite(room) ? Math.round(room) : undefined, "aria-valuenow": Math.round(height),
             title: "Drag, or use the arrow keys, to resize. Double-click puts it back.",
             onPointerDown, onKeyDown, onDoubleClick: () => keep(null) }),
+        // Owner 2026-11-30T07:35Z: no "← Graph": the tabs, then × at the bar's right end, as on a desktop.
         h("div", { className: "ps-wf-panel-bar" },
-            mobile ? h("button", { type: "button", className: "ps-mini-button ps-wf-back", onClick: () => onPanel(null) }, "← Graph") : null,
             tabs, extra,
-            mobile ? null : h("button", { type: "button", className: "ps-wf-panel-close", "aria-label": "Close the panel", title: "Close", onClick: () => onPanel(null) }, "✕")),
+            h("button", { type: "button", className: "ps-wf-panel-close", "aria-label": panes ? "Close panes" : "Close the panel",
+                title: panes ? "Close panes" : "Close", onClick: () => onPanel(null) }, "✕")),
         h("div", { className: "ps-wf-panel-body" }, children));
 }
 
@@ -627,21 +880,27 @@ function SidePanel({ controller, panels, panel, onPanel, children, extra = null 
  * bars to the bottom; the graph's own column keeps what goes with it (the YAML view, the replay timeline). Otherwise the
  * panel follows the graph, under it, exactly as before.
  */
-export function WorkflowStage({ side, panel, children }) {
+export function WorkflowStage({ side, panel, children, sheet = false, covered = false }) {
     // Spread, not passed as one list, so the graph's parts keep their places (and need no keys) as before.
     const parts = Array.isArray(children) ? children : [children];
+    // Owner 2026-11-30T07:35Z: on a compact phone (`sheet`) the graph and its timeline, then the panes, split the stage
+    // (beside each other on a phone held sideways); nothing is covered, so nothing is inert. Elsewhere (a desktop, a tablet)
+    // the parts are as before.
+    if (sheet) return h("div", { className: `ps-wf-stage${covered ? " has-panes" : ""}` }, h("div", { className: "ps-wf-stage-graph" }, ...parts), panel);
     if (!side) return h(React.Fragment, null, ...parts, panel);
     return h("div", { className: "ps-wf-split", "data-panel-place": "side" }, h("div", { className: "ps-wf-split-graph" }, ...parts), panel);
 }
 
-/** The graph's display mode as it fits itself (F8): with a side panel, its opening and closing change the area too. */
+/** The graph's display mode as it fits itself (F8): with a desktop's side panel, its opening and closing change the area
+ * too, and an untouched graph fits it again. A phone's panes do not (UX test 2026-11-30: fitted into the 120 px left above
+ * them, a 320 px phone's nodes were 10 x 3 px): the graph keeps its zoom and moves its focus node into view (WorkflowFlow). */
 export function workflowGraphMode(displayMode, side, panelOpen) {
     return side ? `${displayMode}${panelOpen ? ":panel" : ""}` : displayMode;
 }
 
 /** The Definition view (07). `definition.newestId` is the workflow child whose definition it shows. */
 function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted, ownerTitle = null, ownerWorking = false, displayMode = "normal",
-    newestId = null, onShowNewest = null, versions = [], chosenVersion = null, gone = false }) {
+    newestId = null, onShowNewest = null, versions = [], chosenVersion = null, gone = false, compact = false }) {
     const child = useWorkflowChild(controller, definition.newestId);
     const { sessionId, session, view, workflowModel, places } = child;
     const projection = useDefinitionProjection(child);
@@ -684,11 +943,12 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted
     const panel = panels.includes(tab.definitionPanel) ? tab.definitionPanel : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
-    const select = id => {
-        controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } });
-        // A desktop click opens the node's facts; a phone tap only selects, and a second tap opens them (12).
-        if (!mobile || id === view.selectedNodeId) setTab({ definitionPanel: "node" });
-    };
+    // Owner 2026-11-30T04:30Z: selecting a node (a click, a tap, a second tap, the keyboard) only selects it; the panel
+    // opens from its own tabs (Panes on a phone), and an open Node panel shows the node selected.
+    const select = id => controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } });
+    const onPanel = id => setTab(id ? { definitionPanel: id, definitionPanelLast: id } : { definitionPanel: null });
+    const panesRef = React.useRef(null);
+    const sheetId = `wf-panes-${React.useId().replace(/:/g, "")}`;
     const onPlaces = React.useCallback(steps => controller.dispatch({ type: "ui/workflowLayout", key: `session:${sessionId}`, steps, at: Date.now() }),
         [controller, sessionId]);
     const onGraphView = React.useCallback(graphView => controller.dispatch({ type: "ui/workflowView", sessionId, view: { graphView } }), [controller, sessionId]);
@@ -706,12 +966,13 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted
     const nodeYaml = useWorkflowRevisionYaml(controller, sessionId, view, workflowModel, panel === "node" && Boolean(selected));
     const nodeCode = { yaml: nodeYaml.yaml, pending: nodeYaml.pending, hidden: nodeYaml.hidden };
     return h("div", { className: "ps-wf-body" },
-        h("div", { className: "ps-wf-bar" },
-            h("span", { className: "ps-wf-bar-text", "data-definition-child": sessionId }, headline),
-            older && onShowNewest ? h("button", { type: "button", className: "ps-link-button", "data-action": "show-newest", onClick: onShowNewest },
-                "Not the newest: show the newest") : null,
+        // Owner 2026-11-30T04:30Z: the Definition view's second row: its actions, then its words (muted; they give way with an
+        // ellipsis, the whole in the tooltip); "Not the newest: show the newest" is an icon among the actions.
+        h("div", { className: "ps-wf-bar is-def-actions is-stage-one" },
             // Owner, 2026-11-06T13:43Z (F1): icons; each keeps its words as its name and explains itself in its tooltip.
-            h("span", { className: "ps-wf-bar-actions" },
+            h("span", { className: "ps-wf-head-actions" },
+                older && onShowNewest ? h(WorkflowToolButton, { label: "Show the newest", glyph: "newest", "data-action": "show-newest",
+                    title: "Not the newest: show the newest", onClick: onShowNewest }) : null,
                 startControl ? h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start",
                     disabled: !startControl.enabled || decisionBlocked,
                     title: decisionBlocked ? "Decision nodes are unavailable for this definition" : startControl.enabled
@@ -724,7 +985,12 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted
                 h(WorkflowToolButton, { label: "YAML", glyph: "yaml", title: workflowTabButtonTip("yaml"), "aria-pressed": mode === "yaml",
                     onClick: () => setMode(mode === "yaml" ? "graph" : "yaml") }),
                 h(WorkflowToolButton, { label: "Compare", glyph: "compare", title: workflowTabButtonTip("compare"), "aria-pressed": panel === "revisions",
-                    onClick: () => setTab({ definitionPanel: panel === "revisions" ? null : "revisions" }) }))),
+                    onClick: () => onPanel(panel === "revisions" ? null : "revisions") })),
+            h("span", { className: "ps-wf-bar-text is-info", "data-definition-child": sessionId, title: headline || undefined }, headline),
+            // Review F7: the phone's compact header, its second row: Panes in place of the panel's tab row.
+            compact ? h(PanesButton, { open: Boolean(panel), panes: panels.includes("test") ? "Node, Revisions, Test" : "Node, Revisions",
+                buttonRef: panesRef, controls: sheetId,
+                onOpen: () => onPanel(panel ? null : (panels.includes(tab.definitionPanelLast) ? tab.definitionPanelLast : "node")) }) : null),
         // Review UI4-F1: the version chosen was deleted; the view shows the newest instead, and says so.
         gone ? h("p", { className: "ps-wf-line is-quiet", role: "status", "data-choice": "gone" }, "The version you chose was deleted. Showing the newest.")
             : null,
@@ -732,7 +998,8 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted
             line.text) : null,
         h(DecisionAvailabilityNotice, { states: graph?.states, decision }),
         notice ? h(WorkflowRunCommandNotice, { controller, sessionId, notice }) : null,
-        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, side, onPanel: id => setTab({ definitionPanel: id }) },
+        h(WorkflowStage, { side, sheet: compact, covered: Boolean(panel), panel: h(BottomPanel, { controller, panels, panel, mobile, side,
+            panes: compact ? { id: sheetId, returnRef: panesRef } : null, onPanel },
             panel === "node" ? h(NodeFacts, { node: selected, ...nodeCode, decision })
                 : panel === "test" ? h(TestPanel, { controller, child, runCommand })
                 : panel === "revisions"
@@ -747,7 +1014,8 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted
                     : null) },
         h("div", { className: "ps-wf-main", hidden: mode !== "graph" || undefined },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: sessionId, viewport: view.graphView ?? null, onViewport: onGraphView,
-                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
+                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)),
+                anchor: view.selectedNodeId ?? null, panes: compact && Boolean(panel) })
                 // No graph to draw: the line above says why; its errors are listed under it (folded while the session writes).
                 : projection && line ? (line.calm
                     ? h("details", { className: "ps-wf-errors" }, h("summary", null, "Errors so far"), h(WorkflowDiagnostics, { diagnostics: projection.diagnostics }))
@@ -806,7 +1074,7 @@ function TestPanel({ controller, child, runCommand }) {
 }
 
 /** The Workflows list (08, W1): one row per Workflow of the definition, newest first. */
-function WorkflowList({ controller, definition, byId, views, onOpen, onStart, onAnother, onShowChild = null }) {
+function WorkflowList({ controller, definition, byId, views, onOpen, onStart, onAnother, onShowChild = null, compact = false }) {
     const rows = [...definition.workflows].reverse();
     // F9 (owner, 2026-11-06T19:40Z): the definition's children that have not started (a session's new draft is one), newest
     // first: one line says so; each opens in the Definition view with its version and when it was made.
@@ -868,7 +1136,8 @@ function WorkflowList({ controller, definition, byId, views, onOpen, onStart, on
                         h("span", { role: "cell", className: "ps-wf-list-started" }, times.started !== null ? shownTime(times.started) : "—"),
                         h("span", { role: "cell", className: "ps-wf-list-took" }, times.took !== null ? workflowElapsedText(times.took) : "—"));
                 })),
-        rows.length ? h("div", { className: "ps-wf-bar is-foot" },
+        // A phone's compact header has this button in its row (owner, 2026-11-29: no row for one button).
+        rows.length && !compact ? h("div", { className: "ps-wf-bar is-foot" },
             definition.startable
                 ? h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start",
                     title: workflowTabButtonTip("start", { number: rows.length + 1 }), onClick: onStart })
@@ -877,47 +1146,27 @@ function WorkflowList({ controller, definition, byId, views, onOpen, onStart, on
                     title: workflowTabButtonTip("start-another", { name: definition.name, number: rows.length + 1 }), onClick: onAnother })) : null);
 }
 
-function RunAgainSplit({ start, label, action, visit, state, onRerun }) {
-    const [open, setOpen] = React.useState(false);
-    const split = React.useRef(null);
-    const item = React.useRef(null);
-    const menuId = React.useId();
-    const close = () => {
-        split.current.querySelector('[data-action="run-again-menu"]').focus();
-        setOpen(false);
-    };
-    React.useLayoutEffect(() => { if (open) item.current.focus(); }, [open]);
-    React.useEffect(() => {
-        if (!open) return undefined;
-        const dismiss = event => { if (!split.current.contains(event.target)) setOpen(false); };
-        document.addEventListener("pointerdown", dismiss, true);
-        return () => document.removeEventListener("pointerdown", dismiss, true);
-    }, [open]);
-    return h("div", { className: `ps-wf-run-again${start ? " is-split" : ""}`, ref: split },
-        start,
-        h(WorkflowToolButton, { label: "Re-run options", glyph: "chevron-down", "aria-haspopup": "menu", "aria-expanded": open,
-            "aria-controls": menuId, "data-action": "run-again-menu", onClick: () => setOpen(current => !current),
-            onPointerDown: event => { if (open) event.preventDefault(); },
-            onKeyDown: event => {
-                if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setOpen(true); }
-            } }),
-        h("div", { id: menuId, role: "menu", "aria-label": "Re-run options", hidden: !open, className: "ps-steer-hold-menu ps-wf-rerun-menu",
-            onBlur: event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); },
-            onKeyDown: event => {
-                if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
-                if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) event.preventDefault();
-            } },
-            h("button", { ref: item, type: "button", role: "menuitem", tabIndex: -1, className: "ps-steer-hold-item",
-                "data-action": action, "data-execution": visit?.id, "aria-disabled": !state.enabled, title: state.title,
-                "aria-describedby": state.enabled ? undefined : `${menuId}-reason`,
-                onClick: () => { if (state.enabled) { close(); onRerun(visit?.id ?? null, state.mode); } } },
-            h("span", { className: "ps-steer-hold-title" }, label),
-            !state.enabled ? h("span", { id: `${menuId}-reason`, className: "ps-steer-hold-sub", "aria-hidden": true }, state.title) : null)));
+/**
+ * Owner 2026-11-30T04:30Z: Step re-run, the header's icon left of Full re-run (Run again…): Re-run from here… for the step
+ * selected (`node`, its visit `visit`; in a replay, the step shown), as the "Re-run from <node> (visit n)…" sheet. `state`
+ * says whether it may and why not.
+ */
+function StepRerunButton({ visit, node, frame, state, onRerun }) {
+    const label = "Step re-run";
+    const target = visit ? `Re-run from ${frame?.stateId ?? node?.id} (visit ${visit.ordinal})…` : null;
+    return h(WorkflowToolButton, { label, glyph: "rerun-step", "data-action": "rerun-step", "data-execution": visit?.id,
+        disabled: !state.enabled, title: state.enabled && target ? target : target && state.title ? `${target} ${state.title}` : state.title,
+        onClick: () => onRerun(visit?.id ?? null, state.mode) });
 }
 
 /** One Workflow (08): its header, controls by state, its failure first, its graph and its bottom panel. */
 export function WorkflowRunView({ controller, definition, workflow, tab, setTab, mobile, phone = false, onOpen, nodeStateId = null, displayMode = "normal",
-    sessionRevision = null, extraActions = null, rerun = null }) {
+    sessionRevision = null, extraActions = null, runAgain = null, rerun = null, compactHead = false, onList = null }) {
+    // The phone's compact header (owner, 2026-11-29): the host's header row holds the Workflow picker; this bar is its
+    // second row (the state with the time, the actions, Panes), and the panel shows no tab row.
+    const compact = phone && compactHead;
+    const panesRef = React.useRef(null);
+    const sheetId = `wf-panes-${React.useId().replace(/:/g, "")}`;
     const child = useWorkflowChild(controller, workflow.sessionId, rerun?.numberOf ?? null);
     const { sessionId, session, view, places, events, projection, readModel, workflowModel, readError } = child;
     // Live while it is shown, also when its session's chat is the active session (the companion subscription).
@@ -960,41 +1209,103 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const frameAt = frame ? frame.atMs : null;
     const replayed = React.useMemo(() => frameAt !== null ? child.projectAt(frameAt) : null, [frameAt, child.projectAt]);
     const newest = frames.length - 1;
+    // Review header-two-rows R3-2: each navigation (a timeline control, Live, a node selected) takes a new intent; a slower
+    // one still loading (Full rewind, a Step back that reads older visits) moves the view only while its intent is the last.
+    const intent = React.useRef(0);
+    // R3-7: the status is announced on a change of mode and after a step the person moved to (`deliberate`), not on Play's
+    // steps or new live visits.
+    const [deliberate, setDeliberate] = React.useState(0);
+    // R3-1: why the last seek of older visits stopped short of its target (a read failed, the page cap); shown until the next
+    // navigation.
+    const [rewindShort, setRewindShort] = React.useState(null);
+    // Review ux-tester-fixes rounds 3 and 4 (A): the moment sought whose visit is not loaded yet, and the one loader of older
+    // visits (workflow-timeline-seek.js): a tap on the track before the oldest visit loaded, Full rewind, a Step back from
+    // the oldest visit loaded. `seekModel` is the model's whole state; `seek` the part the bar shows; `pages` counts the
+    // reads answered, so the coverage effect below runs after each (a page may change nothing shown).
+    const seekModel = React.useRef(timelineSeekInitial());
+    const [seek, setSeek] = React.useState(null);
+    const [pages, setPages] = React.useState(0);
+    const stepSeek = event => {
+        const { state, effects } = timelineSeekReduce(seekModel.current, event);
+        seekModel.current = state;
+        setSeek(state.seek);
+        for (const effect of effects) {
+            if (effect.type === "read") readOlder(effect.generation, effect.first);
+            else if (effect.type === "go") goTo(effect.index);
+            else if (effect.type === "short") {
+                setRewindShort({ why: workflowRewindShort(effect.reason, effect.error) });
+                // R3-7: the outcome of a step the person asked for is read aloud.
+                setDeliberate(count => count + 1);
+            }
+        }
+    };
+    const navigate = () => { intent.current += 1; setRewindShort(null); stepSeek({ type: "cancel" }); return intent.current; };
     /** Show the visit at `index` (history), or Live for null and for the right end (timelineVisitAt). */
-    const goTo = index => {
+    // Review R3-3: the timeline never selects a node: a node the person selected stays selected; without one, the panel and
+    // Step re-run follow the visit shown.
+    const goTo = (index, { tick = false } = {}) => {
         const nextId = timelineVisitAt(frames, index);
         setReplayId(nextId);
-        // A visit shown in history is the node selected (its panel says it as it stood then); Live never moves the selection.
-        if (nextId !== null) controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: frames[index].stateId } });
+        if (!tick) setDeliberate(count => count + 1);
         return nextId;
     };
     // Playing shows each next visit in turn, and rejoins Live at the right end (an ended run: Latest).
     React.useEffect(() => {
         if (!playing) return undefined;
         if (frame === null) { setPlaying(false); return undefined; }
-        const timer = setTimeout(() => { if (goTo(replayIndex + 1) === null) setPlaying(false); }, REPLAY_STEP_MS);
+        const timer = setTimeout(() => { if (goTo(replayIndex + 1, { tick: true }) === null) setPlaying(false); }, REPLAY_STEP_MS);
         return () => clearTimeout(timer);
     }, [playing, replayId, frames.length]);
     const ended = projection?.status?.ended === true;
     // R8: older visits can be loaded while the run runs too.
     const onOlder = projection && !projection.historyComplete && typeof controller.loadOlderWorkflowHistory === "function"
         ? () => controller.loadOlderWorkflowHistory(sessionId, { restart: Boolean(projection.historyStale) }).catch(() => {}) : null;
-    // UXP-TL-04: a Step back from the oldest visit loaded while older ones exist loads them first, then shows the one before:
-    // page after page older than the oldest page read (continueOlder), until one began before it, or none is left.
-    const [stepBackFrom, setStepBackFrom] = React.useState(null);
-    const loadBefore = React.useCallback(async (beforeMs) => {
-        for (let page = 0; page < TIMELINE_OLDER_PAGES_MAX; page += 1) {
-            const result = await controller.loadOlderWorkflowHistory(sessionId, { continueOlder: true }).catch(() => null);
-            const rows = controller.getState().ui.workflowViews?.[sessionId]?.olderHistory?.sections?.executions?.items;
-            if (Array.isArray(rows) && rows.some(row => Date.parse(row?.enteredAt ?? "") < beforeMs)) return;
-            if (!result?.ok || !result.rows) return;
-        }
-    }, [controller, sessionId]);
+    // Review header-two-rows R4-1: the run shown (its session and run) scopes the older reads: when the view leaves it (a
+    // run switch, the view closed), `life` changes, the seek ends and its loader asks for no further page (one already asked
+    // for may still arrive; it only loads).
+    const runKey = projection?.runId ?? null;
+    const life = React.useRef(0);
+    // Round 4 (A): the run switch resets the model too, so a new seek in this view owns a new read at once (the old read's
+    // answer is for an older generation and only loads).
+    React.useEffect(() => () => {
+        life.current += 1;
+        intent.current += 1;
+        stepSeek({ type: "reset" });
+    }, [sessionId, runKey]);
+    // Whether an older page is left: the older pages' cursors once one was read; before that, whether the read model says
+    // its history is whole.
+    const olderSections = view.olderHistory?.runId === runKey ? view.olderHistory?.sections : null;
+    const olderMore = olderSections && typeof olderSections === "object"
+        ? Object.values(olderSections).some(section => section?.nextCursor) : Boolean(onOlder);
+    const evicted = seen.current?.evicted === true;
+    const staleRef = React.useRef(false);
+    staleRef.current = Boolean(projection?.historyStale);
+    // The model's read (one at a time): the next older page, joining a read of this run already under way (the
+    // controller's). Its answer goes to the model with its generation, and `pages` makes the coverage effect look again
+    // at what the timeline keeps then. No timer, no polling.
+    const readOlder = (generation, first) => {
+        const at = life.current;
+        Promise.resolve(typeof controller.loadOlderWorkflowHistory === "function"
+            ? controller.loadOlderWorkflowHistory(sessionId, first && staleRef.current ? { restart: true } : { continueOlder: true })
+            : { ok: false, reason: "failed" })
+            .catch(failure => ({ ok: false, reason: "failed", error: String(failure?.message ?? failure) }))
+            .then(answer => {
+                if (life.current !== at) return;
+                const ok = Boolean(answer?.ok) || answer?.reason === "none" || answer?.reason === "discarded";
+                stepSeek({ type: "settled", generation, ok, reason: answer?.reason ?? "failed", error: answer?.error ?? null });
+                setPages(count => count + 1);
+            });
+    };
+    // After each render with a seek, and after each read answered: what the timeline keeps (its retained visits, the one
+    // coverage source) says where the seek lands, or the model asks for the next page.
     React.useEffect(() => {
-        if (stepBackFrom === null) return;
-        const at = frames.findIndex(item => item.nodeExecutionId === stepBackFrom);
-        if (at > 0) { setStepBackFrom(null); goTo(at - 1); } else if (at < 0 || !onOlder) setStepBackFrom(null);
-    }, [stepBackFrom, frames]);
+        if (seekModel.current.seek) stepSeek({ type: "coverage", frames, evicted, more: olderMore });
+    }, [seek, frames, evicted, olderMore, pages]);
+    const startSeek = (target, kind, anchorId = null) => {
+        setPlaying(false);
+        const token = navigate();
+        stepSeek({ type: "seek", target, token, kind, anchorId });
+    };
     // UXP-TL-04: the slider places each visit by when it began, between the run's start (its session's creation; the oldest
     // visit seen when that is later or not known) and the newest visit, so a visit keeps its place while older visits load.
     const createdMs = typeof session?.createdAt === "number" ? session.createdAt : Date.parse(session?.createdAt ?? "");
@@ -1003,17 +1314,46 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         frames, index: frame ? replayIndex : null, playing, ended, startMs,
         onGo: index => {
             setPlaying(false);
-            setStepBackFrom(null);
+            // UXP-TL-04: a Step back from the oldest visit loaded, while older ones exist, seeks the visit sorted just before
+            // it (round 4 A: by its id, so one begun in the same millisecond is not skipped; the thumb waits at it).
             if (index < 0) {
-                if (onOlder && frames.length) { setStepBackFrom(frames[0].nodeExecutionId); loadBefore(frames[0].atMs); }
+                if (onOlder && frames.length) startSeek(frames[0].atMs, "step", frames[0].nodeExecutionId);
                 return;
             }
+            navigate();
             goTo(index);
         },
-        onPlay: () => { if (frame !== null) setPlaying(true); },
-        onPause: () => setPlaying(false),
-        onOlder: onOlder ? () => { onOlder(); } : null,
+        // UX test 2026-11-30: a place on the track before the oldest visit loaded, while older ones exist.
+        onSeek: value => {
+            if (!onOlder || !frames.length) { setPlaying(false); navigate(); goTo(timelineIndexAt(frames, value)); return; }
+            startSeek(value, "seek");
+        },
+        seeking: seek ? seek.target : null,
+        onPlay: () => { navigate(); if (frame !== null) setPlaying(true); },
+        onPause: () => { navigate(); setPlaying(false); },
+        canOlder: Boolean(onOlder),
+        rewinding: seek?.kind === "rewind",
+        short: rewindShort ? rewindShort.why : null,
+        // Owner 2026-11-30T04:30Z: Full rewind shows the first visit, loading every older one first (a seek of the run's
+        // start). R3-2: a press while it loads is the same rewind (the loader goes on; no second read).
+        onFirst: () => {
+            if (!onOlder) { setPlaying(false); navigate(); goTo(0); return; }
+            startSeek(SEEK_START, "rewind");
+        },
     } : null;
+    const graphStatus = replay ? workflowReplayStatus(frames, replay.index, ended, replay.short) : null;
+    // Review R3-7: the status read aloud changes on a change of mode (Live, Latest, Replay) and after a step the person moved
+    // to; Play's steps and new live visits change only what is shown.
+    const [announced, setAnnounced] = React.useState(null);
+    const announcedFor = React.useRef({ mode: null, deliberate: 0 });
+    React.useEffect(() => {
+        if (!graphStatus) return;
+        const last = announcedFor.current;
+        // The first visits arriving (no steps yet to Live) are not a change of mode to read aloud.
+        const changed = (last.mode !== null && last.mode !== "empty" && last.mode !== graphStatus.mode) || last.deliberate !== deliberate;
+        announcedFor.current = { mode: graphStatus.mode, deliberate };
+        if (changed) setAnnounced(last => ({ text: graphStatus.title, seq: (last?.seq ?? 0) + 1 }));
+    }, [graphStatus?.mode, graphStatus?.title, deliberate]);
     // The last four transitions up to the visit shown (Live: up to the newest), drawn on the graph.
     const shownIndex = replayIndex ?? newest;
     // Owner 2026-11-09T06:40Z: while the run is active (running, paused, stopping), in Live and in history, a soft light moves
@@ -1023,13 +1363,15 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     [timeline, transitions, shownIndex, frames.length, ended]);
     const logReplay = React.useMemo(() => replay ? {
         visits: new Set(frames.map(item => item.nodeExecutionId)), current: frame?.nodeExecutionId ?? null,
-        onVisit: id => { const index = frames.findIndex(item => item.nodeExecutionId === id); if (index >= 0) { setPlaying(false); goTo(index); } },
+        onVisit: id => { const index = frames.findIndex(item => item.nodeExecutionId === id); if (index >= 0) { setPlaying(false); navigate(); goTo(index); } },
         // Review S2UI-F7: the Workflow's older events, read while a visit's line shown in history is older than the loaded ones.
         older: { more: child.olderEvents, load: typeof controller.expandSessionHistory === "function" ? () => controller.expandSessionHistory(sessionId) : null },
     } : null, [Boolean(replay), frames, frame?.nodeExecutionId, child.olderEvents, controller, sessionId]);
     const nodes = replayed ? replayed.nodes : child.nodes;
     const graph = child.definition;
-    const chosen = nodeStateId && view.selectedNodeId == null ? nodeStateId : view.selectedNodeId;
+    // Review R3-3: the node the person selected (or the one a link opened) wins; without one, the visit shown in a replay.
+    const explicitId = (nodeStateId && view.selectedNodeId == null ? nodeStateId : view.selectedNodeId) ?? null;
+    const chosen = explicitId ?? frame?.stateId ?? null;
     const selected = nodes.find(node => node.id === chosen) || (projection ? nodes.find(node => node.pending) : null)
         || nodes.find(node => node.id === graph?.initial) || nodes[0] || null;
     const state = workflowStateOf(session, view);
@@ -1048,6 +1390,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const revision = savedRevision
         ?? (Number.isSafeInteger(projection?.readModel?.runRevision) ? projection.readModel.runRevision : null);
     const revisionWords = savedRevision !== null ? `Saved definition revision ${savedRevision}` : revision !== null ? `revision ${revision}` : null;
+    // Owner, 2026-11-30T03:17Z ("'Saved definition revision 3' could just be replaced by 'Rev 3'"): shown short; the
+    // tooltip and the name keep the words.
+    const revisionShort = revision !== null ? `Rev ${revision}` : null;
     // F6: a failed terminal's summary, from the run's end event, for a run whose failure route ended it with no error of its own.
     const endSummary = React.useMemo(() => {
         for (let at = events.length - 1; at >= 0; at -= 1) {
@@ -1075,7 +1420,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     };
     const openRerun = (executionId = null, mode = null) => setRerunFrom({ executionId, mode });
     const failureRerun = failure && rerunnable ? rerunState() : null;
-    const nodeRerun = rerunnable ? { stateOf: rerunState, open: openRerun, numberOf, workflowNumber: workflow.number } : null;
+    // The Node panel numbers the Workflows a reused or supplied visit came from (its Re-run from here… is the header's Step
+    // re-run since owner 2026-11-30T04:30Z).
+    const nodeRerun = rerun ? { numberOf, workflowNumber: workflow.number } : null;
     const rerunOf = readModel?.run?.rerunOf ?? null;
     const rerunChip = workflowRerunChip(rerunOf, { numberOf, phone });
     const rerunsChip = workflowRerunReruns(readModel?.reruns, { numberOf });
@@ -1084,17 +1431,21 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const frameRerun = rerunnable && frame ? rerunState(frameVisit, frameNode) : null;
     const replayRerun = {
         band: rerunOf ? workflowRerunTimeline(frames, { sourceNumber: typeof numberOf === "function" ? numberOf(rerunOf.workflowId) : null }) : null,
-        // Owner 2026-11-28: the mobile layout re-runs from the header's Re-run button, not the timeline.
-        button: frameRerun && !mobile ? { ...frameRerun, open: () => openRerun(frame.nodeExecutionId, frameRerun.mode) } : null,
     };
-    // The graph highlights a default node even before a person selects one.
-    const menuNode = frame ? frameNode : nodes.find(node => node.id === chosen) ?? null;
-    const menuVisit = frame ? frameVisit : rerunnable && menuNode ? workflowNodeDetailsVisit(menuNode, {
-        runId, selection: view.selectedExecution, branch: workflowBranchChoice(menuNode.branches, branchIndex),
+    // The graph highlights a default node even before a person selects one. Review R3-3: Step re-run is the node the person
+    // selected, its visit as the Node panel shows it (in a replay: by the moment shown); only with none selected, the visit
+    // shown in the replay.
+    const shownNode = explicitId ? nodes.find(node => node.id === explicitId) ?? null : null;
+    const fromFrame = !shownNode && frame !== null;
+    const menuNode = fromFrame ? frameNode : shownNode ? child.nodes.find(node => node.id === shownNode.id) ?? shownNode : null;
+    const menuVisit = fromFrame ? frameVisit : rerunnable && shownNode ? workflowNodeDetailsVisit(shownNode, {
+        runId, selection: frame ? null : view.selectedExecution,
+        branch: workflowBranchChoice(shownNode.branches, frame ? workflowReplayBranchIndex(shownNode, frame) : branchIndex),
     }) : null;
-    const menuFailure = !frame && !menuNode ? failureRerun : null;
-    const menuState = menuVisit ? (frameRerun ?? rerunState(workflowRecordedVisit(visits, menuVisit), menuNode)) : menuFailure ?? {
-        enabled: false, title: menuNode ? "This node has no recorded visit." : "Select a node on the graph first.",
+    // Owner 2026-11-30T04:30Z: Step re-run is the step selected (in a replay with none selected, the step shown); with no step,
+    // it is off and says how to get one. The failure banner keeps its own Re-run from here….
+    const menuState = menuVisit ? (fromFrame ? frameRerun : rerunState(workflowRecordedVisit(visits, menuVisit), menuNode)) : {
+        enabled: false, title: menuNode ? "This node has no recorded visit." : "Select a step in the graph to re-run from it",
     };
     const controls = runControls?.controls ?? [];
     const has = operation => controls.find(control => control.operation === operation) ?? null;
@@ -1102,11 +1453,10 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const panel = WORKFLOW_RUN_PANELS.includes(tab.runPanel) ? tab.runPanel : null;
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
-    const select = (id, { open = false } = {}) => {
-        controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } });
-        // A tap selects; a second tap on the selected node, or a desktop click, opens its details (12).
-        if (open || !mobile || id === view.selectedNodeId) setTab({ runPanel: "node" });
-    };
+    // Owner 2026-11-30T04:30Z: selecting a node only selects it; the panel opens from its own tabs (Panes on a phone).
+    // R3-2: it is a newer navigation than a rewind still loading.
+    // R3-2: a node chosen is a navigation: it ends a seek still loading (round 3 A).
+    const select = id => { intent.current += 1; stepSeek({ type: "cancel" }); controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } }); };
     const onPlaces = React.useCallback(steps => controller.dispatch({ type: "ui/workflowLayout", key: `session:${sessionId}`, steps, at: Date.now() }),
         [controller, sessionId]);
     const onGraphView = React.useCallback(graphView => controller.dispatch({ type: "ui/workflowView", sessionId, view: { graphView } }), [controller, sessionId]);
@@ -1116,23 +1466,90 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     // Its words in full, for the header's tooltip: the start with its date and zone, and how long it ran.
     const headerTitle = [revisionWords, times.started !== null ? `started ${shownTimeTitle(times.started)}` : null,
         took ? `ran ${took}` : null].filter(Boolean).join(" · ");
-    return h("div", { className: "ps-wf-body", "data-session-id": sessionId },
-        h("div", { className: "ps-wf-bar is-run" },
-            h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
+    const runPanels = variables ? WORKFLOW_RUN_PANELS : WORKFLOW_RUN_PANELS.filter(id => id !== "variables");
+    const onPanel = id => setTab(id ? { runPanel: id, runPanelLast: id } : { runPanel: null });
+    // Review F4: a phone's compact header shows the lineage in the state's details, each with its own way there.
+    const lineage = compact ? [
+        rerunOf ? { key: "rerun-of", text: workflowRerunChip(rerunOf, { numberOf, phone: false }), supplied: rerunOf.mode === "supply",
+            data: { "data-field": "rerun-of", "data-session": rerunOf.workflowId }, title: rerunOf.originGone ? "That Workflow was cleaned up." : "Open it",
+            disabled: rerunOf.originGone === true || !numberOf?.(rerunOf.workflowId), onOpen: () => onOpen(rerunOf.workflowId) } : null,
+        rerunsChip ? { key: "reruns", text: rerunsChip, data: { "data-field": "reruns" } } : null,
+        child?.spawnedBy ? { key: "spawned-by", text: `Spawned by ${child.spawnedBy.stateId} #${child.spawnedBy.visit}`,
+            data: { "data-field": "spawned-by", "data-session": child.spawnedBy.workflowId },
+            onOpen: () => controller.loadSession(child.spawnedBy.workflowId).catch(() => {}) } : null,
+    ].filter(Boolean) : [];
+    // Review panes-split F3, ux-final-rebase F3: on a compact phone a long failure's open details scroll in a box whose height
+    // is measured from the room this view really has (restored or maximized, panes open or not): what is left after its other
+    // lines, the graph's fixed floor (PANES_GRAPH_MIN, never less), the timeline and, under the graph, the panes' least
+    // height. Nothing it sets changes what it measures, so it settles at once.
+    const bodyRef = React.useRef(null);
+    const failureRef = React.useRef(null);
+    const [failureMax, setFailureMax] = React.useState(null);
+    // A tab too short for the graph's floor as well (a phone held sideways, restored): the failure keeps its one line, the
+    // graph keeps its floor and the timeline its row, and the view scrolls (`cramped`: the stage's own height, in px).
+    const [cramped, setCramped] = React.useState(null);
+    React.useLayoutEffect(() => {
+        const body = bodyRef.current;
+        if (!compact || !failure || !body || typeof ResizeObserver === "undefined") { setFailureMax(null); setCramped(null); return undefined; }
+        const measure = () => {
+            const own = failureRef.current;
+            if (!own) return;
+            const stage = body.querySelector(":scope > .ps-wf-stage");
+            let used = 0;
+            for (const child of body.children) if (child !== own && child !== stage) used += child.getBoundingClientRect().height;
+            const timeline = stage?.querySelector(".ps-wf-replay")?.getBoundingClientRect().height ?? 0;
+            const panes = stage?.querySelector(":scope > .ps-wf-panel.is-panes");
+            const under = panes && getComputedStyle(stage).flexDirection !== "row" ? PANES_MIN_HEIGHT : 0;
+            const stageFloor = Math.ceil(PANES_GRAPH_MIN + timeline + under);
+            const room = Math.floor(body.clientHeight - used - stageFloor);
+            const next = Math.max(FAILURE_LINE_MIN, room);
+            setFailureMax(current => (current === next ? current : next));
+            const short = room < FAILURE_LINE_MIN ? stageFloor : null;
+            setCramped(current => (current === short ? current : short));
+        };
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(body);
+        for (const child of body.children) observer.observe(child);
+        return () => observer.disconnect();
+    }, [compact, Boolean(failure), Boolean(panel)]);
+    return h("div", { ref: bodyRef, className: `ps-wf-body${cramped !== null ? " is-cramped" : ""}`, "data-session-id": sessionId,
+        style: cramped !== null ? { "--wf-stage-floor": `${cramped}px` } : undefined },
+        h("div", { className: `ps-wf-bar is-run${compact ? " is-compact" : ""}` },
+            compact ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, onAll: onList, phone }),
             // A phone's second header row: the time taken joins the state ("Running · 2:45"); its start and revision move to
             // the state's tooltip and the picker's options (owner, 2026-11-06T13:43Z: relocated, not removed).
-            phone
+            // Review header-two-rows F1: a phone's state and "Rev 3" share one lead; "Rev 3" shows only when the row has room
+            // for it beside the whole state (CSS: it wraps out of sight first); the state's details always say it.
+            compact
+                ? h("span", { className: "ps-wf-bar-lead" },
+                    h(StateDisclosure, { chip: h(StateChip, { state, time: took, glyph: true }),
+                        name: [state.label, took].filter(Boolean).join(" · "),
+                        details: [state.label, state.title, started ? `Started ${started}` : null, took ? `Took ${took}` : null, revisionShort].filter(Boolean),
+                        fullWords: revisionShort && revisionWords ? { [revisionShort]: revisionWords } : null,
+                        lineage: lineage }),
+                    // Review N1: seen, not read (it may be out of sight): the state's button says the revision in its
+                    // description (its title) and its details, once.
+                    revisionShort ? h("span", { className: "ps-wf-bar-text is-rev", title: revisionWords || undefined, "aria-hidden": "true" },
+                        h("span", { className: "ps-wf-bar-rev" }, revisionShort)) : null)
+                : phone
                 ? h(StateChip, { state, time: took,
                     title: [state.title, started ? `Started ${started}` : null, revisionWords].filter(Boolean).join(" · ") })
                 : h(StateChip, { state }),
             // Phase 3 I7: what this Workflow re-ran ("Re-run of #2 from finish · visit 1"), and what re-ran it ("Re-run as #3").
-            rerunChip ? h("button", { type: "button", className: `ps-mini-button ps-wf-rerun-chip${rerunOf.mode === "supply" ? " is-supplied" : ""}`,
+            // A phone's compact header has them in the state's details (review F4).
+            rerunChip && !compact ? h("button", { type: "button", className: `ps-mini-button ps-wf-rerun-chip${rerunOf.mode === "supply" ? " is-supplied" : ""}`,
                 "data-field": "rerun-of", "data-session": rerunOf.workflowId, title: rerunOf.originGone ? "That Workflow was cleaned up." : "Open it",
                 disabled: rerunOf.originGone === true || !numberOf?.(rerunOf.workflowId), onClick: () => onOpen(rerunOf.workflowId) }, rerunChip) : null,
-            rerunsChip ? h("span", { className: "ps-wf-rerun-chip", "data-field": "reruns" }, rerunsChip) : null,
+            rerunsChip && !compact ? h("span", { className: "ps-wf-rerun-chip", "data-field": "reruns" }, rerunsChip) : null,
+            // "Rev 3 · 19:11:33 · 0:19": the clock gives way first in a narrow header (CSS); Rev and the time taken stay.
             phone ? null : h("span", { className: "ps-wf-bar-text", title: headerTitle || undefined },
-                [revisionWords, started, took].filter(Boolean).join(" · ")),
-            child?.spawnedBy ? h("button", { type: "button", className: "ps-mini-button", "data-field": "spawned-by",
+                revisionShort ? h("span", { className: "ps-wf-bar-rev" }, h("span", { "aria-hidden": "true" }, revisionShort),
+                    h("span", { className: "ps-sr-only" }, revisionWords)) : null,
+                // The separators' spaces are no-break: a flex item's leading space is not drawn.
+                started ? h("span", { className: "ps-wf-bar-clock" }, `${revisionShort ? "\u00a0·\u00a0" : ""}${started}`) : null,
+                took ? h("span", { className: "ps-wf-bar-took" }, `${revisionShort || started ? "\u00a0·\u00a0" : ""}${took}`) : null),
+            child?.spawnedBy && !compact ? h("button", { type: "button", className: "ps-mini-button", "data-field": "spawned-by",
                 "data-session": child.spawnedBy.workflowId,
                 onClick: () => controller.loadSession(child.spawnedBy.workflowId).catch(() => {}) },
                 `Spawned by ${child.spawnedBy.stateId} #${child.spawnedBy.visit}`) : null,
@@ -1148,12 +1565,20 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                     disabled: !(stop?.enabled || cancel?.enabled),
                     title: stop?.enabled || cancel?.enabled ? workflowTabButtonTip("stop") : (stop?.title ?? cancel?.title ?? null),
                     onClick: () => setStopping(true) }) : null,
-                rerunnable ? h(RunAgainSplit, { key: sessionId, start: extraActions, visit: menuVisit, state: menuState, onRerun: openRerun,
-                    action: menuFailure ? "run-again-rerun-failure" : "run-again-rerun",
-                    label: menuVisit ? `Re-run from ${frame?.stateId ?? menuNode.id} · visit ${menuVisit.ordinal}…`
-                        : menuFailure ? "Re-run from the failure…" : "Re-run from a node…" }) : extraActions)),
+                // Owner 2026-11-30T04:30Z (VS Code's debug toolbar): Step re-run, then Full re-run (Run again…) at the right end,
+                // two icons in place of the Re-run split. Review D1/D4: Step re-run is drawn from the first paint and keeps its
+                // place; off, and why: still reading, the read failed, the server found no such Workflow, or no run to re-run.
+                rerun ? h(StepRerunButton, { key: sessionId, visit: menuVisit, node: menuNode, frame: fromFrame ? frame : null, onRerun: openRerun,
+                    state: rerunnable ? menuState : { enabled: false, title: readError ? `This Workflow could not be read: ${readError}`
+                        : readModel ? "This Workflow has no run to re-run."
+                            : view.readModelUnavailable ? "This Workflow was not found, so it cannot be re-run." : "Reading this Workflow…" } }) : null,
+                extraActions),
+            compact ? h(PanesButton, { open: Boolean(panel), panes: runPanels.length === 3 ? "Node, Log, Variables" : "Node, Log",
+                buttonRef: panesRef, controls: sheetId,
+                onOpen: () => onPanel(panel ? null : (runPanels.includes(tab.runPanelLast) ? tab.runPanelLast : "node")) }) : null),
         // Failure first, in plain words; the error as it arrived is folded under it (coordinator 2026-11-06).
-        failure ? h("div", { className: `ps-wf-failure${phone && failureOpen ? " is-open" : ""}` },
+        failure ? h("div", { ref: failureRef, className: `ps-wf-failure${phone && failureOpen ? " is-open" : ""}`,
+            style: failureMax !== null ? { maxHeight: `${failureMax}px` } : undefined },
             // On a phone the line is a button (Enter and Space too) that shows all of it; the status still reads it whole.
             h("p", { className: "ps-wf-line is-error", role: "status" },
                 phone ? h("button", { type: "button", className: "ps-wf-failure-toggle", "aria-expanded": failureOpen, title: failure.headline,
@@ -1165,11 +1590,11 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         readError ? h("p", { className: "ps-wf-line is-error", role: "alert" }, `This Workflow could not be read: ${readError} `,
             h("button", { type: "button", className: "ps-mini-button", onClick: () => controller.ensureWorkflowReadModel(sessionId, { force: true }) }, "Retry")) : null,
         notice ? h(WorkflowRunCommandNotice, { controller, sessionId, notice }) : null,
-        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels: variables ? WORKFLOW_RUN_PANELS : WORKFLOW_RUN_PANELS.filter(id => id !== "variables"),
-            panel, mobile, side, onPanel: id => setTab({ runPanel: id }) },
+        h(WorkflowStage, { side, sheet: compact, covered: Boolean(panel), panel: h(BottomPanel, { controller, panels: runPanels, panel, mobile, side,
+            panes: compact ? { id: sheetId, returnRef: panesRef } : null, onPanel },
             panel === "node" ? h(RunNodePanel, { controller, child: replayed ? { ...child, nodes } : child, selected, replayFrame: replayed ? frame : null,
                 liveBranchIndex: branchIndex, onLiveBranch: index => setBranchPick({ key: branchKey, index }),
-                visits, rerun: nodeRerun, onLog: () => { setLogScope("node"); setTab({ runPanel: "log" }); } }) : null,
+                visits, rerun: nodeRerun, onLog: () => { setLogScope("node"); onPanel("log"); } }) : null,
             panel === "log" ? h(RunLogPanel, { controller, workflowSessionId: sessionId, events, runId,
                 runs: Array.isArray(readModel?.runs) ? readModel.runs : null, selected, scope: logScope, onScope: setLogScope,
                 instructionsReadable: workflowBaseInstructionsReadable(readModel), replay: logReplay, numberOf }) : null,
@@ -1177,11 +1602,15 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 : null) },
         h("div", { className: "ps-wf-main" },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: sessionId, viewport: view.graphView ?? null, onViewport: onGraphView,
-                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)), lit })
+                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)), lit,
+                // Review ux-tester-fixes 3: what a phone keeps in view when its panes open or close: the node the person
+                // chose, else the visit shown in a replay (else the latest step, the graph's lit current).
+                anchor: explicitId ?? frame?.stateId ?? null, panes: compact && Boolean(panel),
+                status: graphStatus ? { ...graphStatus, announce: announced } : null })
                 : projection ? h(WorkflowNoGraph, { projection })
                 : h("p", { className: "ps-wf-muted" }, view.error || "Loading the Workflow…")),
         // The timeline stays with the graph (OF-S2-1).
-        graph && replay ? h(ReplayBar, { ...replay, rerun: replayRerun, phone }) : null),
+        graph && replay ? h(ReplayBar, { ...replay, rerun: replayRerun }) : null),
         stopping ? h(StopDialog, { controller, sessionId, runId: runControls?.runId ?? runId, title: `${definition.name} #${number}`, stop, cancel,
             onClose: () => setStopping(false) }) : null,
         rerunFrom && rerunnable ? h(RerunDialog, { controller, ownerId: rerunnable.ownerId, definitionId: rerunnable.definitionId, name: definition.name,
@@ -1194,26 +1623,28 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
 /**
  * UXP-TL-04: every visit of the shown run the timeline has seen, by id (the newest copy of each), as `seen` (from the last
  * call; a new run starts afresh) with `list`. The loaded visits change at both ends while a run runs; these do not lose one.
- * At most WORKFLOW_TIMELINE_VISITS_KEPT are kept (the oldest beginnings first to go). Pure but for reusing `seen`'s map.
+ * At most `keep` (WORKFLOW_TIMELINE_VISITS_KEPT) are kept (the oldest first to go). Pure but for reusing `seen`'s map.
  */
-export function workflowTimelineVisits(seen, runId, executions) {
+export function workflowTimelineVisits(seen, runId, executions, keep = WORKFLOW_TIMELINE_VISITS_KEPT) {
     const kept = seen && seen.runId === runId ? seen : { runId, byId: new Map(), list: [] };
     let changed = kept !== seen;
     for (const item of Array.isArray(executions) ? executions : []) {
         if (!item || typeof item.id !== "string") continue;
         if (kept.byId.get(item.id) !== item) { kept.byId.set(item.id, item); changed = true; }
     }
-    if (kept.byId.size > WORKFLOW_TIMELINE_VISITS_KEPT) {
+    let evicted = kept.evicted === true;
+    if (kept.byId.size > keep) {
         const ms = item => { const at = Date.parse(item?.enteredAt ?? ""); return Number.isFinite(at) ? at : -Infinity; };
-        const order = [...kept.byId.values()].sort((a, b) => ms(a) - ms(b));
-        for (const item of order.slice(0, kept.byId.size - WORKFLOW_TIMELINE_VISITS_KEPT)) kept.byId.delete(item.id);
+        const ordinal = item => (Number.isSafeInteger(item?.ordinal) ? item.ordinal : 0);
+        // Round 4 (A): the replay frames' order (time, visit number, id), so every visit let go sorts before every one kept.
+        const order = [...kept.byId.values()].sort((a, b) => ms(a) - ms(b) || ordinal(a) - ordinal(b) || a.id.localeCompare(b.id));
+        for (const item of order.slice(0, kept.byId.size - keep)) kept.byId.delete(item.id);
         changed = true;
+        evicted = true;
     }
-    return changed ? { runId, byId: kept.byId, list: [...kept.byId.values()] } : kept;
+    // Review R3-1: `evicted` once a visit was let go, so the oldest kept may not be the run's first.
+    return changed ? { runId, byId: kept.byId, list: [...kept.byId.values()], evicted } : kept;
 }
-
-/** UXP-TL-04: the most older pages one Step back reads to find the visit before the oldest loaded. */
-export const TIMELINE_OLDER_PAGES_MAX = 25;
 
 /** UXP-TL-04: the most visits the timeline keeps of one run. */
 export const WORKFLOW_TIMELINE_VISITS_KEPT = 20_000;
@@ -1232,18 +1663,6 @@ export function timelineScale(frames, startMs = null) {
 }
 
 /**
- * UXP-TL-04: the visit a slider value (epoch milliseconds) shows: the last visit that began at or before it (the first
- * when it is before every one); the right end (the newest visit, or past it) is Live, as timelineVisitAt reads it. Pure.
- */
-export function timelineIndexAt(frames, value) {
-    const list = Array.isArray(frames) ? frames : [];
-    if (!list.length || !Number.isFinite(value)) return list.length - 1;
-    let at = 0;
-    for (let index = 0; index < list.length; index += 1) if (list[index].atMs <= value) at = index;
-    return at;
-}
-
-/**
  * Owner 2026-11-09 (the timeline): the visit a position on the timeline shows, its id, in history; null for Live: the right
  * end (the newest visit), a position past it, or no position (the slider's positions are the visits, 0 to newest). Pure.
  */
@@ -1253,15 +1672,17 @@ export function timelineVisitAt(frames, index) {
 }
 
 /**
- * Owner 2026-11-09T03:37Z (the timeline; FU-26's replay folded into it): under the graph of every run, Step back,
- * Play or Pause, Step on, a slider over the run's loaded visits whose right end is Live (the newest visit; the graph as it
- * is now, following new visits), the moment shown in words, Live (Latest once the run ended), and Load older visits while
- * older visits are not loaded. Step back from Live shows the visit before the newest; Step on from the visit before the
- * newest, or the slider at its right end, is Live again. Play steps on every REPLAY_STEP_MS in history and rejoins Live at
- * the right end; Live has nothing to play. With no visit yet every control is off ("No steps yet"). The Log's line for the
- * visit shown is marked, and a click on a visit's line shows it.
+ * Owner 2026-11-09T03:37Z (the timeline; FU-26's replay folded into it): under the graph of every run, a slider over the
+ * run's loaded visits whose right end is Live (the newest visit; the graph as it is now, following new visits). Owner
+ * 2026-11-30T04:30Z (VS Code's debug toolbar): five icons, then the slider, in one row: Full rewind (the first visit,
+ * loading older ones as needed: `onFirst`), Step back (loads older visits at the start of what is loaded), Play or Pause
+ * (one place), Step forward, and Full forward (Live; an ended run's Latest). No words beside the slider, no Latest, Older
+ * or Re-run button: the graph's own status says Live, Latest or Replay, and the header's Step re-run re-runs. A control
+ * that cannot act is off, never gone: Full rewind at the start, Step forward and Full forward at the newest. Play steps
+ * on every REPLAY_STEP_MS in history and rejoins Live at the right end. With no visit yet every control is off.
  */
-export function ReplayBar({ frames, index, playing, ended = false, startMs = null, onGo, onPlay, onPause, onOlder = null, rerun = null, phone = false }) {
+export function ReplayBar({ frames, index, playing, ended = false, startMs = null, onGo, onSeek = null, seeking = null, onPlay, onPause, onFirst = null, canOlder = false, rerun = null,
+    rewinding = false, short = null }) {
     const id = `wf-replay-${React.useId().replace(/:/g, "")}`;
     const count = frames.length;
     const newest = count - 1;
@@ -1269,7 +1690,8 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
     const position = live ? Math.max(0, newest) : index;
     // UXP-TL-04: the slider's scale is time (timelineScale): each visit at its start, the right end the newest (Live).
     const scale = timelineScale(frames, startMs);
-    const slide = value => onGo(timelineIndexAt(frames, value));
+    // UX test 2026-11-30: a moment before the oldest visit loaded, while older ones exist, is sought (onSeek loads them).
+    const slide = value => (canOlder && onSeek && count && value < frames[0].atMs ? onSeek(value) : onGo(timelineIndexAt(frames, value)));
     const keys = event => {
         const to = { ArrowLeft: position - 1, ArrowDown: position - 1, ArrowRight: position + 1, ArrowUp: position + 1,
             PageDown: Math.max(0, position - 10), PageUp: position + 10, Home: 0, End: newest }[event.key];
@@ -1278,57 +1700,87 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
         onGo(Math.min(to, newest));
     };
     const liveWord = ended ? "Latest" : "Live";
-    const words = count === 0 ? "No steps yet"
-        : live ? `${liveWord} · ${workflowReplayLabel(frames[newest])}`
-            : `${workflowReplayLabel(frames[index])} · ${newest - index} newer`;
+    const words = workflowReplayStatus(frames, index, ended, short).title;
     const range = h("input", { id, type: "range", className: "ps-wf-replay-range", min: scale.min, max: scale.max, step: "any",
-        value: count ? frames[position].atMs : scale.min, disabled: count === 0, "aria-valuetext": words,
+        // Review ux-tester-fixes 1: while a place sought loads its visits, the thumb waits there (the scale does not change).
+        value: seeking !== null ? Math.min(scale.max, Math.max(scale.min, seeking)) : count ? frames[position].atMs : scale.min, disabled: count === 0,
+        "aria-valuetext": words,
+        "aria-busy": seeking !== null ? "true" : undefined,
+        title: count ? workflowTimeTitle(frames[position].atMs) ?? undefined : undefined,
         onChange: event => slide(Number(event.target.value)), onKeyDown: keys });
     // Phase 3 I7 (design §7.2): a re-run's reused and supplied visits as a hatched band to where the re-run starts, the
     // supplied visit marked in its accent; the band's words are its title (the Log and the Node panel say them too).
     const band = rerun?.band && count ? rerun.band : null;
     const at = value => `${Math.max(0, Math.min(100, scale.max > scale.min ? ((value - scale.min) / (scale.max - scale.min)) * 100 : 100))}%`;
-    const track = band ? h("span", { className: "ps-wf-replay-track" },
-        h("span", { className: "ps-wf-replay-band", "data-field": "rerun-band", title: band.label, "aria-hidden": "true",
-            style: { width: at(frames[band.end].atMs) } }),
-        band.suppliedIndex !== null ? h("span", { className: "ps-wf-replay-supplied", "data-field": "rerun-supplied-marker", title: "Supplied", "aria-hidden": "true",
+    const track = h("span", { className: "ps-wf-replay-track" },
+        band ? h("span", { className: "ps-wf-replay-band", "data-field": "rerun-band", title: band.label, "aria-hidden": "true",
+            style: { width: at(frames[band.end].atMs) } }) : null,
+        band && band.suppliedIndex !== null ? h("span", { className: "ps-wf-replay-supplied", "data-field": "rerun-supplied-marker", title: "Supplied", "aria-hidden": "true",
             style: { left: at(frames[band.suppliedIndex].atMs) } }) : null,
-        h("span", { className: "ps-wf-replay-start", "data-field": "rerun-start-marker", title: "Re-run starts", "aria-hidden": "true",
-            style: { left: at(frames[band.end].atMs) } }),
-        range) : range;
-    const rerunButton = !live && rerun?.button ? rerun.button : null;
-    // Owner 2026-11-28: Re-run from here…, Live (Latest) and Load older visits sit in a row above the transport, so Step back,
-    // Play and Step on never move when history adds Re-run from here…. A phone keeps one row (CSS), the actions after the
-    // transport, in the order they are read and focused.
-    const actions = h("div", { className: "ps-wf-replay-actions" },
-            rerunButton ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-timeline",
-                disabled: !rerunButton.enabled, title: rerunButton.title, onClick: rerunButton.open },
-                h("span", { className: "ps-wf-replay-action-words" }, "Re-run from here…")) : null,
-            // Live while the graph is live: pressed, and (UXFD-F15) off but still focusable, its title saying why.
-            h("button", { type: "button", className: `ps-mini-button ps-wf-replay-live${live && count > 0 ? " is-on" : ""}`, "data-action": "replay-live",
-                "aria-disabled": live ? "true" : undefined, "aria-pressed": live, title: live ? `Showing ${liveWord.toLowerCase()}` : `Back to ${liveWord}`,
-                onClick: () => { if (!live) onGo(null); } }, liveWord),
-            // On a phone the row stays one line: the button reads "Older" (its name is the same).
-            onOlder ? h("button", { type: "button", className: "ps-mini-button", "data-action": "replay-older", "aria-label": "Load older visits", onClick: onOlder },
-                h("span", { className: "ps-wf-replay-older-long" }, "Load older visits"), h("span", { className: "ps-wf-replay-older-short", "aria-hidden": "true" }, "Older"))
-                : null);
-    const transport = h("div", { className: "ps-wf-replay-transport" },
-            h(WorkflowToolButton, { label: "Step back", glyph: "step-back", "data-action": "replay-back", disabled: count < 2 || (position <= 0 && !onOlder),
-                title: live ? "Show the visit before the newest" : "Show the visit before", onClick: () => onGo(position - 1) }),
-            playing
-                ? h(WorkflowToolButton, { label: "Pause", glyph: "pause", "data-action": "replay-pause", title: "Pause", onClick: onPause })
-                : h(WorkflowToolButton, { label: "Play", glyph: "resume", "data-action": "replay-play", disabled: live,
-                    title: live ? TIMELINE_PLAY_LIVE_TITLE : `Show each visit in turn, then ${liveWord}`, onClick: onPlay }),
-            h(WorkflowToolButton, { label: "Step on", glyph: "step-on", "data-action": "replay-on", disabled: live,
-                title: !live && timelineVisitAt(frames, index + 1) === null ? `Back to ${liveWord}` : "Show the next visit", onClick: () => onGo(index + 1) }),
-            h("label", { htmlFor: id, className: "ps-sr-only" }, "Timeline position"),
-            track,
-            h("span", { className: "ps-wf-replay-label", title: count === 0 ? undefined
-                : workflowTimeTitle(frames[live ? newest : index].atMs) ?? undefined }, words),
-            band ? h("span", { className: "ps-sr-only", "data-field": "rerun-band-words" }, band.label) : null);
+        band ? h("span", { className: "ps-wf-replay-start", "data-field": "rerun-start-marker", title: "Re-run starts", "aria-hidden": "true",
+            style: { left: at(frames[band.end].atMs) } }) : null,
+        range);
+    const atStart = count === 0 || (position <= 0 && !canOlder);
     return h("div", { className: "ps-wf-replay", role: "group", "aria-label": "Timeline", "data-replaying": live ? "false" : "true",
         "data-mode": count === 0 ? "empty" : live ? "live" : "history" },
-        phone ? transport : actions, phone ? actions : transport);
+        // Review R3-1: while it loads older steps it says so; a press then is the same rewind (R3-2).
+        h(WorkflowToolButton, { label: "Full rewind", glyph: "rewind-full", "data-action": "replay-first", disabled: atStart || !onFirst,
+            "aria-busy": rewinding || undefined, "data-pending": rewinding ? "true" : undefined,
+            title: atStart ? "Showing the first step" : rewinding ? "Loading the older steps…" : short ? "Try again to show the first step" : "Show the first step",
+            onClick: () => onFirst?.() }),
+        h(WorkflowToolButton, { label: "Step back", glyph: "replay-back", "data-action": "replay-back", disabled: count < 2 || (position <= 0 && !canOlder),
+            title: live ? "Show the visit before the newest" : "Show the visit before", onClick: () => onGo(position - 1) }),
+        playing
+            ? h(WorkflowToolButton, { label: "Pause", glyph: "replay-pause", "data-action": "replay-pause", title: "Pause", onClick: onPause })
+            : h(WorkflowToolButton, { label: "Play", glyph: "replay-play", "data-action": "replay-play", disabled: live,
+                title: live ? TIMELINE_PLAY_LIVE_TITLE : `Show each visit in turn, then ${liveWord}`, onClick: onPlay }),
+        h(WorkflowToolButton, { label: "Step forward", glyph: "replay-forward", "data-action": "replay-on", disabled: live,
+            title: live ? `Showing ${liveWord.toLowerCase()}` : timelineVisitAt(frames, index + 1) === null ? `Back to ${liveWord}` : "Show the next visit",
+            onClick: () => onGo(index + 1) }),
+        // Round 3 A: on while a seek loads, also from Live or Latest: it ends the seek there.
+        h(WorkflowToolButton, { label: "Full forward", glyph: "forward-full", "data-action": "replay-live",
+            disabled: !timelineFullForwardOn({ count, live, seeking: seeking !== null }),
+            title: live ? (seeking !== null ? `Stop loading older steps; stay at ${liveWord}` : `Showing ${liveWord.toLowerCase()}`) : `Back to ${liveWord}`,
+            onClick: () => onGo(null) }),
+        h("label", { htmlFor: id, className: "ps-sr-only" }, "Timeline position"),
+        track,
+        band ? h("span", { className: "ps-sr-only", "data-field": "rerun-band-words" }, band.label) : null);
+}
+
+/**
+ * Owner 2026-11-30T04:30Z: the run's status on its graph: "● Live" (a running Workflow following new steps; the dot is
+ * drawn), "Latest" (an ended run at its end), "Replay · 19:11:51 · pr_ready visit 1" (any earlier visit), and "No steps
+ * yet". `text` is shown; `more` is read, not shown (the newest visit's moment in Live and Latest, how many are newer in a
+ * replay); `title` is both. `mode` is live, latest, replay or empty. Pure.
+ */
+export function workflowReplayStatus(frames, index, ended = false, short = null) {
+    const list = Array.isArray(frames) ? frames : [];
+    const of = (mode, text, more = "") => ({ mode, text, more, title: `${text}${more}` });
+    if (!list.length) return of("empty", ended ? "Latest" : "Live", " · No steps yet");
+    if (index === null || index === undefined) {
+        const word = ended ? "Latest" : "Live";
+        return short ? of(ended ? "latest" : "live", `${word} — ${REWIND_SHORT_WORDS}`, ` · ${workflowReplayLabel(list.at(-1))} · ${short}`)
+            : of(ended ? "latest" : "live", word, ` · ${workflowReplayLabel(list.at(-1))}`);
+    }
+    // Review R3-1, round 3 A: a seek of older visits that could not reach its moment says so where the view stayed, and why.
+    if (short) return of("replay", `Replay · ${workflowReplayLabel(list[index])} — ${REWIND_SHORT_WORDS}`, ` · ${short} · ${list.length - 1 - index} newer`);
+    return of("replay", `Replay · ${workflowReplayLabel(list[index])}`, ` · ${list.length - 1 - index} newer`);
+}
+
+/** Review R3-1, round 3 A: the words of a seek of older visits that stopped short (the view stays where it was). */
+export const REWIND_SHORT_WORDS = "the start could not be loaded";
+
+/**
+ * Review R3-1: why a Full rewind stopped short of the run's start, from its last read's reason ("cap": it read
+ * TIMELINE_OLDER_PAGES_MAX pages; "evicted": the timeline keeps WORKFLOW_TIMELINE_VISITS_KEPT visits). Press it again to
+ * go on. Pure.
+ */
+export function workflowRewindShort(reason, error = null) {
+    if (reason === "cap") return `it read ${TIMELINE_OLDER_PAGES_MAX} pages of older steps; press Full rewind to read more`;
+    if (reason === "evicted") return `the timeline keeps the newest ${WORKFLOW_TIMELINE_VISITS_KEPT.toLocaleString("en-US")} steps`;
+    if (reason === "discarded") return "a newer read replaced the older steps read; press Full rewind to try again";
+    if (reason === "pending") return "another read of older steps did not finish; press Full rewind to try again";
+    return `older steps could not be read${error ? `: ${error}` : ""}; press Full rewind to try again`;
 }
 
 /**
@@ -1338,12 +1790,14 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
  * select keeps the name "Workflow" and its value. The newest Workflows' states and starts come from their read models
  * and events, read as the Workflows list reads them (the shown one by its own view).
  */
-function WorkflowNumberPicker({ controller, definition, chosen, onOpen, phone = false }) {
+export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, onAll = null, phone = false, compact = false }) {
     const id = `wf-number-${React.useId().replace(/:/g, "")}`;
     const byId = useControllerSelector(controller, state => state.sessions.byId);
     const views = useControllerSelector(controller, state => state.ui.workflowViews);
     const histories = useControllerSelector(controller, state => state.history.bySessionId);
-    const rows = [...definition.workflows].reverse();
+    // Review header-two-rows F2: a Workflow known gone (deleted) is not offered, while the cached list still has it.
+    const goneIds = useControllerSelector(controller, state => state.sessions.goneIds);
+    const rows = definition.workflows.filter(row => !goneIds?.includes?.(row.sessionId)).reverse();
     const stamp = rows.map(row => `${row.sessionId}:${byId?.[row.sessionId]?.updatedAt ?? ""}`).join(",");
     // The shown Workflow is read by its own view; a second ask while that read is in flight would read it once more.
     React.useEffect(() => {
@@ -1366,11 +1820,16 @@ function WorkflowNumberPicker({ controller, definition, chosen, onOpen, phone = 
             state: workflowStateOf(byId?.[row.sessionId], view)?.label ?? null,
             started: times.started !== null ? shownTime(times.started) : null,
             revision: phone && savedRevision === null ? live?.revision ?? null : null });
-        return phone && savedRevision !== null ? `${words} · Saved definition revision ${savedRevision}` : words;
+        // Owner, 2026-11-30T03:17Z: "Rev 3", not "Saved definition revision 3".
+        return phone && savedRevision !== null ? `${words} · Rev ${savedRevision}` : words;
     };
     // OF-S2-8 (owner, 2026-11-07T23:19Z): the picker says what it picks, "Workflow", in words beside it.
-    return h(FacedPicker, { id, label: "Workflow", kind: "is-number", face: shown ? workflowPickerFace(shown.number, count) : "—", value: chosen,
-        onChange: event => onOpen(event.target.value === "__all__" ? null : event.target.value) },
+    // The phone's compact header (owner, 2026-11-29): "#2/2"; the word "Workflow" stays its name and is in its tooltip.
+    const face = shown ? workflowPickerFace(shown.number, count) : "—";
+    return h(FacedPicker, { id, label: "Workflow", kind: "is-number", group: "is-number", face: compact && shown ? `#${shown.number}/${count}` : face,
+        faceTitle: compact ? `Workflow ${face}` : null, value: chosen,
+        // Review header-two-rows F4: "All Workflows" is the Workflows icon's move (the Workflow shown stays remembered).
+        onChange: event => (event.target.value !== "__all__" ? onOpen(event.target.value) : onAll ? onAll() : onOpen(null)) },
         h("optgroup", { label: workflowPickerGroupLabel(count) },
             rows.map(row => h("option", { key: row.sessionId, value: row.sessionId }, label(row)))),
         h("option", { value: "__all__" }, "All Workflows"));

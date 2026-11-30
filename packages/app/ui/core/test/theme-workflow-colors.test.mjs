@@ -85,12 +85,24 @@ test("every theme gives every colour; a colour already seen is kept (the dark th
     assert.equal(dark.edge, getTheme("workspace-dark").palette.gray);
 });
 
+// Owner 2026-11-30T08:09Z ("the teal around the selected node is too light ... make it brighter"): the selection's colour
+// is the theme's cyan a quarter of the way to its text: more contrast on the ground than the cyan alone, dark or light.
+test("the selected node's colour stands out more than the theme's cyan, in a dark and a light theme", () => {
+    for (const id of ["github-dark", "github-light"]) {
+        const theme = getTheme(id);
+        const w = themeWorkflowColors(theme);
+        assert.ok(contrastRatio(w.selected, w.ground) > contrastRatio(theme.palette.cyan, w.ground), `${id}: ${w.selected} over ${theme.palette.cyan}`);
+        assert.ok(contrastRatio(w.selected, w.ground) >= 3, id);
+    }
+});
+
 test("win95 is no longer grey on grey: its window face is the ground, its icons are its own VGA colours, its edges dark", () => {
     const theme = getTheme("win95");
     assert.equal(theme.page.workflowGround, "#c0c0c0");
     const w = themeWorkflowColors(theme);
     assert.equal(w.ground, "#c0c0c0");
-    assert.deepEqual([w["icon-script"], w["icon-agent"], w["icon-request"], w.selected], ["#000080", "#800080", "#800000", "#000080"]);
+    // The selection: its navy a quarter of the way to the text (owner 2026-11-30T08:09Z).
+    assert.deepEqual([w["icon-script"], w["icon-agent"], w["icon-request"], w.selected], ["#000080", "#800080", "#800000", "#000060"]);
     assert.ok(contrastRatio(w["node-border"], "#c0c0c0") >= 3);
     assert.ok(contrastRatio(w.edge, "#c0c0c0") >= 3);
     // Before: the stylesheet's own icon colours and the theme's border on the face.

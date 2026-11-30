@@ -127,8 +127,8 @@ describe("portal browser contracts", () => {
         assertIncludes(nodeTransport, "this.mgmt.listSessionsPage({ ...safeOpts", "node transport should delegate bounded session paging to management (threading the placement viewer)");
         assertIncludes(nodeTransport, "async getTopEventEmitters(opts)", "node transport should expose top event emitter diagnostics");
         assertIncludes(nodeTransport, "return this.mgmt.getTopEventEmitters(opts);", "node transport should delegate top emitter diagnostics to management");
-        assertIncludes(controller, 'loadSessionCatalogPages(transport, "only")', "shared controller should load system sessions through an independent page stream");
-        assertIncludes(controller, 'loadSessionCatalogPages(transport, "exclude")', "shared controller should load every regular session through its own page stream");
+        assertIncludes(controller, 'loadSessionCatalogPages(transport, "only", options)', "shared controller should load system sessions through an independent page stream");
+        assertIncludes(controller, 'loadSessionCatalogPages(transport, "exclude", options)', "shared controller should load every regular session through its own page stream");
         assertIncludes(controller, "viewerOnly: true", "shared controller should request only sessions visible to the signed-in viewer");
         assertIncludes(nodeTransport, "async uploadArtifactContent(sessionId, filename, content, contentType", "node transport should accept browser-supplied artifact content");
         assertIncludes(nodeTransport, "async deleteArtifact(sessionId, filename)", "node transport should expose single-artifact deletion against the artifact store");
@@ -270,7 +270,7 @@ describe("portal browser contracts", () => {
         assertIncludes(webApp, "MarkdownPreviewPanel", "portal should render markdown previews through a dedicated component");
         assertIncludes(webApp, "ps-markdown-preview", "portal markdown previews should use the rich markdown container");
         assertIncludes(webApp, "const isExternalHref = /^https?:\\/\\//i.test(href)", "portal chat runs should treat external hrefs as clickable anchors");
-        assertIncludes(webApp, 'renderInlineMarkdown(row[cellIndex] || "", theme, `chat-table:${index}:${rowIndex}:${cellIndex}`)', "portal structured chat tables should render inline markdown inside body cells");
+        assertIncludes(webApp, 'renderInlineMarkdown(row[cellIndex] || "", theme, `${tableKey}:${rowIndex}:${cellIndex}`)', "portal structured chat tables should render inline markdown inside body cells");
         assertIncludes(webApp, 'stickyBottom: inspector.activeTab === "logs"', "portal log pane should use sticky follow-bottom scroll semantics");
         assertIncludes(webApp, "const PROGRAMMATIC_SCROLL_TOLERANCE_PX = SCROLL_BOTTOM_EPSILON_PX", "portal live panes should not ignore visible user scroll movement while auto-scrolling");
         assertIncludes(webApp, 'const observer = new ResizeObserver(() => {', "portal live panes should reapply their scroll anchor when sticky layout changes the viewport size");

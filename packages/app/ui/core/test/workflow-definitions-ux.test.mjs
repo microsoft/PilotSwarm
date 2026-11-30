@@ -83,9 +83,12 @@ test("UXFD-F9 and P11: on a phone (held sideways too) the YAML marks' Line butto
     assert.ok(!/min-height/.test(base), base);
 });
 
-test("UXFD-F10, F11: a phone's YAML box scrolls under a kept editor bar; from 700 px wide the Definition row is one line", () => {
+// UXFD-F11 is now the compact header (2026-11-29): a phone's Definition row is one row at every width, upright or sideways;
+// its pickers give way (with a 44 px floor) instead of the row wrapping. The browser specs measure it at 320, 390 and 844 px.
+test("UXFD-F10, F11: a phone's YAML box scrolls under a kept editor bar; the Definition row never wraps, its pickers give way", () => {
     assert.match(css, /\.ps-wf-tab\.is-phone \.ps-workflow-draft-editor > \.ps-workflow-yaml \{ max-height: 55vh; overflow: auto; \}/);
     assert.match(css, /\.ps-wf-tab\.is-phone \.ps-workflow-draft-editor > \.ps-workflow-yaml-strip \{ position: sticky; top: 0;/);
-    const wide = mediaBlock("@media (min-width: 700px) {", css.indexOf("UXFD-F11"));
-    assert.match(wide, /\.ps-wf-tab\.is-phone \.ps-wf-tab-head\.is-two-lines \{ flex-wrap: nowrap; \}/);
+    assert.match(css, /\.ps-wf-tab\.is-compact \.ps-wf-tab-head\.is-compact \{ flex-wrap: nowrap;/);
+    assert.match(css, /\.ps-wf-tab\.is-compact \.ps-wf-tab-head > \.ps-wf-picker-group \{ flex: 0 0 auto; min-width: 44px; max-width: calc\(100cqw - 248px\); \}/);
+    assert.ok(!css.includes("is-two-lines"), "no rules for the wrapped header remain");
 });

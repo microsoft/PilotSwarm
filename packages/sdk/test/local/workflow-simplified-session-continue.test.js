@@ -888,6 +888,8 @@ describe("session: continue on the controller", () => {
             const agentSession = workflowAgentSessionId(run.runId, "talk");
             const first = await spawnedVisit(h, 1);
             expect(first.childSessionId).toBe(agentSession);
+            await until(async () => (await h.client.getStatus(`session-${agentSession}`)).status === "Running",
+                "the agent session's orchestration to run");
             // The person ends it while its (first visit's) turn runs: the command is queued; the session still reads Running.
             await mgmt.completeSession(agentSession, "ended by a person", { wait: false });
             expect((await h.client.getStatus(`session-${agentSession}`)).status).toBe("Running");
@@ -1190,6 +1192,8 @@ describe("session: continue on the controller", () => {
                 const agentSession = workflowAgentSessionId(run.runId, "talk");
                 const first = await spawnedVisit(h, 1);
                 if (label === "the queue write throws") {
+                    await until(async () => (await h.client.getStatus(`session-${agentSession}`)).status === "Running",
+                        "the agent session's orchestration to run");
                     const enqueue = mgmt._duroxideClient.enqueueEvent;
                     mgmt._duroxideClient.enqueueEvent = async () => { throw new Error("the queue write failed"); };
                     try {

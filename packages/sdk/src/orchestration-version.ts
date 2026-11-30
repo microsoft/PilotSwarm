@@ -12,6 +12,7 @@
  *
  * @internal
  */
+export const DURABLE_SESSION_ORCHESTRATION_NAME = "durable-session-v2";
 export const DURABLE_SESSION_LATEST_VERSION = "1.0.86";
 export const DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION = "1.0.82";
 
@@ -48,6 +49,25 @@ export function isRetiredSessionOrchestrationVersion(version: string | null | un
     const floorPatch = parseSessionOrchestrationPatch(DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION);
     if (patch === null || floorPatch === null) return false;
     return patch < floorPatch;
+}
+
+/**
+ * Extracts the session orchestration version from a Duroxide InstanceInfo
+ * record, returning null when the instance is missing or belongs to a
+ * different orchestration name (for example a custom host or test stub).
+ */
+export function extractSessionOrchestrationVersion(
+    info: { orchestrationName?: string | null; orchestrationVersion?: string | null } | null | undefined,
+): string | null {
+    if (!info || typeof info !== "object") return null;
+    if (typeof info.orchestrationName === "string") {
+        const name = info.orchestrationName.trim();
+        if (name && name !== DURABLE_SESSION_ORCHESTRATION_NAME) return null;
+    }
+    const version = typeof info.orchestrationVersion === "string"
+        ? info.orchestrationVersion.trim()
+        : "";
+    return version || null;
 }
 
 export type RetiredSessionOrchestrationError = Error & {

@@ -92,7 +92,8 @@ test("the Workflow view and phone picker use the saved source pin, not a local c
     assert.match(desktop, /Saved definition revision 2/);
     assert.ok(!desktop.includes("Saved definition revision 3"));
     const phone = render(true);
-    assert.match(phone, /<option[^>]*>[^<]*Saved definition revision 2<\/option>/);
+    // Owner, 2026-11-30T03:17Z: "Rev 2" for "Saved definition revision 2".
+    assert.match(phone, /<option[^>]*>[^<]*Rev 2<\/option>/);
     assert.ok(!phone.includes("Saved definition revision 3"));
 });
 
