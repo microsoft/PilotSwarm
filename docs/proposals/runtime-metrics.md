@@ -313,7 +313,6 @@ For metrics, the cleanest shape is **one extra Collector container on the same D
       │  portal process                               │
       │  worker-a                                     │
       │  worker-b                                     │
-      │  sshd                                         │
       │  embedded PostgreSQL or external DATABASE_URL │
       │  /data volume: session-state, artifacts       │
       │  OTel OTLP export -> http://otel-collector:4318 │
@@ -335,7 +334,7 @@ Operational notes:
 
 - This keeps the quickstart path simple: one app container plus one observability container if you want metrics.
 - If the starter runs without the companion Collector, use `console` or `none` locally rather than pretending metrics are collected.
-- Portal and SSH still consume curated management APIs, not raw metrics endpoints.
+- Portal and API clients still consume curated management APIs, not raw metrics endpoints.
 
 #### 3. AKS Production Setup
 
@@ -344,7 +343,7 @@ This is the production multi-node shape: dedicated worker pods, PostgreSQL, Azur
 ```text
               Control / Runtime Plane
 
-   Browser Portal / portal / SDK Clients
+   Browser Portal / CLI / MCP / SDK Clients
             │
             ▼
       ┌───────────────────────────────┐

@@ -239,14 +239,31 @@ describe("legacy-enabled orchestration graft build (scripts/enable-legacy-orches
                     ).toBeGreaterThan(0);
                 }
 
-                // Trigger continue-as-new upgrade onto 1.0.86
+                // Trigger continue-as-new upgrade onto 1.0.86 and wait until the upgraded
+                // execution has settled back to idle (1.0.64 runs a forceContinuePrompt
+                // model-switch turn `GRAFT_SWITCH_ACK:...` on 1.0.86 before idling).
                 await mgmt.setSessionModel(session.sessionId, UPGRADED_QUALIFIED_MODEL);
 
                 await waitForCondition(async () => {
                     const info = await duroxideClient.getInstanceInfo(orchId);
                     const execs = await duroxideClient.listExecutions(orchId);
-                    return info?.orchestrationVersion === grafted.DURABLE_SESSION_LATEST_VERSION
-                        && execs.length >= 2;
+                    if (info?.orchestrationVersion !== grafted.DURABLE_SESSION_LATEST_VERSION || execs.length < 2) {
+                        return false;
+                    }
+                    const row = await catalog.getSession(session.sessionId);
+                    const sInfo = await session.getInfo();
+                    if (row?.state !== "idle" || sInfo?.status !== "idle") {
+                        return false;
+                    }
+                    if (version === "1.0.64") {
+                        if (row?.model !== UPGRADED_QUALIFIED_MODEL) return false;
+                        const events = await catalog.getSessionEvents(session.sessionId);
+                        return events.some(
+                            (ev) => ev.eventType === "assistant.message"
+                                && String(ev.data?.content ?? "").includes(`GRAFT_SWITCH_ACK:${UPGRADED_MODEL_NAME}`),
+                        );
+                    }
+                    return true;
                 }, 90_000, 300);
 
                 const executions = await duroxideClient.listExecutions(orchId);

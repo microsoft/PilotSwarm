@@ -6,7 +6,7 @@ They are not active in this repository. Copy the relevant templates into the tar
 
 ## Optional Agent Entry Points
 
-- `pilotswarm-cli-builder` — scaffolds plugin-driven CLI/portal apps built on the shipped PilotSwarm UI
+- `pilotswarm-cli-builder` — scaffolds plugin-driven portal & headless CLI apps built on the shipped PilotSwarm package
 - `pilotswarm-portal-builder` — scaffolds browser-portal customization, portal branding, and auth add-on wiring
 - `pilotswarm-sdk-builder` — scaffolds SDK-first apps and services built around `PilotSwarmClient` and `PilotSwarmWorker`
 - `pilotswarm-azure-deployer` — prepares PilotSwarm-based apps for Azure / AKS deployment, including env templates, manifests, and worker observability
@@ -28,7 +28,7 @@ They are not active in this repository. Copy the relevant templates into the tar
 These templates assume apps consume:
 
 - `pilotswarm-sdk`
-- `pilotswarm` (the app package: portal + portal + MCP bins)
+- `pilotswarm` (the app package: portal + headless CLI + MCP bins)
 
 from matching public GitHub Release tarballs, not name-only registry installs.
 Follow the [package installation guide](../../docs/quickstart/packages.md) to

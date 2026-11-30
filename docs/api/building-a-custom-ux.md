@@ -155,7 +155,7 @@ the token. A `403` body carries the authorization engine's reason — show it.
 ## 5. Or start one level up: `HttpApiTransport`
 
 If your UX is session-list-shaped (like the portal), skip the raw calls
-and use `HttpApiTransport` — the flat transport surface the shipped UIs are
+and use `HttpApiTransport` — the flat transport surface the browser portal is
 built on. It wraps every operation as a method (`listSessionsPage`,
 `sendMessage`, `startLogTail`, `uploadArtifactContent`, …), handles the
 subscribe/replay wiring, and exposes the same `getLogConfig`/bootstrap

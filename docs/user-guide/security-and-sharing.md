@@ -1,7 +1,7 @@
 # Access, sharing & security
 
 This page explains who can see and act on a session, how to share your work
-with teammates, and the rules PilotSwarm enforces. It applies to both the
+with teammates, and the rules PilotSwarm enforces. It applies across the
 browser portal, CLI, and MCP server — they share one runtime and one set of
 rules.
 

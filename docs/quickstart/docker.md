@@ -285,7 +285,7 @@ That is why PilotSwarm can keep doing useful work even when:
 - the session waits for minutes or hours
 - one worker goes away
 - you disconnect your browser
-- you reconnect later from either the portal or the SSH
+- you reconnect later in the browser or from the MCP server / CLI
 
 In practice, the fun thing to watch is the Sequence pane after a few timer cycles. You will see the session pause, wake, move, and resume without losing the thread.
 
@@ -356,11 +356,11 @@ docker volume rm pilotswarm-data
 
 After you are comfortable in the portal:
 
-- try the SSH
-- run the same long-lived session from both surfaces
-- watch the same session tree, activity, and artifacts appear in both places
+- connect `pilotswarm-mcp --api-url http://localhost:3001` from your AI coding assistant (or run `pilotswarm agents list --api-url http://localhost:3001`)
+- inspect or drive the same long-lived session from both surfaces
+- watch the same session tree, activity, and artifacts update live in the portal
 
-That is when the architecture really lands: two interfaces, one durable runtime, shared state underneath.
+That is when the architecture really lands: multiple clients over one Web API and one durable runtime underneath.
 
 ---
 

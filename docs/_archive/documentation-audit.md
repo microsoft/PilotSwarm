@@ -30,7 +30,7 @@ The biggest requirement behind the restructure is that agent authoring must be o
 | [docs/plugin-architecture-guide.md](./plugin-architecture-guide.md) | `keep` | Deep plugin reference |
 | [docs/system-reference.md](./system-reference.md) | `keep` | Detailed contributor/system reference |
 | [docs/deploying-to-aks.md](./deploying-to-aks.md) | `keep` | Operational guide for remote workers |
-| [docs/keybindings.md](./keybindings.md) | `keep` | Focused portal reference |
+| [docs/user-guide/portal.md](../user-guide/portal.md) | `keep` | Focused portal reference |
 | [docs/examples.md](./examples.md) | `keep` | Example index |
 | [docs/building-apps.md](./building-apps.md) | `legacy` | Kept for context, but replaced by persona-specific SDK/CLI docs |
 | [docs/writing-agents.md](./writing-agents.md) | `legacy` | Still valuable detail, but replaced by dedicated SDK/CLI agent guides |

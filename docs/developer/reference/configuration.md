@@ -991,7 +991,7 @@ desired state rather than maintain a second long-lived configuration source.
 | `npm test` | Run test suite |
 | `npm run chat` | Interactive chat (single-process) |
 | `npm run portal:start` | Full portal with embedded workers |
-| `npm run portal:start` | portal client-only against a remote deployment (`.env.remote` carries `PILOTSWARM_API_URL`) |
+| `./scripts/portal-start.sh remote` | Client-only portal against a remote deployment (`.env.remote`) |
 | `npm run worker` | Headless worker process |
 | `npm run db:reset` | Reset database schemas |
 
