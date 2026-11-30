@@ -187,7 +187,7 @@ test("a phone: the Definition view's compact header: Definition, Rev, the icons 
     const bar = after.slice(after.indexOf('<div class="ps-wf-bar is-def-actions">'));
     assert.ok(bar.startsWith('<div class="ps-wf-bar is-def-actions">'));
     assert.ok(!bar.includes("Rev</label>"));
-    const actions = ['aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"', 'aria-label="Panes"'].map(needle => bar.indexOf(needle));
+    const actions = ['aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"', 'aria-label="Panes — '].map(needle => bar.indexOf(needle));
     assert.ok(actions.every(index => index > 0), JSON.stringify(actions));
     assert.deepEqual([...actions].sort((a, b) => a - b), actions);
     // The Workflows view: Definition, the icons, full screen, one row.

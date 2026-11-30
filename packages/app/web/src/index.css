@@ -13907,10 +13907,6 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-panes { display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none; box-sizing: border-box; min-width: 44px; min-height: 44px; }
 .ps-wf-panes[aria-expanded="true"] { color: var(--ps-accent); border-color: var(--ps-accent); }
 .ps-wf-panes-glyph { display: inline-flex; line-height: 1; }
-/* The state's word comes before Panes' word: on a 390 px phone Panes shows its icon (its name and tooltip say "Panes"). */
-@container wf-compact (max-width: 429.98px) {
-  .ps-wf-panes-word { display: none; }
-}
 /* Under about 380 px (the inset pane of a 390 px phone is 374 px) the state shows its shape and time; the word is its name
    and tooltip. */
 @container wf-compact (max-width: 379.98px) {
@@ -13947,8 +13943,24 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-wf-dialog select.ps-workflow-input { min-height: 44px; }
 }
 
-/* Review F5: the graph and timeline's wrapper has no box; it only carries `inert` while a phone's sheet covers them. */
-.ps-wf-stage { display: contents; }
+/* Owner 2026-11-30T07:35Z: a compact phone's stage: the graph with its timeline, then its panes, splitting the height (side
+   by side on a phone held sideways). Nothing covers the graph, so nothing is inert: the graph keeps 120 px and the panes
+   give way first (their height is their drag handle's, clamped). */
+.ps-wf-stage { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; }
+.ps-wf-stage-graph { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; }
+.ps-wf-stage.has-panes > .ps-wf-stage-graph { flex: 1 0 auto; }
+.ps-wf-stage.has-panes > .ps-wf-stage-graph > .ps-wf-main { min-height: 120px; }
+.ps-wf-panel.is-panes { position: relative; flex: 0 1 auto; min-height: 56px; }
+.ps-wf-tab.is-mobile .ps-wf-panel-close { min-width: 44px; min-height: 44px; font-size: 18px; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .ps-wf-tab.is-compact .ps-wf-stage { flex-direction: row; }
+  .ps-wf-tab.is-compact .ps-wf-stage > .ps-wf-stage-graph { flex: 1 1 0; }
+  .ps-wf-tab.is-compact .ps-wf-panel.is-panes {
+    flex: 0 0 45%; width: 45%; height: auto !important; min-height: 0;
+    border-top: 0; border-left: 1px solid var(--ps-control-border, var(--ps-border));
+  }
+  .ps-wf-tab.is-compact .ps-wf-panel.is-panes > .ps-wf-panel-resize { display: none; }
+}
 
 /* Dialogs: Start (11) and Stop (W9). */
 .ps-wf-dialog-body { display: grid; gap: 12px; padding: 12px 20px; }

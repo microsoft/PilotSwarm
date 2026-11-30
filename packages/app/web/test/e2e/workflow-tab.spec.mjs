@@ -305,7 +305,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         await expect(blocked).toHaveAttribute("aria-pressed", "true");
         await expect.poll(() => detailsOnScreen(page)).toBe(0);
         await openWorkflowPanel(main, "Node");
-        if (viewport.width < 920) await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
+        if (viewport.width < 920) await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toBeVisible();
         await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("blocked");
         await shot(page, `quality-branch-details-${viewport.width}`);
     });
@@ -493,7 +493,7 @@ test("mobile: the Workflow pane maximizes and restores as the canvas does, has n
     const main = workflowTab(page);
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
     await openPanelTab(main, "Log");
-    const log = main.locator('.ps-wf-panel.is-sheet[data-panel="log"]');
+    const log = main.locator('.ps-wf-panel:is(.is-sheet, .is-panes)[data-panel="log"]');
     await expect(log.getByRole("list", { name: "Workflow log" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Enter mobile zen", exact: true })).toHaveCount(0);
     await expect(page.locator(".ps-mobile-zen")).toHaveCount(0);
@@ -514,14 +514,14 @@ test("mobile: the Workflow pane maximizes and restores as the canvas does, has n
     await expect(layer).not.toHaveClass(/is-maximized/);
     await expect(maximize).toBeVisible();
     await shot(page, "quality-mobile-no-zen");
-    await log.getByRole("button", { name: "← Graph", exact: true }).click();
-    await expect(main.locator(".ps-wf-panel.is-sheet")).toHaveCount(0);
+    await log.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
+    await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toHaveCount(0);
     const details = nodeDetails(page);
     await clickNode(main.getByRole("button", { name: "Inspect evaluate_quality", exact: true }));
     await expect(details.locator(NODE_NAME)).toHaveText("evaluate_quality");
     await expect(details.locator('[data-fact="result"]')).toContainText("ReferenceError: input is not defined");
     // The Workflow button takes the phone back to the session's chat.
-    await main.locator(".ps-wf-panel.is-sheet").getByRole("button", { name: "← Graph", exact: true }).click();
+    await main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)").getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
     await hideWorkflowPane(page);
     await expect(page.locator(".ps-prompt-input").filter({ visible: true })).toBeVisible();
     expect(errors).toEqual([]);
@@ -540,7 +540,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         // L5: the bottom panel is closed by default; Node, Log and Variables open one at a time (W10). No side pane, no divider.
         // A phone's compact header (2026-11-29) has no closed tab row: its Panes button opens the sheet.
         await expect(main.locator(".ps-wf-panel.is-closed")).toHaveCount(phone ? 0 : 1);
-        if (phone) await expect(main.getByRole("button", { name: "Panes", exact: true })).toBeVisible();
+        if (phone) await expect(main.getByRole("button", { name: /^Panes — / })).toBeVisible();
         await expect(page.getByRole("separator", { name: "Resize the step log" })).toHaveCount(0);
         await openPanelTab(main, "Log");
         const log = bottomPanel(main, "log");
@@ -548,8 +548,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         await expect(main.locator(".ps-wf-panel[data-panel]")).toHaveCount(1);
         if (phone) {
             // 12: the panel is a sheet with a visible way back to the graph.
-            await log.getByRole("button", { name: "← Graph", exact: true }).click();
-            await expect(main.locator(".ps-wf-panel.is-sheet")).toHaveCount(0);
+            await log.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
+            await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toHaveCount(0);
         }
         // Owner 2026-11-30T04:30Z: a click or tap (a second one too) only selects; the Node panel opens from its tab.
         const collect = main.getByRole("button", { name: "Inspect collect", exact: true });
@@ -1063,7 +1063,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
         // A phone's compact header (2026-11-29) has no closed tab row: its Panes button opens the sheet.
         await expect(main.locator(".ps-wf-panel.is-closed")).toHaveCount(phone ? 0 : 1);
-        if (phone) await expect(main.getByRole("button", { name: "Panes", exact: true })).toBeVisible();
+        if (phone) await expect(main.getByRole("button", { name: /^Panes — / })).toBeVisible();
         for (const name of ["Step log", "Run activity", "Notices", "Test calls", "Publish…", "Test…"]) {
             await expect(main.getByRole("button", { name, exact: true })).toHaveCount(0);
         }
@@ -1079,8 +1079,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
             if (panel === "log") await expect(shown.getByRole("list", { name: "Workflow log" })).toContainText("● Started");
             if (panel === "variables") await expect(shown.getByRole("form", { name: "Set or remove a variable", exact: true })).toBeVisible();
             if (phone) {
-                await expect(shown).toHaveClass(/is-sheet/);
-                await shown.getByRole("button", { name: "← Graph", exact: true }).click();
+                await expect(shown).toHaveClass(/is-sheet|is-panes/);
+                await shown.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
             } else {
                 // A second press closes it; the graph keeps its space.
                 await panelTab(main, name).click();
@@ -4542,7 +4542,7 @@ test("parallel fixture: the same graph mounts on a phone, its join bar selects t
     await join.click();
     await expect.poll(() => detailsOnScreen(page)).toBe(0);
     await openWorkflowPanel(main, "Node");
-    await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
+    await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toBeVisible();
     await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("fan");
     await shot(page, "parallel-fixture-390");
     expect(errors).toEqual([]);
@@ -5501,11 +5501,11 @@ test("layout: on a phone the Workflow pane lies over the session, a panel opens 
     const main = workflowTab(page);
     await expect(main.getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue(OWNED.running);
     await openPanelTab(main, "Log");
-    await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
+    await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toBeVisible();
     await shot(page, "layout-phone-sheet");
     // Back closes the sheet, not the pane or the page.
     await page.evaluate(() => window.history.back());
-    await expect(main.locator(".ps-wf-panel.is-sheet")).toHaveCount(0);
+    await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toHaveCount(0);
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
     // The toolbar's Workflow button puts the pane away: the session is there, and the same button brings the pane back.
     await hideWorkflowPane(page);
@@ -5776,7 +5776,7 @@ test("on a phone the bottom panel's sheet keeps one height across its tabs", asy
     const main = workflowTab(page);
     await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
     await openPanelTab(main, "Log");
-    await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
+    await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toBeVisible();
     const heights = await everyPanelHeight(main);
     expect(heights.length).toBeGreaterThan(1);
     expect(new Set(heights).size).toBe(1);
@@ -5827,7 +5827,7 @@ async function leaveWorkflowMode(page, mode, profile) {
  */
 async function openPanelTab(tab, name) {
     const tabs = tab.getByRole("tablist", { name: "Workflow panel" });
-    const panes = tab.getByRole("button", { name: "Panes", exact: true });
+    const panes = tab.getByRole("button", { name: /^Panes — / });
     await expect(tabs.or(panes).first()).toBeVisible();
     if (!(await tabs.isVisible())) await panes.click();
     const button = panelTab(tab, name);
@@ -6015,7 +6015,7 @@ test("OF-S2-1: a phone's maximize keeps the bottom sheet (390 px)", async ({ pag
     await main.locator(".ps-wf-tab-head").getByRole("button", { name: "Maximize canvas", exact: true }).click();
     await expect(page.locator(".ps-mobile-canvas-layer")).toHaveClass(/is-maximized/);
     await openPanelTab(main, "Log");
-    await expect(main.locator('.ps-wf-panel.is-sheet[data-panel="log"]')).toBeVisible();
+    await expect(main.locator('.ps-wf-panel:is(.is-sheet, .is-panes)[data-panel="log"]')).toBeVisible();
     await expect(main.locator(".ps-wf-panel.is-side")).toHaveCount(0);
     await expect(main.locator(".ps-wf-split")).toHaveCount(0);
     await expect(main.getByRole("separator", { name: "Resize the bottom panel", exact: true })).toBeVisible();

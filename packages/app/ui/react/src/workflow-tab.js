@@ -567,6 +567,8 @@ const PANEL_STEP = 16;
 const PANEL_BIG_STEP = 64;
 /** What stays above the bottom panel: the graph's minimum (L5) and the bars over it. */
 const PANEL_ROOM_ABOVE = 190;
+/** Owner 2026-11-30T07:35Z: the least height the phone's graph keeps above its panes. */
+const PANES_GRAPH_MIN = 120;
 
 /**
  * The bottom panel (L5): one panel at a time, closed by default; a phone shows it as a sheet with a way back (12). Open,
@@ -582,14 +584,14 @@ export function BottomPanel({ controller, panels, panel, onPanel, mobile, childr
 }
 
 /**
- * The phone's compact header (owner, 2026-11-29): one button in place of the panel's tab row. It opens the sheet at the pane
- * shown last (Node first); the sheet's tabs switch the pane and its Back closes it. Under about 380 px only its icon shows.
+ * The phone's compact header (owner, 2026-11-29): one button in place of the panel's tab row. Owner 2026-11-30T07:35Z: an
+ * icon only, and a toggle: it opens the panes at the one shown last (Node first) and closes them (`onOpen` does both);
+ * aria-expanded says which. The panes' × closes them too.
  */
-export function PanesButton({ open = false, onOpen, panes = "Node, Log and Variables", buttonRef = null, controls = null }) {
-    return h("button", { ref: buttonRef, type: "button", className: "ps-mini-button ps-wf-panes", "data-action": "panes", "aria-label": "Panes",
+export function PanesButton({ open = false, onOpen, panes = "Node, Log, Variables", buttonRef = null, controls = null }) {
+    return h("button", { ref: buttonRef, type: "button", className: "ps-mini-button ps-wf-panes", "data-action": "panes", "aria-label": `Panes — ${panes}`,
         "aria-expanded": open, "aria-controls": open && controls ? controls : undefined, title: `Panes — ${panes}`, onClick: onOpen },
-    h("span", { className: "ps-wf-panes-glyph", "aria-hidden": "true" }, WORKFLOW_TOOL_GLYPHS.panes()),
-    h("span", { className: "ps-wf-panes-word", "aria-hidden": "true" }, "Panes"));
+    h("span", { className: "ps-wf-panes-glyph", "aria-hidden": "true" }, WORKFLOW_TOOL_GLYPHS.panes()));
 }
 
 /** The panel's tab buttons: one per panel; a second click on the shown one closes it (not on a phone, whose sheet has Back). */
@@ -628,7 +630,15 @@ function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extr
         if (!box) return undefined;
         const measure = () => {
             const height = box.getBoundingClientRect().height;
-            if (height > 0) setRoom(current => (current === height - PANEL_ROOM_ABOVE ? current : Math.max(WORKFLOW_PANEL_HEIGHT_MIN, height - PANEL_ROOM_ABOVE)));
+            // Owner 2026-11-30T07:35Z: the phone's panes split the stage with the graph, which keeps PANES_GRAPH_MIN above
+            // them, plus the timeline under it.
+            let above = PANEL_ROOM_ABOVE;
+            if (panes) {
+                const graph = box.querySelector(":scope > .ps-wf-stage-graph");
+                const main = graph?.querySelector(":scope > .ps-wf-main:not([hidden])");
+                above = PANES_GRAPH_MIN + (graph && main ? graph.getBoundingClientRect().height - main.getBoundingClientRect().height : 0);
+            }
+            if (height > 0) setRoom(current => (current === height - above ? current : Math.max(WORKFLOW_PANEL_HEIGHT_MIN, height - above)));
         };
         measure();
         if (typeof ResizeObserver === "undefined") return undefined;
@@ -690,17 +700,20 @@ function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extr
         else if (event.key === "Home") { event.preventDefault(); keep(WORKFLOW_PANEL_HEIGHT_MIN); }
         else if (event.key === "End") { event.preventDefault(); keep(Number.isFinite(room) ? room : height + PANEL_BIG_STEP * 4); }
     };
-    return h("div", { ref: sheetRef, id: panes?.id ?? undefined, className: `ps-wf-panel${mobile ? " is-sheet" : ""}`, "data-panel": panel,
+    // Owner 2026-11-30T07:35Z: the phone's panes (`panes`) are not a sheet over the graph but a split under it (beside it on
+    // a phone held sideways, CSS): nothing is covered, so the graph, its controls and the timeline stay live.
+    return h("div", { ref: sheetRef, id: panes?.id ?? undefined, className: `ps-wf-panel${panes ? " is-panes" : mobile ? " is-sheet" : ""}`, "data-panel": panel,
         style: { height: `${height}px` } },
         h("div", { className: "ps-wf-panel-resize", role: "separator", tabIndex: 0, "aria-orientation": "horizontal",
             "aria-label": "Resize the bottom panel", "aria-valuemin": WORKFLOW_PANEL_HEIGHT_MIN,
             "aria-valuemax": Number.isFinite(room) ? Math.round(room) : undefined, "aria-valuenow": Math.round(height),
             title: "Drag, or use the arrow keys, to resize. Double-click puts it back.",
             onPointerDown, onKeyDown, onDoubleClick: () => keep(null) }),
+        // Owner 2026-11-30T07:35Z: no "← Graph": the tabs, then × at the bar's right end, as on a desktop.
         h("div", { className: "ps-wf-panel-bar" },
-            mobile ? h("button", { type: "button", className: "ps-mini-button ps-wf-back", onClick: () => onPanel(null) }, "← Graph") : null,
             tabs, extra,
-            mobile ? null : h("button", { type: "button", className: "ps-wf-panel-close", "aria-label": "Close the panel", title: "Close", onClick: () => onPanel(null) }, "✕")),
+            h("button", { type: "button", className: "ps-wf-panel-close", "aria-label": panes ? "Close panes" : "Close the panel",
+                title: panes ? "Close panes" : "Close", onClick: () => onPanel(null) }, "✕")),
         h("div", { className: "ps-wf-panel-body" }, children));
 }
 
@@ -787,15 +800,16 @@ function SidePanel({ controller, panels, panel, onPanel, children, extra = null 
 export function WorkflowStage({ side, panel, children, sheet = false, covered = false }) {
     // Spread, not passed as one list, so the graph's parts keep their places (and need no keys) as before.
     const parts = Array.isArray(children) ? children : [children];
-    // Review F5, D3: on a compact phone (`sheet`) the open sheet (`covered`: a pane is shown) covers the graph and the
-    // timeline; one stable wrapper (no box of its own) takes them out of the Tab order while it is open, parts that mount
-    // later too. Elsewhere (a desktop, a tablet) the panel covers nothing, and the parts are as before.
-    if (sheet) return h(React.Fragment, null, h("div", { className: "ps-wf-stage", inert: covered || undefined }, ...parts), panel);
+    // Owner 2026-11-30T07:35Z: on a compact phone (`sheet`) the graph and its timeline, then the panes, split the stage
+    // (beside each other on a phone held sideways); nothing is covered, so nothing is inert. Elsewhere (a desktop, a tablet)
+    // the parts are as before.
+    if (sheet) return h("div", { className: `ps-wf-stage${covered ? " has-panes" : ""}` }, h("div", { className: "ps-wf-stage-graph" }, ...parts), panel);
     if (!side) return h(React.Fragment, null, ...parts, panel);
     return h("div", { className: "ps-wf-split", "data-panel-place": "side" }, h("div", { className: "ps-wf-split-graph" }, ...parts), panel);
 }
 
-/** The graph's display mode as it fits itself (F8): with a side panel, its opening and closing change the area too. */
+/** The graph's display mode as it fits itself (F8): with a side panel, or a phone's panes (owner 2026-11-30T07:35Z: they
+ * split the stage), their opening and closing change the area too, and an untouched graph fits it again. */
 export function workflowGraphMode(displayMode, side, panelOpen) {
     return side ? `${displayMode}${panelOpen ? ":panel" : ""}` : displayMode;
 }
@@ -890,9 +904,9 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted
                     onClick: () => onPanel(panel === "revisions" ? null : "revisions") })),
             h("span", { className: "ps-wf-bar-text is-info", "data-definition-child": sessionId, title: headline || undefined }, headline),
             // Review F7: the phone's compact header, its second row: Panes in place of the panel's tab row.
-            compact ? h(PanesButton, { open: Boolean(panel), panes: panels.includes("test") ? "Node, Revisions and Test" : "Node and Revisions",
+            compact ? h(PanesButton, { open: Boolean(panel), panes: panels.includes("test") ? "Node, Revisions, Test" : "Node, Revisions",
                 buttonRef: panesRef, controls: sheetId,
-                onOpen: () => onPanel(panel ?? (panels.includes(tab.definitionPanelLast) ? tab.definitionPanelLast : "node")) }) : null),
+                onOpen: () => onPanel(panel ? null : (panels.includes(tab.definitionPanelLast) ? tab.definitionPanelLast : "node")) }) : null),
         // Review UI4-F1: the version chosen was deleted; the view shows the newest instead, and says so.
         gone ? h("p", { className: "ps-wf-line is-quiet", role: "status", "data-choice": "gone" }, "The version you chose was deleted. Showing the newest.")
             : null,
@@ -916,7 +930,7 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted
                     : null) },
         h("div", { className: "ps-wf-main", hidden: mode !== "graph" || undefined },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: sessionId, viewport: view.graphView ?? null, onViewport: onGraphView,
-                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
+                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side || compact, Boolean(panel)) })
                 // No graph to draw: the line above says why; its errors are listed under it (folded while the session writes).
                 : projection && line ? (line.calm
                     ? h("details", { className: "ps-wf-errors" }, h("summary", null, "Errors so far"), h(WorkflowDiagnostics, { diagnostics: projection.diagnostics }))
@@ -1456,9 +1470,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                         : readModel ? "This Workflow has no run to re-run."
                             : view.readModelUnavailable ? "This Workflow was not found, so it cannot be re-run." : "Reading this Workflow…" } }) : null,
                 extraActions),
-            compact ? h(PanesButton, { open: Boolean(panel), panes: runPanels.length === 3 ? "Node, Log and Variables" : "Node and Log",
+            compact ? h(PanesButton, { open: Boolean(panel), panes: runPanels.length === 3 ? "Node, Log, Variables" : "Node, Log",
                 buttonRef: panesRef, controls: sheetId,
-                onOpen: () => onPanel(panel ?? (runPanels.includes(tab.runPanelLast) ? tab.runPanelLast : "node")) }) : null),
+                onOpen: () => onPanel(panel ? null : (runPanels.includes(tab.runPanelLast) ? tab.runPanelLast : "node")) }) : null),
         // Failure first, in plain words; the error as it arrived is folded under it (coordinator 2026-11-06).
         failure ? h("div", { className: `ps-wf-failure${phone && failureOpen ? " is-open" : ""}` },
             // On a phone the line is a button (Enter and Space too) that shows all of it; the status still reads it whole.
@@ -1484,7 +1498,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 : null) },
         h("div", { className: "ps-wf-main" },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: sessionId, viewport: view.graphView ?? null, onViewport: onGraphView,
-                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)), lit,
+                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side || compact, Boolean(panel)), lit,
                 status: graphStatus ? { ...graphStatus, announce: announced } : null })
                 : projection ? h(WorkflowNoGraph, { projection })
                 : h("p", { className: "ps-wf-muted" }, view.error || "Loading the Workflow…")),

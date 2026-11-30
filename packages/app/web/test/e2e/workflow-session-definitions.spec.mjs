@@ -1029,7 +1029,7 @@ test("UX2D-F3, F4, F5: at 390 px the panel tabs, Compare pickers, dialog buttons
     expect(await controls.count()).toBeGreaterThan(2);
     for (const button of await controls.all()) await target(button, `graph control ${await button.getAttribute("aria-label")}`);
     // A phone has no row of panel tabs (owner, 2026-11-29): Panes opens the sheet, whose tabs are the panels.
-    const panes = main.getByRole("button", { name: "Panes", exact: true });
+    const panes = main.getByRole("button", { name: /^Panes — / });
     await target(panes, "Panes");
     await panes.click();
     const tabs = main.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab");
@@ -1038,7 +1038,7 @@ test("UX2D-F3, F4, F5: at 390 px the panel tabs, Compare pickers, dialog buttons
     for (const field of ["compare-from", "compare-to"]) await target(main.locator(`[data-field="${field}"]`), field);
     for (const tab of await main.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab").all()) await target(tab, `sheet tab ${await tab.textContent()}`);
     await shot(page, "ux2d-f3-compare-390");
-    await main.getByRole("button", { name: "← Graph", exact: true }).click();
+    await main.getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
     // The Start dialog: Start, Cancel, Close and Add.
     await main.locator('.ps-wf-head-actions [data-action="start"]').click();
     const start = page.getByRole("dialog", { name: "Start hn-top-watch", exact: true });
