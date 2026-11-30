@@ -1,17 +1,69 @@
 # Changelog
 
-## Unreleased
+## 0.8.21 — 2026-11-30
+
+**Upgrade: rolling deploy from 0.8.20 is safe once no session older than
+orchestration `1.0.82` (`v0.8.5`) remains running.** Additive CMS migration
+`0105` (`idx_sessions_updated_at_id` on `sessions` plus `notify_session_event_live()`
+on `session_events` for the `pilotswarm_live` `LISTEN/NOTIFY` channel) runs
+automatically when the first `0.8.21` worker or portal starts; keep it in place
+on rollback (`0.8.20` ignores `pilotswarm_live` notifications and benefits from
+the index). Current replayed orchestrations are unchanged: session orchestration
+stays `1.0.86`, the Workflow controller stays `1.3.0` and the workflow-effect
+versions stay at `1.0.0` to `1.2.0`.
+
+- **Legacy session orchestrations `1.0.26..1.0.81` retired (`#424`):** Frozen
+  session orchestration handlers `1.0.26` through `1.0.81` (`v0.8.4` and older)
+  are removed (`DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION = "1.0.82"`),
+  shrinking the packed `pilotswarm-sdk` tarball by ~40% (`6.54 MB` to
+  `3.93 MB`). Any remaining `< 1.0.82` session fails fast with
+  `ORCHESTRATION_VERSION_RETIRED` (`HTTP 409`) on SDK, Web API, and MCP
+  commands and terminates cleanly through a worker sentinel without blocking
+  worker queues. Sessions on `1.0.82..1.0.86` replay and upgrade with no action.
+  Deployments upgrading across `v0.8.4` or older with live `< 1.0.82` sessions
+  can drain them first on `0.8.20` or build a temporary drain image from
+  `waldemort/archive-tui-and-legacy-orchestrations` (see
+  [`docs/developer/legacy-orchestration-build.md`](docs/developer/legacy-orchestration-build.md)).
+- **Interactive terminal UI and starter SSH removed; host and headless CLI
+  extracted (`#425`):** Removed the legacy interactive Ink terminal UI
+  (`packages/app/tui`, `PORTAL_TUI_MODE`) and starter container `openssh-server`
+  (`port 2222`). Shared portal/runtime configuration and plugin loaders now live
+  in `packages/app/host` (`pilotswarm/host`, default plugin directory
+  `/app/packages/app/host/plugins`, with automatic fallback if `PLUGIN_DIRS`
+  still points at `/app/packages/app/tui/plugins`), and `pilotswarm` /
+  `pilotswarm-cli` (`packages/app/cli`) provides headless `pilotswarm auth` and
+  `pilotswarm agents` commands alongside `pilotswarm-web` (`PORTAL_MODE`) and
+  `pilotswarm-mcp`.
+- **Portal UX and live-data performance (`#426`):**
+  - Built-in `node:zlib` Brotli (`q=5`) and Gzip asset compression (`ETag` and
+    `Vary: Accept-Encoding`) plus SSR-safe browser lazy-chunk splitting for
+    secondary surfaces (`WorkflowInspector`, `WorkflowLogsView`, `SequenceView`,
+    `NodeMapView`, `CanvasViewer`, `FilesViewer`, `DatabaseBrowserModal`, and
+    `SystemStatsView`), cutting cold Portal JS transfer by **82.4%**
+    (`2,945 KB` to `518 KB` over Brotli; `-31.8%` raw eager JS).
+  - Memoized `WeakMap` transcript block and markdown rendering, isolated leaf
+    spinners, `store.batch()` multi-signal coalescing, and `O(limit)`
+    `WorkflowLog` reverse windowing (`Show older (+500)`).
+  - Fast page-1 cold catalog boot (`loadSessionCatalogPageOne`, `limit=200`
+    with targeted ancestor backfill; **4.16×** faster on `1,000` sessions) and
+    incremental `?updatedAfter=` delta catalog refresh (**9.3×** faster
+    steady-state sync).
+  - Sub-`20 ms` (`1.63 ms` median, **208×** faster than `500 ms` polling)
+    PostgreSQL `LISTEN/NOTIFY` `SessionEventWake` hub for live WebSocket
+    session streams, `TurnEventBatcher` write coalescing (`85` to `29`
+    `appendEvent` calls per turn), and shared Portal PostgreSQL connection
+    pools (`max 20` to `14`, `-30%`).
 
 ### A Start refused by a definition delete no longer holds a child slot
 
 A Start of a session's Workflow definition that ran at the same moment as a
 delete of that definition was already refused `DEFINITION_DELETED`
 and made no run, but the Workflow session it had claimed still counted against
-the session's 50 running sub-agents and Workflows (#409). The same was true of
-a Start interrupted before its admission whose definition was deleted later.
-Such a claim can never run, and it is no longer counted.
+the session's 50 running sub-agents and Workflows (#409, #411). The same was
+true of a Start interrupted before its admission whose definition was deleted
+later. Such a claim can never run, and it is no longer counted.
 
-### Workflow portal layout, timeline and dialogs
+### Workflow portal layout, timeline and dialogs (#427)
 
 - Portal: a selected Workflow node's ring is thicker (2.5 px inside, 1 px
   outside, with a soft glow; 3 px on an end and a join bar) and its colour
