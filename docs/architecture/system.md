@@ -210,7 +210,7 @@ All activity bodies are one-liners. All logic lives in `ManagedSession` (turn ex
 +----------------------+       +---------------------------+       +-------------------------------+
 |  Laptop / Browser    |       |  Portal Server (:3001)    |       |  PostgreSQL                   |
 |                      | HTTPS |                           |       |                               |
-|  portal (--api-url)     |<----->|  Web API                  |<----->|  duroxide_copilot schema      |
+|  CLI / MCP (--api-url)  |<----->|  Web API                  |<----->|  duroxide_copilot schema      |
 |  SDK web client      |/api/v1|  /api/v1 + /api/v1/ws     |  SQL  |    (orchestration history,    |
 |  ({ apiUrl })        | (+ws) |  (embeds direct client)   |       |     work items, timers)       |
 |  Browser portal      |       |                           |       |                               |

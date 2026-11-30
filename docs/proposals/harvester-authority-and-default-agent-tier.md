@@ -377,10 +377,9 @@ Surfaces to update together:
 - `packages/ui-core/src/selectors.js`
 - `packages/ui-react/src/components.js` only if modal wording/details need a
   rendering update
-- `packages/cli/src/app.js` if keybinding help changes
 - portal help components that mention New/New+Model
-- `docs/keybindings.md`
-- `.github/copilot-instructions.md` portal keybinding guidance
+- `docs/user-guide/portal.md`
+- `.github/copilot-instructions.md` portal guidance
 - `.github/skills/pilotswarm-portal/SKILL.md`
 
 ## Implementation Plan
@@ -526,7 +525,7 @@ Update these user-facing docs when implementation lands:
   - Update Horizon Harvester example references if generic harvester becomes the
     recommended starter.
 
-- `docs/keybindings.md`
+- `docs/user-guide/portal.md`
   - Update `New` and `New + Model` behavior.
 
 - `docs/session-creation-policy.md`

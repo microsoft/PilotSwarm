@@ -20,7 +20,7 @@
     raw artifact download route. `fetch`/`WebSocket` are injectable for tests.
   - `src/http-api-transport.js` — `HttpApiTransport`: the full ui-core transport
     surface over `ApiClient`. Environment conveniences (save-to-disk, open-in-app)
-    are constructor-injectable; the browser portal and the portal supply their own.
+    are constructor-injectable; the browser portal and Node hosts supply their own.
 - **Portal** mounts `/api/v1` + `/api/v1/ws` beside the existing routes:
   - `packages/portal/api/router.js` builds the Express router *from the
     operations table*; every generated route delegates to the existing
