@@ -110,26 +110,40 @@ test("two rows: Definition and its picker, the view icons, full screen; then Rev
         ["Revision 3 · newest · by the session · T · not valid · version 1.0.0", "Revision 2 · by Ada Admin · T · version 1.1.0", "Revision 1 · by the session · T · version 1.0.0"]);
 });
 
-test("the dimmed line under the row: who, when without seconds, version, newest, not valid; a package's from … locked", () => {
+// Owner 2026-11-30T04:30Z: the words are the end of the Definition view's second row (no line of their own), muted, and give
+// way in order (who, then the version, then the time; newest or older last: their flex-shrink); the whole is the tooltip.
+const infoOf = html => {
+    const at = html.lastIndexOf("<span", html.indexOf('data-field="revision-info"'));
+    const rest = html.slice(at);
+    let depth = 0, end = 0;
+    for (const match of rest.matchAll(/<(\/?)span\b[^>]*>/g)) { depth += match[1] ? -1 : 1; if (depth === 0) { end = match.index + match[0].length; break; } }
+    return rest.slice(0, end);
+};
+/** The words' parts, joined as CSS draws them (a " · " before each but the first). */
+const wordsOf = line => line.replace(/<[^>]+>/g, "");
+test("the Definition view's words in its second row: who, when without seconds, version, newest, not valid; a package's from … locked", () => {
     const html = render({ view: "definition", sessionDefinitionId: "def-hn" });
-    const info = html.slice(html.lastIndexOf("<div", html.indexOf('data-field="revision-info"')));
-    const line = info.slice(0, info.indexOf("</div>") + 6);
-    const words = line.replace(/<[^>]+>/g, "");
-    assert.match(words, /^by the session · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} · version 1\.0\.0 · newest · not valid$/);
+    const line = infoOf(html);
+    const words = wordsOf(line);
+    // "not valid" leads (it says why Start is off) and never gives way.
+    assert.match(words, /^not valid · by the session · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} · version 1\.0\.0 · newest$/);
     assert.match(line, /<span data-field="not-valid" class="ps-wf-info-error">not valid<\/span>/, "not valid keeps the danger colour");
-    assert.match(line, /class="ps-wf-line is-quiet ps-wf-info"/);
+    assert.match(line, /^<span class="ps-wf-bar-text is-info ps-wf-info" role="status" data-field="revision-info" title="not valid · by the session · [^"]+ · newest">/);
+    assert.match(line, /<span class="ps-wf-info-part" style="flex-shrink:1000"><span class="ps-wf-info-dot" aria-hidden="true"> · <\/span><span data-field="author">/);
+    assert.match(line, /<span class="ps-wf-info-part" style="flex-shrink:0"><span data-field="not-valid"/, "not valid leads and never gives way");
+    const row = html.slice(html.indexOf('<div class="ps-wf-bar is-def-actions"'));
+    assert.ok(row.indexOf('data-field="revision-info"') < row.indexOf("</div>"), "on the second row");
     // An older revision chosen: its own author and version, no "newest".
     const older = render({ view: "definition", sessionDefinitionId: "def-hn", sessionRevision: 2 });
     assert.match(older, /<span class="ps-wf-picker-face-text">2<\/span>/);
-    assert.match(older.replace(/<[^>]+>/g, ""), /by Ada Admin · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} · version 1\.1\.0(?! · newest)/);
+    assert.match(wordsOf(infoOf(older)), /^by Ada Admin · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} · version 1\.1\.0 · older$/);
     // A package's definition: the name alone on the face, its package words on the line.
     const locked = render({ view: "definition", sessionDefinitionId: "def-pkg" });
     assert.match(header(locked), /<span class="ps-wf-picker-face-text">loop-lab\/health-loop<\/span>/);
     // (Make a copy follows once a read says the person may change the session's definitions: the browser specs.)
-    const lockedLine = locked.slice(locked.lastIndexOf("<div", locked.indexOf('data-field="revision-info"')));
-    assert.match(lockedLine.slice(0, lockedLine.indexOf("</div>")).replace(/<[^>]+>/g, ""),
+    assert.match(wordsOf(infoOf(locked)),
         /^by Ada Admin · (\d{4}-\d{2}-\d{2} )?\d{1,2}:\d{2} · version 0\.2\.0 · newest · from loop-lab 0\.2\.0 · locked$/);
-    assert.match(locked, /data-field="revision-info" data-session-definition="locked"/);
+    assert.match(locked, /<div class="ps-wf-bar is-def-actions" data-session-definition="locked">/);
 });
 
 test("sessionRevisionInfoWords and sessionRevisionFace: pure", () => {
@@ -185,7 +199,7 @@ test("a phone: the Definition view's compact header: Definition, the icons and f
     assert.ok(!css.includes(".ps-wf-bar.is-revisions"));
 });
 
-test("Delete… is in the Definition view's second row, never on the latest-workflow or revision-info lines", () => {
+test("Delete… is in the Definition view's second row, before its words, never on the latest-workflow line", () => {
     // Owner, 2026-11-30T03:17Z: the Definition view's second row holds the Rev picker, YAML, Compare, Start… and Delete….
     const withRead = (tab, list, defId, revNum) => {
         let state = createInitialState({ mode: "api" });
@@ -204,11 +218,12 @@ test("Delete… is in the Definition view's second row, never on the latest-work
         const bar = html.slice(html.indexOf('<div class="ps-wf-bar is-def-actions">'));
         assert.match(bar.slice(0, bar.indexOf('data-action="delete"') + 40), /data-action="delete"/, "Delete… in the second row");
         assert.equal(html.split('data-action="delete"').length, 2, "once");
-        for (const field of ["latest-workflow", "revision-info"]) {
-            if (!html.includes(`data-field="${field}"`)) continue;
-            const row = html.slice(html.lastIndexOf("<div", html.indexOf(`data-field="${field}"`)));
-            assert.ok(!row.slice(0, row.indexOf("</div>") + 6).includes('data-action="delete"'), field);
+        if (html.includes('data-field="latest-workflow"')) {
+            const row = html.slice(html.lastIndexOf("<div", html.indexOf('data-field="latest-workflow"')));
+            assert.ok(!row.slice(0, row.indexOf("</div>") + 6).includes('data-action="delete"'), "latest-workflow");
         }
+        // The words follow the actions on the same row, after Delete….
+        if (html.includes('data-field="revision-info"')) assert.ok(html.indexOf('data-action="delete"') < html.indexOf('data-field="revision-info"'));
     }
     const css = fs.readFileSync(new URL("../../../web/src/index.css", import.meta.url), "utf8");
     assert.match(css, /.ps-wf-line.ps-wf-latest { display: flex; flex-wrap: nowrap;/);

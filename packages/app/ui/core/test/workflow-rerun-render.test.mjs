@@ -164,7 +164,7 @@ test("the graph's cards: ✓ Reused muted, ✎ Supplied in each theme's own colo
     assert.ok(getTheme("github-light") && themeWorkflowColors(getTheme("github-light")).supplied !== themeWorkflowColors(getTheme("workspace-dark")).supplied);
 });
 
-test("the timeline's hatched band ends where the re-run starts, with the supplied visit marked; history offers Re-run from here…", () => {
+test("the timeline's hatched band ends where the re-run starts, with the supplied visit marked; no Re-run button on the timeline", () => {
     const projection = projectWorkflow({ readModel: rerunModel(), numberOf });
     const frames = workflowReplayFrames(projection.allExecutions);
     const band = workflowRerunTimeline(frames, { sourceNumber: 2 });
@@ -175,15 +175,15 @@ test("the timeline's hatched band ends where the re-run starts, with the supplie
     assert.match(live, /data-field="rerun-supplied-marker"/);
     assert.match(live, /data-field="rerun-start-marker"[^>]*title="Re-run starts"/);
     assert.doesNotMatch(live, /data-action="rerun-from-timeline"/);
-    const history = bar({ index: 2, rerun: { band, button: { enabled: true, title: "Start a new Workflow that reuses the steps before this one.", open() {} } } });
-    assert.match(history, /data-action="rerun-from-timeline"[^>]*>(?:<span[^>]*>)?Re-run from here…</);
+    // Owner 2026-11-30T04:30Z: the header's Step re-run re-runs; the timeline has no Re-run button, in history either.
+    assert.doesNotMatch(bar({ index: 2 }), /rerun-from-timeline|Re-run from here/);
     // A run that is not a re-run has no band.
     assert.doesNotMatch(bar({ rerun: null }), /rerun-band/);
     const css = fs.readFileSync(new URL("../../../web/src/index.css", import.meta.url), "utf8");
     assert.ok(/\.ps-wf-replay-band \{[^}]*repeating-linear-gradient/.test(css), "the band is hatched");
 });
 
-test("the Node panel: a supplied visit's Reason callout and origin, a reused visit's origin, and Re-run from here…", () => {
+test("the Node panel: a supplied visit's Reason callout and origin, a reused visit's origin, and no Re-run from here…", () => {
     const projection = projectWorkflow({ readModel: rerunModel(), numberOf });
     const node = id => projection.nodes.find(item => item.id === id);
     const section = id => renderToStaticMarkup(h(WorkflowVisitSection, {
@@ -200,8 +200,9 @@ test("the Node panel: a supplied visit's Reason callout and origin, a reused vis
     assert.doesNotMatch(reused, /supplied-reason/);
     assert.doesNotMatch(section("configure"), /data-provenance/);
     const summary = renderToStaticMarkup(h(WorkflowNodeSummary, { selected: node("provision"), nodes: projection.nodes, select() {}, runId: "run-3",
-        rerun: { stateOf: () => ({ enabled: false, title: "This Workflow is still running. Stop it first.", mode: null }), open() {}, numberOf, workflowNumber: 3 } }));
-    assert.match(summary, /data-action="rerun-from-node"[^>]*disabled=""[^>]*title="This Workflow is still running\. Stop it first\."[^>]*>Re-run from here…</);
+        rerun: { numberOf, workflowNumber: 3 } }));
+    // Owner 2026-11-30T04:30Z: Re-run from here… is the header's Step re-run, not a button in the Node panel.
+    assert.doesNotMatch(summary, /rerun-from-node|Re-run from here/);
     assert.match(summary, /data-provenance="supplied"/);
 });
 
@@ -278,42 +279,48 @@ test("the header names a re-run's source and a source's re-run; the failure bann
         /data-action="rerun-from-failure"[^>]*disabled=""[^>]*title="The session that owns this Workflow has ended\."/);
 });
 
-test("the Run again split control offers the selected visit for an ended run, with the shared refusal for an active run", () => {
+// Owner 2026-11-30T04:30Z (VS Code's debug toolbar): Step re-run, then Full re-run (Run again…) at the right end, in place of
+// the Re-run split and its menu.
+const stepRerun = html => {
+    const tag = /<button[^>]*data-action="rerun-step"[^>]*>/.exec(html)?.[0] ?? "";
+    const attr = name => new RegExp(`${name}="([^"]*)"`).exec(tag)?.[1] ?? null;
+    return { tag, off: attr("aria-disabled") === "true", title: attr("data-title"), execution: attr("data-execution"), name: attr("aria-label") };
+};
+
+test("Step re-run offers the selected visit for an ended run, with the shared refusal for an active run; Full re-run is rightmost", () => {
     const view = { selectedNodeId: "provision" };
     const model = rerunModel();
     const ended = tab("wf-3", model, { view });
-    assert.match(ended, /data-action="run-again-dialog".*aria-label="Re-run options"[^>]*aria-haspopup="menu"[^>]*data-action="run-again-menu"/s);
-    assert.match(ended, /role="menuitem"[^>]*data-action="run-again-rerun"[^>]*data-execution="nx-provision-1"[^>]*aria-disabled="false"[^>]*>.*?Re-run from provision · visit 1…/s);
-    const active = tab("wf-3", { ...model, run: { ...model.run, status: "running" } }, { view });
-    assert.match(active, /data-action="run-again-rerun"[^>]*aria-disabled="true"[^>]*title="This Workflow is still running\. Stop it first\."/);
-    assert.match(tab("wf-3", model), /data-action="run-again-rerun"[^>]*aria-disabled="true"[^>]*title="Select a node on the graph first\."/);
+    assert.deepEqual(stepRerun(ended), { ...stepRerun(ended), off: false, name: "Step re-run", execution: "nx-provision-1",
+        title: "Re-run from provision (visit 1)…" });
+    assert.match(ended, /data-action="rerun-step".*data-action="run-again-dialog"/s);
+    assert.doesNotMatch(ended, /run-again-menu|role="menu"/);
+    const active = stepRerun(tab("wf-3", { ...model, run: { ...model.run, status: "running" } }, { view }));
+    assert.equal(active.off, true);
+    assert.equal(active.title, "Re-run from provision (visit 1)… This Workflow is still running. Stop it first.");
+    assert.deepEqual([stepRerun(tab("wf-3", model)).off, stepRerun(tab("wf-3", model)).title], [true, "Select a step in the graph to re-run from it"]);
 });
 
-test("the caret uses the selected visit rather than the newest one", () => {
+test("Step re-run uses the selected visit rather than the newest one", () => {
     const model = rerunModel();
     const withLaterVisit = { ...model, run: { ...model.run, nodeExecutions: [...model.run.nodeExecutions,
         done("provision", 2, "provisioned", { predecessorId: "nx-configure-1", enteredAt: T(7), endedAt: T(8) })] } };
     const view = { selectedNodeId: "provision" };
-    assert.match(tab("wf-3", withLaterVisit, { view }), /data-action="run-again-rerun"[^>]*data-execution="nx-provision-2"/);
-    const html = tab("wf-3", withLaterVisit, {
+    assert.equal(stepRerun(tab("wf-3", withLaterVisit, { view })).execution, "nx-provision-2");
+    const chosen = stepRerun(tab("wf-3", withLaterVisit, {
         view: { ...view, selectedExecution: { stateId: "provision", runId: "run-3", executionId: "nx-provision-1" } },
-    });
-    assert.match(html, /data-action="run-again-rerun"[^>]*data-execution="nx-provision-1"[^>]*>.*?Re-run from provision · visit 1…/s);
+    }));
+    assert.deepEqual([chosen.execution, chosen.title], ["nx-provision-1", "Re-run from provision (visit 1)…"]);
 });
 
-test("the caret offers failure recovery without a selection and is absent without rerun capability", () => {
+test("Step re-run is off without a step selected (the failure banner keeps its own), and absent without rerun capability", () => {
     const model = rerunModel();
     const failed = { ...model, run: { ...model.run, status: "failed" } };
-    assert.match(tab("wf-2", failed), /data-action="run-again-rerun-failure"[^>]*aria-disabled="false"[^>]*>.*?Re-run from the failure…/s);
+    const off = stepRerun(tab("wf-2", failed));
+    assert.deepEqual([off.off, off.title], [true, "Select a step in the graph to re-run from it"]);
     const unsupported = tab("wf-3", model, { withoutRerun: true });
     assert.match(unsupported, /data-action="run-again-dialog"/);
-    assert.doesNotMatch(unsupported, /data-action="run-again-menu"/);
+    assert.doesNotMatch(unsupported, /data-action="rerun-step"/);
 });
 
-test("the Node panel offers Re-run from here before its visit input", () => {
-    const model = rerunModel();
-    const selected = projectWorkflow({ readModel: model, numberOf }).nodes.find(node => node.id === "provision");
-    const html = renderToStaticMarkup(h(WorkflowNodeSummary, { selected, nodes: [selected], select() {}, runId: "run-3",
-        rerun: { stateOf: () => ({ enabled: true, title: "", mode: null }), open() {} } }));
-    assert.match(html, /data-action="rerun-from-node".*data-field="visit-input"/s);
-});
+
