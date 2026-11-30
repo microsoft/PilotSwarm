@@ -1,7 +1,7 @@
 /**
  * Sub-agent test: spawned children inherit the parent's CMS owner.
  *
- * The portal/TUI owner-filter hides sessions that don't match the
+ * The portal owner-filter hides sessions that don't match the
  * current user's principal. Before this fix, spawnChildSession created
  * the child with `owner: null`, so a user-owned parent's spawned child
  * disappeared from the user's filtered tree (parent showed a `[+1]`

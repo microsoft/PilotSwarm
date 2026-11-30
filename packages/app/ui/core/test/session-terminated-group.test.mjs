@@ -218,7 +218,7 @@ test("the list row: muted Terminated text, a disclosure mark and a parent's [+N]
     // The count is the same [+N] a parent row carries: the same run, last on the title line, and the same chip.
     assert.equal(badgeOf(row), "[+5]");
     assert.deepEqual(row.titleRuns.at(-1), { text: " [+5]", color: "cyan", bold: undefined, role: "collapseBadge" });
-    assert.deepEqual(row.runs.at(-1), row.titleRuns.at(-1), "the TUI prints the same run");
+    assert.deepEqual(row.runs.at(-1), row.titleRuns.at(-1), "the host prints the same run");
     assert.deepEqual(row.chrome.childBadge, { text: "[+5]", color: "cyan" });
     const parentBadgeRun = rowOf(rows, "P").titleRuns.find(run => run.role === "collapseBadge");
     assert.deepEqual(Object.keys(row.titleRuns.at(-1)).sort(), Object.keys(parentBadgeRun).sort());
@@ -710,7 +710,7 @@ test("a virtual row as the deep-link exception does not rank: its parent stays b
         ["0:group:g", "1:g1", "0:Q2", "1:q2-live", "0:Q1", "1:terminated:Q1", "2:q1-done"]);
 });
 
-test("the TUI window is sized and placed on the rows the list shows, under search too (R9c)", () => {
+test("the host window is sized and placed on the rows the list shows, under search too (R9c)", () => {
     const { selectVisibleSessionRows } = core;
     const sessions = [session("P", { title: "Coordinator" }), agent("live", "P", 1, "running", { title: "Helper" })];
     for (let n = 1; n <= 12; n += 1) {

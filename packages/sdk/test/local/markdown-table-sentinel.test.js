@@ -44,7 +44,7 @@ describe("parseMarkdownLines tableMode", () => {
         "Trailing text.",
     ].join("\n");
 
-    it("default boxArt mode renders tables as flat run lines (TUI)", () => {
+    it("default boxArt mode renders tables as flat run lines (host)", () => {
         const lines = parseMarkdownLines(tableSource, { width: 80 });
         // Should NOT contain a sentinel line.
         const sentinel = lines.find((line) => line?.kind === "markdownTable");
@@ -57,7 +57,7 @@ describe("parseMarkdownLines tableMode", () => {
             "boxArt mode should render box-drawing table characters");
     });
 
-    it("default boxArt mode renders compact readable TUI tables", () => {
+    it("default boxArt mode renders compact readable host tables", () => {
         const source = [
             "| # | Title | Points | Comments | Δ | Topic |",
             "|---|---|---:|---:|---:|---|",
@@ -73,7 +73,7 @@ describe("parseMarkdownLines tableMode", () => {
         assert(flat.includes("I recreated the Apple Lisa"), "link cells should render the readable link label");
         assert(!flat.includes("https://www.youtube.com"), "link cells should not size or render from the raw URL");
         const dividerCount = (flat.match(/├/g) || []).length;
-        assertEqual(dividerCount, 1, "TUI table should only draw the header divider, not one divider per body row");
+        assertEqual(dividerCount, 1, "host table should only draw the header divider, not one divider per body row");
         for (const line of flat.split("\n")) {
             assert(line.length <= 84, `rendered table line should fit width: ${line}`);
         }

@@ -183,7 +183,7 @@ invocation is the intended path.
 | 3 | Observe `skill.invoked` in the turn's captured events → `addLoadedSkills` | `managed-session.ts` |
 | 4 | Assembly gate: drop skill-owned tools unless their skill is in `loaded_skills` | `session-manager.ts` |
 | 5 | Base-agent prompt: "capabilities may live behind skills; invoke the matching skill, then use its tools next step" | `system/agents/default.agent.md` |
-| 6 | A fixture skill that owns a heavy group (e.g. `knowledge-graph` → `graph_*`) for testing | `packages/app/tui/plugins/skills/` |
+| 6 | A fixture skill that owns a heavy group (e.g. `knowledge-graph` → `graph_*`) for testing | `packages/app/host/plugins/skills/` |
 | 7 | Tests: gate drops un-invoked skill tools / includes invoked ones; `skill.invoked` observation unions & is idempotent; non-skill tools unaffected | `packages/sdk/test/unit/` |
 
 No orchestration, protocol, portal, or MCP-server changes for the MVP.

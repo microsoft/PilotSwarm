@@ -43,7 +43,7 @@ const highContrastMonoTheme = createTheme({
         brightCyan: "#ffffff",
         brightWhite: "#ffffff",
     },
-    tui: {
+    palette: {
         surface: "#000000",
         border: "#d8d8d8",
         userChat: "#ffffff",

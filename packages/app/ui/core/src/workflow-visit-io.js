@@ -3,7 +3,7 @@
  * click on node details I want to see the inputs and outputs for that iteration. These need to change as I time travel
  * back and forth too."; the Workflow UX design's Step details: "Type, status, visits, inputs, output"). Which visit the
  * details show, live and while the timeline shows a moment, and its input and output as people read them. One model for
- * the portal's Node panel and the TUI's details, in the same words. Pure: `now` only decides whether a time shows its date.
+ * the portal's Node panel and the host's details, in the same words. Pure: `now` only decides whether a time shows its date.
  */
 import { workflowNodeResult } from "./workflow-node-summary.js";
 import { workflowVisitProvenance } from "./workflow-rerun.js";
@@ -12,7 +12,7 @@ import { workflowRunsText, workflowShortTime, workflowTimeTitle } from "./workfl
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const msOf = value => (typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN);
 
-/** The words of a visit's input and output, shared by the portal and the TUI. */
+/** The words of a visit's input and output, shared by the portal. */
 export const WORKFLOW_VISIT_WORDS = Object.freeze({
     input: "Input",
     output: "Output",
@@ -91,7 +91,7 @@ function outputOf(node, full) {
             summary: Boolean(result.summary), semantic: Boolean(result.semantic), error: Boolean(result.error), executionId: full.id };
         return { kind: "none", label: WORKFLOW_VISIT_WORDS.output, text: WORKFLOW_VISIT_WORDS.noOutput, truncated: false, executionId: full.id };
     }
-    // A recorded JSON null is a result ("null", as the TUI says it); only a visit with no preview has no output.
+    // A recorded JSON null is a result ("null", as the host says it); only a visit with no preview has no output.
     const value = workflowVisitValueText(full.outputPreview);
     if (value) return { kind: "output", label: WORKFLOW_VISIT_WORDS.output, text: value.text, truncated: value.truncated, summary: false,
         semantic: false, error: false, executionId: full.id };

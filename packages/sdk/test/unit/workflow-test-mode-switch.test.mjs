@@ -4,7 +4,7 @@
  * - the agent tool: update_workflow and read_workflow of a 1.0.83 turn declare no test operation, argument or field, and
  *   the handler answers a test operation exactly as an unknown operation, before anything is read (review SF-7);
  * - a person's commands (the Web API and MCP run them): a test operation answers as one that does not exist; the
- *   bootstrap capabilities and a read model's personCommands do not list them, so the portal and the terminal UI offer
+ *   bootstrap capabilities and a read model's personCommands do not list them, so the portal offers
  *   no test control and no test run;
  * - the base guidance does not mention testing.
  * With the flag on, each is as it was (the test-mode tests keep running with it: vitest sets it for the SDK's local

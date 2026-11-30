@@ -6,13 +6,13 @@
 
 > **Status:** Proposal  
 > **Date:** 2026-03-22  
-> **Goal:** A native web UI with full TUI feature parity — no terminal emulation, pure web-native rendering.
+> **Goal:** A native web UI with full portal feature parity — no terminal emulation, pure web-native rendering.
 
 ---
 
 ## Philosophy
 
-Drop the terminal metaphor for _most_ things — rich text instead of ANSI, SVG instead of ASCII diagrams, CSS animations instead of spinner characters, real Markdown rendering instead of terminal approximation. **Exception: splash screens keep their ASCII art.** The ASCII art is the brand. It works in the TUI, it works on the web (monospace `<pre>` with CSS color), and maintaining one set of splash content for both surfaces is a significant advantage.
+Drop the terminal metaphor for _most_ things — rich text instead of ANSI, SVG instead of ASCII diagrams, CSS animations instead of spinner characters, real Markdown rendering instead of terminal approximation. **Exception: splash screens keep their ASCII art.** The ASCII art is the brand. It works in the portal, it works on the web (monospace `<pre>` with CSS color), and maintaining one set of splash content for both surfaces is a significant advantage.
 
 Same backend. Same SDK APIs. Same splash art. Better everything else.
 
@@ -34,7 +34,7 @@ Browser (React + Vite)
   └── REST (session list, models, artifacts)
 ```
 
-Same API boundary rules as the TUI — only public `PilotSwarmClient`, `PilotSwarmManagementClient`, and `PilotSwarmWorker` APIs. No internal module imports.
+Same API boundary rules as the portal — only public `PilotSwarmClient`, `PilotSwarmManagementClient`, and `PilotSwarmWorker` APIs. No internal module imports.
 
 ---
 
@@ -65,7 +65,7 @@ Three-region responsive shell: **sidebar**, **main content**, **inspector panel*
 
 ## Mock 1: Startup Splash
 
-The **same ASCII art** from [tui-splash.txt](../../packages/app/tui/tui-splash.txt) rendered in a monospace `<pre>` block with CSS-applied colors. Dark background, centered, with a "+ New Session" button below. One splash source for both TUI and web.
+The **same ASCII art** from [splash.txt](../../packages/app/host/splash.txt) rendered in a monospace `<pre>` block with CSS-applied colors. Dark background, centered, with a "+ New Session" button below. One splash source for both portal and web.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
@@ -101,7 +101,7 @@ The **same ASCII art** from [tui-splash.txt](../../packages/app/tui/tui-splash.t
 ```
 
 **Rendering details:**
-- The ASCII art lives in a shared file (e.g. `tui-splash.txt` or a new `splash.txt` in a shared location)
+- The ASCII art lives in a shared file (e.g. `splash.txt` or a new `splash.txt` in a shared location)
 - Blessed tags (`{cyan-fg}`, `{magenta-fg}`, `{yellow-fg}`) are converted to CSS `<span>` classes: `.splash-cyan { color: #00d4ff }`, `.splash-magenta { color: #ff00ff }`, `.splash-yellow { color: #ffd700 }`
 - Background: radial gradient `#0d0d1a` → `#1a1a2e`
 - The `<pre>` block is inside a centered card with subtle border and `border-radius: 8px`
@@ -231,7 +231,7 @@ Chat messages rendered as styled HTML blocks — not monospace terminal text.
 
 ## Mock 4: Agent Splash (in-chat)
 
-When a session opens with an agent, the splash renders as the **same ASCII art from the TUI** inside a styled `<pre>` card in the chat area. Blessed color tags are converted to CSS spans. The card gets a subtle accent border matching the agent's color.
+When a session opens with an agent, the splash renders as the **same ASCII art from the portal** inside a styled `<pre>` card in the chat area. Blessed color tags are converted to CSS spans. The card gets a subtle accent border matching the agent's color.
 
 ```
 │────────────────────────────────────────│
@@ -260,7 +260,7 @@ When a session opens with an agent, the splash renders as the **same ASCII art f
 │                                        │
 ```
 
-**Each agent's splash card uses the same ASCII art source as the TUI.** The only web-specific addition is the accent border color on the card:
+**Each agent's splash card uses the same ASCII art source as the portal.** The only web-specific addition is the accent border color on the card:
 
 | Agent | Card border | Text color source |
 |-------|-------------|-------------------|
@@ -503,9 +503,9 @@ The sidebar is more than a flat list — it's a structured, interactive tree:
 
 ---
 
-## Comparison: Terminal UI vs Native Web
+## Comparison: console client vs Native Web
 
-| Aspect | TUI | Native Web |
+| Aspect | portal | Native Web |
 |--------|--------------|------------|
 | **Splash screen** | ASCII art with ANSI color codes | Same ASCII art, monospace `<pre>` with CSS colors |
 | **Chat messages** | Monospace, terminal markup, manual line wrapping | Rich HTML, full Markdown, syntax highlighting |
@@ -656,12 +656,12 @@ The web experience ships as a **separate npm package**: `pilotswarm-web`.
 ```
 packages/
   sdk/       → pilotswarm-sdk     (runtime, unchanged)
-  cli/       → pilotswarm-cli     (TUI, unchanged)
+  cli/       → pilotswarm-cli     (portal, unchanged)
   portal/    → pilotswarm-web     (new)
 ```
 
 **Why separate:**
-- Different dependency tree: React, Vite, Tailwind, etc. — none of which the TUI or SDK need
+- Different dependency tree: React, Vite, Tailwind, etc. — none of which the portal or SDK need
 - Different build pipeline: Vite for the frontend, plain tsc for the SDK
 - Independent release cadence: web UI can iterate faster without touching runtime
 - Clean install story: `npm install pilotswarm-web` pulls only what you need
@@ -697,7 +697,7 @@ npx pilotswarm-web --workers 0           # remote workers (AKS)
 
 # Or use alongside the CLI
 npm install pilotswarm-cli pilotswarm-web
-npx pilotswarm           # TUI
+npx pilotswarm           # portal
 npx pilotswarm-web       # Web portal
 ```
 
@@ -707,8 +707,8 @@ npx pilotswarm-web       # Web portal
 
 ## Open Questions
 
-1. **Auth**: Local-only (same as TUI) or multi-user with GitHub OAuth?
+1. **Auth**: Local-only (same as portal) or multi-user with GitHub OAuth?
 2. **Split view**: Allow opening two sessions side-by-side in the main content area?
 3. **Chat export**: Besides Markdown dump, offer PDF or HTML export?
-4. **Theme**: Dark-only (matching TUI) or offer a light theme toggle?
+4. **Theme**: Dark-only (matching portal) or offer a light theme toggle?
 5. **Shared splash location**: Keep in `pilotswarm-sdk` or create a tiny `pilotswarm-splash` shared package?

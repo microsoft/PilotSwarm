@@ -57,7 +57,7 @@ describe("Workflow surface scenario: Web API (WebPilotSwarmManagementClient)", (
             ARTIFACT_DIR: artifactDir,
             PS_MODEL_PROVIDERS_PATH: modelProvidersPath,
             WORKERS: "1",
-            PORTAL_TUI_MODE: "local",
+            PORTAL_MODE: "local",
         });
 
         const { startServer } = await import("pilotswarm/web");

@@ -2450,7 +2450,7 @@ body.is-resizing-pane-y iframe {
 
 /* Light hairline divider between rows — full-screen (desktop) portal list only.
    Excludes the mobile portal pane and the chat-focus overlay (which can render
-   in a mobile context); the TUI is terminal-rendered and unaffected by CSS.
+   in a mobile context); the host is terminal-rendered and unaffected by CSS.
    The `+` sibling combinator draws the line only BETWEEN rows (never above the
    first or below the last). Higher specificity than the `border: 0` base rule. */
 .ps-session-pane:not(.ps-mobile-session-pane):not(.ps-chat-focus-pane) .ps-session-list-button + .ps-session-list-button {
@@ -6199,7 +6199,7 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
    carrying a duplicate title for no benefit.
 
    Kept below the mobile breakpoint: there the session list is collapsed, so
-   the header is the only thing naming the session you are in. The TUI is a
+   the header is the only thing naming the session you are in. the host is a
    separate renderer and is unaffected by any of this. */
 @media (min-width: 921px) and (orientation: portrait), (min-width: 921px) and (min-height: 501px), (min-width: 1001px), (min-width: 921px) and (pointer: fine), (min-width: 921px) and (pointer: none) {
   .ps-chat-panel > .ps-panel-header {
@@ -7025,7 +7025,7 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
 
 :root[data-ps-theme="ms-dos"] .ps-panel-title,
 :root[data-ps-theme="ms-dos"] .ps-panel-title * {
-  /* !important because the title renders as TUI colour runs with an
+  /* !important because the title renders as host colour runs with an
      INLINE style attribute — a plain declaration loses to it, which
      left the session title in its terminal accent (cyan) on this
      theme's tan header, effectively unreadable. */
@@ -7035,7 +7035,7 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
   letter-spacing: 0.06em;
 }
 
-/* No raised anything. Buttons are bracketed labels, as a DOS TUI drew them. */
+/* No raised anything. Buttons are bracketed labels, as a DOS terminal drew them. */
 :root[data-ps-theme="ms-dos"] .ps-mini-button,
 :root[data-ps-theme="ms-dos"] .ps-toolbar-button,
 :root[data-ps-theme="ms-dos"] .ps-icon-button,
@@ -8206,7 +8206,7 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
 /* ═══════════════════════════════════════════════════════════════════
    Workspace chrome — the flat admin-console language as THEMES.
    Same pattern as win95: `applyDocumentTheme` stamps the theme id on
-   the root so a theme can carry chrome, not just colours. The TUI
+   the root so a theme can carry chrome, not just colours. the host
    never loads this stylesheet.
    ═══════════════════════════════════════════════════════════════════ */
 :root[data-ps-theme="workspace-dark"] {
@@ -8376,7 +8376,7 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
    as one block at a glance — and unlike `└`, a well shows a branch that
    CONTINUES. Built entirely from per-row classes: the list stays a flat row
    sequence, so memoised rendering, keyboard nav and the drag hit-test (which
-   walks up from elementFromPoint) are all untouched. The TUI keeps its glyphs,
+   walks up from elementFromPoint) are all untouched. the host keeps its glyphs,
    which are correct in a terminal. */
 /* ── Nested sessions: guide rails ───────────────────────────────────────────
    One hairline per ancestor level, painted per row as background images (see
@@ -8385,7 +8385,7 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
    CONTINUES, which the `└ ` glyph it replaces never could — the glyph said
    "last child" at every depth. The list stays a flat row sequence, so
    memoised rendering, keyboard nav and the drag hit-test are untouched, and
-   the TUI keeps its glyphs. */
+   the host keeps its glyphs. */
 .ps-session-list-button.is-nested { position: relative; }
 
 /* Status as a MARK, not punctuation: "~" vs "*" needed a legend. */
@@ -8691,7 +8691,7 @@ body.ps-dragging-sessions .ps-session-list-button.is-insert-before {
 }
 :root[data-ps-theme="doom"] .ps-panel-title,
 :root[data-ps-theme="doom"] .ps-panel-title * {
-  /* !important because the title renders as TUI colour runs with an
+  /* !important because the title renders as host colour runs with an
      INLINE style attribute — a plain declaration loses to it, which
      left the session title in its terminal accent (cyan) on this
      theme's tan header, effectively unreadable. */
@@ -8839,7 +8839,7 @@ body.ps-dragging-sessions .ps-session-list-button.is-insert-before {
 }
 :root[data-ps-theme="winamp"] .ps-panel-title,
 :root[data-ps-theme="winamp"] .ps-panel-title * {
-  /* !important because the title renders as TUI colour runs with an
+  /* !important because the title renders as host colour runs with an
      INLINE style attribute — a plain declaration loses to it, which
      left the session title in its terminal accent (cyan) on this
      theme's tan header, effectively unreadable. */
@@ -9002,7 +9002,7 @@ body.ps-dragging-sessions .ps-session-list-button.is-insert-before {
 }
 :root[data-ps-theme="rust"] .ps-panel-title,
 :root[data-ps-theme="rust"] .ps-panel-title * {
-  /* !important because panel titles render as TUI colour runs with an INLINE
+  /* !important because panel titles render as host colour runs with an INLINE
      style attribute, which a plain declaration loses to — the same reason
      doom.js and winamp.js need it. */
   color: var(--rust-cream-hi) !important;
@@ -9193,7 +9193,7 @@ body.ps-dragging-sessions .ps-session-list-button.is-insert-before {
 }
 :root[data-ps-theme="spongebob"] .ps-panel-title,
 :root[data-ps-theme="spongebob"] .ps-panel-title * {
-  /* !important for the inline TUI colour runs, as in every other chrome
+  /* !important for the inline host colour runs, as in every other chrome
      theme here. */
   color: var(--sb-sponge) !important;
 }

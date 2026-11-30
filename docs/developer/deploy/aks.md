@@ -443,8 +443,8 @@ to keep endpoint substitution; hard-code the URL to opt out.
 ### Local Development
 
 Local dev outside Azure (e.g. kind, k3d, plain Docker) is **not** part
-of the IaC path. Use the legacy local scripts (`./run.sh`,
-`scripts/deploy-aks.sh`) for those scenarios. The IaC path assumes an
+of the IaC path. Use the local scripts (`scripts/portal-start.sh`,
+`scripts/local-pilotswarm.sh`, `scripts/deploy-aks.sh`) for those scenarios. The IaC path assumes an
 Azure target.
 
 ### Querying Logs (KQL)
@@ -637,9 +637,9 @@ surface from the worker pods:
 
 - package the same app plugin into the portal image
 - set `PLUGIN_DIRS` in the portal deployment so the web process can read
-  `plugin.json.portal`, `plugin.json.tui`, creatable agent metadata, and
+  `plugin.json.portal`, `plugin.json.portal.branding`, creatable agent metadata, and
   session policy
-- keep portal branding in `plugin.json.portal`, using `plugin.json.tui` as a
+- keep portal branding in `plugin.json.portal`, using `plugin.json.portal.branding` as a
   fallback or shared source only when that is intentional
 
 If the portal pod cannot see the app plugin, the browser UI falls back to
@@ -648,11 +648,11 @@ supports named agents.
 
 The portal process also hosts the versioned Web API — HTTP `/api/v1` and
 WebSocket `/api/v1/ws` — used by the SDK's web mode, the
-`pilotswarm-sdk/api` package, and `pilotswarm remote --api-url` (see
+`pilotswarm-sdk/api` package, and the CLI (`pilotswarm auth` / `pilotswarm agents`, see
 [`docs/api/reference.md`](../../api/reference.md)). This requires **no new
 ingress rules**: the existing portal ingress (path `/` prefix, 3600s
 WebSocket timeouts) already covers `/api/v1` and `/api/v1/ws`, and the
-readiness probe stays `/api/health`. TUI and SDK users of the deployment
+readiness probe stays `/api/health`. portal and SDK users of the deployment
 need exactly one value: the portal URL.
 
 Portal auth is provider-based. For the shipped Entra add-on, add these env vars
@@ -867,10 +867,10 @@ The client talks to the portal's Web API (`/api/v1` + `/api/v1/ws`) — see
 `{ store: DATABASE_URL }` construction is internal (workers, portal-host
 embedding, and internal testing only); don't use it for client apps.
 
-Or use the TUI in remote mode — the only value you need is the portal URL:
+Or use the portal in remote mode — the only value you need is the portal URL:
 
 ```bash
-npx pilotswarm remote --api-url https://<portal-url>
+npx pilotswarm auth login --api-url https://<portal-url>
 ```
 
 Auth is discovered from the deployment: a no-auth portal starts
@@ -887,7 +887,7 @@ npx pilotswarm auth logout --api-url https://<portal-url>
 No `DATABASE_URL` and no `kubectl` needed — logs stream over the API.
 (`PILOTSWARM_API_URL`, e.g. in `.env.remote`, works instead of the flag.)
 
-> **Operator note.** `pilotswarm remote --store "$DATABASE_URL"` still
+> **Operator note.** `pilotswarm agents --store "$DATABASE_URL"` still
 > works for direct database access, but it is for operators/internal use.
 > `--api-url` and `--store` together are an error.
 
@@ -963,7 +963,7 @@ deploy, then start them:
 
 ```bash
 # 1. Stop every worker and wait until none runs. Start nothing of the new
-#    release that starts sessions (portal, MCP server, TUI) before this ends.
+#    release that starts sessions (portal, MCP server, portal) before this ends.
 kubectl scale deployment/copilot-runtime-worker -n copilot-runtime --replicas=0
 kubectl wait pod -n copilot-runtime -l app.kubernetes.io/component=worker --for=delete --timeout=10m
 
@@ -1168,16 +1168,16 @@ Then deploy:
 kubectl apply -f deploy/k8s/worker-deployment-alpha.yaml
 ```
 
-### Connect The TUI To A Specific Namespace
+### Connect The portal To A Specific Namespace
 
-Point the TUI at that deployment's portal URL — logs stream over the API,
+Point the portal at that deployment's portal URL — logs stream over the API,
 so no `kubectl` access or namespace/label flags are needed:
 
 ```bash
-npx pilotswarm remote --api-url https://<alpha-portal-url>
+npx pilotswarm auth login --api-url https://<alpha-portal-url>
 ```
 
-If the deployment runs Entra auth, the TUI walks you through a
+If the deployment runs Entra auth, the portal walks you through a
 browser sign-in (or run `npx pilotswarm auth login --api-url
 https://<alpha-portal-url>` first).
 
@@ -1185,7 +1185,7 @@ https://<alpha-portal-url>` first).
 > log-tail flags (`-c`/`--namespace`/`--label`) apply:
 >
 > ```bash
-> node packages/app/tui/bin/tui.js remote \
+> node packages/app/cli/bin/cli.js remote \
 >     --env .env.alpha \
 >     --namespace copilot-alpha \
 >     --label app.kubernetes.io/component=worker

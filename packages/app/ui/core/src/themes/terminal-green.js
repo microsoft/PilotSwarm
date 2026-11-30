@@ -43,7 +43,7 @@ const terminalGreenTheme = createTheme({
         brightCyan: "#89f4ee",
         brightWhite: "#effff1",
     },
-    tui: {
+    palette: {
         surface: "#020503",
         border: "#245c33",
         userChat: "#f0d982",

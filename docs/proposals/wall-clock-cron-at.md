@@ -401,7 +401,7 @@ Files likely touched:
 - `packages/sdk/src/client.ts`
 - `packages/ui-core/src/selectors.js`
 - `packages/ui-react/src/web-app.js` if visible badges/tooltips need text
-- native TUI surfaces if they render cron detail directly
+- portal surfaces if they render cron detail directly
 
 Expose/read:
 

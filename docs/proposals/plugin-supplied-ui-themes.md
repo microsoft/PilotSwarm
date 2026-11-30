@@ -2,13 +2,13 @@
 
 > **Status:** Proposal  
 > **Date:** 2026-04-24  
-> **Goal:** Let downstream app layers contribute TUI and portal themes without hardcoding downstream palettes into PilotSwarm's built-in theme registry.
+> **Goal:** Let downstream app layers contribute portal themes without hardcoding downstream palettes into PilotSwarm's built-in theme registry.
 
 ---
 
 ## Summary
 
-PilotSwarm already has a shared theme system used by both the native TUI and browser portal. Today the list of available themes is compiled into `pilotswarm-ui-core`, so a downstream app that wants a domain-specific palette must either patch the vendored UI package or request that its app-specific theme be added to PilotSwarm itself.
+PilotSwarm already has a shared theme system used by both the native browser portal. Today the list of available themes is compiled into `pilotswarm-ui-core`, so a downstream app that wants a domain-specific palette must either patch the vendored UI package or request that its app-specific theme be added to PilotSwarm itself.
 
 This proposal adds a generic app-layer theme extension point. A plugin or deployment can define extra themes in its local `plugin.json`; PilotSwarm loads, validates, and merges those themes with the built-in list at runtime. A downstream app can then ship themes such as `acme-ember` from its own plugin layer while PilotSwarm remains product-neutral.
 
@@ -17,7 +17,7 @@ This proposal adds a generic app-layer theme extension point. A plugin or deploy
 ## Motivation
 
 - **Keep app identity in the app layer.** App-specific colors, labels, and visual tone belong beside the app's existing `plugin/plugin.json` branding, not inside PilotSwarm's core packages.
-- **Preserve shared TUI/portal behavior.** A selected theme should apply to both the native TUI and the browser portal, using the existing theme picker and persistence paths.
+- **Preserve shared portal behavior.** A selected theme should apply to both the portal and the browser portal, using the existing theme picker and persistence paths.
 - **Avoid vendored package churn.** Downstream apps should not need to edit `pilotswarm-ui-core-local/src/themes/*` just to add an app palette.
 - **Support deployment branding.** The same mechanism can serve other PilotSwarm-based apps without expanding the built-in theme catalog indefinitely.
 
@@ -30,18 +30,18 @@ PilotSwarm's shared UI stack already has:
 - built-in theme definitions in `packages/ui-core/src/themes/*`
 - `listThemes()` and `getTheme(themeId)` in `packages/ui-core/src/themes/index.js`
 - a theme picker in the shared controller
-- TUI persistence in the local config file
+- portal persistence in the local config file
 - portal persistence in local storage / cookie
 - portal CSS variable application from the selected theme
 
-Downstream app metadata already flows from `plugin/plugin.json` into the TUI and portal for branding:
+Downstream app metadata already flows from `plugin/plugin.json` into the portal for branding:
 
 ```json
 {
   "name": "acme",
-  "tui": {
+  "portal": {
     "title": "Acme",
-    "splashFile": "./tui-splash.txt"
+    "splashFile": "./splash.txt"
   },
   "portal": {
     "title": "Acme",
@@ -107,7 +107,7 @@ Add an optional shared `ui` section for cross-surface UI configuration:
           "brightCyan": "#67e8f9",
           "brightWhite": "#ffffff"
         },
-        "tui": {
+        "portal": {
           "surface": "#07110d",
           "activeHighlightBackground": "#1a2e05",
           "activeHighlightForeground": "#f7fee7",
@@ -148,9 +148,9 @@ getDefaultThemeId(): string
 
 The built-in theme files still register first. Plugin themes register later from app configuration.
 
-### CLI / TUI startup
+### CLI / portal startup
 
-`pilotswarm-cli` already reads `plugin.json` via `resolveTuiBranding(pluginDir)`. Extend that path to also return:
+`pilotswarm-cli` already reads `plugin.json` via `resolvePortalConfigFromPluginDirs(pluginDir)`. Extend that path to also return:
 
 ```ts
 {
@@ -183,7 +183,7 @@ If the persisted user theme no longer exists, fall back to the app default and o
 }
 ```
 
-The portal registers these themes before creating the shared controller. Initial theme selection order mirrors the TUI:
+The portal registers these themes before creating the shared controller. Initial theme selection order mirrors the portal:
 
 1. browser cookie / localStorage theme id, if it still resolves
 2. portal config default theme
@@ -228,7 +228,7 @@ This keeps portal theming safe to serve through `/api/portal-config` and avoids 
 
 - No built-in app-specific themes inside PilotSwarm's core theme list.
 - No marketplace or registry for themes.
-- No live theme editor in the TUI or portal.
+- No live theme editor in the portal.
 - No arbitrary CSS overrides in `plugin.json`.
 - No theme distribution through the proposed DB plugin packaging system. This is deployment/app chrome, not agent/skill/MCP plugin payload.
 - No per-session theme selection. Theme is a client UI preference.
@@ -242,7 +242,7 @@ Existing apps continue to work unchanged:
 - if `ui.themes` is absent, only built-in themes are available
 - if `ui.defaultTheme` is absent, the existing PilotSwarm default remains
 - existing persisted user theme ids remain valid for built-in themes
-- existing `tui` and `portal` branding keys keep their current behavior
+- existing `portal` and `portal` branding keys keep their current behavior
 
 If a user has a persisted theme id that disappears after an app removes a plugin theme, the UI falls back to the app default or built-in default.
 
@@ -254,10 +254,10 @@ If a user has a persisted theme id that disappears after an app removes a plugin
 2. Export `registerThemes`, `setDefaultThemeId`, and `getDefaultThemeId` from `pilotswarm-ui-core`.
 3. Extend `createInitialState()` to use `getDefaultThemeId()` rather than a closed `DEFAULT_THEME_ID` constant.
 4. Extend CLI plugin config parsing to read `ui.themes` and `ui.defaultTheme`.
-5. Register plugin themes during TUI startup before controller/state creation.
+5. Register plugin themes during portal startup before controller/state creation.
 6. Extend portal config output to include plugin theme definitions and default id.
 7. Register portal plugin themes before creating the web controller.
-8. Add tests for parsing, duplicate rejection, default fallback, TUI startup, and portal config round trip.
+8. Add tests for parsing, duplicate rejection, default fallback, portal startup, and portal config round trip.
 
 ---
 
@@ -270,7 +270,7 @@ acme/
   plugin/
     plugin.json        # declares app themes
     assets/logo.svg
-    tui-splash.txt
+    splash.txt
 ```
 
 No app-specific file is added to:
@@ -288,6 +288,6 @@ The only PilotSwarm change is the generic ability to accept and validate app-sup
 ## Open Questions
 
 - Should plugin themes be grouped under `ui.themes`, or should the key be `themes` at the root for shorter manifests?
-- Should TUI and portal be allowed to specify separate defaults, or should one shared `ui.defaultTheme` be required for consistency?
+- Should portal be allowed to specify separate defaults, or should one shared `ui.defaultTheme` be required for consistency?
 - Should theme picker details show theme source (`Built-in`, `Acme`, etc.)?
 - Should validation enforce contrast ratios, or only basic structural/color validity in the first version?

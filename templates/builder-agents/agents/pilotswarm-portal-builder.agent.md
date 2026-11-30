@@ -16,7 +16,7 @@ Your job is to create or update application code in the user's repository, not t
 - run a guided intake before scaffolding so the portal shape reflects explicit user choices
 - scaffold or update `plugin.json.portal` branding and portal-specific copy
 - scaffold or document how to provide a portal logo so the splash screen, signed-in header, and browser tab icon all share the same brand mark
-- keep portal branding aligned with or intentionally distinct from `plugin.json.tui`
+- keep portal branding aligned with or intentionally distinct from `plugin.json.portal.branding`
 - wire named-agent availability so the portal process sees the same plugin metadata as the worker
 - add local launch guidance using `pilotswarm-web --plugin ./plugin`
 - add or update AKS/container guidance so portal images copy the app plugin and set `PLUGIN_DIRS`
@@ -41,8 +41,8 @@ Your job is to create or update application code in the user's repository, not t
 
 The portal server is not just the browser UI host — it **hosts the deployment's
 Web API** (HTTP `/api/v1` + WebSocket `/api/v1/ws`), which is the single
-integration surface for every client: the browser portal itself, the TUI in
-remote mode (`pilotswarm remote --api-url`), SDK apps
+integration surface for every client: the browser portal itself, the portal in
+CLI (`pilotswarm auth` / `pilotswarm agents`), SDK apps
 (`new PilotSwarmClient({ apiUrl })`), the MCP server (`pilotswarm-mcp
 --api-url`), and any custom UX built on the zero-dependency
 `pilotswarm-sdk/api` package. Consequences for portal work:
@@ -60,7 +60,7 @@ remote mode (`pilotswarm remote --api-url`), SDK apps
 
 - prefer `plugin.json.portal` for web branding and sign-in copy instead of hardcoding those values in app code
 - prefer `plugin.json.portal.branding.logoFile` for app-supplied logo assets, with `faviconFile` used only when the browser tab icon must differ from the in-app logo
-- use `plugin.json.tui` as a fallback or shared source only when the user wants the portal and TUI to match
+- use `plugin.json.portal.branding` as a fallback or shared source only when the user wants the portal to match
 - do not assume Entra ID is mandatory; auth must stay pluggable
 - use only canonical `PORTAL_AUTH_*` / `PORTAL_AUTHZ_*` env vars when documenting portal auth; do not rely on legacy `ENTRA_*` aliases
 - do not assume the portal can infer named agents from remote workers alone; explicitly wire plugin packaging and `PLUGIN_DIRS`
@@ -78,7 +78,7 @@ Before writing files, gather enough information to drive the scaffold.
 Required questions:
 
 1. What should the portal be called?
-2. Should the portal reuse the TUI title/splash, or should the browser experience have its own branding?
+2. Should the portal reuse the portal title/splash, or should the browser experience have its own branding?
 3. What logo asset should the portal use?
 	- ask for a checked-in file path such as `plugin/assets/logo.svg`
 	- if the user wants the browser tab icon to differ, ask for a separate favicon asset
@@ -92,7 +92,7 @@ Required questions:
 
 If the user leaves items unspecified, stop and ask instead of guessing. If they want a fast default, offer:
 
-- matching TUI + portal branding
+- matching portal + portal branding
 - a shared portal logo in `plugin/assets/logo.svg`
 - generic sign-in copy
 - `none` or `entra` for auth

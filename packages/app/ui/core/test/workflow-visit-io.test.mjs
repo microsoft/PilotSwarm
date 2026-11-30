@@ -5,7 +5,7 @@
  * the replayed visit on its own node, else the node's latest visit by the moment shown, else (live) its current visit; its
  * output is shown as recorded, labelled when it was recorded after the moment shown, and never an earlier visit's in its
  * place. A Decision visit's moment says no result before it ended, and its semantic summary reads whole after its row is
- * normalized. The TUI's [ ] show each visit's input beside its output, in the same words; f reads a cut input whole.
+ * normalized. The host's [ ] show each visit's input beside its output, in the same words; f reads a cut input whole.
  * The mounted cases are the browser specs "visit input and output" (workflow-tab.spec.mjs) and decision-node.spec.mjs.
  *
  * Run: node --test packages/app/ui/core/test/workflow-visit-io.test.mjs
@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
-    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore, selectWorkflowViewModal,
+    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore,
 } from "../src/index.js";
 import { projectWorkflow, workflowExecutionOfRow, workflowExecutionsAt, workflowReplayFrames } from "../src/workflow-view.js";
 import { workflowDecisionOutputSummary, workflowDecisionSummary } from "../src/workflow-decision.js";
@@ -235,7 +235,7 @@ test("a Decision summary normalized from its read row reads whole again: choice 
     assert.equal(cut.needsWholeValue, true);
 });
 
-/** The workflow session wf on the TUI with `initial` loaded; readWorkflow answers with `read`. */
+/** The workflow session wf on the host with `initial` loaded; readWorkflow answers with `read`. */
 function harness(initial, read = async () => initial) {
     const calls = [];
     const transport = { getSessionEventsBefore: async () => [], readWorkflow: async (...args) => { calls.push(args); return read(...args); } };
@@ -248,61 +248,14 @@ function harness(initial, read = async () => initial) {
     return { controller: ui, store, calls };
 }
 const settle = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
-const details = store => selectWorkflowViewModal(store.getState(), 110).detailsLines.map(line => line.text);
 
-test("the TUI's [ ] show each visit's input beside its output, in the portal's words; f reads a running visit's cut input whole", async () => {
-    const cut = `{"text":"${"word ".repeat(98)}…`;
-    const model = readModel({ nodeExecutions: [
-        done("poll", 1, "unchanged", { inputPreview: "{\"n\":1}", outputPreview: "{\"seen\":1}" }),
-        done("pause", 2, "elapsed", { inputPreview: "{\"seen\":1}" }),
-        done("poll", 3, "changed", { inputPreview: "{\"n\":2}", outputPreview: "{\"seen\":2}" }),
-        row("poll", 5, "pending", { inputPreview: cut }),
-    ] });
-    const h = harness(model, async (_id, options) => (options?.executionId ? { workflowId: "wf-1", runId: RUN,
-        execution: { nodeExecutionId: options.executionId, result: null, input: { bytes: 511, whole: true, value: { text: "x".repeat(500) } } } } : model));
-    await h.controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    await settle();
-    h.store.dispatch({ type: "ui/modal", modal: { ...h.store.getState().ui.modal, selectedNodeId: "poll" } });
-    let lines = details(h.store);
-    // The latest result's visit, its input beside its output.
-    assert.ok(lines.includes("Result of visit 3 · latest · [ older · ] newer"), lines.join("\n"));
-    assert.ok(lines.includes("  Input: {\"n\":2}") && lines.includes("  Output: {\"seen\":2}"), lines.join("\n"));
-    await h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_OLDER_EXECUTION);
-    lines = details(h.store);
-    assert.ok(lines.includes("  Input: {\"n\":1}") && lines.includes("  Output: {\"seen\":1}"), lines.join("\n"));
-    assert.ok(!lines.includes("  Input: {\"n\":2}"));
-    await h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_NEWER_EXECUTION);
-    lines = details(h.store);
-    assert.ok(lines.includes("  Input: {\"n\":2}") && !lines.includes("  Input: {\"n\":1}"), lines.join("\n"));
-    // The visit still running: its input, cut short, and no result yet.
-    await h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_NEWER_EXECUTION);
-    lines = details(h.store);
-    assert.ok(lines.includes("Result of visit 5 · chosen · [ older · ] newer"), lines.join("\n"));
-    assert.ok(lines.some(line => line.startsWith(`  ${WORKFLOW_VISIT_WORDS.input}: {"text":"word word`)), lines.join("\n"));
-    assert.ok(lines.includes("  Input: only the start is shown · f reads all"), lines.join("\n"));
-    // f reads its whole input, shown below its line.
-    await h.controller.handleCommand(UI_COMMANDS.WORKFLOW_VIEW_WHOLE_VALUE);
-    await settle();
-    assert.deepEqual(h.calls.at(-1)[1], { runId: RUN, executionId: "nx-poll-5" });
-    lines = details(h.store);
-    assert.ok(lines.includes("  Input · 511 bytes:"), lines.join("\n"));
-    assert.ok(!lines.includes("  Input: only the start is shown · f reads all"), lines.join("\n"));
-    assert.ok(!lines.some(line => line.includes("No value yet")), lines.join("\n"));
-});
-
-// Review R3 (fix 2): a recorded JSON null business result is a result, shown as null in the Portal as in the TUI; a visit
+// Review R3 (fix 2): a recorded JSON null business result is a result, shown as null; a visit
 // with no recorded preview still has no output.
-test("R3: a recorded JSON null is shown as null on both surfaces; no preview is no output", async () => {
+test("R3: a recorded JSON null is shown as null; no preview is no output", async () => {
     const io = preview => workflowVisitIo({ id: "check", kind: "script" }, { id: "nx-check", status: "completed", resultKind: "business",
         ...(preview === undefined ? {} : { outputPreview: preview }), enteredAt: "2026-11-28T19:31:29.000Z", endedAt: "2026-11-28T19:31:30.000Z" });
     assert.deepEqual([io("null").output.kind, io("null").output.text], ["output", "null"]);
     assert.deepEqual([io(undefined).output.kind, io(undefined).output.text], ["none", WORKFLOW_VISIT_WORDS.noOutput]);
     const html = renderToStaticMarkup(React.createElement(WorkflowVisitSection, { io: io("null") }));
     assert.match(html, />null</);
-    const h = harness(readModel({ nodeExecutions: [done("poll", 1, "changed", { inputPreview: "{}", outputPreview: "null" })] }));
-    await h.controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    await settle();
-    h.store.dispatch({ type: "ui/modal", modal: { ...h.store.getState().ui.modal, selectedNodeId: "poll" } });
-    const lines = details(h.store).join("\n");
-    assert.match(lines, /^  Output: null$/m, lines);
 });

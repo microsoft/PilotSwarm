@@ -218,12 +218,12 @@ interfaces:
 The MCP server is launched by an MCP host (Claude Desktop, an agent runtime) —
 no browser. Two credential paths, both on the existing Entra stack:
 
-- **Dev / attended:** reuse the TUI's cached-token provider. The operator runs
+- **Dev / attended:** reuse the portal's cached-token provider. The operator runs
   `pilotswarm auth login --api-url <url>` once; the MCP server reads the same
   `~/.config/pilotswarm/auth/<origin>.json` cache via the shared token provider.
 - **Unattended / production:** a service principal (client-credentials) or
   workload/managed identity supplies the bearer token. Documented; the server
-  takes `--api-url` plus a token source, mirroring how the TUI takes `--api-url`.
+  takes `--api-url` plus a token source, mirroring how the portal takes `--api-url`.
 
 No-auth deployments need only `--api-url`.
 

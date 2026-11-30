@@ -2,13 +2,13 @@
 
 > **Status:** Proposal  
 > **Date:** 2026-03-22  
-> **Goal:** Feature-parity browser portal mirroring the TUI, with terminal-in-browser chat and splash screens.
+> **Goal:** Feature-parity browser portal mirroring the portal, with terminal-in-browser chat and splash screens.
 
 ---
 
 ## Overview
 
-The Portal is a browser-based companion to the TUI that provides the **exact same capabilities** — session management, real-time chat, agent splash screens, sequence diagrams, node maps, artifact downloads, and observability — rendered in a modern web interface. The main chat window uses a **terminal-in-browser** (xterm.js) to preserve the TUI's aesthetic: colored output, ASCII splash art, spinner animations, and terminal-markup formatting.
+The Portal is a browser-based companion to the portal that provides the **exact same capabilities** — session management, real-time chat, agent splash screens, sequence diagrams, node maps, artifact downloads, and observability — rendered in a modern web interface. The main chat window uses a **terminal-in-browser** (xterm.js) to preserve the portal's aesthetic: colored output, ASCII splash art, spinner animations, and terminal-markup formatting.
 
 **Same backend. Same APIs. Different surface.**
 
@@ -32,7 +32,7 @@ The Portal is a browser-based companion to the TUI that provides the **exact sam
 
 ### API Boundary (unchanged)
 
-The Portal uses the **same public API surface** as the TUI — no internal module imports:
+The Portal uses the **same public API surface** as the portal — no internal module imports:
 
 | API | Portal usage |
 |-----|-------------|
@@ -69,7 +69,7 @@ packages/portal/
       useWebSocket.ts        — WS connection management
     lib/
       ansi.ts                — Convert terminal markup tags → ANSI for xterm.js
-      theme.ts               — Color constants matching TUI palette
+      theme.ts               — Color constants matching portal palette
 ```
 
 ### Data Flow
@@ -98,7 +98,7 @@ Browser                         Server                      PilotSwarm
 
 ### Mock 1: Startup — Splash Screen
 
-The startup splash renders in the **xterm.js terminal**, preserving the ASCII art exactly as the TUI shows it. The browser chrome wraps it with a dark background and subtle branding.
+The startup splash renders in the **xterm.js terminal**, preserving the ASCII art exactly as the portal shows it. The browser chrome wraps it with a dark background and subtle branding.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -126,13 +126,13 @@ The startup splash renders in the **xterm.js terminal**, preserving the ASCII ar
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Colors**: Cyan → Magenta → Yellow gradient on the ASCII art (matching TUI). Dark background (#1a1a2e). White tagline.
+**Colors**: Cyan → Magenta → Yellow gradient on the ASCII art (matching portal). Dark background (#1a1a2e). White tagline.
 
 ---
 
 ### Mock 2: Main Layout — Active Session
 
-Three-column layout that mirrors the TUI's left/right split, with the chat terminal as the centerpiece.
+Three-column layout that mirrors the portal's left/right split, with the chat terminal as the centerpiece.
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────────────┐
@@ -169,7 +169,7 @@ Three-column layout that mirrors the TUI's left/right split, with the chat termi
 - **Center**: xterm.js terminal rendering chat with ANSI colors, URLs clickable, spinner animated
 - **Right panel**: Toggleable between Per-Worker Logs / Per-Orchestration / Sequence Diagram / Node Map
 - **Bottom-right**: Activity pane (tool calls with timing)
-- **Status bar**: Context-sensitive keybinding hints (same as TUI)
+- **Status bar**: Context-sensitive keybinding hints (same as portal)
 
 ---
 
@@ -266,7 +266,7 @@ Press `m` to cycle the right panel to the sequence diagram (SVG-rendered, not AS
 └──────────────┴──────────────────────┴──────────────────────────────────────┘
 ```
 
-**Portal advantage**: Real SVG swimlanes with smooth scrolling, hover tooltips on activities, and zoom — versus the TUI's ASCII approximation.
+**Portal advantage**: Real SVG swimlanes with smooth scrolling, hover tooltips on activities, and zoom — versus the portal's ASCII approximation.
 
 ---
 
@@ -298,7 +298,7 @@ Press `m` to cycle the right panel to the sequence diagram (SVG-rendered, not AS
 
 ### Mock 7: Help Overlay
 
-Press `?` for a full-screen help overlay (same content as TUI):
+Press `?` for a full-screen help overlay (same content as portal):
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -372,7 +372,7 @@ Press `v` to open the file browser + preview:
 | Layer | Choice | Rationale |
 |-------|--------|-----------|
 | **Terminal-in-browser** | [xterm.js](https://xtermjs.org/) | Industry standard, supports ANSI colors, mouse, resize. Used by VS Code, GitHub Codespaces. |
-| **Frontend framework** | React 18+ | Component model maps 1:1 to TUI panes. |
+| **Frontend framework** | React 18+ | Component model maps 1:1 to portal panes. |
 | **Styling** | Tailwind CSS | Dark theme, utility classes for rapid prototyping. |
 | **Sequence diagrams** | SVG (custom) or [Mermaid](https://mermaid.js.org/) | Richer than ASCII; zoom/pan/hover. |
 | **Server** | Express + `ws` | Minimal bridge; same process can embed `PilotSwarmWorker`. |
@@ -384,7 +384,7 @@ Press `v` to open the file browser + preview:
 
 ## Feature Parity Matrix
 
-| Feature | TUI | Portal | Notes |
+| Feature | portal | Portal | Notes |
 |---------|-----|--------|-------|
 | Startup splash (ASCII art) | ✓ | ✓ | xterm.js renders identical ANSI output |
 | Agent splash screens | ✓ | ✓ | Same ASCII art, same colors |
@@ -522,7 +522,7 @@ These come naturally from being in a browser — no extra effort beyond using we
 
 ## Color Theme
 
-Matching the TUI's dark terminal aesthetic:
+Matching the portal's dark terminal aesthetic:
 
 ```css
 :root {
@@ -537,7 +537,7 @@ Matching the TUI's dark terminal aesthetic:
   --accent-red:    #ff4444;    /* focused border, errors */
   --accent-magenta:#ff00ff;    /* splash gradient, in-progress */
   --border-default:#333333;    /* unfocused pane borders */
-  --border-focus:  #ff4444;    /* red focus ring (matching TUI) */
+  --border-focus:  #ff4444;    /* red focus ring (matching portal) */
 }
 ```
 
@@ -545,12 +545,12 @@ Matching the TUI's dark terminal aesthetic:
 
 ## Open Questions
 
-1. **Auth**: Should the portal require authentication? The TUI runs locally with access to `.env`. The portal server would need a token management strategy for multi-user scenarios.
+1. **Auth**: Should the portal require authentication? The portal runs locally with access to `.env`. The portal server would need a token management strategy for multi-user scenarios.
 
 2. **Deployment**: Ship as a single binary/container alongside the worker? Or separate deployment?
 
 3. **Real-time transport**: Pure WebSocket vs Server-Sent Events for the event stream? WS allows bidirectional (send messages too), SSE is simpler for read-only streams.
 
-4. **xterm.js vs rich HTML chat**: The proposal uses xterm.js for maximum TUI fidelity. An alternative is rendering chat as styled HTML `<div>`s with a terminal font — easier to add features like inline images, collapsible tool calls, etc. The splash screens would still render in xterm.js either way. **Hybrid approach**: xterm.js for splash + active output, HTML for historical messages?
+4. **xterm.js vs rich HTML chat**: The proposal uses xterm.js for maximum portal fidelity. An alternative is rendering chat as styled HTML `<div>`s with a terminal font — easier to add features like inline images, collapsible tool calls, etc. The splash screens would still render in xterm.js either way. **Hybrid approach**: xterm.js for splash + active output, HTML for historical messages?
 
 5. **Package name**: `pilotswarm-portal`? `@pilotswarm/portal`?

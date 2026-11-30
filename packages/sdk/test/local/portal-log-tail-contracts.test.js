@@ -13,7 +13,7 @@ function readRepoFile(relPath) {
 
 describe("portal log tail contracts", () => {
     it("supports in-cluster Kubernetes log streaming without kubectl", () => {
-        const transport = readRepoFile("packages/app/tui/src/node-sdk-transport.js");
+        const transport = readRepoFile("packages/app/host/src/node-sdk-transport.js");
 
         assertIncludes(transport, 'const K8S_SERVICE_ACCOUNT_DIR = "/var/run/secrets/kubernetes.io/serviceaccount";', "transport should know the in-cluster service-account path");
         assertIncludes(transport, "process.env.KUBERNETES_SERVICE_HOST", "transport should detect in-cluster Kubernetes access");

@@ -90,7 +90,7 @@ const hearthTheme = createTheme({
         brightCyan: "#ffd08a",
         brightWhite: "#ffffff",
     },
-    tui: {
+    palette: {
         surface: PANEL,
         border: COPPER,
         userChat: ROSE,

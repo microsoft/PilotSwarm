@@ -6,7 +6,7 @@
 
 You have a codebase. It has bugs you haven't found yet, tests that should exist but don't, and code quality issues hiding in corners nobody's looked at in months. What if you could throw a team of AI agents at it — a coordinator that breaks down the work, specialists that each tackle a different concern — and watch them all run in parallel from your terminal?
 
-That's what PilotSwarm does. It's a durable execution runtime for AI agents, and its CLI gives you a terminal UI where you can launch, monitor, and interact with entire swarms of agents without writing a single line of application code. You define your agents as markdown files, organize them into a plugin, and point the CLI at it.
+That's what PilotSwarm does. It's a durable execution runtime for AI agents, and its browser portal lets you launch, monitor, and interact with entire swarms of agents without writing a single line of application code. You define your agents as markdown files, organize them into a plugin, and point the CLI at it.
 
 In this post, we'll build a **test swarm plugin** from scratch: a coordinator agent that spawns three specialists — a code analyzer, a test runner, and a code reviewer — all working in parallel on your project. By the end, you'll have a reusable plugin you can point at any repository.
 
@@ -79,7 +79,7 @@ The `env:VAR_NAME` syntax pulls secrets from environment variables at load time 
 Use `--model` on the CLI to override the default for a session:
 
 ```bash
-npx pilotswarm --env .env --plugin ./test-swarm-plugin --model azure-openai:gpt-4.1-mini
+PLUGIN_DIRS=./test-swarm-plugin PORTAL_MODE=local npx pilotswarm-web
 ```
 
 See [Plugin Architecture Guide](../plugins.md) for the full provider type reference.
@@ -309,12 +309,12 @@ Skills are automatically loaded by the agent runtime when the plugin is activate
 Everything is in place. Launch the swarm:
 
 ```bash
-npx pilotswarm --env .env --plugin ./test-swarm-plugin
+PLUGIN_DIRS=./test-swarm-plugin PORTAL_MODE=local npx pilotswarm-web
 ```
 
-This starts PilotSwarm in **local mode** — the default — which runs the worker (LLM execution engine) embedded in the same process as the TUI. No separate infrastructure needed.
+This starts PilotSwarm in **local mode** — the default — which runs the worker (LLM execution engine) embedded in the same process as the portal. No separate infrastructure needed.
 
-The TUI opens and you'll see a session list on the left with your coordinator agent ready to go. Type your prompt:
+The portal opens and you'll see a session list on the left with your coordinator agent ready to go. Type your prompt:
 
 ```text
 Analyze the codebase at ./src — find bugs, run tests, and review code quality
@@ -327,11 +327,10 @@ The coordinator reads your project structure, then spawns three specialist agent
 You can customize the launch with flags:
 
 ```bash
-npx pilotswarm \
-  --env .env \
-  --plugin ./test-swarm-plugin \
-  --workers 4 \
-  --model gpt-4o
+PLUGIN_DIRS=./test-swarm-plugin \
+WORKERS=4 \
+PORTAL_MODE=local \
+npx pilotswarm-web
 ```
 
 | Flag | Short | Description |
@@ -357,7 +356,7 @@ The CLI manages workers for you, but understanding the configuration helps when 
 | Log level | — (env only) | `LOG_LEVEL` | `info` | Trace verbosity (`error`, `warn`, `info`, `debug`) |
 | System prompt | `--system` | `SYSTEM_MESSAGE` | from plugin default | Base system message (path or inline) |
 
-In **local mode**, these configure the embedded workers. In **remote mode** (`npx pilotswarm remote`), the TUI is a lightweight client — workers run separately and are configured via their own environment:
+In **local mode** (`PORTAL_MODE=local`), these configure the embedded workers. In **remote mode** (`PORTAL_MODE=remote`), the portal is a lightweight client — workers run separately and are configured via their own environment:
 
 ```bash
 # Remote worker environment (.env on the worker machine)
@@ -370,15 +369,15 @@ LOG_LEVEL=info
 
 Blob storage (`AZURE_STORAGE_CONNECTION_STRING`) is required for remote mode — it enables session dehydration so sessions can migrate between workers. Without it, sessions are pinned to the worker that created them.
 
-## Watching It Work in the TUI
+## Watching It Work in the portal
 
-The TUI is where the magic becomes visible. Once the coordinator spawns its specialists, the session list shows each sub-agent with status icons indicating their state:
+The portal is where the magic becomes visible. Once the coordinator spawns its specialists, the session list shows each sub-agent with status icons indicating their state:
 
 - **Running** — the agent is actively executing an LLM turn or tool call
 - **Waiting** — the agent is idle, waiting for input or for a child to complete
 - **Completed** — the agent has finished its work
 
-### TUI Keybindings
+### portal Keybindings
 
 | Key | Action |
 |-----|--------|
@@ -387,7 +386,7 @@ The TUI is where the magic becomes visible. Once the coordinator spawns its spec
 | `Tab` | Cycle between panes (session list, chat, logs) |
 | `m` | Cycle through log display modes |
 | `?` | Show the keybinding help modal |
-| `Esc` → `q` | Quit the TUI |
+| `Esc` → `q` | Quit the portal |
 
 Use `j`/`k` to scroll through the session list and `Enter` to jump into any agent's conversation. You can watch the analyzer scanning files, the test runner executing your test suite, and the reviewer flagging issues — all happening in parallel. Press `Tab` to switch to the log pane for a lower-level view of tool executions and orchestration events.
 
@@ -397,10 +396,11 @@ When all specialists complete, the coordinator compiles their findings into a fi
 
 ### Remote Mode
 
-For large-scale analysis or production use, run in **remote mode**. In this setup, the TUI is a lightweight client and workers run separately — on Kubernetes, on other machines, wherever you need them:
+For large-scale analysis or production use, run in **remote mode**. In this setup, the portal is a lightweight client and workers run separately — on Kubernetes, on other machines, wherever you need them:
 
 ```bash
-npx pilotswarm --env .env --plugin ./test-swarm-plugin --store postgres://your-remote-db:5432/pilotswarm
+DATABASE_URL=postgres://your-remote-db:5432/pilotswarm \
+PLUGIN_DIRS=./test-swarm-plugin PORTAL_MODE=local npx pilotswarm-web
 ```
 
 Deploy workers on Kubernetes using the provided deployment manifests. The workers connect to the same database and pick up orchestration tasks automatically. See [Deploying to AKS](../../deploy/aks.md) for the full walkthrough.

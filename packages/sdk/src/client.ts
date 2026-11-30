@@ -443,7 +443,7 @@ export class PilotSwarmClient {
      * Create a system session (e.g. Sweeper Agent).
      *
      * System sessions are protected from deletion and appear with distinct
-     * styling in the TUI. They use the same orchestration as regular sessions.
+     * styling in the portal. They use the same orchestration as regular sessions.
      * Idempotent: if a system session already exists, it is resumed.
      */
     async createSystemSession(config: {

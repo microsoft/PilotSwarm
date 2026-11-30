@@ -9,7 +9,7 @@ Most callers should use a higher-level client rather than raw HTTP:
 
 - **SDK (Node):** `new PilotSwarmClient({ apiUrl })` / `new PilotSwarmManagementClient({ apiUrl })`
 - **Browser / isomorphic:** [`pilotswarm-sdk/api`](../../packages/sdk/api/README.md)
-- **TUI:** `npx pilotswarm remote --api-url <url>`
+- **CLI (auth & agent packages):** `npx pilotswarm auth login --api-url <url>` / `npx pilotswarm agents list --api-url <url>`
 
 To read and write the **Facts** and **Graph** surfaces (below) from an SDK app as
 `FactStore` / `GraphStore` instances rather than raw HTTP, see the
@@ -40,7 +40,7 @@ Auth mode is discovered from the public `GET /api/v1/auth/config`
 - **`none`** — no token; every caller shares the synthetic
   `none/unknown` principal.
 - **`entra`** — send `Authorization: Bearer <token>` with a v2 access token
-  for scope `<clientId>/.default`. Browsers use MSAL; the TUI uses the
+  for scope `<clientId>/.default`. Browsers use MSAL; the portal uses the
   interactive browser flow / auth code + PKCE (`pilotswarm auth login`; `--device-code` for headless hosts). WebSocket upgrades accept the
   bearer header or the subprotocol list `["access_token", <token>]` and
   close `4401`/`4403` on failure.
@@ -565,7 +565,7 @@ worker adoption; workers report applied revisions/capability in their
 The code registry can mark a flag `alwaysOn` (one line in
 `packages/sdk/src/feature-flags.ts`). Such a flag is on everywhere before any
 stored setting is read: worker resolution, the management client, the Web API,
-MCP and the management agents' tools, the portal and the TUI. Stored definition
+MCP and the management agents' tools, the portal and the portal. Stored definition
 and setting rows for it are ignored and need no migration. Today
 `copilot.native_tasks`, `agents.base_v2` and `sessions.steering` are always on;
 `debug.enable_model_event_logging` is a normal flag, off by default.
@@ -585,7 +585,7 @@ and setting rows for it are ignored and need no migration. Today
   "Always on." and the notice, and no cluster or personal controls.
 
 `sessions.steering` is always on: the management client, the Web API, MCP,
-the portal and the TUI offer Steer for every viewer, and the turn-control
+the portal and the portal offer Steer for every viewer, and the turn-control
 procedures always receive `p_steering_allowed = true`.
 
 The SDK management client exposes the same operation names with a trusted

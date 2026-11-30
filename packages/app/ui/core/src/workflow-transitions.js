@@ -1,7 +1,7 @@
 /**
  * Owner 2026-11-09T03:37Z (the timeline as a viewing mode): "as a workflow is executing, the last four transitions need to
  * be visually lit up. if the transitions are already lit up then they need to be double lit". One model for both graph
- * renderers (React Flow and the plain picture); the terminal UI draws no graph, so it has none of this.
+ * renderers (React Flow and the plain picture).
  *
  * workflowTransitions: how each loaded visit was entered, in the timeline's order (workflowReplayFrames).
  * workflowLitTransitions: the last four of them up to the visit shown, by edge and by step, each with how often it was

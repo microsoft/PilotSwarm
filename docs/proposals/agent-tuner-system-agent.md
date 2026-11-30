@@ -120,7 +120,7 @@ internally so the tuner never sees raw orchIds.
 
 | Tool | Notes |
 |---|---|
-| `read_worker_resource_snapshot` | `process.memoryUsage()` + active session count for the worker the tuner runs on. Mirrors what the TUI header shows. Useful for "was the worker memory-bound when this happened" questions. |
+| `read_worker_resource_snapshot` | `process.memoryUsage()` + active session count for the worker the tuner runs on. Mirrors what the portal header shows. Useful for "was the worker memory-bound when this happened" questions. |
 
 ### Explicit deny-list
 
@@ -177,7 +177,7 @@ This combined set lets the tuner reason about:
 - **Portal.** A "Tune this session" action on any session detail view
   creates a tuner session with the target session id pre-baked into the
   prompt.
-- **CLI / TUI.** `pilotswarm tune <session-id>` shortcut that does the
+- **CLI / portal.** `pilotswarm tune <session-id>` shortcut that does the
   same.
 - **From another agent.** Any user agent can request a tuning session by
   writing `tuning/requests/<session-id>` with a description; the

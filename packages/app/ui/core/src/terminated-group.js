@@ -1,7 +1,7 @@
 /**
  * The session list's "Terminated" row (Plan 3): every child list of a real session shows its live children and then
  * one virtual row that holds the finished ones. This module is the single source for what "finished" means, for the
- * virtual row's id, and for its words, so the tree, the selectors, the portal and the TUI cannot disagree.
+ * virtual row's id, and for its words, so the tree, the selectors, the portal cannot disagree.
  */
 
 /** A session whose status is one of these has ended: it is listed under its parent's Terminated row. */
