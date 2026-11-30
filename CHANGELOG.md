@@ -4,6 +4,12 @@
 
 **Upgrade: deploy the portal.** No migration and no orchestration version.
 
+- Portal: a selected Workflow node's ring is thicker (2.5 px inside, 1 px
+  outside, with a soft glow; 3 px on an end and a join bar) and its colour
+  is the theme's cyan a quarter of the way to its text: brighter on a dark
+  theme, darker on a light one (github-dark 10.3:1, github-light 6.2:1 on the
+  graph's ground). The node does not move.
+
 - Portal (phones): Panes is an icon toggle (its name and tooltip say
   "Panes — Node, Log, Variables"); it opens the panes at the one shown last
   and closes them. The panes' bar has × at its right end instead of

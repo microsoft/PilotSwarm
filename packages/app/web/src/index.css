@@ -5530,7 +5530,13 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
 .ps-workflow-notes { display: block; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ps-foreground); }
 .ps-workflow-definition-notes { position: absolute; z-index: 5; top: 4px; left: 4px; max-width: min(360px, calc(100% - 8px)); max-height: 40%; overflow: auto; padding: 6px; background: var(--ps-chrome); border: 1px solid var(--ps-border); border-radius: 4px; color: var(--ps-foreground); font-size: 12px; }
 .ps-workflow-node-meta { color: var(--ps-muted); font-size: 10px; line-height: 1.4; padding-right: 3.5em; }
-.ps-workflow-node.is-selected, .ps-workflow-node:focus-visible { border-color: var(--ps-wf-selected, var(--ps-accent)); box-shadow: inset 0 0 0 1.5px var(--ps-wf-selected, var(--ps-accent)); }
+/* Owner 2026-11-30T08:09Z ("the teal around the selected node is too light"): a thicker ring (2.5 px inside, 1 px outside)
+   with a soft glow, in the selection colour mixed toward the foreground (brighter on a dark theme, darker on a light one).
+   Shadows take no room: the node does not move. */
+.ps-workflow-node.is-selected, .ps-workflow-node:focus-visible {
+  border-color: var(--ps-wf-selected, var(--ps-accent));
+  box-shadow: inset 0 0 0 2.5px var(--ps-wf-selected, var(--ps-accent)), 0 0 0 1px var(--ps-wf-selected, var(--ps-accent)), 0 0 10px color-mix(in srgb, var(--ps-wf-selected, var(--ps-accent)) 45%, transparent);
+}
 .ps-workflow-node.is-running { background: color-mix(in srgb, var(--ps-accent) 15%, var(--ps-surface)); }
 .ps-workflow-node.is-done:not(.is-selected) { border-color: var(--ps-success); }
 /* FUI-F2 (DEV run of 297824f4): a failed card's edge in the Workflow's danger colour, seen on the canvas in every theme
@@ -5646,7 +5652,7 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
 .ps-workflow-join.is-blocked .ps-workflow-join-bar, .ps-workflow-join.is-failed .ps-workflow-join-bar,
 .ps-workflow-join.is-timed_out .ps-workflow-join-bar { background: var(--ps-wf-danger-text, var(--ps-danger)); }
 .ps-workflow-join.is-cancelled .ps-workflow-join-bar { background: var(--ps-warning); }
-.ps-workflow-join.is-selected .ps-workflow-join-bar, .ps-workflow-join:focus-visible .ps-workflow-join-bar { box-shadow: 0 0 0 2px var(--ps-accent); }
+.ps-workflow-join.is-selected .ps-workflow-join-bar, .ps-workflow-join:focus-visible .ps-workflow-join-bar { box-shadow: 0 0 0 3px var(--ps-wf-selected, var(--ps-accent)), 0 0 10px color-mix(in srgb, var(--ps-wf-selected, var(--ps-accent)) 45%, transparent); }
 /* React Flow, in the app's colours in every theme: edges and arrowheads in the muted text colour, the dots of the
    background from the border colour, the attribution on the surface. */
 .ps-workflow-flow {
@@ -14234,7 +14240,7 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-workflow-node.is-terminal.is-selected,
 .ps-workflow-node.is-terminal:focus-visible { box-shadow: none; }
 .ps-workflow-node.is-terminal.is-selected .ps-workflow-node-ring,
-.ps-workflow-node.is-terminal:focus-visible .ps-workflow-node-ring { box-shadow: 0 0 0 2px var(--ps-wf-selected, var(--ps-accent)); }
+.ps-workflow-node.is-terminal:focus-visible .ps-workflow-node-ring { box-shadow: 0 0 0 3px var(--ps-wf-selected, var(--ps-accent)), 0 0 10px color-mix(in srgb, var(--ps-wf-selected, var(--ps-accent)) 45%, transparent); }
 .ps-workflow-join-bar { display: none; }
 .ps-workflow-join-rule { color: var(--ps-muted); font-weight: 500; }
 .ps-workflow-join.is-blocked .ps-workflow-join-rule,

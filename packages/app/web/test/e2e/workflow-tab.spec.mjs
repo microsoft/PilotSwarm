@@ -5324,6 +5324,59 @@ test("UI2-F1: a Workflow shown once fails in the background, the panel closed: t
 const luminance = ({ r, g, b }) => [r, g, b].map(v => v / 255).map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
     .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
 const contrast = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+// Owner 2026-11-30T08:09Z ("the teal around the selected node is too light. thicken it by a px, make it brighter"): the ring
+// is 2.5 px inside and 1 px outside with a soft glow, in the theme's selection colour (its cyan a quarter of the way to the
+// text), at 3:1 or more on the graph's ground in a dark and a light theme; the card keeps its place.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "selected ring" (from packages/app/web, after build).
+for (const themeId of ["github-dark", "github-light"]) {
+    test(`owner 08:09Z: the selected ring is thicker and brighter, ${themeId}`, async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await routeOwned(page, { models: OWNED_MODELS_WITH_CONTROLS });
+        const profile = await routeProfileSaves(page);
+        profile.stored = { themeId };
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${OWNED.running}`);
+        await expect(page.locator("html")).toHaveAttribute("data-ps-theme", themeId);
+        const main = workflowTab(page);
+        const card = main.getByRole("group", { name: "Workflow graph" }).locator('.ps-workflow-node[data-node-id="poll"]');
+        await expect(card).toBeVisible();
+        await page.waitForTimeout(500);
+        const before = await card.boundingBox();
+        await card.click();
+        await expect(card).toHaveClass(/\bis-selected\b/);
+        await page.waitForTimeout(300);
+        const after = await card.boundingBox();
+        expect(after, "the card is still shown").not.toBeNull();
+        expect([after.x, after.y, after.width, after.height].map(Math.round)).toEqual([before.x, before.y, before.width, before.height].map(Math.round));
+        const look = await card.evaluate((node) => {
+            const probe = document.createElement("span");
+            node.appendChild(probe);
+            probe.style.color = "var(--ps-accent)";
+            const accent = getComputedStyle(probe).color;
+            probe.style.color = "var(--ps-wf-selected)";
+            const selected = getComputedStyle(probe).color;
+            probe.remove();
+            let ground = null;
+            for (let at = node.parentElement; at && !ground; at = at.parentElement) {
+                const color = getComputedStyle(at).backgroundColor;
+                if (color && color !== "rgba(0, 0, 0, 0)" && color !== "transparent") ground = color;
+            }
+            return { shadow: getComputedStyle(node).boxShadow, accent, selected, ground };
+        });
+        const rgb = (text) => {
+            const srgb = /color\(srgb ([\d.e-]+) ([\d.e-]+) ([\d.e-]+)/.exec(text);
+            if (srgb) return { r: Number(srgb[1]) * 255, g: Number(srgb[2]) * 255, b: Number(srgb[3]) * 255 };
+            const [r, g, b] = (/rgba?\(([^)]+)\)/.exec(text)?.[1] ?? "0,0,0").split(",").map(Number);
+            return { r, g, b };
+        };
+        expect(look.shadow, "2.5 px inside, 1 px outside, and a glow").toMatch(/0px 0px 0px 2\.5px inset.*0px 0px 0px 1px.*0px 0px 10px/);
+        // The colour is the theme's (themeWorkflowColors "selected", brighter than its cyan: the unit test checks that).
+        const now = contrast(rgb(look.selected), rgb(look.ground));
+        console.log("selected ring", themeId, JSON.stringify({ ...look, contrast: now.toFixed(2) }));
+        expect(now, `${themeId}: the ring against the ground`).toBeGreaterThanOrEqual(3);
+        await shot(page, `selected-ring-${themeId}`);
+    });
+}
+
 /**
  * A button's icon colour and every colour behind it: its own background (each colour of a gradient fill, as win95's
  * dither), composited over its ancestors' until an opaque one.

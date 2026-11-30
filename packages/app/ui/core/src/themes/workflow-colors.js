@@ -82,9 +82,10 @@ export function themeWorkflowColors(theme) {
         // The graph: edges, their arrowheads and a parallel's dashed box; an edge's words on their label.
         "edge": seenColor([muted], canvas, WORKFLOW_PART_MIN_CONTRAST, text),
         "edge-text": seenColor([muted], [surface], WORKFLOW_TEXT_MIN_CONTRAST, text),
-        // A node card's edge, and the one selected.
+        // A node card's edge, and the one selected. Owner 2026-11-30T08:09Z ("the teal around the selected node is too
+        // light"): the selection's colour a quarter of the way to the text (brighter on a dark theme, darker on a light one).
         "node-border": seenColor([tui.border, muted], canvas, WORKFLOW_PART_MIN_CONTRAST, text),
-        "selected": seenColor([tui.cyan, tui.blue], [...canvas, card], WORKFLOW_PART_MIN_CONTRAST, text),
+        "selected": mix(seenColor([tui.cyan, tui.blue], [...canvas, card], WORKFLOW_PART_MIN_CONTRAST, text), text, 0.25),
         // A node's type line, and a node not reached yet: quieter than the name, still read.
         "meta": seenColor([mix(hex(muted) ?? text, text, 0.3)], [card], WORKFLOW_TEXT_MIN_CONTRAST, text),
         "dim-text": seenColor([muted], [card], WORKFLOW_TEXT_MIN_CONTRAST, text),
