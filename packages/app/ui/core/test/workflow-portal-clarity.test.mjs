@@ -83,9 +83,16 @@ for (const phone of [false, true]) {
 
     test(`${device}: a direct run has a return path to this definition's runs in its owning session`, () => {
         const controller = harness({ direct: true, tab: { workflowId: WORKFLOW } });
-        // A phone's compact header has it as its first button (‹), named "Back to Workflows" (owner, 2026-11-29).
-        assert.match(render(controller, phone), phone ? /<header class="ps-wf-tab-head is-pickers is-compact"><span class="ps-workflow-tool-wrap"><button [^>]*aria-label="Back to Workflows"[^>]*data-action="back-to-workflows"/
-            : /data-action="back-to-workflows"[^>]*>Back to Workflows<\/button>/);
+        // Owner, 2026-11-30T03:17Z: the header's Workflows icon is the way to the runs (no "Back to Workflows" line or ‹), and
+        // Run (pressed) is the Workflow shown.
+        const run = render(controller, phone);
+        assert.doesNotMatch(run, /back-to-workflows/);
+        assert.match(run, /<button [^>]*aria-label="Workflows"[^>]*data-action="show-workflows"/);
+        assert.match(run, /<button [^>]*aria-label="Workflow #\d+[^"]*"[^>]*aria-pressed="true"[^>]*data-action="show-run"|<button [^>]*aria-label="Workflow #\d+[^"]*"[^>]*data-action="show-run"/);
+        controller.dispatch({ type: "ui/workflowTab", ownerId: OWNER, patch: { view: "list" } });
+        const listed = render(controller, phone);
+        assert.match(listed, /role="table" aria-label="Workflows of /);
+        assert.doesNotMatch(listed, /<button [^>]*aria-disabled="true"[^>]*data-action="show-run"/);
         const choice = sessionDefinitionChoice(DEFINITION, { workflowShown: true, view: "workflows" });
         controller.dispatch({ type: "ui/workflowTab", ownerId: OWNER, patch: choice.patch });
         assert.equal(choice.selectOwner, true);
