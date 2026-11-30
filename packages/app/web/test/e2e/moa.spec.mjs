@@ -898,8 +898,14 @@ test("panel split shortcuts include a fresh workspace and header actions stay ce
 
 // Ruling 2026-11-30 01:07Z: MoA dialogs are dialogs too: on a phone their text is 1 px smaller, fields keep 16 px, and
 // the desktop keeps its sizes.
-for (const [sizeName, size, phone] of [["390x844", { width: 390, height: 844 }, true], ["1600x1000", { width: 1600, height: 1000 }, false]]) {
-    test(`dialog shell MoA at ${sizeName}: ${phone ? "each text 1 px smaller, fields 16 px" : "sizes as before"}`, async ({ page }) => {
+// Review D12: Panel map's <small> takes the browser's "smaller" step, so the phone case runs in WebKit as well as Chromium.
+for (const [sizeName, size, phone, engine] of [["390x844", { width: 390, height: 844 }, true, "chromium"], ["390x844", { width: 390, height: 844 }, true, "webkit"],
+    ["1600x1000", { width: 1600, height: 1000 }, false, "chromium"]]) {
+    test(`dialog shell MoA at ${sizeName} (${engine}): ${phone ? "each text 1 px smaller, fields 16 px" : "sizes as before"}`, async ({ page: chromiumPage, playwright }) => {
+        // WebKit runs in its own browser, launched here (a browserName per test would need its own worker).
+        const other = engine === "chromium" ? null : await playwright[engine].launch();
+        const page = other ? await other.newPage() : chromiumPage;
+        try {
         const f = await fixture(page, [layout(split(chat(1), chat(2)))]);
         await open(page);
         await page.setViewportSize(size);
@@ -907,8 +913,10 @@ for (const [sizeName, size, phone] of [["390x844", { width: 390, height: 844 }, 
             const dialog = page.getByRole("dialog", { name, exact: true });
             await expect(dialog).toBeVisible();
             const parts = await dialogFontShift(dialog);
-            if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ font: `MoA · ${name}`, size: sizeName, parts })}\n`);
-            else expectPhoneFontShift(expect, `MoA · ${name} at ${sizeName}`, parts, { phone });
+            const font = `MoA · ${name}`, size = `${sizeName}${engine === "chromium" ? "" : `|${engine}`}`;
+            // PS_DIALOG_AUDIT records the numbers too; it never stands in for the assertions.
+            if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ font, size, parts })}\n`);
+            expectPhoneFontShift(expect, `${font}|${size}`, parts, { phone });
             await dialog.getByRole("button", { name: "Close dialog" }).click();
             await expect(dialog).toHaveCount(0);
         };
@@ -924,5 +932,6 @@ for (const [sizeName, size, phone] of [["390x844", { width: 390, height: 844 }, 
         await page.getByRole("button", { name: "Session control panel", exact: true }).filter({ visible: true }).first().click();
         await check("Session control panel");
         expect(f.errors).toEqual([]);
+        } finally { await other?.close(); }
     });
 }
