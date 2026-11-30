@@ -226,8 +226,8 @@ A stop that lets started nodes finish reads **Stopped**; **Cancel now** reads
   is bounded on its own: the turn's task cancel (1.5 seconds) and grace (8
   seconds) before the turn is settled by force, the wait for that settle (2
   seconds), then, when the warm session
-  is dropped, the workspace-task cancel (20 seconds) and the disconnect (5
-  seconds), so the session lock is released even when the CLI no longer
+  is dropped, its task cancel and disconnect (5 seconds together), so the
+  session lock is released even when the CLI no longer
   answers. Dropping the handle does not repair a CLI runtime that stopped
   answering. The abort acts only on that turn's own run, never on the next turn that may have
   started on the same warm session. A reply lost with its Copilot session (a

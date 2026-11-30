@@ -101,7 +101,7 @@ export const WORKFLOW_AGENT_REPLY_SETTLE = { ms: 5 * 60_000 };
   - Reply settle timeout (`WORKFLOW_AGENT_REPLY_SETTLE.ms`, `300,000` ms): `"The workflow step's result is recorded, and its turn did not finish its reply in time."`
   - Lost session / corrupted transcript after decision: `{ type: "stopped", reason: "The workflow step's result is recorded; the rest of its turn was lost with its Copilot session, so the turn was not run again." }`
   - Admission fence hit: `{ type: "stopped", reason: "The workflow already ended cycle <visit>; this turn was not run." }`
-- **Bounded stop stages:** Task cancel `1,500` ms -> grace `8,000` ms -> force-settle (`2,000` ms) -> workspace shell cancel `20,000` ms -> disconnect `5,000` ms (`FORCED_STOP_DESTROY_DEADLINE_MS` / `DROPPED_TURN_DESTROY_DEADLINE_MS`).
+- **Bounded stop stages:** Task cancel `1,500` ms -> grace `8,000` ms -> force-settle (`2,000` ms) -> task cancel and disconnect `5,000` ms together (`FORCED_STOP_DESTROY_DEADLINE_MS` / `DROPPED_TURN_DESTROY_DEADLINE_MS`).
 
 ---
 

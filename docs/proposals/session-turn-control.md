@@ -1025,7 +1025,8 @@ three states.
   CLI 1.0.83 move the shell to the background; the turn then stays open until
   the shell ends. A V4 Stop therefore cancels the background tasks that the
   stopped turn started (`startedWithin { turn start, time of the Stop }`; a
-  task without `startedAt` is kept), bounded at 1.5 s. After an abort in that
+  task without `startedAt` is kept), bounded at 1.5 s; nothing is cancelled
+  or killed after that. After an abort in that
   state the CLI sends `assistant.idle { aborted: true }` and no
   `session.idle`, so after our own Stop that event settles the turn. A late
   `session.idle` of that run is ignored by the next run until its own
