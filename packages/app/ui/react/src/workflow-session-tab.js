@@ -342,7 +342,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
             h("button", { type: "button", className: "ps-mini-button", onClick: retry }, "Retry")) : null,
         line ? h("p", { className: `ps-wf-line ${line.calm ? "is-quiet" : "is-error"}`, role: "status", "data-drafting": line.calm ? "true" : undefined }, line.text) : null,
         h(DecisionAvailabilityNotice, { states: model?.graph?.states, decision }),
-        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, side, panes: compact ? { id: sheetId, returnRef: panesRef } : null, onPanel },
+        h(WorkflowStage, { side, sheet: compact, covered: Boolean(panel), panel: h(BottomPanel, { controller, panels, panel, mobile, side, panes: compact ? { id: sheetId, returnRef: panesRef } : null, onPanel },
             // OF-S2-8: the node's script and samples come from the revision's YAML, for those who may read it.
             panel === "node" ? h(NodeFacts, { node: selected, yaml: read?.phase === "ready" ? access.yaml : null, pending: read?.phase !== "ready" && read?.phase !== "failed",
                 hidden: read?.phase === "failed" ? `The script could not be read: ${read.error ?? "no reason given"}`

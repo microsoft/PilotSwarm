@@ -115,8 +115,8 @@ test("each view that has the panel takes the side place and fits its graph by it
     const sessionTab = fs.readFileSync(new URL("../../react/src/workflow-session-tab.js", import.meta.url), "utf8");
     assert.equal((tab.match(/const side = workflowPanelIsSide\(displayMode, mobile\);/g) ?? []).length, 2, "DefinitionView and WorkflowRunView");
     assert.equal((sessionTab.match(/const side = workflowPanelIsSide\(displayMode, mobile\);/g) ?? []).length, 1, "SessionDefinitionView");
-    assert.equal((tab.match(/h\(WorkflowStage, \{ side, panel: h\(BottomPanel, \{/g) ?? []).length, 2);
-    assert.equal((sessionTab.match(/h\(WorkflowStage, \{ side, panel: h\(BottomPanel, \{/g) ?? []).length, 1);
+    assert.equal((tab.match(/h\(WorkflowStage, \{ side, sheet: compact, covered: Boolean\(panel\), panel: h\(BottomPanel, \{/g) ?? []).length, 2);
+    assert.equal((sessionTab.match(/h\(WorkflowStage, \{ side, sheet: compact, covered: Boolean\(panel\), panel: h\(BottomPanel, \{/g) ?? []).length, 1);
     assert.equal((tab.match(/mode: workflowGraphMode\(displayMode, side, Boolean\(panel\)\)/g) ?? []).length, 2);
     assert.equal((sessionTab.match(/mode: workflowGraphMode\(displayMode, side, Boolean\(panel\)\)/g) ?? []).length, 1);
     // Every BottomPanel is given its place.
