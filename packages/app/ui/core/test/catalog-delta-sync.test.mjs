@@ -570,7 +570,7 @@ test("C-A1-R2: mode:'full' during backfill clears handle so pollCatalogTick resu
     }
 });
 
-test("M-R2-1: backfill preserves fresher store rows over stale page-1 snapshots and advances catalogHighWaterMs", async () => {
+test("M-R2-1: backfill preserves fresher store rows over stale page-1 snapshots while keeping catalogHighWaterMs anchored to raw catalog pages", async () => {
     const page2Gate = deferred();
     const deltaCalls = [];
 
@@ -633,9 +633,96 @@ test("M-R2-1: backfill preserves fresher store rows over stale page-1 snapshots 
     assert.equal(finalState.sessions.byId["s-1"]?.status, "running", "backfill must not regress status to stale page-1 snapshot");
     assert.equal(finalState.sessions.byId["s-1"]?.updatedAt, 40_000, "backfill must retain fresher updatedAt");
     assert.equal(finalState.sessions.byId["s-1"]?.groupId, "g-1", "catalog-only fields from page-1 row must still be retained");
-    assert.equal(controller.catalogHighWaterMs, 40_000, "high-water must reflect fresher store updatedAt");
+    assert.equal(controller.catalogHighWaterMs, 20_000, "high-water must stay anchored to raw catalog pages, not store overlay");
 
     await controller.pollCatalogTick();
     assert.ok(deltaCalls.length > 0);
-    assert.ok(deltaCalls.every((c) => c.updatedAfter === 25_000), "next delta tick should use updatedAfter = 40_000 - 15_000");
+    assert.ok(deltaCalls.every((c) => c.updatedAfter === 5_000), "next delta tick should use updatedAfter = 20_000 - 15_000");
+});
+
+test("I-R3-1: live store update at t=50_000 during backfill drain does not jump catalogHighWaterMs past page-1 max updatedAt=10_000", async () => {
+    const page2Gate = deferred();
+    const deltaCalls = [];
+    const serverAfterDrain = [
+        { sessionId: "s-1", title: "Active Fresh", status: "running", updatedAt: 50_000 },
+        { sessionId: "s-moved", title: "Moved Ahead Of Page-1 Cursor", status: "idle", updatedAt: 25_000 },
+        { sessionId: "s-2", title: "Page-2 Row", status: "idle", updatedAt: 9_000 },
+    ];
+
+    const transport = {
+        async start() {},
+        async stop() {},
+        async listSessionGroups() { return []; },
+        async listSessionsPage({ cursor, systemFilter, updatedAfter }) {
+            if (systemFilter === "only") return { sessions: [], hasMore: false, nextCursor: null };
+            if (updatedAfter != null) {
+                deltaCalls.push(updatedAfter);
+                return {
+                    sessions: serverAfterDrain.filter((row) => row.updatedAt > updatedAfter),
+                    hasMore: false,
+                    nextCursor: null,
+                };
+            }
+            if (!cursor) {
+                return {
+                    sessions: [
+                        { sessionId: "s-1", title: "Active Page-1", status: "idle", updatedAt: 10_000 },
+                    ],
+                    hasMore: true,
+                    nextCursor: { updatedAt: 10_000, sessionId: "s-1" },
+                };
+            }
+            await page2Gate.promise;
+            return {
+                sessions: [serverAfterDrain[2]],
+                hasMore: false,
+                nextCursor: null,
+            };
+        },
+        async getSession(id) {
+            if (id === "s-deep") {
+                return { sessionId: "s-deep", title: "Deep Seeded", status: "idle", updatedAt: 45_000 };
+            }
+            return null;
+        },
+        async getSessionEvents() { return []; },
+        subscribeSession: () => () => {},
+    };
+
+    const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+    const controller = new PilotSwarmUiController({ store, transport });
+    store.dispatch({ type: "sessions/navigationIntent", sessionId: "s-deep" });
+
+    await controller.refreshSessions();
+    assert.ok(controller._catalogBackfillPromise);
+
+    // Active session updates locally at t = 50_000 while page 2 is still draining,
+    // and s-moved updated on the server at t = 25_000 (ahead of the page-1 cursor).
+    store.dispatch({
+        type: "sessions/merged",
+        session: {
+            sessionId: "s-1",
+            title: "Active Fresh",
+            status: "running",
+            updatedAt: 50_000,
+        },
+    });
+
+    const backfill = controller._catalogBackfillPromise;
+    page2Gate.resolve();
+    await backfill;
+
+    assert.equal(controller.catalogHighWaterMs, 10_000, "catalogHighWaterMs must stay at raw catalog page max (10_000), ignoring live store update (50_000) and deep-link seed (45_000)");
+    assert.equal(store.getState().sessions.byId["s-1"]?.updatedAt, 50_000, "store row must still keep fresher live update");
+
+    await controller.pollCatalogTick();
+    assert.ok(deltaCalls.length > 0, "delta poll must run after backfill completes");
+    assert.ok(
+        deltaCalls.every((ts) => ts === Math.max(1, 10_000 - 15_000)),
+        `next delta poll must anchor updatedAfter to 10_000 (expected ${Math.max(1, 10_000 - 15_000)}, got ${deltaCalls.join(",")})`,
+    );
+    assert.ok(
+        store.getState().sessions.byId["s-moved"],
+        "session that moved ahead of page-1 keyset cursor during drain must be delivered on the next delta poll",
+    );
 });

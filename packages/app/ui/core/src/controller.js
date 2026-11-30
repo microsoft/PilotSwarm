@@ -3329,21 +3329,22 @@ export class PilotSwarmUiController {
                         ]);
                         if (backfillSeq !== this._catalogBackfillSeq) return;
                         const currentById = this.getState().sessions.byId || {};
-                        const fetched = dedupeCatalogRows([
+                        const catalogPageRows = [
                             ...page1.onlySessions,
                             ...moreOnly,
                             ...page1.excludeSessions,
                             ...moreExclude,
+                        ];
+                        const fetched = dedupeCatalogRows([
+                            ...catalogPageRows,
                             ...seedExtraRows,
                         ]).map(normalizeSessionListRow);
                         const fetchedIds = new Set(fetched.map((row) => row?.sessionId).filter(Boolean));
-                        const currentSessionRows = [];
                         // Preserve any sessions created or fetched into the store while
                         // the background backfill was draining, while respecting deletions.
                         const concurrentlyAdded = [];
                         for (const row of Object.values(currentById)) {
                             if (!row?.sessionId || row.isGroup || isVirtualSessionRowId(row.sessionId)) continue;
-                            currentSessionRows.push(row);
                             if (backfillGoneIds.has(row.sessionId) || fetchedIds.has(row.sessionId)) continue;
                             concurrentlyAdded.push(row);
                         }
@@ -3366,8 +3367,7 @@ export class PilotSwarmUiController {
                             ...mergedFetched,
                             ...concurrentlyAdded,
                         ];
-                        this.recordCatalogHighWater(fullSessions);
-                        this.recordCatalogHighWater(currentSessionRows);
+                        this.recordCatalogHighWater(catalogPageRows);
                         this.batch(() => {
                             const canvasSeed = [];
                             for (const row of fullSessions) {
