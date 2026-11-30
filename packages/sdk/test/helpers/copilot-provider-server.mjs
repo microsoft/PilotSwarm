@@ -45,6 +45,15 @@ export async function createCopilotProviderServer({ maxTools } = {}) {
             const args = { value: "violet-739" };
             const usage = { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25, prompt_tokens_details: { cached_tokens: 2 } };
             if (anthropic) {
+                // A keep-warm ping (max_tokens 0): no content, and the prompt read from the cache.
+                if (body.max_tokens === 0) {
+                    res.writeHead(200, { "content-type": "application/json" });
+                    res.end(JSON.stringify({
+                        id, type: "message", role: "assistant", model: body.model, content: [], stop_reason: "max_tokens", stop_sequence: null,
+                        usage: { input_tokens: 20, output_tokens: 0, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0 },
+                    }));
+                    return;
+                }
                 const content = tool ? { type: "tool_use", id, name: "compat_echo", input: args } : { type: "text", text };
                 const stop_reason = tool ? "tool_use" : "end_turn";
                 const message = { id, type: "message", role: "assistant", model: body.model, content: [content], stop_reason, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 5 } };

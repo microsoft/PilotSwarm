@@ -16,9 +16,24 @@ import { FeatureFlagError, isAlwaysOn, type FeatureOwner } from "./feature-flags
 import { createDecideTool, createDecisionCatalogReader, DECIDE_TOOL_NAME, type DecideToolHost, type DecisionCatalogSnapshot } from "./decision-tools.js";
 import type { FeatureViewer } from "./feature-store.js";
 import { CopilotClient, type CopilotSession, type SectionOverride, type SessionConfig, type SystemMessageConfig, type Tool } from "@github/copilot-sdk";
-import { BYOK_CLIENT_PREFIX, createCopilotClient, needsByokRequestCompatibility, stopCopilotClient } from "./copilot-client.js";
+import {
+    BYOK_CLIENT_PREFIX,
+    ClaudeKeepWarmHandler,
+    type ClaudeKeepWarmBeforePing,
+    type ClaudeKeepWarmPing,
+    type ClaudeKeepWarmSession,
+    createCopilotClient,
+    KEEPWARM_CLIENT_PREFIX,
+    isClaudeKeepWarmEnabled,
+    isClaudeModelName,
+    needsByokRequestCompatibility,
+    stopCopilotClient,
+    supportsClaudeKeepWarm,
+} from "./copilot-client.js";
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
+import { KeepWarmLedger } from "./keepwarm-ledger.js";
+import { cmsRetryBestEffort } from "./cms-retry.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
 import { killListedShells, type ListedShell } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
@@ -94,6 +109,10 @@ const SESSION_LOCK_MAX_WAIT_MS = 120_000;
 const COPILOT_CLIENT_SHUTDOWN_TIMEOUT_MS = 10_000;
 // The wait for a dropped handle's disconnect when its local files are not published (its runtime may be gone).
 const UNPUBLISHED_DESTROY_DEADLINE_MS = 5_000;
+/** Session states in which a keep-warm ping is no longer sent (running and idle are admitted). */
+const KEEP_WARM_ENDED_STATES: ReadonlySet<string> = new Set(["completed", "failed", "error", "cancelled"]);
+/** How long shutdown waits for keep-warm pings that already left to settle their ledger claims, before it closes the catalog. */
+const KEEP_WARM_SETTLE_WAIT_MS = 3_000;
 /** The once-per-process warning that a stdio client started with no runtime bound to it (review S7). */
 let runtimeUnclaimedWarned = false;
 /**
@@ -1120,6 +1139,15 @@ export class SessionManager {
 
     private clients = new Map<string, CopilotClient>();
     /**
+     * The keep-warm handler of each keep-warm client, by pool key. Only
+     * `PILOTSWARM_CLAUDE_KEEPWARM=1` Claude sessions have an entry.
+     */
+    private readonly keepWarmHandlers = new Map<string, ClaudeKeepWarmHandler>();
+    /** Every keep-warm ping's run (admission, send, settlement) until it ends, over all handlers, so shutdown can wait for the settlements. */
+    private readonly keepWarmWork = new Set<Promise<void>>();
+    /** Set when a worker stop or graceful drain begins: a keep-warm client made from then on has a closed handler, until the next worker start. */
+    private keepWarmStopped = false;
+    /**
      * The start in progress for each pooled client.
      *
      * The Copilot SDK starts a client on its first createSession or
@@ -1187,7 +1215,9 @@ export class SessionManager {
     get client(): CopilotClient | undefined {
         return this.clients.get("") ?? this.clients.get(this.githubToken || "")
             ?? this.clients.get(BYOK_CLIENT_PREFIX)
-            ?? this.clients.get(BYOK_CLIENT_PREFIX + (this.githubToken || ""));
+            ?? this.clients.get(BYOK_CLIENT_PREFIX + (this.githubToken || ""))
+            ?? this.clients.get(KEEPWARM_CLIENT_PREFIX)
+            ?? this.clients.get(KEEPWARM_CLIENT_PREFIX + (this.githubToken || ""));
     }
     set client(value: CopilotClient | undefined) {
         const providerTokens = new Set<string>();
@@ -1198,21 +1228,31 @@ export class SessionManager {
             const token = this.workerDefaults.modelProviders?.resolve(`${provider.id}:${modelName}`)?.githubToken;
             if (token) providerTokens.add(token);
         }
+        // The keep-warm slot is injected too, so a stub also serves a Claude session when PILOTSWARM_CLAUDE_KEEPWARM=1.
         if (value) {
             this.pinnedClients.add(value);
             this.clients.set("", value);
             this.clients.set(BYOK_CLIENT_PREFIX, value);
+            this.clients.set(KEEPWARM_CLIENT_PREFIX, value);
             if (this.githubToken) this.clients.set(this.githubToken, value);
             if (this.githubToken) this.clients.set(BYOK_CLIENT_PREFIX + this.githubToken, value);
+            if (this.githubToken) this.clients.set(KEEPWARM_CLIENT_PREFIX + this.githubToken, value);
             for (const token of providerTokens) this.clients.set(token, value);
             for (const token of providerTokens) this.clients.set(BYOK_CLIENT_PREFIX + token, value);
+            for (const token of providerTokens) this.clients.set(KEEPWARM_CLIENT_PREFIX + token, value);
         } else {
             this.clients.delete("");
             this.clients.delete(BYOK_CLIENT_PREFIX);
+            this.clients.delete(KEEPWARM_CLIENT_PREFIX);
             if (this.githubToken) this.clients.delete(this.githubToken);
             if (this.githubToken) this.clients.delete(BYOK_CLIENT_PREFIX + this.githubToken);
+            if (this.githubToken) this.clients.delete(KEEPWARM_CLIENT_PREFIX + this.githubToken);
             for (const token of providerTokens) this.clients.delete(token);
             for (const token of providerTokens) this.clients.delete(BYOK_CLIENT_PREFIX + token);
+            for (const token of providerTokens) this.clients.delete(KEEPWARM_CLIENT_PREFIX + token);
+            // The handlers of the removed keep-warm clients go with them.
+            for (const handler of this.keepWarmHandlers.values()) handler.stopAll();
+            this.keepWarmHandlers.clear();
         }
     }
     private sessions = new Map<string, ManagedSession>();
@@ -1873,7 +1913,12 @@ export class SessionManager {
      * It may not be started yet: create and resume sessions on it through
      * `_createCopilotSession` / `_resumeCopilotSession`.
      */
-    private async ensureClient(tokenOverride?: string, byokOpenAi = false, workspaceRoot?: string): Promise<CopilotClient> {
+    private async ensureClient(
+        tokenOverride?: string,
+        byokOpenAi = false,
+        workspaceRoot?: string,
+        claudeKeepWarm = false,
+    ): Promise<CopilotClient> {
         // Resolve the effective token: explicit override > worker default >
         // first registry github provider's resolved token. The override is
         // how per-user GitHub Copilot keys (cms.users.github_copilot_key)
@@ -1891,12 +1936,50 @@ export class SessionManager {
             }
         }
 
-        const clientKey = (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (token || "")
+        // The flag is checked here too, so no path makes a keep-warm client while PILOTSWARM_CLAUDE_KEEPWARM is not 1.
+        // A stop does not change which client a session uses (that would recycle a warm session during a drain); a handler made after it is closed below.
+        const keepWarmClient = claudeKeepWarm && !byokOpenAi && isClaudeKeepWarmEnabled();
+        const clientKey = (byokOpenAi ? BYOK_CLIENT_PREFIX : keepWarmClient ? KEEPWARM_CLIENT_PREFIX : "") + (token || "")
             + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
         const existing = this.clients.get(clientKey);
         if (existing && !this.runtimeMonitor.isLost(existing)) return existing;
         if (existing) this._evictClient(existing);
 
+        const handler = keepWarmClient
+            ? new ClaudeKeepWarmHandler({
+                describe: (sessionId, model) => this.keepWarmDescribe(sessionId, model),
+                beforePing: (event) => this.keepWarmAdmit(event),
+                inFlight: this.keepWarmWork,
+                onPingUsage: async (ping) => {
+                    const ledger = this.keepWarmLedger();
+                    if (ledger && !await this.settleKeepWarmPing(ledger, ping)) throw new Error("keep-warm ping was not settled");
+                    if (ledger) {
+                        await this.recordKeepWarmEvent(ping.sessionId, "session.keepwarm_ping", {
+                            ping: ping.ping,
+                            status: ping.status ?? null,
+                            ok: ping.ok === true,
+                            model: ping.model,
+                            tokensInput: ping.usage?.input ?? null,
+                            tokensOutput: ping.usage?.output ?? null,
+                            tokensCacheRead: ping.usage?.cacheRead ?? null,
+                            tokensCacheWrite: ping.usage?.cacheWrite ?? null,
+                            totalNanoAiu: typeof ping.totalNanoAiu === "number" && Number.isFinite(ping.totalNanoAiu) ? ping.totalNanoAiu : null,
+                            latencyMs: ping.latencyMs ?? null,
+                        });
+                    }
+                },
+                onPingAborted: async (ping) => {
+                    const ledger = this.keepWarmLedger();
+                    if (ledger && !await this.settleKeepWarmPing(ledger, ping)) {
+                        console.warn(`[SessionManager] keep-warm aborted ping was not settled session=${ping.sessionId}`);
+                    }
+                },
+                onStop: ({ sessionId, reason, pings }) => {
+                    console.warn(`[SessionManager] Claude keep-warm stopped session=${sessionId} reason=${reason} pings=${pings}`);
+                    void this.recordKeepWarmEvent(sessionId, "session.keepwarm_stopped", { reason, pings });
+                },
+            })
+            : undefined;
         const created = createCopilotClient({
             ...(token ? { gitHubToken: token } : {}),
             logLevel: "error",
@@ -1938,8 +2021,13 @@ export class SessionManager {
             } catch {
                 return undefined;
             }
-        } : undefined);
+        } : undefined, handler);
         this.clients.set(clientKey, created);
+        if (handler) {
+            this.keepWarmHandlers.set(clientKey, handler);
+            // Made during a stop or drain: it keeps the session on this client, but captures and pings nothing.
+            if (this.keepWarmStopped) handler.stopAll();
+        }
         this.stdioClients.add(created);
         // Its first user leases it before the next turn of the event loop; a
         // client nobody takes is stopped once idle like any other.
@@ -1983,7 +2071,11 @@ export class SessionManager {
             .then(() => { this.startedClients.add(client); })
             .catch((error: unknown) => {
                 for (const [key, pooled] of this.clients) {
-                    if (pooled === client) this.clients.delete(key);
+                    if (pooled === client) {
+                        this.keepWarmHandlers.get(key)?.stopAll();
+                        this.keepWarmHandlers.delete(key);
+                        this.clients.delete(key);
+                    }
                 }
                 this._clearClientIdle(client);
                 // The start failed because the client's runtime exited (review S6): name it a transport loss, so the
@@ -2004,10 +2096,16 @@ export class SessionManager {
         return starting;
     }
 
-    /** Take every pool key of this client out of the pool. */
+    /**
+     * Take every pool key of this client out of the pool. Its keep-warm handler goes too: the client's runtime is
+     * lost, so no replay may keep pinging through it (a session resumed on a fresh client gets a fresh handler).
+     */
     private _evictClient(client: CopilotClient): void {
         for (const [key, pooled] of this.clients) {
-            if (pooled === client) this.clients.delete(key);
+            if (pooled !== client) continue;
+            this.keepWarmHandlers.get(key)?.stopAll();
+            this.keepWarmHandlers.delete(key);
+            this.clients.delete(key);
         }
     }
 
@@ -2028,6 +2126,8 @@ export class SessionManager {
             + `(${describeCopilotRuntimeExit(exit)}); its client leaves the pool (${keys} key(s)) and is not reused. `
             + `In-flight turns: [${inFlight.join(", ")}]; idle warm sessions: [${idle.join(", ")}].`);
         runtimeMetrics().copilotRuntime(exit.duringStartup ? "during_startup" : "after_startup");
+        // The replay of every session warm on this client stops with a reason word; the eviction below closes the rest.
+        for (const [id] of warm) this._dropKeepWarm(id, "runtime-lost");
         this._evictClient(client);
         // Out of the pool, it is never stopped for idleness: it is force-stopped here.
         this._clearClientIdle(client);
@@ -2200,6 +2300,9 @@ export class SessionManager {
             let pooled = false;
             for (const [key, value] of this.clients) {
                 if (value !== client) continue;
+                // A keep-warm handler never outlives its runtime (_evictClient does the same).
+                this.keepWarmHandlers.get(key)?.stopAll();
+                this.keepWarmHandlers.delete(key);
                 this.clients.delete(key);
                 pooled = true;
             }
@@ -2313,8 +2416,11 @@ export class SessionManager {
         const rootAt = key.indexOf(WORKSPACE_ROOT_CLIENT_SEPARATOR);
         const workspaceRoot = rootAt >= 0 ? key.slice(rootAt + WORKSPACE_ROOT_CLIENT_SEPARATOR.length) || undefined : undefined;
         const base = rootAt >= 0 ? key.slice(0, rootAt) : key;
-        return base.startsWith(BYOK_CLIENT_PREFIX)
-            ? this.ensureClient(base.slice(BYOK_CLIENT_PREFIX.length) || undefined, true, workspaceRoot)
+        if (base.startsWith(BYOK_CLIENT_PREFIX)) {
+            return this.ensureClient(base.slice(BYOK_CLIENT_PREFIX.length) || undefined, true, workspaceRoot);
+        }
+        return base.startsWith(KEEPWARM_CLIENT_PREFIX)
+            ? this.ensureClient(base.slice(KEEPWARM_CLIENT_PREFIX.length) || undefined, false, workspaceRoot, true)
             : this.ensureClient(base || undefined, false, workspaceRoot);
     }
 
@@ -2515,6 +2621,7 @@ export class SessionManager {
                     // Re-check under the lock — a turn may have landed.
                     const touched = this.sessionLastTouchedAt.get(sessionId);
                     if (touched != null && Date.now() - touched < evictAfterMs) return;
+                    this._dropKeepWarm(sessionId, "eviction");
                     const dirExists = fs.existsSync(sessionDir);
                     const committedMarker = dirExists ? readSnapshotMarker(sessionDir) : null;
                     const existing = this.sessions.get(sessionId);
@@ -2632,6 +2739,7 @@ export class SessionManager {
         }
 
         // Marker first, then abort — the unwind classification can never miss it.
+        this._dropKeepWarm(sessionId, "abort");
         managed.requestStop(opts.reason);
         try {
             managed.abort();
@@ -3082,7 +3190,10 @@ export class SessionManager {
             );
         }
         const byokOpenAi = needsByokRequestCompatibility(resolvedProviderConfig.provider);
-        const desiredClientKey = (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (userGithubToken || "")
+        // Opt-in: a Claude session gets the keep-warm client only with PILOTSWARM_CLAUDE_KEEPWARM=1.
+        const claudeKeepWarm = this.claudeKeepWarmFor(sdkModelName, resolvedProviderConfig.provider);
+        const desiredClientKey = (byokOpenAi ? BYOK_CLIENT_PREFIX : claudeKeepWarm ? KEEPWARM_CLIENT_PREFIX : "")
+            + (userGithubToken || "")
             + (workspaceAttach ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceAttach.root : "");
         const previousClientKey = this.sessionClientKeys.get(sessionId);
         if (previousClientKey !== undefined && previousClientKey !== desiredClientKey) {
@@ -3098,15 +3209,16 @@ export class SessionManager {
                     `copilot credential or provider transport changed; recycling warm session onto new client`,
                     { trace },
                 );
+                this._dropKeepWarm(sessionId, "client-change");
                 await this._cancelSessionShells(sessionId, existingWarm, "a client change");
                 try { await existingWarm.destroy(); } catch {}
                 this._forgetWarmSession(sessionId);
             }
         }
-        let client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root);
+        let client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, claudeKeepWarm);
         // A client taken from the pool cannot be retiring, but one stopped
         // between that and this point must not be used: take a fresh one.
-        while (this.retiringClients.has(client)) client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root);
+        while (this.retiringClients.has(client)) client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, claudeKeepWarm);
         leases?.push(this._leaseClient(client));
         this.sessionClientKeys.set(sessionId, desiredClientKey);
         const sessionDir = path.join(this.sessionStateDir, sessionId);
@@ -3899,6 +4011,7 @@ export class SessionManager {
                     `[SessionManager] model or agent configuration changed for ${sessionId}; ` +
                     `disconnecting warm Copilot session so it can resume with the updated configuration.`,
                 );
+                this._dropKeepWarm(sessionId, "model-change");
                 await this._cancelSessionShells(sessionId, existing, "a rebind");
                 await existing.destroy();
                 this._forgetWarmSession(sessionId);
@@ -4032,6 +4145,7 @@ export class SessionManager {
         managed.setWorkflowDelegationRefusal(agentBindingRefusal);
         if (agentBindingRefusal) managed.closeWorkflowTools();
         managed.setWorkflowUnavailableTools(workflowUnavailableToolMessages(workflowSnapshot));
+        managed.setKeepWarmDrop(reason => this._dropKeepWarm(sessionId, reason));
         // The `load_skill` catalog (progressive discovery) — held on the
         // managed session, NEVER in the CLI's session config. Shared skills
         // plus this session owner's own private ones.
@@ -4085,9 +4199,135 @@ export class SessionManager {
         return this.sessionStateDir;
     }
 
+    /**
+     * Stop a session's Claude keep-warm replay on every keep-warm client, for a reason word (compaction, model-change,
+     * close, abort, eviction, ...). A session with no replay is unaffected.
+     */
+    private _dropKeepWarm(sessionId: string, reason: string): void {
+        for (const handler of this.keepWarmHandlers.values()) handler.dropSession(sessionId, reason);
+    }
+
+    /** Stop every keep-warm replay and ignore later requests; a stopping or draining worker calls this before it drains. */
+    stopKeepWarmHandlers(): void {
+        // A keep-warm client made after this call has a closed handler (ensureClient); the next worker start lifts the flag (startWorkflowTools).
+        this.keepWarmStopped = true;
+        for (const handler of this.keepWarmHandlers.values()) handler.stopAll();
+    }
+
+    /** A Claude session gets the keep-warm client only with PILOTSWARM_CLAUDE_KEEPWARM=1, on GitHub Copilot or an Anthropic provider, never on a shim client or an OpenAI or Azure provider. */
+    private claudeKeepWarmFor(sdkModelName: unknown, provider: unknown): boolean {
+        return supportsClaudeKeepWarm(provider) && isClaudeKeepWarmEnabled() && isClaudeModelName(sdkModelName);
+    }
+
+    /**
+     * What the keep-warm handler needs of a session for a request it captured, in one lookup: the catalog's keepWarm
+     * cadence of the session's model, the model reference and the provider row's immutable id (the provider a ping of it
+     * is sent to, read now so a provider replaced later is seen by the claim), and, on an Anthropic workload-identity
+     * provider, a reader of fresh tokens. All of it only when the request is for the session's model. A session whose
+     * model is not set has a cadence (its default model's) and no identity or reader. The reader is optional: failing
+     * to build it, or to resolve the provider, leaves the cadence (and the identity) as they are.
+     */
+    private keepWarmDescribe(sessionId: string, model: string): ClaudeKeepWarmSession | undefined {
+        const config = this.sessionConfigs.get(sessionId);
+        if (!config) return undefined;
+        const described: ClaudeKeepWarmSession = {};
+        try {
+            const registry = this.workerDefaults.modelProviders;
+            const normalized = this.normalizeModelRef(config.model);
+            const descriptor = registry?.getDescriptor(normalized);
+            if (descriptor?.modelName !== model) return undefined;
+            if (descriptor.keepWarm) described.policy = { intervalMs: descriptor.keepWarm.intervalSeconds * 1000, maxPings: descriptor.keepWarm.maxPings };
+            if (String(config.model ?? "").trim()) {
+                try {
+                    const resolved = registry!.resolve(normalized);
+                    described.identity = { modelRef: normalized, ...(resolved?.providerInstanceId ? { providerInstanceId: resolved.providerInstanceId } : {}) };
+                    const reader = resolved?.type === "anthropic-wif" ? attachWorkloadIdentity(resolved).bearerTokenProvider : undefined;
+                    if (typeof reader === "function") described.bearerToken = reader as () => Promise<string>;
+                } catch { /* what could not be read stays out; the cadence is kept */ }
+            }
+        } catch {
+            return undefined;
+        }
+        return described;
+    }
+
+    /**
+     * The gate before each keep-warm ping: true to send it, "provider-changed" when the ledger refuses the claim, and
+     * false (stop as provider-paused) for everything else, including any failure of the checks. The session must still
+     * exist and be live (running and idle are admitted), must still use the model the request was captured for, and its
+     * provider must pass a turn admission check that is rolled back, so the check leaves the session row as it was.
+     */
+    private async keepWarmAdmit(event: ClaudeKeepWarmBeforePing): Promise<boolean | string> {
+        try {
+            const catalog = this.sessionCatalog;
+            const providers = catalog?.providers;
+            const ledger = this.keepWarmLedger();
+            // A stop is looked at again after each wait, and a claim is never made after it: the catalog closes soon after a stop.
+            if (this.keepWarmStopped || !catalog || !providers || !ledger || !event.modelRef) return false;
+            const row = await catalog.getSession(event.sessionId);
+            if (!row || KEEP_WARM_ENDED_STATES.has(row.state)) return false;
+            if (!row.model || this.normalizeModelRef(row.model) !== event.modelRef) return false;
+            const admission = await providers.previewTurn(event.sessionId, event.modelRef);
+            if (this.keepWarmStopped || admission.verdict !== "clear" || typeof admission.providerName !== "string" || !admission.providerName) return false;
+            const claimed = await ledger.claim({
+                sessionId: event.sessionId,
+                capturedAt: event.capturedAt,
+                ping: event.ping,
+                providerName: admission.providerName,
+                modelQualified: event.modelRef,
+                providerInstanceId: event.providerInstanceId,
+                isStopped: () => this.keepWarmStopped,
+            });
+            return claimed ? true : this.keepWarmStopped ? false : "provider-changed";
+        } catch (error) {
+            console.warn(`[SessionManager] Claude keep-warm admission failed session=${event.sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+            return false;
+        }
+    }
+
+    /**
+     * Settles a ping's ledger claim, with one retry after a transient database error: the settlement only updates a claim
+     * that is not settled yet, so a retry cannot count a ping twice. Only an explicit true is a settlement. An exhausted
+     * retry, or a false after a retry (the first attempt may have committed, its answer lost), is not one this caller can
+     * vouch for: it is logged, and the caller stops replay. The model call is never sent again for it.
+     */
+    private async settleKeepWarmPing(ledger: KeepWarmLedger, ping: ClaudeKeepWarmPing): Promise<boolean> {
+        let retried = false;
+        const settled = await cmsRetryBestEffort("keep-warm settle", () => ledger.settle(ping), message => {
+            retried = true;
+            console.warn(`[SessionManager] ${message}`);
+        });
+        if (settled !== true) {
+            console.warn(`[SessionManager] keep-warm ping not settled session=${ping.sessionId} ping=${ping.ping}${retried ? " (after a retry)" : ""}`);
+        }
+        return settled === true;
+    }
+
+    /**
+     * Writes a keep-warm session event and waits for the write, so an event that follows it in the same flow is written
+     * after it. Never rejects: a stop must never throw, also at shutdown when the catalog may already be closed, so a
+     * failed write is only logged.
+     */
+    private async recordKeepWarmEvent(sessionId: string, eventType: string, data: Record<string, unknown>): Promise<void> {
+        const catalog = this.sessionCatalog;
+        if (!catalog) return;
+        try {
+            await catalog.recordEvents(sessionId, [{ eventType, data }], this.workspaceWorkerNodeId ?? os.hostname());
+        } catch (error) {
+            console.warn(`[SessionManager] Claude keep-warm event write failed session=${sessionId} type=${eventType}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+
+    /** Records a keep-warm ping in the provider ledger; none without a catalog. */
+    private keepWarmLedger(): KeepWarmLedger | undefined {
+        const providers = this.sessionCatalog?.providers;
+        return providers ? new KeepWarmLedger(providers) : undefined;
+    }
+
     /** Release snapshots with their SDK handle; application tools survive ordinary hydration. */
     private _forgetWarmSession(sessionId: string): void {
         this.sessions.get(sessionId)?.closeWorkflowTools();
+        this._dropKeepWarm(sessionId, "released");
         this.sessions.delete(sessionId);
         // Releases the session's client: when it was the client's last user
         // (or the session moved to another key), its idle timer starts.
@@ -4139,6 +4379,8 @@ export class SessionManager {
         reason: string,
         deadlineMs = WORKSPACE_RELEASE_DEADLINE_MS,
     ): Promise<number> {
+        // Every teardown waits here, so its replay is dropped first; a drop with a reason of its own, made earlier, wins.
+        this._dropKeepWarm(sessionId, "released");
         if (!managed || typeof managed.cancelBackgroundTasks !== "function") return 0;
         try {
             const cancelled = await cancelBackgroundTasksWithin(managed, "task cancel", deadlineMs);
@@ -4238,6 +4480,8 @@ export class SessionManager {
         const sessionDirExistedPreDestroy = fs.existsSync(sessionDir);
 
         emitSessionManagerTrace(sessionId, `dehydrate start reason=${reason}`, { trace });
+        // The handle is retiring: a keep-warm ping must not start during the checkpoint or the destroy below.
+        this._dropKeepWarm(sessionId, "released");
 
         // Review M1 (#376): files holding an uncommitted turn are not published, neither by the safety checkpoint nor
         // by the archive below. The last committed snapshot (or none) stays authoritative. The warm handle is dropped
@@ -4317,6 +4561,7 @@ export class SessionManager {
                             });
                             const managed = new ManagedSession(sessionId, copilotSession, config);
                             this._bindRuntimeWatch(managed, client);
+                            managed.setKeepWarmDrop(reason => this._dropKeepWarm(sessionId, reason));
         // The `load_skill` catalog (progressive discovery) — held on the
         // managed session, NEVER in the CLI's session config. Shared skills
         // plus this session owner's own private ones.
@@ -4549,6 +4794,8 @@ export class SessionManager {
         let cancelled = 0;
         let detail: string | undefined;
         if (managed) {
+            // The handle is retiring, so no keep-warm ping may start while the cancel and the disconnect wait.
+            this._dropKeepWarm(sessionId, "released");
             // One deadline over the cancel and the disconnect: a CLI frozen by a
             // hung mount never answers, and the caller holds the session lock
             // (review R9). The handle is dropped either way.
@@ -4709,6 +4956,7 @@ export class SessionManager {
         if (!options?.lockHeld) {
             return this._withSessionLock(sessionId, "destroySession", () => this.destroySession(sessionId, { lockHeld: true }));
         }
+        this._dropKeepWarm(sessionId, "close");
         try {
             const existing = this.sessions.get(sessionId);
             // Tool shells outlive disconnect() and the runtime (#331).
@@ -4813,6 +5061,7 @@ export class SessionManager {
     /** A worker start (E1-R4): workflow tools are available again, to openings made from now on. */
     startWorkflowTools(): void {
         this.workflowToolsClosing = false;
+        this.keepWarmStopped = false;
         // E1b-R3: a barrier raised in an earlier generation, with none of its work still running, is lifted; that
         // generation's clients were stopped with it.
         for (const [sessionId, causes] of [...this.workflowExecutorFailures]) {
@@ -4876,6 +5125,7 @@ export class SessionManager {
         // First, before anything below can end a running model turn: CopilotClient.stop aborts each session before it
         // detaches (SDK 1.0.34), and the aborted run then returns as if the turn had finished. runTurn saves no such run.
         this.shutdownsBegun += 1;
+        this.stopKeepWarmHandlers();
         // An opening, waiting or setting up, takes nothing after this (M-08, E1-R4). The open executors are closed as this
         // generation's, so their teardowns still release their folders; then a new generation begins (E1b-R1), and any
         // work of this one that ends later touches only its own handles.
@@ -4893,12 +5143,24 @@ export class SessionManager {
         this.workflowToolTeardowns.clear();
         this.unsubscribeFeatureFlags?.();
         this.unsubscribeFeatureFlags = null;
+        // Pings that already left settle their ledger claims now, while the catalog is open: stopKeepWarmHandlers cut
+        // their sends, so this is quick. A settlement that is still running when the wait ends is abandoned and logged.
+        if (this.keepWarmWork.size > 0) {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const settled = await Promise.race([
+                Promise.allSettled([...this.keepWarmWork]).then(() => true),
+                new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), KEEP_WARM_SETTLE_WAIT_MS); }),
+            ]);
+            clearTimeout(timer);
+            if (!settled) console.warn(`[SessionManager] ${this.keepWarmWork.size} keep-warm ping settlement(s) abandoned at shutdown`);
+        }
         // CopilotClient.stop owns session detachment. Detaching each session
         // first can hang forever in the SDK's unbounded session.detach RPC.
         // Snapshot and release this pool before awaiting: late SDK cleanup
         // must never clear clients/configuration installed by a later start.
         const clients = [...new Set(this.clients.values())];
         this.clients.clear();
+        this.keepWarmHandlers.clear();
         this.clientStarts = new WeakMap();
         // Idle stop (#331): no timer outlives this pool; a stop pass already
         // running is awaited below with the rest.

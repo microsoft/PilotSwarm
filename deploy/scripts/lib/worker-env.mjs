@@ -13,6 +13,8 @@
 
 export const WORKER_ENV_DEFAULTS = Object.freeze({
   PILOTSWARM_NATIVE_SUBAGENTS: "sync",
+  // Claude keep-warm heartbeat: opt-in, off unless an env file sets it to 1.
+  PILOTSWARM_CLAUDE_KEEPWARM: "0",
   OTEL_EXPORTER_OTLP_ENDPOINT: "",
   OTEL_SDK_DISABLED: "false",
   OTEL_METRICS_EXPORTER: "otlp",

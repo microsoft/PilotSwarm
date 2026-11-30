@@ -29,6 +29,7 @@ import {
     parseAskedAndAnsweredExchange,
 } from "./history.js";
 import { applySessionUsageEvent, cloneContextUsageSnapshot } from "./context-usage.js";
+import { KEEPWARM_STATS_EVENT_LIMIT, summarizeKeepWarmPings } from "./keepwarm-stats.js";
 import { validateCanvasAction, formatCanvasActionPrompt, createCanvasActionLimiter } from "./canvas-actions.js";
 import { shouldKeepSessionWarning } from "./session-errors.js";
 import {
@@ -1918,6 +1919,8 @@ export class PilotSwarmUiController {
         this.sessionHistoryLoads = new Map();
         this.sessionHistoryExpansionLoads = new Map();
         this.sessionOrchestrationStatsLoads = new Map();
+        // The latest keep-warm ping read of each session; an older read that answers late is dropped.
+        this.keepWarmStatsLoads = new Map();
         this.outboxFlushPromises = new Map();
         this.logUnsubscribe = null;
         this.promptReferenceSignature = null;
@@ -4047,9 +4050,26 @@ export class PilotSwarmUiController {
                     : null,
             ]);
             this.dispatch({ type: "sessionStats/loaded", sessionId, summary, tokensByModel, treeStats, skillUsage, treeSkillUsage, factsStats, treeFactsStats, workspace });
+            this.loadKeepWarmStats(sessionId);
         } catch {
             this.dispatch({ type: "sessionStats/loaded", sessionId, summary: null, tokensByModel: [], treeStats: null, skillUsage: null, treeSkillUsage: null, factsStats: null, treeFactsStats: null });
         }
+    }
+
+    // The newest keep-warm ping events, read after the other stats are shown: a read that is slow or never answers delays
+    // nothing and leaves `loading` alone. A failed read shows no keep-warm rows; an older read that answers late, or one of
+    // another session, changes nothing.
+    loadKeepWarmStats(sessionId) {
+        if (typeof this.transport.getSessionEvents !== "function") return;
+        const load = {};
+        this.keepWarmStatsLoads.set(sessionId, load);
+        Promise.resolve().then(() => this.transport.getSessionEvents(sessionId, undefined, KEEPWARM_STATS_EVENT_LIMIT, ["session.keepwarm_ping"]))
+            .catch(() => null)
+            .then((events) => {
+                if (this.keepWarmStatsLoads.get(sessionId) === load) {
+                    this.dispatch({ type: "sessionStats/keepWarm", sessionId, keepWarm: summarizeKeepWarmPings(events) });
+                }
+            });
     }
 
     async ensureFleetStats({ force = false } = {}) {

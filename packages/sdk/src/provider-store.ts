@@ -9,9 +9,12 @@
  * agent tools and the portal all share — and a typed error, so a refusal
  * arrives at the caller as a code rather than a string to grep.
  */
-import type { Pool } from "pg";
+import type { Pool, QueryResult } from "pg";
 import type { BudgetPeriod, BudgetRuleState, TurnAdmission } from "./provider-budgets.js";
 import { toTurnAdmission } from "./provider-budgets.js";
+
+/** How long a bounded transaction (the admission check, and a keep-warm ledger write) waits for any one of its queries (the database's own limits are shorter). */
+const BOUNDED_QUERY_TIMEOUT_MS = 6_000;
 
 export type ProviderClass = "shared" | "personal";
 
@@ -437,6 +440,52 @@ export class ProviderStore {
         return toTurnAdmission(rows[0] ?? {});
     }
 
+    /**
+     * The admission check of a turn that is not run: the same `cms_provider_check_turn` call, always rolled back, so
+     * the session row and the pause record are left as they were (the call may stamp the model or the pause on the
+     * row). A keep-warm ping reads the verdict this way. Runs as `boundedTransaction` does: a refusal (the call
+     * rejects) when the row is locked longer than 1 s or the call takes longer than 5 s, as a ping that cannot be
+     * admitted quickly is not sent.
+     */
+    previewTurn(sessionId: string, model?: string | null): Promise<TurnAdmission> {
+        return this.boundedTransaction(false, async (query) => {
+            const { rows } = await query(`SELECT * FROM ${this.fn("cms_provider_check_turn")}($1, $2)`, [sessionId, model ?? null]);
+            return toTurnAdmission(rows[0] ?? {});
+        });
+    }
+
+    /**
+     * One transaction on a checked-out connection, with deadlines on both sides: the database gives up on a row lock
+     * after 1 s and on a statement after 5 s, and the client stops waiting for any one query after 6 s. `commit` keeps
+     * the work (a ledger write); otherwise it is rolled back (a preview). The setup goes out as one query. A connection
+     * that failed or dropped is released with the error, so the pool discards it and the database rolls the
+     * transaction back: no ROLLBACK is awaited on it. The error listener is on the connection for as long as it is out,
+     * so a connection that drops cannot raise an unhandled event. The wait for a connection from the pool is not
+     * bounded here: the pool has its own connection timeout.
+     */
+    private async boundedTransaction<T>(commit: boolean, work: (query: (text: string, values?: unknown[]) => Promise<QueryResult>) => Promise<T>, lockLimit = true): Promise<T> {
+        const client = await this.pool.connect();
+        let dropped: Error | undefined;
+        const onError = (error: Error) => { dropped ??= error; };
+        client.on("error", onError);
+        // pg supports query_timeout per query; older @types/pg only exposes it on ClientConfig.
+        const query = (text: string, values?: unknown[]) => client.query({ text, values, query_timeout: BOUNDED_QUERY_TIMEOUT_MS } as any) as Promise<QueryResult>;
+        let failure: Error | undefined;
+        let result: T | undefined;
+        try {
+            await query(lockLimit ? "BEGIN; SET LOCAL lock_timeout = '1s'; SET LOCAL statement_timeout = '5s'" : "BEGIN; SET LOCAL statement_timeout = '5s'");
+            result = await work(query);
+            await query(commit ? "COMMIT" : "ROLLBACK");
+        } catch (error) {
+            failure = error instanceof Error ? error : new Error(String(error));
+        }
+        failure ??= dropped;
+        client.removeListener("error", onError);
+        client.release(failure);
+        if (failure) rethrow(failure);
+        return result as T;
+    }
+
     /** Non-chat admission: pin or linearize one shared provider without changing the session's chat projection. */
     async checkDecision(sessionId: string, model: string, providerInstanceId: string | null): Promise<DecisionProviderAdmission> {
         const rows = await this.call(
@@ -495,9 +544,13 @@ export class ProviderStore {
         return rows[0]?.first === true;
     }
 
-    /** Claim the ledger row before the provider call. Returns false when this attempt is already claimed. */
-    async claimInferenceOperation(input: InferenceOperationClaim): Promise<boolean> {
-        const rows = await this.call(
+    /**
+     * Claim the ledger row before the provider call. Returns false when this attempt is already claimed. `bounded` runs
+     * the write as `boundedTransaction` does (the keep-warm ledger's; the lock and statement limits end a write that
+     * waits on a held row); every other caller keeps the plain pool query.
+     */
+    async claimInferenceOperation(input: InferenceOperationClaim, bounded = false): Promise<boolean> {
+        const rows = await this.write(
             `SELECT ${this.fn("cms_provider_claim_inference_operation")}($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::uuid,$14::text) AS first`,
             [
                 input.operationId, input.attempt, input.capability, input.purpose,
@@ -505,19 +558,22 @@ export class ProviderStore {
                 input.providerName, input.modelQualified, input.ownerUserId ?? null,
                 input.chargeClass ?? "user", input.agentId ?? null, input.providerInstanceId ?? null,
                 input.providerUpdatedAt ?? null,
-            ]);
+            ], bounded);
         return rows[0]?.first === true;
     }
 
     /**
      * Settle a claimed call's usage, once. Returns false when the attempt was
      * never claimed or is already settled. A count that is missing or not a
-     * finite number is stored as unknown (NULL), never as zero.
+     * finite number is stored as unknown (NULL), never as zero. `bounded` is as for the claim, but without the 1 s lock
+     * limit: the settlement updates the provider's day, week and month meter rows, which every settlement on that
+     * provider updates, so a wait for them is normal and only the statement limit bounds it (that timeout is a
+     * transient error, which the keep-warm caller retries once).
      */
-    async settleInferenceOperation(input: InferenceOperationUsage): Promise<boolean> {
+    async settleInferenceOperation(input: InferenceOperationUsage, bounded = false): Promise<boolean> {
         const count = (value: number | null | undefined): number | null =>
             typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : null;
-        const rows = await this.call(
+        const rows = await this.write(
             `SELECT ${this.fn("cms_provider_settle_inference_operation")}($1,$2,$3,$4,$5,$6,$7::integer) AS first`,
             [
                 input.operationId, input.attempt,
@@ -525,8 +581,12 @@ export class ProviderStore {
                 count(input.tokensCacheRead), count(input.tokensCacheWrite),
                 typeof input.latencyMs === "number" && Number.isFinite(input.latencyMs)
                     ? Math.min(2_147_483_647, Math.max(0, Math.round(input.latencyMs))) : null,
-            ]);
+            ], bounded, false);
         return rows[0]?.first === true;
+    }
+
+    private write(sql: string, params: any[], bounded: boolean, lockLimit = true): Promise<any[]> {
+        return bounded ? this.boundedTransaction(true, async (query) => (await query(sql, params)).rows, lockLimit) : this.call(sql, params);
     }
 
     // ── reads ────────────────────────────────────────────────────────

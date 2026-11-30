@@ -249,6 +249,7 @@ test("per-stamp Foundry catalog becomes the worker and portal default", () => {
     AZURE_STORAGE_CONTAINER: "copilot-sessions",
     PILOTSWARM_TURN_TIMEOUT_MS: "1200000",
     PILOTSWARM_LIVE_TURN: "0",
+    PILOTSWARM_CLAUDE_KEEPWARM: "0",
   });
   try {
     for (const service of ["worker", "portal"]) {
@@ -328,6 +329,7 @@ function byoEnv(extra = {}) {
     AZURE_STORAGE_CONTAINER: "copilot-sessions",
     PILOTSWARM_TURN_TIMEOUT_MS: "1200000",
     PILOTSWARM_LIVE_TURN: "0",
+    PILOTSWARM_CLAUDE_KEEPWARM: "0",
     ...extra,
   });
 }
@@ -438,7 +440,7 @@ test("stageManifests(worker): PILOTSWARM_NATIVE_SUBAGENTS reaches the worker-env
       const root = stageManifests({
         service: "worker",
         envName: "testenv",
-        env: makePortalEnv({ AZURE_STORAGE_CONTAINER: "copilot-sessions", PILOTSWARM_TURN_TIMEOUT_MS: "1", PILOTSWARM_LIVE_TURN: "0", ...extra }),
+        env: makePortalEnv({ AZURE_STORAGE_CONTAINER: "copilot-sessions", PILOTSWARM_TURN_TIMEOUT_MS: "1", PILOTSWARM_LIVE_TURN: "0", PILOTSWARM_CLAUDE_KEEPWARM: "0", ...extra }),
         stagingDir,
       });
       const text = readFileSync(join(root, "overlays", "default", ".env"), "utf8");
@@ -454,7 +456,7 @@ test("stageManifests(worker): telemetry is omitted when unset and configured onl
     const stagingDir = mkdtempSync(join(tmpdir(), "ps-stage-telemetry-"));
     t.after(() => rmSync(stagingDir, { recursive: true, force: true }));
     const env = makePortalEnv({
-      AZURE_STORAGE_CONTAINER: "copilot-sessions", PILOTSWARM_TURN_TIMEOUT_MS: "1", PILOTSWARM_LIVE_TURN: "0",
+      AZURE_STORAGE_CONTAINER: "copilot-sessions", PILOTSWARM_TURN_TIMEOUT_MS: "1", PILOTSWARM_LIVE_TURN: "0", PILOTSWARM_CLAUDE_KEEPWARM: "0",
       OTEL_EXPORTER_OTLP_ENDPOINT: endpoint,
       OTEL_EXPORTER_OTLP_HEADERS: "secret-example-not-for-configmaps",
     });

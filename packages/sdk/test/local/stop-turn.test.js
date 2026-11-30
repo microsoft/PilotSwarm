@@ -146,9 +146,11 @@ describe("ManagedSession stop classification", () => {
 
 function createBareSessionManager() {
     // Bypass the full constructor: abortWarmSessionTurn only reads the warm
-    // map and (on escalation) calls invalidateWarmSession.
+    // map and the keep-warm keepWarmHandlers it drops on a Stop, and (on
+    // escalation) calls invalidateWarmSession.
     const manager = Object.create(SessionManager.prototype);
     manager.sessions = new Map();
+    manager.keepWarmHandlers = new Map();
     manager.invalidateWarmSessionCalls = [];
     manager.invalidateWarmSession = async (sessionId) => {
         manager.invalidateWarmSessionCalls.push(sessionId);
@@ -456,6 +458,7 @@ describe("SessionManager.abortWarmSessionTurn", () => {
     it("a forced settle's own turn drops its handle; the backstop invalidation spares a later run on that handle", async () => {
         const manager = Object.create(SessionManager.prototype);
         manager.sessions = new Map();
+        manager.keepWarmHandlers = new Map();
         const dropped = [];
         let lock = Promise.resolve();
         manager._withSessionLock = (_sessionId, _label, fn) => {
@@ -495,6 +498,7 @@ describe("SessionManager.abortWarmSessionTurn", () => {
     it("a forced stop's invalidation is bounded: a disconnect that never answers releases the session lock", { timeout: 20_000 }, async () => {
         const manager = Object.create(SessionManager.prototype);
         manager.sessions = new Map();
+        manager.keepWarmHandlers = new Map();
         const forgotten = [];
         let lock = Promise.resolve();
         manager._withSessionLock = (_sessionId, _label, fn) => {

@@ -38,6 +38,7 @@ function stampEnv(extra = {}) {
     AZURE_STORAGE_CONTAINER: "copilot-sessions",
     PILOTSWARM_TURN_TIMEOUT_MS: "2700000",
     PILOTSWARM_LIVE_TURN: "0",
+    PILOTSWARM_CLAUDE_KEEPWARM: "0",
     PILOTSWARM_CMS_FACTS_DATABASE_URL: "postgresql://u@h:5432/d?sslmode=require",
     PILOTSWARM_DB_AAD_USER: "stub",
     DATABASE_URL: "postgresql://u:p@h:5432/d?sslmode=require",
