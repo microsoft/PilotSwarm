@@ -1,5 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { startStubServer } from "./stub-server.mjs";
+import fs from "node:fs";
+import { dialogFontShift, expectPhoneFontShift } from "./dialog-reach.mjs";
 import { normalizeMoa, activeMoaDashboard, moaLeaves } from "../../../ui/core/src/moa.js";
 
 let stub, base;
@@ -893,3 +895,34 @@ test("panel split shortcuts include a fresh workspace and header actions stay ce
     await expect(page.getByRole("button", { name: "Use chat", exact: true }).locator("svg path")).toHaveAttribute("d", /.+/);
     expect(f.errors).toEqual([]);
 });
+
+// Ruling 2026-11-30 01:07Z: MoA dialogs are dialogs too: on a phone their text is 1 px smaller, fields keep 16 px, and
+// the desktop keeps its sizes.
+for (const [sizeName, size, phone] of [["390x844", { width: 390, height: 844 }, true], ["1600x1000", { width: 1600, height: 1000 }, false]]) {
+    test(`dialog shell MoA at ${sizeName}: ${phone ? "each text 1 px smaller, fields 16 px" : "sizes as before"}`, async ({ page }) => {
+        const f = await fixture(page, [layout(split(chat(1), chat(2)))]);
+        await open(page);
+        await page.setViewportSize(size);
+        const check = async (name) => {
+            const dialog = page.getByRole("dialog", { name, exact: true });
+            await expect(dialog).toBeVisible();
+            const parts = await dialogFontShift(dialog);
+            if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ font: `MoA · ${name}`, size: sizeName, parts })}\n`);
+            else expectPhoneFontShift(expect, `MoA · ${name} at ${sizeName}`, parts, { phone });
+            await dialog.getByRole("button", { name: "Close dialog" }).click();
+            await expect(dialog).toHaveCount(0);
+        };
+        if (phone) {
+            await page.getByRole("button", { name: "Open panel map" }).click();
+            await check("Panel map");
+        } else {
+            await page.getByRole("button", { name: "Clear MoA layout", exact: true }).click();
+            await check("Clear MoA layout");
+        }
+        if (!phone) await page.locator("[data-moa-panel]:visible").first().locator("header").first().click();
+        // A phone has it in its top bar; a desktop in the focused panel's header.
+        await page.getByRole("button", { name: "Session control panel", exact: true }).filter({ visible: true }).first().click();
+        await check("Session control panel");
+        expect(f.errors).toEqual([]);
+    });
+}

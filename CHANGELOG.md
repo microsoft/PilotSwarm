@@ -33,8 +33,11 @@
   Workflow with many inputs cut off Start, also on a desktop. Link copied,
   Share canvas and the budget sheets keep the same pinned frame, and
   Regenerate Context and Session Lifecycle scroll as one body. On a phone, the
-  title and ✕ share one row, and dialog text is 1 px smaller; inputs stay at
-  16 px, so iOS does not zoom (Regenerate Context's text box was 13 px). While the phone's bottom sheet is open, the
+  title and ✕ share one row, and the text of every dialog (Link copied,
+  Manage session, Share canvas, the budget sheets and the Master of Agents
+  dialogs too) is 1 px smaller. Fields stay at 16 px or more, so iOS does not
+  zoom; before, Regenerate Context's text box was 13 px, Share canvas's access
+  select about 11 px and the budget sheets' inputs 13 px. While the phone's bottom sheet is open, the
   graph and the timeline under it are out of the Tab order, also when they
   appear after it opened; a tablet's panel leaves them working. A Re-run item
   that cannot be offered because the Workflow could not be read, or was not

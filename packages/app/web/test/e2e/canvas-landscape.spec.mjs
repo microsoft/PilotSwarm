@@ -7,7 +7,7 @@
 import { test, expect } from "@playwright/test";
 import { startStubServer } from "./stub-server.mjs";
 import fs from "node:fs";
-import { DIALOG_SIZES, dialogReach, expectDialogContract } from "./dialog-reach.mjs";
+import { DIALOG_SIZES, dialogFontShift, dialogReach, expectDialogContract, expectPhoneFontShift } from "./dialog-reach.mjs";
 
 const browserName = process.env.PS_TEST_BROWSER || "chromium";
 test.use({ browserName, hasTouch: true, isMobile: true });
@@ -94,7 +94,7 @@ test("portrait full screen keeps the open strip", async ({ page }) => {
 // Review D6: Share canvas is a pinned frame with one scrolling body (its tab panels): no height cap before, so a short
 // screen pushed its buttons off.
 for (const [sizeName, size, touch] of DIALOG_SIZES) {
-    test(`dialog Share canvas at ${sizeName}: a pinned frame, one scrolling body, its action reachable`, async ({ browser }) => {
+    test(`dialog Share canvas at ${sizeName}: a pinned frame, one scrolling body, its action reachable; text 1 px smaller on a phone`, async ({ browser }) => {
         const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
         const page = await context.newPage();
         await page.route("**/api/v1/**", async (route) => {
@@ -118,9 +118,30 @@ for (const [sizeName, size, touch] of DIALOG_SIZES) {
         await share.first().click();
         const dialog = page.locator(".ps-canvas-share-dialog");
         await expect(dialog).toBeVisible();
-        const reach = await dialogReach(dialog);
+        // Ruling 2026-11-30 01:07Z: on a phone its text is 1 px smaller, like every dialog (both tabs); fields keep 16 px.
+        for (const tab of sizeName === "320x640" ? [] : ["Anyone with link", null]) {
+            if (tab) {
+                const button = dialog.getByRole("tab").filter({ hasText: /anyone/i });
+                if (await button.count()) await button.first().click();
+            }
+            if (!tab && touch) {
+                // Review D8: its access-policy select (0.82rem, about 11 px before) keeps the 16 px field floor on a phone.
+                const select = dialog.locator("select.ps-canvas-slot-select");
+                await expect(select).toHaveCount(1);
+                expect(await select.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(16);
+            }
+            const parts = await dialogFontShift(dialog);
+            if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ font: `Share canvas${tab ? ` · ${tab}` : ""}`, size: sizeName, parts })}\n`);
+            expectPhoneFontShift(expect, `Share canvas${tab ? ` · ${tab}` : ""} at ${sizeName}`, parts, { phone: touch });
+            if (tab) await dialog.getByRole("tab").first().click();
+        }
+        // Its named parts (review D9; its title is an element of its own now).
+        const reach = await dialogReach(dialog, { head: ":scope > .ps-canvas-share-title", title: ".ps-canvas-share-title-text",
+            close: ":scope > .ps-canvas-share-title > button", body: ":scope > .ps-canvas-share-panels",
+            action: ".ps-canvas-share-panel.is-active button" });
+        // PS_DIALOG_AUDIT records the numbers too; it never stands in for the assertions.
         if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ dialog: "Share canvas", size: sizeName, ...reach })}\n`);
-        else expectDialogContract(expect, "Share canvas", reach, { touch });
+        expectDialogContract(expect, "Share canvas", reach, { touch });
         await context.close();
     });
 }
