@@ -282,10 +282,8 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
     const onPanel = id => setTab(id ? { definitionPanel: id, definitionPanelLast: id } : { definitionPanel: null });
     const panesRef = React.useRef(null);
     const sheetId = `wf-panes-${React.useId().replace(/:/g, "")}`;
-    const select = id => {
-        setSelectedId(id);
-        if (!mobile || id === selectedId) onPanel("node");
-    };
+    // Owner 2026-11-30T04:30Z: selecting a node only selects it; the panel opens from its own tabs (Panes on a phone).
+    const select = id => setSelectedId(id);
     const line = revisionLine(model, { writing: ownerWorking && revision === definition.currentRevision, writer: ownerTitle });
     const nextNumber = sessionNextWorkflowNumber(definition);
     // CO-1: the change controls follow the last read that said who may change the session's definitions (changeAccess).
@@ -322,10 +320,23 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
         // The phone's compact header, its second row (owner, 2026-11-29): YAML, Compare, Start…, Delete… and Panes, in
         // place of Delete… on the lines below and of the panel's tab row.
         // Owner, 2026-11-30T03:17Z: every layout's second row: the Rev picker, YAML, Compare, Start… and Delete….
-        h("div", { className: "ps-wf-bar is-def-actions" },
+        // Stage 2.3: a package's locked definition marks its row (its words, Make a copy, Use it for the next Workflow).
+        h("div", { className: "ps-wf-bar is-def-actions", "data-session-definition": packageWords ? "locked" : undefined },
             h(SessionRevisionPicker, { definition, revision,
                 onChoose: number => setTab({ sessionRevision: number === definition.currentRevision ? "newest" : number }) }),
-            h(DefinitionActions, { definition, revision, read, decisionBlocked, tab, setTab }, removeButton),
+            // Owner 2026-11-30T04:30Z: the old info line's links are icons here, shown only when they apply: Make a copy (a
+            // package's locked definition) and Use it for the next Workflow (its newer version).
+            h(DefinitionActions, { definition, revision, read, decisionBlocked, tab, setTab },
+                packageWords && mayChange ? h(WorkflowToolButton, { label: "Make a copy", glyph: "copy", "data-action": "copy", disabled: packageBusy !== null,
+                    title: packageBusy === "copy" ? "Making a copy…" : `make an editable copy of ${definition.name} in this session, at revision 1`,
+                    onClick: copy }) : null,
+                packageWords?.update && mayChange ? h(WorkflowToolButton, { label: "Use it for the next Workflow", glyph: "use-newer", "data-action": "use-newer",
+                    disabled: packageBusy !== null, title: packageBusy === "update" ? "Taking it…"
+                        : `${packageWords.update}: Workflows already started keep the version they started with`, onClick: useNewer }) : null,
+                removeButton),
+            // OF-S2-8: who saved the revision shown, when, its version, newest; a package's words, a copy's origin, its last test.
+            h(SessionRevisionInfo, { definition, revision, lastTest: lastTest ? { words: lastTest, verdict: shownRevision.lastTest.verdict } : null,
+                update: packageWords?.update ?? null, copied: copiedWords }),
             compact ? h(PanesButton, { open: Boolean(panel), panes: "Node and Revisions", buttonRef: panesRef, controls: sheetId,
                 onOpen: () => onPanel(panel ?? (panels.includes(tab.definitionPanelLast) ? tab.definitionPanelLast : "node")) }) : null),
         latest ? h("div", { className: "ps-wf-line ps-wf-latest", role: "status", "data-field": "latest-workflow" },
@@ -334,14 +345,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
                 h("button", { type: "button", className: "ps-link-button", "data-action": "view-latest", "aria-label": `View Workflow #${latest.number}`,
                     onClick: () => onOpenLatest?.(latest.sessionId) }, "View it")),
             null) : null,
-        // OF-S2-8 (owner, 2026-11-07T23:18Z): the dimmed line under the pickers: who saved the revision shown, when, its version,
-        // newest, not valid, a package's "from <package> <version> · locked" and Make a copy; its last test; Delete… when no latest row.
-        h(SessionRevisionInfo, { definition, revision, lastTest: lastTest ? { words: lastTest, verdict: shownRevision.lastTest.verdict } : null,
-            locked: Boolean(packageWords), update: packageWords?.update ?? null, mayChange, packageBusy, onCopy: copy, onUseNewer: useNewer,
-            remove: null }),
         packageNotice ? h("p", { className: "ps-wf-line is-error", role: "alert", "data-field": "package-notice" }, packageNotice) : null,
-        // Formal L1: a copy says what it was copied from.
-        copiedWords ? h("p", { className: "ps-wf-line is-quiet", role: "status", "data-field": "copied-from" }, copiedWords) : null,
         definition.deleted ? h("p", { className: "ps-wf-line is-quiet", role: "status", "data-session-definition": "deleted" },
             `${definition.name} was deleted${definition.deletedAt ? ` ${shownTime(definition.deletedAt)}` : ""}. Its finished Workflows keep their copies.`) : null,
         read?.phase === "failed" ? h("p", { className: "ps-wf-line is-error", role: "alert" }, `Revision ${revision} could not be read: ${read.error ?? "no reason given"} `,
@@ -395,47 +399,37 @@ function SessionRevisionPicker({ definition, revision, onChoose }) {
 }
 
 /**
- * OF-S2-8 (owner, 2026-11-07T23:18Z): the dimmed line under the Definition and Rev row, for the revision shown: "by Ada
- * Admin · 11:08 · version 0.2.0 · newest", "not valid" when it is (never cut: the line wraps), a package's "from loop-lab
- * 0.2.0 · locked · Make a copy" and its newer version, the last agent test, and Delete… at its end.
+ * OF-S2-8 (owner, 2026-11-07T23:18Z): the revision shown in words: "by Ada Admin · 11:08 · version 0.2.0 · newest", "not
+ * valid" when it is, a package's "from loop-lab 0.2.0 · locked" and its newer version, a copy's origin, and the last
+ * agent test. Owner 2026-11-30T04:30Z: muted words at the end of the Definition view's second row (no line of their
+ * own); when the room runs out they give way in order: who saved it, then the version, then the time; "newest" or
+ * "older" last. The whole is the words' tooltip, and a screen reader reads every word.
  */
-function SessionRevisionInfo({ definition, revision, lastTest = null, locked = false, update = null, mayChange = false, packageBusy = null, onCopy, onUseNewer,
-    remove = null }) {
+const INFO_GIVE_WAY = Object.freeze({ author: 1000, "copied-from": 300, version: 100, time: 10, test: 5, update: 5, package: 2, "not-valid": 0, newest: 1, older: 1 });
+
+function SessionRevisionInfo({ definition, revision, lastTest = null, update = null, copied = null }) {
     const created = definition.revisions.find(item => item.revision === revision)?.createdAt ?? null;
     const parts = sessionRevisionInfoWords(definition, revision, { time: created ? shownTime(created) : null, timeTitle: created ? shownTimeTitle(created) : null });
-    const items = [];
-    const dot = () => items.push(h("span", { key: `dot${items.length}`, className: "ps-wf-info-dot", "aria-hidden": "true" }, " · "));
-    for (const part of parts) {
-        if (items.length) dot();
-        items.push(h("span", { key: part.key, "data-field": part.key, className: part.key === "not-valid" ? "ps-wf-info-error" : undefined,
-            title: part.title ?? undefined }, part.text));
+    if (parts.length && Number.isSafeInteger(revision) && revision !== definition.currentRevision && !parts.some(part => part.key === "newest")) {
+        parts.push({ key: "older", text: "older" });
     }
-    if (locked && mayChange) {
-        if (items.length) dot();
-        items.push(h("button", { key: "copy", type: "button", className: "ps-link-button", "data-action": "copy", disabled: packageBusy !== null, onClick: onCopy,
-            title: `make an editable copy of ${definition.name} in this session, at revision 1` }, packageBusy === "copy" ? "Making a copy…" : "Make a copy"));
-    }
-    if (update) {
-        if (items.length) dot();
-        items.push(h("span", { key: "update", "data-field": "package-update" }, update));
-        if (mayChange) {
-            dot();
-            items.push(h("button", { key: "use-newer", type: "button", className: "ps-link-button", "data-action": "use-newer", disabled: packageBusy !== null,
-                onClick: onUseNewer, title: "Workflows already started keep the version they started with" },
-                packageBusy === "update" ? "Taking it…" : "Use it for the next Workflow"));
-        }
-    }
-    if (lastTest) {
-        if (items.length) dot();
-        // Stage 2.2: the shown revision's last agent test, only after one ran.
-        items.push(h("span", { key: "test", className: `ps-wf-last-test is-${lastTest.verdict}`, "data-last-test": lastTest.verdict,
-            title: "The session tests a revision only when you ask it to. A test is not a Workflow." }, lastTest.words));
-    }
-    if (!items.length && !remove) return null;
-    return h("div", { className: `ps-wf-line is-quiet ps-wf-info${remove ? " has-remove" : ""}`, role: "status", "data-field": "revision-info",
-        "data-session-definition": locked ? "locked" : undefined },
-        h("span", { className: "ps-wf-info-text" }, items),
-        remove ? h("span", { className: "ps-wf-info-actions" }, remove) : null);
+    if (update) parts.push({ key: "package-update", text: update });
+    if (copied) parts.push({ key: "copied-from", text: copied });
+    if (lastTest) parts.push({ key: "test", text: lastTest.words, verdict: lastTest.verdict,
+        title: "The session tests a revision only when you ask it to. A test is not a Workflow." });
+    if (!parts.length) return null;
+    // "not valid" leads and never gives way: it says why Start is off.
+    parts.sort((a, b) => (b.key === "not-valid") - (a.key === "not-valid"));
+    const whole = parts.map(part => part.text).join(" · ");
+    return h("span", { className: "ps-wf-bar-text is-info ps-wf-info", role: "status", "data-field": "revision-info", title: whole },
+        // Each part with the " · " before it gives way as one (its wrapper's flex-shrink).
+        parts.map((part, at) => h("span", { key: part.key, className: "ps-wf-info-part",
+            style: { flexShrink: INFO_GIVE_WAY[part.key === "package-update" ? "update" : part.key] ?? 1 } },
+            at ? h("span", { className: "ps-wf-info-dot", "aria-hidden": "true" }, " · ") : null,
+            h("span", { "data-field": part.key,
+                className: [part.key === "not-valid" ? "ps-wf-info-error" : null, part.key === "test" ? `ps-wf-last-test is-${part.verdict}` : null]
+                    .filter(Boolean).join(" ") || undefined,
+                "data-last-test": part.key === "test" ? part.verdict : undefined, title: part.title ?? undefined }, part.text))));
 }
 
 /**
@@ -707,7 +701,8 @@ function SessionRunView({ controller, ownerId, definition, workflow, tab, setTab
     const ownerStatus = useControllerSelector(controller, state => state.sessions.byId?.[ownerId]?.status ?? null);
     const rerun = definition.deleted ? null
         : { ownerId, definitionId: definition.definitionId, nextNumber, ownerStatus, locked: definition.locked === true, numberOf };
-    const extraActions = h(WorkflowToolButton, { label: "Run again…", glyph: "start-another", "data-action": "run-again-dialog",
+    // Owner 2026-11-30T04:30Z: Full re-run, VS Code's Restart, in the theme's success colour, at the row's right end.
+    const extraActions = h(WorkflowToolButton, { label: "Run again…", glyph: "rerun-full", "data-action": "run-again-dialog", "data-tone": "success",
         disabled: !control.enabled || decisionBlocked,
         title: decisionBlocked ? "Decision nodes are unavailable for this definition"
             : control.enabled ? `start Workflow #${nextNumber} from revision ${revision}, the revision #${workflow.number} ran` : control.title,

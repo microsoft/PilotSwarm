@@ -564,9 +564,9 @@ export function workflowNodeDetailsVisit(node, { runId, selection, branch, repla
  * (a chosen branch's); while the timeline shows a moment (`replay`: { frame, picked }, picked when a branch was chosen
  * then), the replayed visit itself on its own node, else the node's latest visit by then. `visits`: every loaded visit as
  * recorded, for the output a visit recorded after the moment shown. Its output is the node's result; only live, while
- * the visit shown runs, is an earlier visit's result shown apart, said as that visit's. Phase 3 I7: `rerun` ({ stateOf(visit,
- * node), open(executionId, mode), numberOf, workflowNumber }) offers Re-run from here… for the visit shown, and numbers the
- * Workflows a reused or supplied visit came from.
+ * the visit shown runs, is an earlier visit's result shown apart, said as that visit's. Phase 3 I7: `rerun` ({ numberOf,
+ * workflowNumber }) numbers the Workflows a reused or supplied visit came from (owner 2026-11-30T04:30Z: Re-run from here… is
+ * the header's Step re-run, not a button here).
  */
 export function WorkflowNodeSummary({ selected, nodes, select, openSession = null, runId = null, executionValues = null, onReadWholeValue = null,
     branchIndex = null, onBranch = null, onLog = null, sections = null, replay = null, visits = null, selection = null, sessionName = null, rerun = null }) {
@@ -581,7 +581,6 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
         ? workflowNodeSummary(selected, { execution: visit ?? current, sessionName }).receive : null;
     const io = visit ? workflowVisitIo(selected, visit, { recorded: workflowRecordedVisit(visits, visit), atMs: replay?.frame?.atMs ?? null,
         numberOf: rerun?.numberOf ?? null, workflowNumber: rerun?.workflowNumber ?? null }) : null;
-    const rerunState = rerun && visit ? rerun.stateOf(workflowRecordedVisit(visits, visit) ?? visit, selected) : null;
     const apart = summary.result && (!io || (!replay && io.output.kind === "pending" && summary.result.executionId !== io.id)) ? summary.result : null;
     const apartVisit = apart && io ? (selected.executions ?? []).find(item => item?.id === apart.executionId) : null;
     const result = apart ? { ...apart, label: `${apart.label}${Number.isSafeInteger(apartVisit?.ordinal) ? ` · visit ${apartVisit.ordinal}` : ""}` } : null;
@@ -590,8 +589,6 @@ export function WorkflowNodeSummary({ selected, nodes, select, openSession = nul
     const canRead = Boolean(result?.truncated && onReadWholeValue && runId && result.executionId);
     const known = id => nodes.some(node => node.id === id);
     return h("div", { className: "ps-wf-summary" },
-        rerunState ? h("button", { type: "button", className: "ps-mini-button ps-wf-rerun-button", "data-action": "rerun-from-node", "data-execution": visit.id,
-            disabled: !rerunState.enabled, title: rerunState.title, onClick: () => rerun.open(visit.id, rerunState.mode) }, "Re-run from here…") : null,
         summary.what ? h("p", { className: "ps-wf-what", "data-node-what": "true" }, summary.what) : null,
         summary.notes ? h("section", { className: "ps-workflow-notes", "aria-label": "Notes" },
             h("h3", null, "Notes"), h("div", null, summary.notes)) : null,

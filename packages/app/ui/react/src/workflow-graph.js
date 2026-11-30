@@ -243,7 +243,7 @@ function loadFlow() {
  * the phone query (PHONE_MEDIA_QUERY, as the tab's own) the flow is fitted clear of its controls (UXP-TL-02).
  */
 export function WorkflowGraph({ definition, nodes, selected, select, scope = null, viewport = null, onViewport = null, places = null, onPlaces = null,
-    mode = "normal", lit = null, mobile = false }) {
+    mode = "normal", lit = null, mobile = false, status = null }) {
     const key = workflowGraphKey(definition);
     const phone = useMediaQuery(PHONE_MEDIA_QUERY) && mobile;
     // The key holds everything of the definition the layout reads.
@@ -261,7 +261,11 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
     const [notesOpen, setNotesOpen] = React.useState(false);
     const notesId = `wf-notes-${React.useId().replace(/:/g, "")}`;
     const notesByButton = phone && Boolean(Flow) && Boolean(definition.notes);
-    return h("div", { className: "ps-workflow-graph", role: "group", "aria-label": "Workflow graph", "data-renderer": Flow ? "flow" : "static" },
+    return h("div", { className: `ps-workflow-graph${status ? " has-status" : ""}`, role: "group", "aria-label": "Workflow graph", "data-renderer": Flow ? "flow" : "static" },
+        // Owner 2026-11-30T04:30Z: the run's status on the graph's top-left, words (a status, not a button): "● Live",
+        // "Latest", or "Replay · 19:11:51 · pr_ready visit 1".
+        status ? h("p", { className: "ps-wf-graph-status", role: "status", "data-mode": status.mode, title: status.title ?? undefined },
+            status.text, status.more ? h("span", { className: "ps-sr-only" }, status.more) : null) : null,
         notesByButton
             ? (notesOpen ? h("div", { id: notesId, className: "ps-workflow-definition-notes is-popover", role: "region", "aria-label": "Definition notes" },
                 h("div", { className: "ps-workflow-notes" }, definition.notes)) : null)

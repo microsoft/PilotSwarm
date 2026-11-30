@@ -565,23 +565,26 @@ lists them; a connection without them keeps the stage 1 grouping above):
   YAML, and the input schema and errors without what their author wrote; Start,
   Delete and Run again are off and say why.
 - **Timeline** (the replay of stage 2.4, FU-26, as a viewing mode). Every
-  Workflow, running or ended, has a timeline under its graph: **Step back**,
-  **Play**/**Pause**, **Step on**, a slider over its visits (arrow keys, Page
-  Up and Page Down by ten, Home, End) and **Live**, which reads **Latest**
-  once the run has ended. With no visit yet its controls are off and it says
-  "No steps yet". The slider's scale is time: each visit sits at the moment
+  Workflow, running or ended, has a timeline under its graph: five icons
+  that never move (**Full rewind**, **Step back**, **Play**/**Pause**, **Step
+  forward**, **Full forward**), then a slider over its visits (arrow keys, Page
+  Up and Page Down by ten, Home, End). A control that cannot act is off, not
+  hidden. A status on the graph's top-left says **● Live**, **Latest** (an
+  ended run at its end) or **Replay · time · step visit n**; a fit keeps the
+  graph below it. With no visit yet the controls are off and the slider's
+  value says "No steps yet". The slider's scale is time: each visit sits at the moment
   it began, between the run's start (its session's creation) and the newest
   visit (UXP-TL-04). A visit therefore keeps its place while older visits
   load and new ones arrive; only the scale's growth at the right end moves it
-  a little to the left. The words beside the slider have a width of their
-  own, so the slider's length does not change with them.
+  a little to the left.
   - **Live** is the default. The slider's right end is the newest visit; the
     graph shows the Workflow as it is now and follows new visits. Live never
     changes the step a person selected.
   - **History.** **Step back** from Live shows the visit before the newest;
-    **Step back** and **Step on** move one visit, and the slider any. **Step
-    on** from the visit before the newest, the slider at its right end, End, or
-    **Live** returns to Live. At a visit the graph shows each step as it stood
+    **Step back** and **Step forward** move one visit, and the slider any.
+    **Step forward** from the visit before the newest, the slider at its right
+    end, End, or **Full forward** returns to Live. **Full rewind** shows the
+    first visit, loading older ones first. At a visit the graph shows each step as it stood
     when that visit began (a visit that ended later is shown running, one that
     began later is not reached, and a send's delivery and the recipient's check
     show only from when they happened), and the Node panel follows that visit:
@@ -621,8 +624,8 @@ lists them; a connection without them keeps the stage 1 grouping above):
     reads older events, page by page, until it is there (the portal keeps at
     most about 3,000 events of a session); otherwise it says "This visit's
     line is not among the Log lines loaded".
-  - The timeline reads the stored visits only; **Load older visits** reads a
-    long run's older ones (a running run's too). It keeps every visit of the
+  - The timeline reads the stored visits only; **Full rewind** and **Step
+    back** read a long run's older ones (a running run's too). It keeps every visit of the
     run it has seen, so a visit shown never leaves it while the loaded pages
     and events move on with a long run; **Step back** from the oldest visit
     seen loads the older ones first, then shows the one before.

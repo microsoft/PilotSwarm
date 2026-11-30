@@ -4,29 +4,47 @@
 
 **Upgrade: deploy the portal.** No migration and no orchestration version.
 
-- Portal: the Workflow timeline is one row again. Latest (or Live) sits at the
-  right end of the replay controls instead of on a line of its own, and Re-run
-  from here… sits just before it. The row never wraps, so Step back, Play and
-  Step on stay in place. A timeline narrower than 560 px shows neither Re-run
-  from here… nor Load older visits: Step back loads older visits itself, and the
-  header's Re-run options offer the visit shown.
+- Portal: the Workflow timeline is one row of five icons and the slider: Full
+  rewind (the first step, loading older visits as needed), Step back, Play or
+  Pause, Step forward and Full forward (the newest). The icons never move; one
+  that cannot act is off. The words beside the slider, Latest, Load older
+  visits and the timeline's Re-run from here… are gone. A status on the graph's
+  top-left says "● Live" (a running Workflow following new steps), "Latest"
+  (an ended run at its end) or "Replay · 19:11:51 · pr_ready visit 1", and a
+  fit keeps the graph below it.
+- Portal: a Workflow's Re-run split (⟳ ▾) is two icons at the end of its
+  second header row, in the style of VS Code's debug toolbar: Step re-run
+  ("Re-run from <node> (visit n)…" for the step selected, or the step a replay
+  shows; off until a step is selected) and Full re-run (Run again…, Restart in
+  the success colour) at the right end. The Node panel no longer has Re-run
+  from here…; the failure banner keeps its own.
+- Portal: selecting a node (a click, a tap, a second tap or the keyboard) only
+  selects it. The Node, Log and Variables panel opens only from its tabs (Panes
+  on a phone); an open Node panel shows the node selected. The panel's tabs are
+  icons (Node, Log, Variables; Revisions and Test in the Definition view), each
+  named by its word, with a hint in its tooltip.
+- Portal: the Definition view has two header rows. Its second row holds Rev,
+  YAML, Compare, Start…, Delete… and, when they apply, Make a copy and Use it
+  for the next Workflow as icons; then the revision's words ("by the session ·
+  23:41 · version 1.0.2 · newest"), muted. The words give way in order (who
+  saved it, the version, the time; newest or older last), and the whole is the
+  tooltip. The line of words under the row is gone. The stage 1 view's "Not the
+  newest: show the newest" is an icon in its row.
 - Portal (phones only, maximized or not): the Workflow screen gives the graph
   more room. A Workflow's controls are two rows: the Definition picker, the
   Workflow picker ("#2/2"), the view icons and maximize; then the state with
   its time, "Rev 3" when the row has room (at 390 px and on a phone held
-  sideways, not at 320 px), Pause, Stop…, Re-run and Panes. The state is a
+  sideways, not at 320 px), Pause, Stop…, Step re-run, Full re-run and Panes,
+  all 44 px targets at 320 px too. The state is a
   button: a tap shows the whole state, the start, the revision and the
   Workflow's lineage (Re-run of, Re-run as, Spawned by). Each state has its own
-  shape, so colour is never the only cue. On a 320 px phone Re-run is its menu,
-  which also offers Run again…. Panes opens the bottom sheet at the pane shown
+  shape, so colour is never the only cue. Panes opens the bottom sheet at the pane shown
   last and moves the focus to its tab; Node, Log and Variables are tabs inside
   it, and the row of tabs under the graph is gone. The Definition view has the
   same two rows (Rev, YAML, Compare, Start…, Delete… and Panes in the second), and
   the Workflows list has Start… in its header. The graph's controls are one
   strip at its bottom-right corner: Zoom out, Zoom in, Fit and ⓘ for the
-  definition's notes, without the React Flow label. In Live the timeline hides
-  the words beside the slider but keeps their room, so the slider does not
-  move. At 390 × 844, maximized, the graph of a running Workflow grows from
+  definition's notes, without the React Flow label. At 390 × 844, maximized, the graph of a running Workflow grows from
   559 px to 693 px.
 - Portal (every layout: desktop, tablet and phone, maximized or not): the
   Workflow panel's header is two rows. The view icons are Definition,
