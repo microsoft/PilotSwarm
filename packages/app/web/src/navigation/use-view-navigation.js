@@ -35,7 +35,8 @@ function capture(controller, moa) {
 function workflowTabOf(state) {
     const ownerId = selectWorkflowTabContext(state).ownerId;
     const tab = ownerId ? state.ui.workflowTabs?.[ownerId] : null;
-    return tab ? { ownerId, workflowId: tab.workflowId ?? null, definition: tab.definition ?? null, view: tab.view ?? null } : null;
+    return tab ? { ownerId, workflowId: tab.workflowId ?? null, definition: tab.definition ?? null,
+        sessionDefinitionId: tab.sessionDefinitionId ?? null, view: tab.view ?? null } : null;
 }
 /** The Workflow row selected under the active session, or null. */
 function workflowRowOf(state) {
@@ -269,7 +270,13 @@ export function useViewNavigation(controller, moa) {
         };
         document.addEventListener("click", begin, true);
         window.addEventListener("keydown", begin, true);
-        return () => { clearTimeout(timer); gesture.current = null; document.removeEventListener("click", begin, true); window.removeEventListener("keydown", begin, true); };
+        // Review header-two-rows F5: a picker's choice (a select's change, which a click may not bring) is kept in the
+        // current view at once, so a reload right after it shows it.
+        document.addEventListener("change", begin, true);
+        return () => {
+            clearTimeout(timer); gesture.current = null;
+            document.removeEventListener("click", begin, true); window.removeEventListener("keydown", begin, true); document.removeEventListener("change", begin, true);
+        };
     }, [controller, move, publish]);
 
     const state = controller.getState(), history = data.current?.history;

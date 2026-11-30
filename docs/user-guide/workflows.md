@@ -135,14 +135,18 @@ runs.
    definition. Later, open it with the **Workflow** button in the top toolbar.
    The panel shares the right side with the canvas; one shows at a time.
 2. The panel's header has two rows. The first row has the definition picker
-   and three view icons. Hover over an icon to see its name:
+   and, at its end, three view icons. Hover over an icon to see its name:
    - **Definition** shows the definition's graph.
    - **Workflows** shows the list of its Workflows.
-   - **Run** shows the Workflow you opened last. It is off until you open one.
+   - **Run** shows the Workflow you opened last. It is off until you open one,
+     and again if that Workflow is deleted.
    The second row belongs to the view. In the Definition view it has the
    revision picker (**Rev**), **YAML**, **Compare**, **Start…** and **Delete…**.
    In a Workflow it has the Workflow picker, the state, "Rev 3 · time ·
-   elapsed" and the Workflow's actions. Select **Definition**.
+   elapsed" and the Workflow's actions. On a phone the Workflow picker
+   ("#2/3") is in the first row instead; the second row has the state with
+   the time taken, "Rev 3" when there is room, the actions and **Panes**. Tap
+   the state to see the start time and the revision. Select **Definition**.
 3. Use **Full screen** (top right of the panel) to give the graph room, and
    read it from the green **Start** marker:
    - the dashed box is the parallel node: the steps inside it run at the

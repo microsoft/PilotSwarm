@@ -12,8 +12,9 @@
   header's Re-run options offer the visit shown.
 - Portal (phones only, maximized or not): the Workflow screen gives the graph
   more room. A Workflow's controls are two rows: the Definition picker, the
-  Workflow picker ("#2/2"), the view icons and maximize;
-  then the state with its time, Pause, Stop…, Re-run and Panes. The state is a
+  Workflow picker ("#2/2"), the view icons and maximize; then the state with
+  its time, "Rev 3" when the row has room (at 390 px and on a phone held
+  sideways, not at 320 px), Pause, Stop…, Re-run and Panes. The state is a
   button: a tap shows the whole state, the start, the revision and the
   Workflow's lineage (Re-run of, Re-run as, Spawned by). Each state has its own
   shape, so colour is never the only cue. On a 320 px phone Re-run is its menu,
@@ -29,17 +30,23 @@
   559 px to 693 px.
 - Portal (every layout: desktop, tablet and phone, maximized or not): the
   Workflow panel's header is two rows. The view icons are Definition,
-  Workflows and Run. Workflows always shows the list of Workflows, and
-  Run returns to the Workflow shown last; Run is off until a Workflow is
-  opened. They replace the "Back to Workflows" line and the phone's ‹. The
-  Workflow's row reads "Rev 3 · 19:11:33 · 0:19" instead of "Saved
-  definition revision 3 · …"; the full words are its tooltip and its name.
-  Re-run sits at the end of that row instead of on a line of its own. The
-  Definition view's Rev picker, YAML, Compare, Start… and Delete… are its
-  second row. When the panel is narrow, the words "Definition" and
-  "Workflow" beside the pickers go first, then the clock time; Rev, the
-  time taken and the buttons stay, and the buttons do not move when the
-  state changes.
+  Workflows and Run, at the end of the first row in every view. Workflows
+  (and "All Workflows" in the Workflow picker) always shows the list of
+  Workflows, and Run opens the Workflow shown last again, as its row in the
+  list does: its row is selected and Back returns to the list. Run is off
+  until a Workflow is opened, and again when that Workflow is deleted. They
+  replace the "Back to Workflows" line and the phone's ‹. Outside the
+  phone's compact layout, the Workflow's second row has the Workflow picker,
+  the state and "Rev 3 · 19:11:33 · 0:19" instead of "Saved definition
+  revision 3 · …"; the full words are its tooltip and its name. Re-run sits
+  at the end of that row instead of on a line of its own. The Definition
+  view's Rev picker, YAML, Compare, Start… and Delete… are its second row.
+  When the panel is narrow, the words "Workflow" (under 720 px), then the
+  clock time (under 560 px), then "Definition" and "Rev" (under 480 px) go
+  first; Rev, the time taken and the buttons stay, and the buttons do not
+  move when the state changes. Back, Forward and a reload keep the
+  definition a list shows. On a touch screen, Zen and Full screen in the
+  panel's header are 44 px targets.
 - Portal: a dialog taller than the screen scrolls again, so its main action
   stays reachable. The dialog's frame stays put and its body scrolls between
   the title and the buttons. Before, the Start and Run again dialogs of a

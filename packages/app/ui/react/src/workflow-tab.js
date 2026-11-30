@@ -269,6 +269,7 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     const byId = useControllerSelector(controller, state => state.sessions.byId);
     const views = useControllerSelector(controller, state => state.ui.workflowViews);
     const tabs = useControllerSelector(controller, state => state.ui.workflowTabs);
+    const goneIds = useControllerSelector(controller, state => state.sessions.goneIds);
     const ownerId = context.ownerId;
     const shownId = context.workflowId;
     const shownSession = shownId ? byId?.[shownId] ?? null : null;
@@ -360,38 +361,45 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
                 h("p", { className: "ps-wf-empty-title" }, "No definitions yet."),
                 h("p", null, "Ask the session to create one.")));
     }
-    // Review F7: the phone's compact header here too: ‹ and the Workflow picker ("#2/2") in a Workflow; the list's Start… in
-    // the header; the Definition view's and the Workflow's own bars are the second row, with Panes.
+    // Review F7: the phone's compact header here too: the Workflow picker ("#2/2") in a Workflow; the list's Start… in the
+    // header; the Definition view's and the Workflow's own bars are the second row, with Panes.
     const compact = phone;
     const listShown = view === "workflows" && !runShown;
-    // The Run icon's Workflow: the one shown (also while the list is), else the one opened last that is still listed.
-    const runTarget = workflow ?? (typeof tab.workflowId === "string" ? definition.workflows.find(item => item.sessionId === tab.workflowId) ?? null : null);
-    const runSwitch = runTarget ? { number: runTarget.number, state: workflowStateOf(byId?.[runTarget.sessionId], views?.[runTarget.sessionId] ?? null) } : null;
     const listStart = compact && listShown && definition.workflows.length > 0;
     const onListStart = () => setTab({ view: "definition", start: true, definitionChild: definition.newestId, versionChild: null });
     const onListAnother = () => setTab({ view: "definition", another: true, definitionChild: definition.newestId, versionChild: null });
+    // Review header-two-rows F2: the Run icon's Workflow is the one shown (also while the list is), else the one opened
+    // last while this definition still lists it and its session is loaded; never one known gone or of another definition.
+    const rememberedId = workflow?.sessionId ?? (typeof tab.workflowId === "string" ? tab.workflowId : null);
+    const runTarget = rememberedId && !goneIds?.includes?.(rememberedId) && byId?.[rememberedId]
+        ? definition.workflows.find(item => item.sessionId === rememberedId) ?? null : null;
+    const runSwitch = runTarget ? { number: runTarget.number, state: workflowStateOf(byId?.[runTarget.sessionId], views?.[runTarget.sessionId] ?? null) } : null;
+    // The Workflows icon and the Workflow picker's "All Workflows": the list (the session's row selected, as "Back to
+    // Workflows" did, W2); Run remembers the Workflow shown.
+    const showList = () => {
+        setTab({ view: "list", definition: definition.name, ...(workflow ? { workflowId: workflow.sessionId } : {}) });
+        if (workflow && ownerId) controller.dispatch({ type: "sessions/selected", sessionId: ownerId });
+    };
+    const listStartButton = listStart ? (definition.startable
+        ? h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start", tipAbove: true,
+            title: workflowTabButtonTip("start", { number: definition.workflows.length + 1 }), onClick: onListStart })
+        : h(WorkflowToolButton, { label: "Start another…", glyph: "start-another", "data-action": "start-another", tipAbove: true,
+            title: workflowTabButtonTip("start-another", { name: definition.name, number: definition.workflows.length + 1 }), onClick: onListAnother }))
+        : null;
     return h("section", { className: `ps-wf-tab${mobile ? " is-mobile" : ""}${phone ? " is-phone" : ""}${compact ? " is-compact" : ""}`, "aria-label": "Workflow",
         "data-view": view, "data-definition": definition.name, "data-version": chosenVersion?.version ?? undefined },
         h("header", { className: `ps-wf-tab-head${compact ? " is-compact" : ""}` },
             h(DefinitionPicker, { definitions, chosen: definition, versions, chosenVersion, byId, views, compact,
                 onChoose: value => setTab(workflowPickerChoicePatch(value, { definitions, definition, versions, byId, views })) }),
             compact && runShown
-                ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, phone, compact: true }) : null,
+                ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, onAll: showList, phone, compact: true }) : null,
             // Owner, 2026-11-06T13:43Z (F1): icon toggles with tooltips; no count beside the definition (F2: it is in the
-            // Workflow picker). Owner, 2026-11-30T03:17Z: Definition | Workflows | Run.
-            h(WorkflowViewSwitch, { view, runShown, run: runSwitch, onDefinition: () => setTab({ view: "definition" }),
-                // The list is the session's, as "Back to Workflows" was (W2): its row is selected; Run remembers the Workflow.
-            onList: () => {
-                setTab({ view: "list", ...(workflow ? { workflowId: workflow.sessionId } : {}) });
-                if (workflow && ownerId) controller.dispatch({ type: "sessions/selected", sessionId: ownerId });
-            },
-                onRun: () => (workflow ? setTab({ view: "workflows" }) : runTarget ? openWorkflow(runTarget.sessionId) : null) }),
-            listStart ? (definition.startable
-                ? h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start", tipAbove: true,
-                    title: workflowTabButtonTip("start", { number: definition.workflows.length + 1 }), onClick: onListStart })
-                : h(WorkflowToolButton, { label: "Start another…", glyph: "start-another", "data-action": "start-another", tipAbove: true,
-                    title: workflowTabButtonTip("start-another", { name: definition.name, number: definition.workflows.length + 1 }), onClick: onListAnother }))
-                : null,
+            // Workflow picker). Owner, 2026-11-30T03:17Z: Definition | Workflows | Run. Review header-two-rows F1: the icons
+            // and the modes keep their place at the row's end in every view; a phone list's Start… is to their left.
+            h("span", { className: "ps-wf-head-rest" }, listStartButton,
+                // Review F3: Run opens the Workflow as its row in the list does (its row selected, a view of its own in Back).
+                h(WorkflowViewSwitch, { view, runShown, run: runSwitch, onDefinition: () => setTab({ view: "definition" }), onList: showList,
+                    onRun: () => (runTarget ? openWorkflow(runTarget.sessionId) : null) })),
             modeButtons ? h("span", { className: "ps-wf-tab-modes" }, modeButtons) : null),
         view === "definition"
             ? h(DefinitionView, { key: shownDefinition.newestId, controller, definition: shownDefinition, tab, setTab, mobile, displayMode, compact,
@@ -402,7 +410,7 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
                 versions: versionSides(versions, views, byId, madeNumbersOf(byId, definition, views)), chosenVersion: chosenVersion?.key ?? null,
                 ownerWorking: ownerId ? workflowParentWorking(byId?.[ownerId]) : false, onStarted: id => openWorkflow(id), askSession })
             : runShown
-                ? h(WorkflowRunView, { key: workflow.sessionId, controller, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen: openWorkflow,
+                ? h(WorkflowRunView, { key: workflow.sessionId, controller, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen: openWorkflow, onList: showList,
                     nodeStateId: context.nodeStateId, compactHead: compact })
                 : h(WorkflowList, { controller, definition, byId, views, onOpen: openWorkflow, compact,
                     // The list is the whole name: its Start… and Start another… are the definition's newest child's.
@@ -1078,7 +1086,7 @@ function RunAgainSplit({ start, startItem = null, label, action, visit, state, o
 
 /** One Workflow (08): its header, controls by state, its failure first, its graph and its bottom panel. */
 export function WorkflowRunView({ controller, definition, workflow, tab, setTab, mobile, phone = false, onOpen, nodeStateId = null, displayMode = "normal",
-    sessionRevision = null, extraActions = null, runAgain = null, rerun = null, compactHead = false }) {
+    sessionRevision = null, extraActions = null, runAgain = null, rerun = null, compactHead = false, onList = null }) {
     // The phone's compact header (owner, 2026-11-29): the host's header row holds the Workflow picker; this bar is its
     // second row (the state with the time, the actions, Panes), and the panel shows no tab row.
     const compact = phone && compactHead;
@@ -1304,15 +1312,21 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     ].filter(Boolean) : [];
     return h("div", { className: "ps-wf-body", "data-session-id": sessionId },
         h("div", { className: `ps-wf-bar is-run${compact ? " is-compact" : ""}` },
-            compact ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, phone }),
+            compact ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, onAll: onList, phone }),
             // A phone's second header row: the time taken joins the state ("Running · 2:45"); its start and revision move to
             // the state's tooltip and the picker's options (owner, 2026-11-06T13:43Z: relocated, not removed).
+            // Review header-two-rows F1: a phone's state and "Rev 3" share one lead; "Rev 3" shows only when the row has room
+            // for it beside the whole state (CSS: it wraps out of sight first); the state's details always say it.
             compact
-                ? h(StateDisclosure, { chip: h(StateChip, { state, time: took, glyph: true }),
-                    name: [state.label, took].filter(Boolean).join(" · "),
-                    details: [state.label, state.title, started ? `Started ${started}` : null, took ? `Took ${took}` : null, revisionShort].filter(Boolean),
-                    fullWords: revisionShort && revisionWords ? { [revisionShort]: revisionWords } : null,
-                    lineage: lineage })
+                ? h("span", { className: "ps-wf-bar-lead" },
+                    h(StateDisclosure, { chip: h(StateChip, { state, time: took, glyph: true }),
+                        name: [state.label, took].filter(Boolean).join(" · "),
+                        details: [state.label, state.title, started ? `Started ${started}` : null, took ? `Took ${took}` : null, revisionShort].filter(Boolean),
+                        fullWords: revisionShort && revisionWords ? { [revisionShort]: revisionWords } : null,
+                        lineage: lineage }),
+                    revisionShort ? h("span", { className: "ps-wf-bar-text is-rev", title: revisionWords || undefined },
+                        h("span", { className: "ps-wf-bar-rev" }, h("span", { "aria-hidden": "true" }, revisionShort),
+                            h("span", { className: "ps-sr-only" }, revisionWords))) : null)
                 : phone
                 ? h(StateChip, { state, time: took,
                     title: [state.title, started ? `Started ${started}` : null, revisionWords].filter(Boolean).join(" · ") })
@@ -1542,7 +1556,7 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
  * select keeps the name "Workflow" and its value. The newest Workflows' states and starts come from their read models
  * and events, read as the Workflows list reads them (the shown one by its own view).
  */
-export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, phone = false, compact = false }) {
+export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, onAll = null, phone = false, compact = false }) {
     const id = `wf-number-${React.useId().replace(/:/g, "")}`;
     const byId = useControllerSelector(controller, state => state.sessions.byId);
     const views = useControllerSelector(controller, state => state.ui.workflowViews);
@@ -1578,7 +1592,8 @@ export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, p
     const face = shown ? workflowPickerFace(shown.number, count) : "—";
     return h(FacedPicker, { id, label: "Workflow", kind: "is-number", face: compact && shown ? `#${shown.number}/${count}` : face,
         faceTitle: compact ? `Workflow ${face}` : null, value: chosen,
-        onChange: event => onOpen(event.target.value === "__all__" ? null : event.target.value) },
+        // Review header-two-rows F4: "All Workflows" is the Workflows icon's move (the Workflow shown stays remembered).
+        onChange: event => (event.target.value !== "__all__" ? onOpen(event.target.value) : onAll ? onAll() : onOpen(null)) },
         h("optgroup", { label: workflowPickerGroupLabel(count) },
             rows.map(row => h("option", { key: row.sessionId, value: row.sessionId }, label(row)))),
         h("option", { value: "__all__" }, "All Workflows"));
