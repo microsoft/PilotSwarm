@@ -2,7 +2,16 @@
 
 ## Unreleased
 
-**Upgrade: deploy the portal.** No migration and no orchestration version.
+### A Start refused by a definition delete no longer holds a child slot
+
+A Start of a session's Workflow definition that ran at the same moment as a
+delete of that definition was already refused `DEFINITION_DELETED`
+and made no run, but the Workflow session it had claimed still counted against
+the session's 50 running sub-agents and Workflows (#409). The same was true of
+a Start interrupted before its admission whose definition was deleted later.
+Such a claim can never run, and it is no longer counted.
+
+### Workflow portal layout, timeline and dialogs
 
 - Portal: a selected Workflow node's ring is thicker (2.5 px inside, 1 px
   outside, with a soft glow; 3 px on an end and a join bar) and its colour
