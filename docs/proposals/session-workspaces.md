@@ -632,11 +632,12 @@ the session:
   listed as running, with its pid. The host may give that pid to another
   process later. A pid counts as the shell only if its process did not start
   after the task did (`/proc/<pid>/stat` on Linux, `ps -o lstart=`
-  elsewhere, with 2 s of slack). Any other process with that pid is never
-  killed.
+  elsewhere, with 2 s of slack). Its exact start is recorded, and a later
+  kill signals the pid, or a process below it, only while it still has that
+  start. Nothing is killed when a start cannot be read.
 - **One deadline.** Steps 1 to 3 run under one 20 s deadline on the worker. A
   CLI frozen by a hung mount never answers; the handle is dropped anyway, and
-  step 4 still runs.
+  step 4 still runs. Nothing is signalled after the deadline.
 
 Step 1 is required. Live check on CLI 1.0.83: `disconnect()`, `client.stop()`,
 `abort()`, `forceStop()` and `rpc.shutdown()` all left a background shell
@@ -911,8 +912,8 @@ or pick another folder. Stop, cancel, complete and delete work as usual.
 ### 4.8 APIs, events, errors
 
 Add each operation in every one of these places: the management client, the
-Web API (the `OPERATIONS` table), `HttpApiTransport`, MCP, then the portal
-and portal. A method missing from `HttpApiTransport` shows in the portal as
+Web API (the `OPERATIONS` table), `HttpApiTransport`, MCP, and the portal.
+A method missing from `HttpApiTransport` shows in the portal as
 "not available on this transport".
 
 | Operation | Client, Web API, MCP | Agent tool |

@@ -4,7 +4,7 @@
 **Date:** 2026-07-16 (updated 2026-07-17: decisions recorded, see Decisions)
 **Scope:** agent-definition capability declarations (MCP servers, skills, tools),
 a deployment capability catalog, per-session capability overrides at create and
-at turn boundaries, and the API / MCP / portal / portal surfaces for all of it
+at turn boundaries, and the API / MCP / portal surfaces for all of it
 
 ## Summary
 
@@ -360,12 +360,11 @@ session rows.
 
 Update `docs/api/reference.md` and the MCP tool descriptions accordingly.
 
-## Portal / portal UX
+## Portal UX
 
 The multi-select checkbox precedent already exists — the session owner-filter
 modal (`[x]` rows, space-to-toggle, modal stays open;
-`controller.js:1599-1670`, `selectors.js:4727`, `web-app.js:4245`, portal
-`app.js:428`). Reuse it for capability toggles.
+`controller.js:1599-1670`, `selectors.js:4727`, `web-app.js:4245`). Reuse it for capability toggles.
 
 - **New+Model flow** — the create chain is a controller-owned sequence of list
   modals (`openModelPicker → openReasoningEffortPicker → openContextTierPicker →

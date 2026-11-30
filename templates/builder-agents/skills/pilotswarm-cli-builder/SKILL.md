@@ -125,25 +125,25 @@ Do not guess these answers when the user has not provided them. Offer the standa
 
 ## Launcher Script Guidance
 
-- Generate a single `scripts/run.sh` that supports both local and remote modes:
-  - `./scripts/run.sh` or `./scripts/run.sh local` — local mode with embedded workers
-  - `./scripts/run.sh remote` — remote mode connecting to AKS workers
-- Wire `package.json` scripts to point at `run.sh`:
-  - `"start": "./scripts/run.sh"` for local
-  - `"start:remote": "./scripts/run.sh remote"` for remote
+- Generate a single `scripts/start.sh` that supports both local and remote modes:
+  - `./scripts/start.sh` or `./scripts/start.sh local` — local mode with embedded workers
+  - `./scripts/start.sh remote` — remote mode connecting to AKS workers
+- Wire `package.json` scripts to point at `start.sh`:
+  - `"start": "./scripts/start.sh"` for local
+  - `"start:remote": "./scripts/start.sh remote"` for remote
 - Use `.env` for local mode and `.env.remote` for remote mode. The script selects the right file based on the mode argument.
 - Include preflight checks (env file exists, plugin dir exists, worker module exists for local).
 - Use `PORTAL_MODE=local exec pilotswarm-web` for local and `PORTAL_MODE=remote exec pilotswarm-web` for remote.
 - Make the script executable and verify the executable bit after creation.
 - Keep compatibility workarounds in the launcher or `postinstall` scripts, not scattered across README steps.
-- A programmatic launcher can use `import { startServer } from "pilotswarm"`
+- A programmatic launcher can use `import { startServer } from "pilotswarm/web"`
   with `startServer({ ...config, logFile: applicationLogPath })` to give each
   application process its own diagnostic file. Custom paths create parent
   directories and truncate on startup; invalid paths or tracing setup failures
   reject, with no shared-log fallback. Omission keeps the legacy default.
-  This is an API option, not a CLI flag; see the CLI guide's
-  [Programmatic portal Hosts](https://github.com/microsoft/PilotSwarm/blob/main/docs/developer/building/cli-apps.md#programmatic-portal-hosts)
-  section for configuration and process-lifecycle details.
+  This is an API option, not a CLI flag; see
+  [Building Portal & CLI Apps](https://github.com/microsoft/PilotSwarm/blob/main/docs/developer/building/cli-apps.md)
+  for configuration and process-lifecycle details.
 
 ## Validation Guidance
 

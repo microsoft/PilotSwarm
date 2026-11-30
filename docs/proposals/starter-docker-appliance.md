@@ -33,7 +33,7 @@ The starter image exposes two access paths to the same PilotSwarm runtime:
 - **Browser portal** via `http://localhost:3001`
 - **Web API & MCP** over HTTP on port `3001`
 
-The container runs two separate headless PilotSwarm worker processes. Both the portal and the SSH connect as clients against the same runtime and database, so both surfaces share sessions, artifacts, and agent state without either UI process owning a worker pool.
+The container runs two separate headless PilotSwarm worker processes. Both the browser portal and Web API/MCP clients connect against the same runtime and database, so every client shares sessions, artifacts, and agent state without the portal process owning a worker pool.
 
 ---
 
@@ -45,13 +45,12 @@ The container runs two separate headless PilotSwarm worker processes. Both the p
   - a persistent filestore mount
   - optionally `DATABASE_URL`
 - Optionally accept blob storage configuration via environment variables.
-- Expose both:
-  - browser-native portal on localhost
-  - SSH-based portal from the same container
+- Expose:
+  - browser-native portal and Web API on localhost (`3001`)
 - Keep the starter footprint intentionally small:
   - exactly **2 worker processes**
   - only a small GHCP model catalog
-- Support container-local log tailing for both portal.
+- Support container-local log tailing for the portal.
 - Rotate logs so the starter image does not slowly consume disk.
 - Default to embedded PostgreSQL when no external database is configured.
 
@@ -75,24 +74,12 @@ The starter image should be runnable as:
 ```bash
 docker run --rm \
   -p 127.0.0.1:3001:3001 \
-  -p 127.0.0.1:2222:2222 \
   -e GITHUB_TOKEN=... \
   -v pilotswarm-data:/data \
   ghcr.io/affandar/pilotswarm-starter:latest
 ```
 
-For out-of-box local use, SSH should also work without mounting a public key:
-
-- default SSH user: `pilotswarm`
-- default SSH password: `pilotswarm`
-
-If the operator wants a different password, they can set:
-
-```bash
--e PORTAL_AUTH_PROVIDER=none
-```
-
-If the operator mounts `authorized_keys`, key-based SSH should also work.
+For out-of-box local use, portal sign-in is disabled by default (`PORTAL_AUTH_PROVIDER=none`).
 
 ### Optional External Database
 
@@ -101,7 +88,6 @@ If the user already has PostgreSQL:
 ```bash
 docker run --rm \
   -p 127.0.0.1:3001:3001 \
-  -p 127.0.0.1:2222:2222 \
   -e GITHUB_TOKEN=... \
   -e DATABASE_URL=postgresql://... \
   -v pilotswarm-data:/data \
@@ -115,7 +101,6 @@ If the user wants shared dehydration and shared artifact storage across containe
 ```bash
 docker run --rm \
   -p 127.0.0.1:3001:3001 \
-  -p 127.0.0.1:2222:2222 \
   -e GITHUB_TOKEN=... \
   -e DATABASE_URL=postgresql://... \
   -e AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=https;AccountName=...;AccountKey=...;EndpointSuffix=core.windows.net" \
@@ -178,19 +163,12 @@ Both surfaces connect to the same PilotSwarm instance:
 ## Proposed Architecture
 
 ```text
-Browser
+Browser / Web API Clients
   -> localhost:3001
   -> Portal Server
   -> client/runtime gateway
   -> PostgreSQL
   -> shared artifact/session stores
-
-SSH
-  -> localhost:2222
-  -> sshd
-  -> client-only portal
-  -> same PostgreSQL
-  -> same shared artifact/session stores
 
 Workers
   -> worker-a
@@ -212,11 +190,6 @@ starter container
 ├── worker-b
 │   ├── headless PilotSwarm worker
 │   └── writes logs to /data/logs/worker-b.log
-├── sshd
-│   ├── relaxed localhost password auth by default
-│   ├── optional authorized_keys support
-│   ├── auto-launches portal on login
-│   └── writes logs to /data/logs/sshd.log
 ├── optional local postgres
 │   ├── starts only when DATABASE_URL is unset
 │   ├── stores data in /data/postgres
@@ -235,15 +208,6 @@ The starter image should use exactly one shared worker pool, but the workers sho
 ### Portal
 
 The portal runs as a **client-only** process:
-
-- no embedded workers
-- same `DATABASE_URL`
-- same model/provider configuration
-- same plugin and branding configuration
-
-### SSH
-
-The SSH-launched portal also runs as a **client-only** process:
 
 - no embedded workers
 - same `DATABASE_URL`
@@ -409,7 +373,8 @@ The starter image should treat `/data` as its filestore root.
 ├── exports/
 ├── logs/
 │   ├── portal.log
-│   ├── sshd.log
+│   ├── worker-a.log
+│   ├── worker-b.log
 │   ├── postgres.log
 │   └── rotated archives
 └── postgres/
@@ -499,18 +464,18 @@ Embedded PostgreSQL should remain container-private by default:
 
 ## Log Tailing and Rotation
 
-The starter image should support log viewing in both portal and SSH by reading **files inside the container**, not `kubectl logs`.
+The starter image should support log viewing in the portal by reading **files inside the container**, not `kubectl logs`.
 
 ### Log Sources
 
 - `portal.log`
-- `sshd.log`
+- `worker-a.log` / `worker-b.log`
 - `postgres.log`
 - optionally a combined runtime log later
 
 ### Tailing Model
 
-Both the portal and SSH should tail from `/data/logs`.
+The portal tails from `/data/logs`.
 
 This means the transport layer needs a local file-tail mode, likely enabled by:
 
@@ -535,7 +500,6 @@ This keeps the footprint bounded without introducing a full logging stack.
 Stdout-only logs are fine for Docker basics, but they are not enough for the desired user experience:
 
 - the portal inspector wants direct log access
-- the SSH wants local log browsing without Docker CLI coupling
 - file-backed logs make rotation predictable
 
 The container may still mirror logs to stdout for `docker logs`, but the in-product tailing source should be the rotated files.
@@ -553,7 +517,6 @@ The container may still mirror logs to stdout for `docker logs`, but the in-prod
 - `DATABASE_URL`
 - `AZURE_STORAGE_CONNECTION_STRING`
 - `AZURE_STORAGE_CONTAINER`
-- SSH authorized key mount
 
 ### Required Persistent Mount
 
@@ -579,7 +542,7 @@ PS_MODEL_PROVIDERS_PATH=/app/config/model_providers.local-docker.json
 WORKERS=0
 ```
 
-Both the portal and the SSH-launched portal should inherit:
+The portal process should inherit:
 
 - `DATABASE_URL`
 - `PILOTSWARM_LOG_DIR`
@@ -681,8 +644,7 @@ The starter cluster path is useful because it lets users scale from "one applian
 
 ### Exposed Ports
 
-- `3001` for the browser portal
-- `2222` for SSH access
+- `3001` for the browser portal and Web API
 
 ### Recommended Host Bindings
 
@@ -690,7 +652,6 @@ The docs should recommend:
 
 ```bash
 -p 127.0.0.1:3001:3001
--p 127.0.0.1:2222:2222
 ```
 
 This makes the starter image localhost-first and reduces accidental exposure.
@@ -710,12 +671,12 @@ Here:
 - the left side is the host port
 - the right side is the container port
 
-If multiple starter containers are run directly on one host, the operator must choose distinct host ports for each published portal and SSH endpoint, for example:
+If multiple starter containers are run directly on one host, the operator must choose distinct host ports for each published portal endpoint, for example:
 
 ```bash
-docker run -p 3001:3001 -p 2222:2222 ...
-docker run -p 3002:3001 -p 2223:2222 ...
-docker run -p 3003:3001 -p 2224:2222 ...
+docker run -p 3001:3001 ...
+docker run -p 3002:3001 ...
+docker run -p 3003:3001 ...
 ```
 
 If Docker Compose, a reverse proxy, or an orchestrator is used instead, that layer becomes responsible for assigning or routing the host-facing ports.
@@ -732,7 +693,6 @@ The implementation should likely add:
 - `deploy/bin/pilotswarm-web`
 - `deploy/bin/start-worker.sh`
 - `deploy/config/model_providers.local-docker.json`
-- `deploy/ssh/sshd_config`
 - `deploy/supervisor/supervisord.conf`
 - `docs/getting-started-docker-appliance.md`
 

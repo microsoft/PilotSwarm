@@ -7,7 +7,7 @@ SDK, and the one optional provider with a real install boundary.
 
 | Package | Role | Bins | Published |
 |---|---|---|---|
-| **`pilotswarm`** (new) | The application: portal + portal server + portal web UI + MCP server + shared UI layer | `pilotswarm`, `pilotswarm-web`, `pilotswarm-mcp` | ✅ |
+| **`pilotswarm`** (new) | The application: headless CLI + portal server + portal web UI + MCP server + shared UI layer | `pilotswarm`, `pilotswarm-web`, `pilotswarm-mcp` | ✅ |
 | **`pilotswarm-sdk`** | Runtime (worker, orchestration, stores) **plus the wire contract** as a browser-safe subpath `pilotswarm-sdk/api` | — | ✅ |
 | **`pilotswarm-horizon-store`** | Optional enhanced-facts/graph provider (heavy deps, dynamically imported) | — | ✅ |
 
