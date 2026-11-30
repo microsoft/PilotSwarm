@@ -45,8 +45,7 @@ docs/
   quickstart/
     docker.md                     ← getting-started-docker-appliance.md (THE quick start)
     local.md                      ← getting-started.md (from-source / manual Postgres)
-  user-guide/                     ← unchanged shape (README, portal.md, portal.md)
-    keybindings.md                ← moved from docs/
+  user-guide/                     ← unchanged shape (README, portal.md)
   architecture/
     README.md                     ← new 1-pager: start at layering, then descend
     layering.md                   ← moved; the "one way in" map (entry point)
@@ -104,7 +103,6 @@ docs/
 | getting-started-docker-appliance.md | → `quickstart/docker.md`, becomes the first thing the hub links |
 | getting-started.md | → `quickstart/local.md` |
 | user-guide/* | keep as-is (current: May–Jul) |
-| keybindings.md | → `user-guide/` |
 | layering.md, architecture.md, system-reference.md, orchestration-*.md, internals/*, facts-table.md, session-creation-policy.md, portal-architecture.md | → `architecture/` per tree above |
 | api/reference.md | keep; add the two new companion docs |
 | sdk/*, cli/*, plugin-architecture-guide.md, builder-agents.md, examples.md, blog-*.md | → `developer/building/` |

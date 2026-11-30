@@ -327,14 +327,6 @@ of the flag. Direct break-glass database access (`pilotswarm agents --store "$DA
 still exists, but it's for operators/internal use. See the
 [Web API reference](../api/reference.md) for the underlying API.
 
-You should see the portal with:
-
-- a sessions tree
-- chat and activity panes
-- an inspector with sequence, logs, node map, and files tabs
-
-Press `n` to create a new session, `p` to focus the prompt, and `Enter` to send.
-
 ### What happens on first run
 
 1. The duroxide runtime connects to PostgreSQL and creates the `ps_duroxide` schema

@@ -498,10 +498,9 @@ methods. Registered only when `factStore` is wired through
 seeds facts in different scopes and namespaces, asserts the bucketing
 + aggregation, and verifies the management API surface end-to-end.
 
-### portal surface
+### Portal surface
 
-Two new cards in the existing stats pane (shared between portal
-and portal via `selectInspector`):
+Two new cards in the existing stats pane (via `selectInspector`):
 
 - **Per-session "Facts" card** — title shows `count · bytes`; body lists
   rows sorted by count, formatted as `namespace  count  bytes`. When

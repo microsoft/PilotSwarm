@@ -173,7 +173,7 @@ GET /api/sessions/:sessionId/artifacts/:filename/meta
 
 ### Shared UI / Portal UI
 
-The controlling file-browser and preview logic lives in `packages/ui-core/`, consumed by both the portal and the portal web host. V1 updates that shared path instead of bolting on a second portal-only viewer beside it.
+The controlling file-browser and preview logic lives in `packages/ui-core/`, consumed by the portal web host. V1 updates that shared path instead of bolting on a second viewer beside it.
 
 1. `listArtifacts` entries become metadata records in shared state; selection still keys on `filename`.
 2. `ensureFilePreview()` consults `isBinary` from the loaded metadata (or `getArtifactMetadata` fallback) **before** any download attempt.
