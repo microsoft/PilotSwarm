@@ -286,6 +286,13 @@ async function routeRerun(page, { rerunDone = false, decision = false, rerunActi
             state.receipts.set(body.operationId, receipt);
             return answer(receipt);
         }
+        // Review header-two-rows F2: a Workflow deleted from its row (the server drops its session and its list entry).
+        if (req.method() === "DELETE" && state.rows.some((item) => pathname.endsWith(`/sessions/${item.sessionId}`))) {
+            const id = pathname.split("/").pop();
+            state.rows = state.rows.filter((item) => item.sessionId !== id);
+            state.definition.workflows = state.definition.workflows.filter((item) => item.workflowSessionId !== id);
+            return answer({});
+        }
         if (pathname.includes(`/sessions/${AGENT_ID}/events`)) return answer([]);
         if (pathname.endsWith(`/sessions/${AGENT_ID}`)) return answer({ ...SESSION, events: [], messages: [] });
         for (const item of state.rows) {
@@ -1854,6 +1861,8 @@ for (const label of ["Link copied", "Manage session"]) {
 const HEADER_SIZES = [["1440x900", { width: 1440, height: 900 }, false], ["600x900", { width: 600, height: 900 }, false],
     ["390x844", PHONE, true], ["320x640", { width: 320, height: 640 }, true], ["844x390", { width: 844, height: 390 }, true],
     ["800x1000", { width: 800, height: 1000 }, true]];
+/** The sizes whose Workflow tab is the phone's compact one (a phone, a phone held sideways, a 600 px window). */
+const COMPACT_SIZES = ["390x844", "320x640", "844x390", "600x900"];
 
 /** The header's two rows, measured: each row's parts on one line, the second right under the first, nothing sideways. */
 async function headerRows(main) {
@@ -1866,14 +1875,15 @@ async function headerRows(main) {
         };
         const head = tab.querySelector(":scope > .ps-wf-tab-head");
         const second = head?.nextElementSibling?.matches(".ps-wf-body") ? head.nextElementSibling.querySelector(":scope > .ps-wf-bar") : null;
-        const sideways = [tab, head, second].filter(Boolean).some((element) => element.scrollWidth > element.clientWidth + 1)
-            || document.documentElement.scrollWidth > innerWidth;
+        const wide = [tab, head, second].filter(Boolean).filter((element) => element.scrollWidth > element.clientWidth + 1)
+            .map((element) => `${element.className.split(" ").slice(0, 2).join(".")} ${element.scrollWidth}>${element.clientWidth}`);
+        const sideways = wide.length > 0 || document.documentElement.scrollWidth > innerWidth;
         const touchTargets = [...tab.querySelectorAll(":scope > .ps-wf-tab-head button, :scope > .ps-wf-body > .ps-wf-bar:first-child button, :scope > .ps-wf-tab-head .ps-wf-picker-face, :scope > .ps-wf-body > .ps-wf-bar:first-child .ps-wf-picker-face")]
             .filter((element) => element.getClientRects().length && !element.closest(".ps-wf-state-pop, [role=menu]"))
             .map((element) => { const box = element.getBoundingClientRect(); return { name: element.getAttribute("aria-label") || element.textContent.trim().slice(0, 16), w: Math.round(box.width), h: Math.round(box.height) }; });
         return { headOneLine: head ? line(head) : false, second: second ? second.className : null, secondOneLine: second ? line(second) : null,
             secondUnderHead: second ? Math.abs(second.getBoundingClientRect().top - head.getBoundingClientRect().bottom) <= 2 : null,
-            sideways, small: touchTargets.filter((target) => target.w < 44 || target.h < 44), backLink: tab.querySelectorAll('[data-action="back-to-workflows"]').length };
+            sideways, wide, small: touchTargets.filter((target) => target.w < 44 || target.h < 44), backLink: tab.querySelectorAll('[data-action="back-to-workflows"]').length };
     });
 }
 
@@ -1895,10 +1905,21 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
             await expect(run).toHaveAccessibleDescription("Open a Workflow from the list");
             const modes = main.locator(".ps-wf-tab-head .ps-wf-tab-modes");
             const maximize = modes.getByRole("button", { name: /^(Maximize canvas|Full screen canvas)$/ });
+            const restore = modes.getByRole("button", { name: /^(Restore canvas|Exit full screen)$/ });
             if (maximized) {
-                if (!(await maximize.count())) test.skip(true, "this layout shows the Workflow tab maximized already");
+                if (!(await maximize.count())) {
+                    // Review header-two-rows F7: a layout that shows the tab maximized already says so with Restore; the
+                    // normal case of this size is that same screen.
+                    await expect(restore).toBeVisible();
+                    test.skip(true, "this layout shows the Workflow tab maximized already (Restore is shown)");
+                }
                 await maximize.first().click();
+                await expect(restore).toBeVisible();
             }
+            const compact = COMPACT_SIZES.includes(sizeName);
+            await expect(main).toHaveClass(compact ? /\bis-compact\b/ : /^(?!.*\bis-compact\b)/);
+            // Review F1: the view icons keep one rectangle in the list, the Workflow and the Definition view.
+            const switchBox = async () => { const box = await views.boundingBox(); return [box.x, box.y, box.width, box.height].map((value) => Math.round(value)); };
             await views.locator('[data-action="show-workflows"]').click();
             await main.getByRole("table", { name: "Workflows of provision-cluster" }).getByRole("button", { name: "Open provision-cluster #3", exact: true }).click();
             const body = main.locator(`.ps-wf-body[data-session-id="${W3}"]`);
@@ -1911,11 +1932,33 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
             expect(inRun, `${sizeName}: the Workflow's header`).toMatchObject({ headOneLine: true, secondOneLine: true, secondUnderHead: true, sideways: false, backLink: 0 });
             expect(inRun.second).toContain("is-run");
             if (touch) expect(inRun.small, "44 px targets on touch").toEqual([]);
+            const switchInRun = await switchBox();
+            // The Workflow picker: in row one on a phone (its row two is full at 320 px), in the Workflow's row elsewhere.
+            const numberPicker = main.getByRole("combobox", { name: "Workflow", exact: true });
+            await expect(numberPicker).toHaveCount(1);
+            expect(await numberPicker.evaluate((element) => element.closest(".ps-wf-tab-head, .ps-wf-bar")?.classList.contains("ps-wf-tab-head")),
+                `${sizeName}: the Workflow picker's row`).toBe(compact);
             // Re-run is on the Workflow's row, not a line of its own.
             const bar = body.locator(":scope > .ps-wf-bar.is-run");
             await expect(bar.locator('[data-action="run-again-menu"]')).toBeVisible();
             // "Rev 3" shows; its name keeps the words.
-            if (await bar.locator(".ps-wf-bar-text").count()) {
+            if (compact) {
+                // Review F1: "Rev 3" follows the state while the row has the room; a 320 px phone keeps it in the details.
+                const rev = bar.locator(":scope > .ps-wf-bar-lead > .ps-wf-state-wrap + .ps-wf-bar-text.is-rev");
+                await expect(rev.locator(".ps-wf-bar-rev [aria-hidden=true]")).toHaveText("Rev 3");
+                await expect(rev.locator(".ps-sr-only")).toHaveText("Saved definition revision 3");
+                // Shown on the state's line only when the whole state fits beside it; the state is never cut for it.
+                const lead = await bar.locator(".ps-wf-bar-lead").evaluate((element) => {
+                    const box = element.getBoundingClientRect(), rev = element.querySelector(".is-rev").getBoundingClientRect();
+                    const chip = element.querySelector(".ps-wf-state");
+                    return { revShown: rev.top >= box.top - 1 && rev.bottom <= box.bottom + 1 && rev.right <= box.right + 1, chipCut: chip.scrollWidth > chip.clientWidth + 1 };
+                });
+                expect(lead.chipCut, `${sizeName}: the state is whole`).toBe(false);
+                // A running Workflow's row is full at 320 px; a phone held sideways has room.
+                if (sizeName === "320x640") expect(lead.revShown).toBe(false);
+                if (sizeName === "844x390") expect(lead.revShown).toBe(true);
+            }
+            if (!compact) {
                 await expect(bar.locator(".ps-wf-bar-rev [aria-hidden=true]")).toHaveText("Rev 3");
                 await expect(bar.locator(".ps-wf-bar-rev .ps-sr-only")).toHaveText("Saved definition revision 3");
                 await expect(bar.locator(".ps-wf-bar-took")).toBeVisible();
@@ -1940,15 +1983,18 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
                     expect(clip, `${sizeName}: the Re-run chip shows its start`).toBeGreaterThanOrEqual(0);
                 }
             } else {
+                await expect(bar.locator('[data-action="state-details"]')).toHaveAttribute("title", /Saved definition revision 3/);
+            }
+            await shot(page, `header-${sizeName}${maximized ? "-max" : ""}-run`);
+            // Workflows ALWAYS shows the list (one tap); the Workflow stays remembered, and Run (one tap) brings it back.
+            // (Review F8: a phone's state details keep Rev and the full words in every case.)
+            if (compact) {
                 await bar.locator('[data-action="state-details"]').click();
                 const details = bar.getByRole("group", { name: "Workflow state" });
                 await expect(details.getByText("Rev 3", { exact: true })).toBeVisible();
                 await expect(details.locator(".ps-sr-only")).toHaveText("Saved definition revision 3");
-                await expect(bar.locator('[data-action="state-details"]')).toHaveAttribute("title", /Saved definition revision 3/);
                 await page.keyboard.press("Escape");
             }
-            await shot(page, `header-${sizeName}${maximized ? "-max" : ""}-run`);
-            // Workflows ALWAYS shows the list (one tap); the Workflow stays remembered, and Run (one tap) brings it back.
             await views.locator('[data-action="show-workflows"]').click();
             await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
             await expect(body).toHaveCount(0);
@@ -1956,6 +2002,7 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
             await expect(run).toBeEnabled();
             const inList = await headerRows(main);
             expect(inList, `${sizeName}: the list's header`).toMatchObject({ headOneLine: true, sideways: false, backLink: 0 });
+            expect(await switchBox(), `${sizeName}: the view icons in the list`).toEqual(switchInRun);
             if (touch) expect(inList.small).toEqual([]);
             await shot(page, `header-${sizeName}${maximized ? "-max" : ""}-list`);
             await run.click();
@@ -1968,6 +2015,7 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
             await page.waitForTimeout(300);
             const inDefinition = await headerRows(main);
             expect(inDefinition, `${sizeName}: the Definition view's header`).toMatchObject({ headOneLine: true, secondOneLine: true, secondUnderHead: true, sideways: false });
+            expect(await switchBox(), `${sizeName}: the view icons in the Definition view`).toEqual(switchInRun);
             if (touch) expect(inDefinition.small).toEqual([]);
             await shot(page, `header-${sizeName}${maximized ? "-max" : ""}-definition`);
             expect(errors).toEqual([]);
@@ -1994,6 +2042,14 @@ for (const [sizeName, size, touch] of HEADER_SIZES.filter(([name]) => ["1440x900
                 const box = (selector) => { const element = row.querySelector(selector); if (!element) return null; const r = element.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map((value) => Math.round(value)); };
                 return { rerun: box('[data-action="run-again-menu"]'), pauseOrResume: box('[data-operation="pause"], [data-operation="resume"]'), stop: box('[data-action="stop-dialog"]') };
             });
+            if (sizeName === "390x844" && stateName === "completed") {
+                // Review header-two-rows F1: an ended Workflow's row has room for "Rev 3" beside its state at 390 px.
+                const revShown = await bar.locator(".ps-wf-bar-lead").evaluate((element) => {
+                    const box = element.getBoundingClientRect(), rev = element.querySelector(".is-rev").getBoundingClientRect();
+                    return rev.top >= box.top - 1 && rev.bottom <= box.bottom + 1 && rev.right <= box.right + 1;
+                });
+                expect(revShown, "Rev 3 beside a Completed state at 390 px").toBe(true);
+            }
             await context.close();
         }
         expect(rects.completed.rerun, "Re-run's place when the Workflow ends").toEqual(rects.running.rerun);
@@ -2002,3 +2058,132 @@ for (const [sizeName, size, touch] of HEADER_SIZES.filter(([name]) => ["1440x900
         expect(rects.paused.rerun).toEqual(rects.running.rerun);
     });
 }
+
+// Review header-two-rows F7: real pane widths around each word's threshold (720: "Workflow"; 560: the clock; 480:
+// "Definition" and "Rev"), set by dragging the right column's seam on a desktop, not by the window's width alone.
+test("header at pane widths around 720, 560 and 480 px: the words give way in order, two rows, nothing sideways", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await routeRerun(page, { rerunDone: true, rerunActive: true });
+    const main = await openWorkflow(page, 3);
+    const views = main.getByRole("group", { name: "Definition, Workflows or Run" });
+    const setWidth = async (target) => {
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+            const width = (await main.boundingBox()).width;
+            if (Math.abs(width - target) <= 6) return width;
+            const seam = await page.getByRole("button", { name: "Resize the right column" }).boundingBox();
+            const x = seam.x + seam.width / 2 - 3, y = seam.y + seam.height / 2;
+            await page.mouse.move(x, y);
+            await page.mouse.down();
+            await page.mouse.move(x + (width - target) / 2, y, { steps: 4 });
+            await page.mouse.move(x + (width - target), y, { steps: 4 });
+            await page.mouse.up();
+            await page.waitForTimeout(200);
+        }
+        return (await main.boundingBox()).width;
+    };
+    const shown = (locator) => locator.evaluate((element) => { const box = element.getBoundingClientRect(); return box.width > 2 && box.height > 2; });
+    const bar = main.locator(`.ps-wf-body[data-session-id="${W3}"] > .ps-wf-bar.is-run`);
+    const words = async () => ({
+        workflow: await shown(bar.locator(".ps-wf-picker-label")),
+        clock: await shown(bar.locator(".ps-wf-bar-clock")),
+        definition: await shown(main.locator(".ps-wf-tab-head .ps-wf-picker-label")),
+        rev: await shown(bar.locator(".ps-wf-bar-rev")), took: await shown(bar.locator(".ps-wf-bar-took")),
+    });
+    for (const [target, expected] of [[760, { workflow: true, clock: true, definition: true }], [700, { workflow: false, clock: true, definition: true }],
+        [540, { workflow: false, clock: false, definition: true }], [470, { workflow: false, clock: false, definition: false }]]) {
+        const width = await setWidth(target);
+        expect(Math.abs(width - target), `the pane reached ${target} px (it is ${width})`).toBeLessThanOrEqual(6);
+        await expect(main).not.toHaveClass(/\bis-compact\b/);
+        await page.waitForTimeout(200);
+        expect(await words(), `${target} px`).toEqual({ ...expected, rev: true, took: true });
+        const rows = await headerRows(main);
+        expect(rows, `${target} px: the Workflow's header (wide: ${rows.wide.join(", ")})`).toMatchObject({ headOneLine: true, secondOneLine: true, secondUnderHead: true, sideways: false });
+        // The view icons stay at row one's end, beside the modes, in the Workflow, the list and the Definition view.
+        const box = async () => { const [icons, pane] = [await views.boundingBox(), await main.boundingBox()]; return Math.round(pane.x + pane.width - icons.x); };
+        const inRun = await box();
+        await views.locator('[data-action="show-workflows"]').click();
+        await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+        expect(await box(), `${target} px: the icons in the list`).toBe(inRun);
+        await views.locator('[data-action="show-definition"]').click();
+        await expect(main.locator(".ps-wf-body > .ps-wf-bar.is-def-actions")).toBeVisible();
+        expect(await box(), `${target} px: the icons in the Definition view`).toBe(inRun);
+        const inDefinition = await headerRows(main);
+        expect(inDefinition, `${target} px: the Definition view's header`).toMatchObject({ headOneLine: true, secondOneLine: true, sideways: false });
+        const revLabel = await shown(main.locator(".ps-wf-bar.is-def-actions .ps-wf-picker-label"));
+        expect(revLabel, `${target} px: the Definition view's "Rev"`).toBe(expected.definition);
+        await views.locator('[data-action="show-run"]').click();
+        await expect(bar).toBeVisible();
+        await shot(page, `header-pane-${target}`);
+    }
+});
+
+// Review header-two-rows F2: Run never points at a Workflow that is gone: deleting the one shown leaves the list and Run off.
+test("header: deleting the Workflow shown turns Run off (\"Open a Workflow from the list\"); it never reopens a gone Workflow", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeRerun(page, { rerunDone: true });
+    const main = await openWorkflow(page, 3);
+    const run = main.getByRole("group", { name: "Definition, Workflows or Run" }).locator('[data-action="show-run"]');
+    await expect(run).toHaveAccessibleName("Workflow #3 · Completed");
+    await page.getByRole("button", { name: "Terminate — stop, cancel or delete this Workflow", exact: true }).click();
+    await page.locator('.ps-modal [data-action="delete"]').click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+    await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toHaveCount(0);
+    await expect(run).toBeDisabled();
+    await expect(run).toHaveAccessibleDescription("Open a Workflow from the list");
+    await expect(main.getByRole("button", { name: "Open provision-cluster #3", exact: true })).toHaveCount(0);
+    expect(errors).toEqual([]);
+});
+
+// Review header-two-rows F4: the Workflow picker's "All Workflows" is the Workflows icon: the list, and Run still returns.
+test("header: \"All Workflows\" in the Workflow picker shows the list and keeps Run on the Workflow shown, on a desktop and a phone", async ({ browser }) => {
+    for (const [size, touch] of [[{ width: 1440, height: 900 }, false], [PHONE, true]]) {
+        const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+        const page = await context.newPage();
+        await routeRerun(page, { rerunDone: true });
+        const main = await openWorkflow(page, 2);
+        await main.getByRole("combobox", { name: "Workflow", exact: true }).selectOption("__all__");
+        await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+        const run = main.getByRole("group", { name: "Definition, Workflows or Run" }).locator('[data-action="show-run"]');
+        await expect(run).toBeEnabled();
+        await expect(run).toHaveAccessibleName("Workflow #2 · Failed");
+        await expect(main.getByRole("group", { name: "Definition, Workflows or Run" }).locator('[data-action="show-workflows"]')).toHaveAttribute("aria-pressed", "true");
+        await run.click();
+        await expect(main.locator(`.ps-wf-body[data-session-id="${W2}"]`)).toBeVisible();
+        await context.close();
+    }
+});
+
+// Review header-two-rows F3: Run opens the Workflow as its row in the list does: its row is selected, and Back returns to
+// the list.
+test("header: Run selects the Workflow's row and is a stop in Back/Forward; Back returns to the list", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await routeRerun(page, { rerunDone: true });
+    await page.route("**/me/profile", (route) => route.fulfill({ json: { ok: true, result: { isAdmin: false, profileSettings: { sessionOwnerFilter: { all: true } } } } }));
+    await page.route("**/api/v1/bootstrap", (route) => route.fulfill({ json: { ok: true, result: {
+        auth: { principal: { provider: "none", subject: "test", email: "test@example.com", displayName: "Test User" },
+            authorization: { allowed: true, role: "user", reason: "test", matchedGroups: [] } },
+        workflows: { schema: 1, enabled: true, rerun: true } } } }));
+    const main = await openWorkflow(page, 3);
+    const views = main.getByRole("group", { name: "Definition, Workflows or Run" });
+    const row = page.locator(`.ps-session-list-button[data-session-id="${W3}"]`);
+    await expect(row).toHaveClass(/\bis-selected\b/);
+    await views.locator('[data-action="show-workflows"]').click();
+    await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+    await expect(row).not.toHaveClass(/\bis-selected\b/);
+    await views.locator('[data-action="show-run"]').click();
+    await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible();
+    await expect(row).toHaveClass(/\bis-selected\b/);
+    const back = page.getByRole("button", { name: /^Back.*\((Alt|Option)\+/ });
+    const forward = page.getByRole("button", { name: /^Forward.*\((Alt|Option)\+/ });
+    await back.click();
+    await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+    await expect(views.locator('[data-action="show-workflows"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(views.locator('[data-action="show-run"]')).toBeEnabled();
+    await forward.click();
+    await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible();
+    await expect(views.locator('[data-action="show-run"]')).toHaveAttribute("aria-pressed", "true");
+});

@@ -2055,3 +2055,46 @@ test("OF-S2-5-F1: the mark stays on screen right after a long title and an untit
     await shot(page, "of-s2-5-f1-rows-390");
     expect(errors).toEqual([]);
 });
+
+// Review header-two-rows F5: a saved list view keeps the session definition it lists (not the one chosen last, nor the
+// default): Back/Forward and a reload show that definition's list.
+test("header-two-rows F5: a list's session definition comes back with Back/Forward and a reload", async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await routeSession(page);
+    // Back/Forward history is kept per signed-in person: name one, and list every owner's sessions (these rows have none).
+    await page.route("**/me/profile", (route) => route.fulfill({ json: { ok: true, result: { isAdmin: false, profileSettings: { sessionOwnerFilter: { all: true } } } } }));
+    await page.route("**/api/v1/bootstrap", (route) => route.fulfill({ json: { ok: true, result: {
+        auth: { principal: { provider: "none", subject: "test", email: "test@example.com", displayName: "Test User" },
+            authorization: { allowed: true, role: "user", reason: "test", matchedGroups: [] } },
+        workflows: { schema: 1, enabled: true } } } }));
+    const saved = () => page.evaluate(() => {
+        const key = Object.keys(sessionStorage).find((k) => k.startsWith("pilotswarm.view-history.v1:"));
+        return key ? JSON.parse(sessionStorage.getItem(key)) : null;
+    });
+    const main = await openTab(page);
+    await expect.poll(async () => Boolean(await saved())).toBe(true);
+    const back = page.getByRole("button", { name: /^Back.*\((Alt|Option)\+/ });
+    const forward = page.getByRole("button", { name: /^Forward.*\((Alt|Option)\+/ });
+    // hn-top-watch's #1 (a stop of its own), then the list (another), then alpha chosen in that list.
+    await viewSwitch(main, "Workflows").click();
+    await main.getByRole("button", { name: "Open hn-top-watch #1", exact: true }).click();
+    await expect(main.locator(`.ps-wf-body[data-session-id="${W1}"]`)).toBeVisible();
+    await viewSwitch(main, "Workflows").click();
+    await expect(main.getByRole("table", { name: "Workflows of hn-top-watch" })).toBeVisible();
+    await main.getByRole("combobox", { name: "Definition", exact: true }).selectOption("def-alpha");
+    await expect(main).toHaveAttribute("data-definition-id", "def-alpha");
+    await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(async () => { const value = await saved(); return value?.entries[value.index]?.workflowTab?.sessionDefinitionId ?? null; }).toBe("def-alpha");
+    // Back to #1, Forward to alpha's list.
+    await back.click();
+    await expect(main.locator(`.ps-wf-body[data-session-id="${W1}"]`)).toBeVisible();
+    await forward.click();
+    await expect(main).toHaveAttribute("data-definition-id", "def-alpha");
+    await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
+    // A reload shows alpha's list again, not the definition saved most recently (hn-top-watch).
+    await page.reload();
+    const again = await showPanel(page);
+    await expect(again).toHaveAttribute("data-definition-id", "def-alpha");
+    await expect(viewSwitch(again, "Workflows")).toHaveAttribute("aria-pressed", "true");
+});

@@ -143,7 +143,7 @@ test("F7: the full-screen header button is a named, framed icon with its tooltip
     assert.match(html, /<span class="ps-wf-tab-modes"><span class="ps-workflow-tool-wrap"><button type="button" class="ps-mini-button ps-workflow-tool-button" aria-label="Exit full screen"/);
 });
 
-test("on a phone the Workflow tab has no meta line: the state carries the time taken, its tooltip the start and revision", () => {
+test("on a phone the Workflow tab has no meta line: Rev beside the state, the state carries the time taken, its details the start and revision", () => {
     const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, "window");
     const before = globalThis.window;
     // The portal's phone query (600 px or less) matches.
@@ -153,7 +153,9 @@ test("on a phone the Workflow tab has no meta line: the state carries the time t
         assert.match(phone, /^<section class="ps-wf-tab is-mobile is-phone is-compact"/);
         // Review F7: the compact Definition picker's tooltip is "Definition — <the option shown>", as the session's own.
         assert.match(phone, /<select [^>]*class="ps-workflow-input ps-wf-picker-select"[^>]*title="Definition — watch-flow[^"]*"/);
-        assert.ok(!phone.includes("ps-wf-bar-text"), "no meta line");
+        // Review header-two-rows F1: no meta line; "Rev 1" alone after the state (CSS hides it in a narrow phone).
+        assert.match(phone, /<span class="ps-wf-bar-text is-rev" title="revision 1"><span class="ps-wf-bar-rev"><span aria-hidden="true">Rev 1<\/span><span class="ps-sr-only">revision 1<\/span><\/span><\/span>/);
+        assert.ok(!phone.includes("ps-wf-bar-clock") && !phone.includes("ps-wf-bar-took"), "no clock or time taken in the line");
         // No events read here: no time taken yet. The compact header's state (2026-11-29) is a button named by the state, with a
         // shape before the word; its details (a tap) say the revision.
         assert.match(phone, /<button type="button" class="ps-wf-state-button" aria-label="Running"[^>]*><span class="ps-wf-state is-running has-glyph" data-state="running"><span class="ps-wf-state-glyph" aria-hidden="true">\u25CF<\/span><span class="ps-wf-state-label">Running<\/span><\/span><\/button>/);
