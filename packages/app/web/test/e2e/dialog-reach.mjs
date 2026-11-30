@@ -1,3 +1,4 @@
+import fs from "node:fs";
 // The dialog contract (owner, 2026-11-29 23:49Z, "I can't scroll this dialog up or down to see the start button"; review
 // D6, D7): a dialog's frame is pinned (it never scrolls) and has exactly ONE scrolling body between its head and its
 // actions, so its main action is always reachable. A list dialog scrolls its own list and details instead, never its frame.
@@ -52,6 +53,7 @@ export async function dialogReach(dialog, parts) {
         return { missing: [], tall, moved, pinned, regions: regions.length, listRegions: all.length - regions.length,
             bodyIsRegion: sel.list ? all.includes(body) && inGrid(body) : regions.length === 1 && regions[0] === body,
             frameScrolls: regions.includes(frame), reachable: Boolean(hit && (hit === action || action.contains(hit))), action: action.textContent.trim().slice(0, 32),
+            enabled: !action.matches(":disabled") && action.getAttribute("aria-disabled") !== "true",
             oneRow: closeBox.top < titleBox.bottom && titleBox.top < closeBox.bottom,
             sideways: all.some((element) => element.scrollWidth > element.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(element).overflowX)),
             frameTop: Math.round(frameBox.top), frameBottom: Math.round(frameBox.bottom), viewport: innerHeight };
@@ -63,22 +65,26 @@ export async function dialogReach(dialog, parts) {
  * list dialog: its list, and nothing outside the list and details); a body taller than its room scrolls while the frame,
  * head and foot stay still (`mustScroll`: a fixture made to overflow); the action is in reach; the frame is on screen.
  */
-export function expectDialogContract(expect, label, reach, { list = false, touch = false, mustScroll = false, oneRow = touch } = {}) {
+export function expectDialogContract(expect, label, reach, { list = false, touch = false, mustScroll = false, oneRow = touch, actionDisabled = null } = {}) {
+    // Soft: every broken rule is reported, and the test still fails on any of them.
+    const soft = expect.soft;
     const detail = `${label}: ${JSON.stringify(reach)}`;
-    expect(reach.missing, `${detail} — every named part is there`).toEqual([]);
-    expect(reach.frameScrolls, `${detail} — the frame never scrolls`).toBe(false);
-    expect(reach.regions, `${detail} — ${list ? "no region outside the list and details" : "exactly one scrolling region"}`).toBe(list ? 0 : 1);
-    expect(reach.bodyIsRegion, `${detail} — the named body is the scrolling region`).toBe(true);
-    if (mustScroll) expect(reach.tall, `${detail} — the fixture overflows its body`).toBe(true);
+    soft(reach.missing, `${detail} — every named part is there`).toEqual([]);
+    soft(reach.frameScrolls, `${detail} — the frame never scrolls`).toBe(false);
+    soft(reach.regions, `${detail} — ${list ? "no region outside the list and details" : "exactly one scrolling region"}`).toBe(list ? 0 : 1);
+    soft(reach.bodyIsRegion, `${detail} — the named body is the scrolling region`).toBe(true);
+    if (mustScroll) soft(reach.tall, `${detail} — the fixture overflows its body`).toBe(true);
     if (reach.tall) {
-        expect(reach.moved, `${detail} — scrolling moves the body`).toBe(true);
-        expect(reach.pinned, `${detail} — the frame, head and foot stay still`).toBe(true);
+        soft(reach.moved, `${detail} — scrolling moves the body`).toBe(true);
+        soft(reach.pinned, `${detail} — the frame, head and foot stay still`).toBe(true);
     }
-    expect(reach.reachable, `${detail} — the action is reachable`).toBe(true);
-    expect(reach.sideways, `${detail} — nothing runs sideways`).toBe(false);
-    expect(reach.frameTop, detail).toBeGreaterThanOrEqual(0);
-    expect(reach.frameBottom, detail).toBeLessThanOrEqual(reach.viewport);
-    if (oneRow) expect(reach.oneRow, `${detail} — title and ✕ on one row`).toBe(true);
+    soft(reach.reachable, `${detail} — the action is reachable`).toBe(true);
+    // The action can be used, unless the dialog names, on purpose, why it is off in this state (`actionDisabled`).
+    soft(reach.enabled, `${detail} — the action is ${actionDisabled ? `off on purpose: ${actionDisabled}` : "enabled"}`).toBe(!actionDisabled);
+    soft(reach.sideways, `${detail} — nothing runs sideways`).toBe(false);
+    soft(reach.frameTop, detail).toBeGreaterThanOrEqual(0);
+    soft(reach.frameBottom, detail).toBeLessThanOrEqual(reach.viewport);
+    if (oneRow) soft(reach.oneRow, `${detail} — title and ✕ on one row`).toBe(true);
 }
 
 /**
@@ -97,16 +103,37 @@ export async function dialogFontShift(dialog) {
         frame.style.setProperty("--ps-dialog-shrink", "0px");
         const off = sizes();
         frame.style.removeProperty("--ps-dialog-shrink");
-        return parts.map((element, index) => ({ what: `${element.tagName.toLowerCase()}.${[...element.classList].join(".")} "${(element.textContent || element.value || "").trim().slice(0, 24)}"`,
+        return parts.map((element, index) => ({ key: element.matches("input, select, textarea")
+            ? `field:${element.tagName.toLowerCase()}.${[...element.classList].join(".")}`
+            : [...element.childNodes].filter((node) => node.nodeType === 3).map((node) => node.textContent).join("").replace(/\s+/g, " ").trim().slice(0, 40).replace(/\d+/g, "#"),
+            what: `${element.tagName.toLowerCase()}.${[...element.classList].join(".")} "${(element.textContent || element.value || "").trim().slice(0, 24)}"`,
             on: on[index], off: off[index], field: element.matches("input, select, textarea") }));
     });
 }
 
-/** The phone rule, asserted over a shell's parts: text exactly 1 px smaller, fields 16 px or more. */
-export function expectPhoneFontShift(expect, label, parts, { phone }) {
-    expect(parts.length, `${label}: it has text`).toBeGreaterThan(0);
-    const wrong = parts.filter(({ on, off, field }) => phone
-        ? (field ? !(on >= 16 && on <= off && on >= off - 1) : Math.abs(off - on - 1) > 0.02)
-        : on !== off);
-    expect(wrong, `${label}: ${phone ? "each text 1 px smaller, fields 16 px or more" : "the desktop keeps its sizes"}`).toEqual([]);
+const BASELINE = JSON.parse(fs.readFileSync(new URL("./dialog-font-baseline.json", import.meta.url), "utf8"));
+
+/**
+ * The phone rule, asserted over a shell's parts against the sizes the same dialog had before this change
+ * (dialog-font-baseline.json, recorded from the base build with PS_DIALOG_AUDIT): on a phone, each part's size without the
+ * shrink is its base size and each text is exactly 1 px smaller, each field 16 px or more; on a desktop, each size is its
+ * base size. `name` is the dialog's baseline entry, "<dialog>|<size>".
+ */
+export function expectPhoneFontShift(expect, name, parts, { phone }) {
+    // Soft: every broken rule is reported, and the test still fails on any of them.
+    const soft = expect.soft;
+    soft(parts.length, `${name}: it has text`).toBeGreaterThan(0);
+    const base = BASELINE[name];
+    soft(base, `${name}: a baseline from the base build`).toBeTruthy();
+    const sizes = new Map();
+    for (const [key, px] of base ?? []) sizes.set(key, [...(sizes.get(key) ?? []), px]);
+    const same = (a, b) => Math.abs(a - b) <= 0.02;
+    const wrong = parts.filter(({ key, on, off, field }) => {
+        const was = sizes.get(key);
+        if (!was) return true;
+        if (!phone) return !was.some((px) => same(px, on));
+        if (field) return !(on >= 16 && on <= Math.max(16, off));
+        return !was.some((px) => same(px, off)) || !same(off - on, 1);
+    });
+    soft(wrong, `${name}: ${phone ? "each text 1 px under its base size, fields 16 px or more" : "each size as on the base build"}`).toEqual([]);
 }
