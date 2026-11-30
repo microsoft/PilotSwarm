@@ -15,6 +15,7 @@ export * from "./reducer.js";
 export * from "./portal-links.js";
 export * from "./store.js";
 export * from "./selectors.js";
+export * from "./transcript-blocks.js";
 export * from "./steer-hold.js";
 export * from "./motd.js";
 export * from "./random-id.js";

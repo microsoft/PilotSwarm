@@ -2537,6 +2537,77 @@ export function workflowLogEvents(events, { runId = null, runs = null } = {}) {
     });
 }
 
+/**
+ * Windowed Workflow Log formatter: preserves exact workflowLogEvents + workflowActivity + workflowLogWindow semantics
+ * while slicing the <= `limit` displayed events BEFORE running string/Intl date formatting. Pure.
+ */
+export function workflowLogWindowedActivity(events, { runId = null, runs = null, current = null, limit = WORKFLOW_LOG_LIMIT } = {}) {
+    const list = Array.isArray(events) ? events : [];
+    const safeLimit = Math.max(0, Number.isFinite(limit) ? limit : WORKFLOW_LOG_LIMIT);
+    const live = Array.isArray(runs)
+        ? new Set(runs.filter(run => isRecord(run) && run.mode === "live" && typeof run.runId === "string").map(run => run.runId))
+        : null;
+    const tests = new Set();
+    if (live === null) {
+        for (const event of list) {
+            if (event?.eventType === "workflow.started" && isRecord(event.data) && event.data.mode && event.data.mode !== "live") {
+                tests.add(event.data.runId);
+            }
+        }
+    }
+    const eligible = [];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+        const event = list[i];
+        if (!isRecord(event) || typeof event.eventType !== "string") continue;
+        const rowSpec = Object.hasOwn(WORKFLOW_EVENT_TEXT, event.eventType) ? WORKFLOW_EVENT_TEXT[event.eventType] : null;
+        if (!rowSpec || typeof rowSpec.short !== "function") continue;
+        const data = isRecord(event.data) ? event.data : {};
+        const id = data.runId ?? null;
+        if (id !== null) {
+            if (runId !== null && id !== runId) continue;
+            if (live !== null ? !live.has(id) : (runId === null || tests.has(id))) continue;
+        }
+        eligible.push(event);
+    }
+    let at = -1;
+    if (current) {
+        for (let i = 0; i < eligible.length; i += 1) {
+            const event = eligible[i];
+            if (event.eventType === "workflow.state_started" && event.data?.nodeExecutionId === current) {
+                at = i;
+                break;
+            }
+        }
+    }
+    let start = 0;
+    let around = false;
+    if (at >= safeLimit) {
+        start = Math.max(0, Math.min(at - Math.floor(safeLimit / 2), eligible.length - safeLimit));
+        around = true;
+    }
+    const slice = eligible.slice(start, start + safeLimit);
+    const rows = [];
+    for (const event of slice) {
+        const data = isRecord(event.data) ? event.data : {};
+        const line = workflowEventText(event.eventType, data, "short");
+        if (!line) continue;
+        rows.push({
+            seq: Number.isSafeInteger(event.seq) ? event.seq : null,
+            at: workflowShortTime(event.createdAt),
+            atTitle: workflowTimeTitle(event.createdAt),
+            what: line.text,
+            who: workflowActorText(data.actor),
+            level: line.level ?? "info",
+            ...(line.title ? { title: line.title } : {}),
+            eventType: event.eventType,
+            nodeExecutionId: typeof data.nodeExecutionId === "string" ? data.nodeExecutionId : null,
+            ...(event.eventType === "workflow.state_reused" && isRecord(data.reusedFrom) && text(data.reusedFrom.workflowId)
+                ? { reusedFrom: data.reusedFrom.workflowId } : {}),
+        });
+    }
+    return { rows, found: at >= 0, around };
+}
+
 const ENDED_STATUSES = new Set(["completed", "failed", "cancelled", "stopped"]);
 
 /**

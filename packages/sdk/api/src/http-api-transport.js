@@ -195,6 +195,7 @@ export class HttpApiTransport {
             includeDeleted: opts?.includeDeleted,
             systemFilter: opts?.systemFilter,
             viewerOnly: opts?.viewerOnly,
+            updatedAfter: opts?.updatedAfter,
         });
     }
 

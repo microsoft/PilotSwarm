@@ -84,17 +84,7 @@ export function MotdSplash({ message, pictures, mobile = false, preview = false,
                 React.createElement("span", { className: "ps-motd-window" }, formatMotdWindow(message)),
                 React.createElement("button", { type: "button", autoFocus: true, className: "ps-motd-button", onClick: onDismiss }, preview ? "Close preview" : "Got it"))));
 }
-export function MotdOverlay({ controller, mobile = false }) {
-    const state = useControllerSelector(controller, root => root.motd);
-    const auth = useControllerSelector(controller, root => root.auth);
-    const profile = useControllerSelector(controller, root => root.admin.profile);
-    const view = selectMotd({ motd: state, auth, admin: { profile } });
-    if (!view.message) return null;
-    const message = view.message;
-    return React.createElement(MotdSplash, { key: `${view.preview ? "preview" : "current"}:${message.motdId}`,
-        message, pictures: message.pictures || view.images[message.motdId] || {}, mobile: mobile || view.mobile,
-        preview: view.preview, onDismiss: () => { void controller.dismissCurrentMotd(); } });
-}
+export { MotdOverlay } from "./motd-overlay.js";
 function draftMessage(draft) {
     const window = motdDraftWindow(draft);
     return { motdId: "draft", bodyMd: draft.bodyMd, mobileBodyMd: draft.mobileBodyMd || null,

@@ -239,13 +239,33 @@ function isSessionGoneError(error) {
     return status === 404 || status === 403 || code === "NOT_FOUND" || code === "FORBIDDEN";
 }
 
-async function loadSessionCatalogPages(transport, systemFilter) {
+function parseTimestampMs(value) {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim()) {
+        const parsed = Date.parse(value);
+        if (Number.isFinite(parsed)) return parsed;
+    }
+    return 0;
+}
+
+function sessionUpdatedAtMs(session) {
+    if (!session || typeof session !== "object") return 0;
+    return Math.max(
+        parseTimestampMs(session.updatedAt),
+        parseTimestampMs(session.deletedAt),
+        parseTimestampMs(session.lastActiveAt),
+    );
+}
+
+const ACTIVE_DETAIL_SYNC_STATUSES = new Set(["running", "pending", "waiting", "awaiting_children"]);
+
+async function loadSessionCatalogPages(transport, systemFilter, options = {}) {
     if (typeof transport.listSessionsPage !== "function") {
         return transport.listSessions();
     }
 
     const sessions = [];
-    let cursor = null;
+    let cursor = options.startCursor ?? null;
     const seenCursors = new Set();
     for (;;) {
         const page = await transport.listSessionsPage({
@@ -253,6 +273,8 @@ async function loadSessionCatalogPages(transport, systemFilter) {
             cursor,
             systemFilter,
             viewerOnly: true,
+            ...(options.includeDeleted ? { includeDeleted: true } : {}),
+            ...(options.updatedAfter != null ? { updatedAfter: options.updatedAfter } : {}),
         });
         const pageSessions = Array.isArray(page?.sessions) ? page.sessions : [];
         sessions.push(...pageSessions);
@@ -270,7 +292,45 @@ async function loadSessionCatalogPages(transport, systemFilter) {
     return sessions;
 }
 
-async function loadSessionCatalog(transport) {
+function dedupeCatalogRows(rows) {
+    const byId = new Set();
+    return rows.filter((session) => {
+        const sessionId = String(session?.sessionId || "");
+        if (!sessionId || byId.has(sessionId)) return false;
+        byId.add(sessionId);
+        return true;
+    });
+}
+
+async function loadSessionCatalogPageOne(transport) {
+    const [onlyPage, excludePage] = await Promise.all([
+        transport.listSessionsPage({
+            limit: SESSION_REFRESH_PAGE_LIMIT,
+            cursor: null,
+            systemFilter: "only",
+            viewerOnly: true,
+        }),
+        transport.listSessionsPage({
+            limit: SESSION_REFRESH_PAGE_LIMIT,
+            cursor: null,
+            systemFilter: "exclude",
+            viewerOnly: true,
+        }),
+    ]);
+    const onlySessions = Array.isArray(onlyPage?.sessions) ? onlyPage.sessions : [];
+    const excludeSessions = Array.isArray(excludePage?.sessions) ? excludePage.sessions : [];
+    return {
+        onlySessions,
+        excludeSessions,
+        sessions: dedupeCatalogRows([...onlySessions, ...excludeSessions]),
+        hasMoreOnly: Boolean(onlyPage?.hasMore && onlyPage?.nextCursor),
+        nextCursorOnly: onlyPage?.nextCursor || null,
+        hasMoreExclude: Boolean(excludePage?.hasMore && excludePage?.nextCursor),
+        nextCursorExclude: excludePage?.nextCursor || null,
+    };
+}
+
+async function loadSessionCatalog(transport, options = {}) {
     if (typeof transport.listSessionsPage !== "function") {
         return transport.listSessions();
     }
@@ -280,16 +340,10 @@ async function loadSessionCatalog(transport) {
     // independently, then combine them without changing either stream's
     // order. Every page still goes through the transport's viewer-scoped API.
     const [systemSessions, regularSessions] = await Promise.all([
-        loadSessionCatalogPages(transport, "only"),
-        loadSessionCatalogPages(transport, "exclude"),
+        loadSessionCatalogPages(transport, "only", options),
+        loadSessionCatalogPages(transport, "exclude", options),
     ]);
-    const byId = new Set();
-    return [...systemSessions, ...regularSessions].filter((session) => {
-        const sessionId = String(session?.sessionId || "");
-        if (!sessionId || byId.has(sessionId)) return false;
-        byId.add(sessionId);
-        return true;
-    });
+    return dedupeCatalogRows([...systemSessions, ...regularSessions]);
 }
 
 function groupModelsByProvider(models = []) {
@@ -1878,6 +1932,10 @@ export class PilotSwarmUiController {
         return this.store.dispatch(action);
     }
 
+    batch(fn) {
+        return typeof this.store?.batch === "function" ? this.store.batch(fn) : fn();
+    }
+
     setStatus(text) {
         this.dispatch({ type: "ui/status", text });
     }
@@ -2946,29 +3004,46 @@ export class PilotSwarmUiController {
         // Agent display titles decide how a named agent session's title reads
         // in the list; fetched once, off the start path.
         void this.loadAgentTitles().catch(() => {});
+        if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+            this._visibilityChangeHandler = () => {
+                if (document.visibilityState !== "visible") return;
+                if (this.catalogPollInFlight || this._catalogBackfillPromise) return;
+                this.catalogPollInFlight = true;
+                const mode = this.getState().sessions.listingSeen ? "delta" : "full";
+                this.refreshSessions({ mode }).catch(() => {}).finally(() => {
+                    this.catalogPollInFlight = false;
+                });
+            };
+            document.addEventListener("visibilitychange", this._visibilityChangeHandler);
+        }
         this.catalogTimer = setInterval(() => {
-            // Do not queue more catalog traffic behind a slow periodic read.
-            if (this.catalogPollInFlight) return;
-            this.catalogPollInFlight = true;
-            this.refreshSessions().catch((error) => {
+            this.pollCatalogTick().catch((error) => {
                 this.dispatch({
                     type: "connection/error",
                     error: error?.message || String(error),
                     statusText: SESSION_REFRESH_FAILED_STATUS,
                 });
-            }).finally(() => { this.catalogPollInFlight = false; });
+            });
         }, 4000);
     }
 
     async stop() {
         this._featureRefreshSerial = (this._featureRefreshSerial || 0) + 1;
         this._featureUserSerial = (this._featureUserSerial || 0) + 1;
+        this._catalogBackfillSeq = (this._catalogBackfillSeq || 0) + 1;
+        this._catalogBackfillPromise = null;
+        this._backfillGoneIds = null;
         for (const timer of this._liveTurnIdleTimers?.values() || []) clearTimeout(timer);
         this._liveTurnIdleTimers?.clear();
         for (const timer of this._outboxRecheckTimers || []) clearTimeout(timer);
         this._outboxRecheckTimers?.clear();
         if (this.catalogTimer) clearInterval(this.catalogTimer);
         this.catalogTimer = null;
+        if (this._visibilityChangeHandler && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+            document.removeEventListener("visibilitychange", this._visibilityChangeHandler);
+        }
+        this._visibilityChangeHandler = null;
+        this._lastDetailSyncedAt?.clear();
         if (this.activeSessionDetailTimer) clearTimeout(this.activeSessionDetailTimer);
         this.activeSessionDetailTimer = null;
         this.activeSessionDetailSessionId = null;
@@ -2985,6 +3060,7 @@ export class PilotSwarmUiController {
         // Timers belong to the subscription, not to a future visit to this session.
         const sessionId = this.activeSessionSubscriptionId;
         if (sessionId) {
+            this._pendingLiveEventsBySession?.delete(sessionId);
             clearTimeout(this._liveTurnIdleTimers?.get(sessionId));
             this._liveTurnIdleTimers?.delete(sessionId);
             const history = this.getState().history.bySessionId.get(sessionId);
@@ -3012,6 +3088,7 @@ export class PilotSwarmUiController {
         if (isVirtualSessionRowId(sessionId)) return;
         // An older in-flight catalog read must not undo an access revocation.
         this.sessionRefreshSeq = (this.sessionRefreshSeq || 0) + 1;
+        if (this._backfillGoneIds) this._backfillGoneIds.add(sessionId);
         if (this.activeSessionSubscriptionId === sessionId) {
             this.detachActiveSession();
         }
@@ -3022,6 +3099,7 @@ export class PilotSwarmUiController {
         }
         this._knownPromptArtifactNames?.delete(sessionId);
         this._reservedPromptArtifactNames?.delete(sessionId);
+        this._lastDetailSyncedAt?.delete(sessionId);
         this.dispatch({ type: "sessions/gone", sessionId });
     }
 
@@ -3032,7 +3110,53 @@ export class PilotSwarmUiController {
         }
     }
 
-    async refreshSessions() {
+    recordCatalogHighWater(sessions) {
+        let highWater = Number(this.catalogHighWaterMs) || 0;
+        for (const session of sessions || []) {
+            const ts = sessionUpdatedAtMs(session);
+            if (ts > highWater) highWater = ts;
+        }
+        this.catalogHighWaterMs = highWater;
+    }
+
+    isLiveSessionStreamOpen() {
+        if (typeof this.transport?.isSessionStreamConnected === "function") {
+            return Boolean(this.transport.isSessionStreamConnected());
+        }
+        const api = this.transport?.api;
+        if (api && typeof api === "object") {
+            const openState = api.WebSocketImpl?.OPEN ?? 1;
+            return Boolean(api.socket && api.socket.readyState === openState);
+        }
+        return true;
+    }
+
+    shouldSyncSessionDetail(sessionId) {
+        if (!sessionId || isVirtualSessionRowId(sessionId)) return false;
+        const session = this.getState().sessions.byId[sessionId];
+        if (!session || session.isGroup) return false;
+        const status = String(session.status || "").toLowerCase();
+        if (ACTIVE_DETAIL_SYNC_STATUSES.has(status)) return true;
+        if (!this._lastDetailSyncedAt || !this._lastDetailSyncedAt.has(sessionId)) return true;
+        return this._lastDetailSyncedAt.get(sessionId) !== sessionUpdatedAtMs(session);
+    }
+
+    async pollCatalogTick() {
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+        // Do not queue more catalog traffic behind a slow periodic read or an
+        // in-flight cold-boot background backfill.
+        if (this.catalogPollInFlight || this._catalogBackfillPromise) return;
+        this.catalogPollInFlight = true;
+        try {
+            this.catalogPollTickCount = (this.catalogPollTickCount || 0) + 1;
+            const mode = this.catalogPollTickCount % 6 === 0 ? "full" : "delta";
+            await this.refreshSessions({ mode });
+        } finally {
+            this.catalogPollInFlight = false;
+        }
+    }
+
+    async refreshSessions({ mode = "auto" } = {}) {
         // FIRST, above every early return below (a selected group or a
         // navigation-intent branch returns before the tail): the worker
         // registry must refresh on every tick of the loop that provably runs.
@@ -3052,11 +3176,92 @@ export class PilotSwarmUiController {
         // its members reflow to the top level, and the next tick puts it back.
         // That is the flicker. Stamp each run and let only the newest apply.
         const refreshSeq = (this.sessionRefreshSeq = (this.sessionRefreshSeq || 0) + 1);
+        if (mode === "full") {
+            // An explicit full refresh supersedes any in-flight cold-boot backfill.
+            this._catalogBackfillSeq = (this._catalogBackfillSeq || 0) + 1;
+            this._catalogBackfillPromise = null;
+            this._backfillGoneIds = null;
+        }
         const preRefreshState = this.getState();
         const recoveringConnection = !preRefreshState.connection.connected || Boolean(preRefreshState.connection.error);
         const shouldClearRefreshFailureBanner = preRefreshState.ui.statusText === SESSION_REFRESH_FAILED_STATUS;
         const previousActive = this.getState().sessions.activeSessionId;
         const previousNavigationGeneration = this.navigationGeneration;
+        const pendingIntent = preRefreshState.sessions.navigationIntent;
+
+        // Incremental delta path: steady-state ticks 1..5 of every 6 ticks fetch
+        // only rows updated since catalogHighWaterMs (with a 15s safety overlap)
+        // plus soft-deleted tombstones (includeDeleted: true). Tick 6 runs a full
+        // catalog reconciliation to prune revoked shares or side-table changes.
+        const canDeltaSync = mode === "delta"
+            && preRefreshState.sessions.listingSeen === true
+            && Number(this.catalogHighWaterMs) > 0
+            && typeof this.transport.listSessionsPage === "function"
+            && pendingIntent?.status !== "pending";
+
+        if (canDeltaSync) {
+            const updatedAfter = Math.max(1, Number(this.catalogHighWaterMs) - 15_000);
+            const deltaGroupRowsPromise = typeof this.transport.listSessionGroups === "function"
+                ? Promise.resolve().then(() => this.transport.listSessionGroups())
+                    .then(groups => (Array.isArray(groups) ? groups : []).map(sessionGroupToRow).filter(Boolean))
+                    .catch(error => {
+                        console.warn(`[PilotSwarmUi] session-group fetch failed, keeping the known folders: ${error?.message || error}`);
+                        return null;
+                    })
+                : Promise.resolve(null);
+            const [deltaRaw, pendingGroupRows] = await Promise.all([
+                loadSessionCatalog(this.transport, {
+                    includeDeleted: true,
+                    updatedAfter,
+                }),
+                deltaGroupRowsPromise,
+            ]);
+            const deltaSessions = deltaRaw.map(normalizeSessionListRow);
+            if (refreshSeq !== this.sessionRefreshSeq) return;
+            this.recordCatalogHighWater(deltaSessions);
+            const deletedActive = previousActive
+                ? deltaSessions.find((row) => row?.sessionId === previousActive && (row.deletedAt != null || row.deleted === true))
+                : null;
+            this.batch(() => {
+                if (recoveringConnection) {
+                    this.dispatch({
+                        type: "connection/ready",
+                        workersOnline: typeof this.transport.getWorkerCount === "function" ? this.transport.getWorkerCount() : null,
+                        ...(shouldClearRefreshFailureBanner ? { statusText: "Connected" } : {}),
+                    });
+                }
+                const canvasSeed = [];
+                for (const row of deltaSessions) {
+                    if (row?.deletedAt != null || row?.deleted === true) continue;
+                    for (const c of Array.isArray(row?.canvases) ? row.canvases : []) {
+                        canvasSeed.push({ sessionId: row.sessionId, slot: c.slot, name: c.name, latestRev: c.latestRev, sizeBytes: c.sizeBytes });
+                    }
+                }
+                if (canvasSeed.length) this.dispatch({ type: "canvas/seed", entries: canvasSeed });
+                if (deltaSessions.length > 0) {
+                    this.dispatch({ type: "sessions/deltaLoaded", sessions: deltaSessions });
+                }
+                if (pendingGroupRows) {
+                    const nextSessions = Object.values(this.getState().sessions.byId);
+                    this.dispatch({ type: "sessions/groupsLoaded", groups: pendingGroupRows, sessions: nextSessions });
+                }
+            });
+            if (deletedActive) {
+                this.handleSessionGone(previousActive);
+            }
+            if (deltaSessions.length > 0) {
+                this.refreshBudgetPausesIfStale(deltaSessions).catch(() => {});
+                this.refreshOpenSessionOwnerFilterModal();
+            }
+            await this._finalizePostCatalogRefresh({
+                previousActive,
+                previousNavigationGeneration,
+                isSteadyPoll: true,
+                forceActiveDetailSync: false,
+            });
+            return;
+        }
+
         // The folder catalog is independent of the session pages: overlap its RTT.
         const groupRowsPromise = typeof this.transport.listSessionGroups === "function"
             ? Promise.resolve().then(() => this.transport.listSessionGroups())
@@ -3066,31 +3271,189 @@ export class PilotSwarmUiController {
                     return null;
                 })
             : Promise.resolve(null);
-        let sessions = (await loadSessionCatalog(this.transport)).map(normalizeSessionListRow);
-        // Folders are NOT merged into the session payload any more: they live
-        // in their own state slice, so a session refresh cannot drop them. A
-        // failed fetch is "no news" and simply leaves the slice alone.
-        //
-        // This still dispatches BEFORE sessions/loaded, and must: sessions/loaded
-        // seeds default collapse state and the default selection from the rows
-        // it can see, so with no folder rows in state it collapses nothing and
-        // auto-selects a folder MEMBER — which then holds the folder open
-        // forever to keep the selection visible. What it could not do from
-        // state alone is judge which folders are still claimed, since the store
-        // still holds the PREVIOUS membership at this point; the incoming rows
-        // ride along on the action for exactly that.
-        const pendingGroupRows = await groupRowsPromise;
-        // A pending deep-link target may be readable but absent from the
-        // paged catalog window — fetch it explicitly. A definitive failure
-        // (unknown or unshared: identical 404 shapes) fails the intent; the
-        // reducer then refuses fallback selection so the renderer can show
-        // the nav error instead of silently landing somewhere else.
-        const pendingIntent = preRefreshState.sessions.navigationIntent;
+
+        // Cold-boot fast page-1 path: on initial load with a paged transport,
+        // render page 1 + any deep-link target immediately while draining pages
+        // 2..N in the background without flipping listingSeen prematurely.
+        const canFastColdBoot = !preRefreshState.sessions.listingSeen
+            && mode !== "full"
+            && typeof this.transport.listSessionsPage === "function";
+
+        let sessions = null;
+        let pendingGroupRows = null;
+
+        if (canFastColdBoot) {
+            const page1 = await loadSessionCatalogPageOne(this.transport);
+            if (page1.hasMoreOnly || page1.hasMoreExclude) {
+                let seedSessions = page1.sessions.map(normalizeSessionListRow);
+                pendingGroupRows = await groupRowsPromise;
+                seedSessions = await this._resolveCatalogIntentAndActive(seedSessions, pendingIntent, pendingGroupRows, preRefreshState, previousActive);
+                if (refreshSeq !== this.sessionRefreshSeq) return;
+                this.batch(() => {
+                    if (recoveringConnection) {
+                        this.dispatch({
+                            type: "connection/ready",
+                            workersOnline: typeof this.transport.getWorkerCount === "function" ? this.transport.getWorkerCount() : null,
+                            ...(shouldClearRefreshFailureBanner ? { statusText: "Connected" } : {}),
+                        });
+                    }
+                    if (pendingGroupRows) {
+                        this.dispatch({ type: "sessions/groupsLoaded", groups: pendingGroupRows, sessions: seedSessions });
+                    }
+                    const canvasSeed = [];
+                    for (const row of seedSessions) {
+                        for (const c of Array.isArray(row?.canvases) ? row.canvases : []) {
+                            canvasSeed.push({ sessionId: row.sessionId, slot: c.slot, name: c.name, latestRev: c.latestRev, sizeBytes: c.sizeBytes });
+                        }
+                    }
+                    if (canvasSeed.length) this.dispatch({ type: "canvas/seed", entries: canvasSeed });
+                    this.dispatch({ type: "sessions/initialPageSeed", sessions: seedSessions });
+                });
+
+                // Start a single background backfill with its own sequence so
+                // concurrent auto-refreshes (e.g. user actions) cannot cancel
+                // or restart the drain. Only mode === "full" or stop() cancels it.
+                if (!this._catalogBackfillPromise) {
+                    const backfillSeq = (this._catalogBackfillSeq = (this._catalogBackfillSeq || 0) + 1);
+                    const backfillGoneIds = new Set();
+                    this._backfillGoneIds = backfillGoneIds;
+                    const seedExtraRows = seedSessions.filter((row) => !page1.sessions.some((p) => p?.sessionId === row?.sessionId));
+                    const backfillPromise = (async () => {
+                        const [moreOnly, moreExclude] = await Promise.all([
+                            page1.hasMoreOnly
+                                ? loadSessionCatalogPages(this.transport, "only", { startCursor: page1.nextCursorOnly })
+                                : Promise.resolve([]),
+                            page1.hasMoreExclude
+                                ? loadSessionCatalogPages(this.transport, "exclude", { startCursor: page1.nextCursorExclude })
+                                : Promise.resolve([]),
+                        ]);
+                        if (backfillSeq !== this._catalogBackfillSeq) return;
+                        const currentById = this.getState().sessions.byId || {};
+                        const catalogPageRows = [
+                            ...page1.onlySessions,
+                            ...moreOnly,
+                            ...page1.excludeSessions,
+                            ...moreExclude,
+                        ];
+                        const fetched = dedupeCatalogRows([
+                            ...catalogPageRows,
+                            ...seedExtraRows,
+                        ]).map(normalizeSessionListRow);
+                        const fetchedIds = new Set(fetched.map((row) => row?.sessionId).filter(Boolean));
+                        // Preserve any sessions created or fetched into the store while
+                        // the background backfill was draining, while respecting deletions.
+                        const concurrentlyAdded = [];
+                        for (const row of Object.values(currentById)) {
+                            if (!row?.sessionId || row.isGroup || isVirtualSessionRowId(row.sessionId)) continue;
+                            if (backfillGoneIds.has(row.sessionId) || fetchedIds.has(row.sessionId)) continue;
+                            concurrentlyAdded.push(row);
+                        }
+                        const mergedFetched = [];
+                        for (const row of fetched) {
+                            if (!row?.sessionId || backfillGoneIds.has(row.sessionId)) continue;
+                            const current = currentById[row.sessionId];
+                            if (current && !current.isGroup && !isVirtualSessionRowId(current.sessionId)
+                                && sessionUpdatedAtMs(current) > sessionUpdatedAtMs(row)) {
+                                const merged = { ...row };
+                                for (const [key, value] of Object.entries(current)) {
+                                    if (value !== undefined) merged[key] = value;
+                                }
+                                mergedFetched.push(merged);
+                            } else {
+                                mergedFetched.push(row);
+                            }
+                        }
+                        const fullSessions = [
+                            ...mergedFetched,
+                            ...concurrentlyAdded,
+                        ];
+                        this.recordCatalogHighWater(catalogPageRows);
+                        this.batch(() => {
+                            const canvasSeed = [];
+                            for (const row of fullSessions) {
+                                for (const c of Array.isArray(row?.canvases) ? row.canvases : []) {
+                                    canvasSeed.push({ sessionId: row.sessionId, slot: c.slot, name: c.name, latestRev: c.latestRev, sizeBytes: c.sizeBytes });
+                                }
+                            }
+                            if (canvasSeed.length) this.dispatch({ type: "canvas/seed", entries: canvasSeed });
+                            this.dispatch({ type: "sessions/loaded", sessions: fullSessions });
+                        });
+                        this.refreshBudgetPausesIfStale(fullSessions).catch(() => {});
+                        this.refreshOpenSessionOwnerFilterModal();
+                    })()
+                        .catch((error) => {
+                            console.warn(`[PilotSwarmUi] background catalog backfill failed: ${error?.message || error}`);
+                        })
+                        .finally(() => {
+                            if (this._catalogBackfillPromise === backfillPromise) {
+                                this._catalogBackfillPromise = null;
+                                this._backfillGoneIds = null;
+                            }
+                        });
+                    this._catalogBackfillPromise = backfillPromise;
+                }
+
+                await this._finalizePostCatalogRefresh({
+                    previousActive,
+                    previousNavigationGeneration,
+                    isSteadyPoll: false,
+                    forceActiveDetailSync: false,
+                });
+                return;
+            }
+            sessions = page1.sessions.map(normalizeSessionListRow);
+        } else {
+            sessions = (await loadSessionCatalog(this.transport)).map(normalizeSessionListRow);
+        }
+
+        pendingGroupRows = await groupRowsPromise;
+        sessions = await this._resolveCatalogIntentAndActive(sessions, pendingIntent, pendingGroupRows, preRefreshState, previousActive);
+        // Everything above is READ-ONLY on the store (bar the navigation-intent
+        // failures, which are keyed to a specific session and stay true). From
+        // here down the run WRITES, so a run that a newer one has overtaken
+        // must stop: its snapshot is older than what the store already holds.
+        if (refreshSeq !== this.sessionRefreshSeq) return;
+        this.recordCatalogHighWater(sessions);
+        this.batch(() => {
+            if (recoveringConnection) {
+                this.dispatch({
+                    type: "connection/ready",
+                    workersOnline: typeof this.transport.getWorkerCount === "function" ? this.transport.getWorkerCount() : null,
+                    ...(shouldClearRefreshFailureBanner ? { statusText: "Connected" } : {}),
+                });
+            }
+            if (pendingGroupRows) {
+                this.dispatch({ type: "sessions/groupsLoaded", groups: pendingGroupRows, sessions });
+            }
+            // Canvas summaries ride the list rows (session_canvases join) — seed
+            // the store so rows mark on cold load, before any session is selected
+            // or any live event arrives. Never regresses what live events already
+            // know; see the canvas/seed reducer.
+            const canvasSeed = [];
+            for (const row of sessions) {
+                for (const c of Array.isArray(row?.canvases) ? row.canvases : []) {
+                    canvasSeed.push({ sessionId: row.sessionId, slot: c.slot, name: c.name, latestRev: c.latestRev, sizeBytes: c.sizeBytes });
+                }
+            }
+            if (canvasSeed.length) this.dispatch({ type: "canvas/seed", entries: canvasSeed });
+            this.dispatch({ type: "sessions/loaded", sessions });
+        });
+        // A row that says only "waiting" says nothing anyone can act on. Which
+        // limit, whose allowance, which hold, which missing name — that lives
+        // in the provider reads, so take them while the list holds a wait.
+        this.refreshBudgetPausesIfStale(sessions).catch(() => {});
+        this.refreshOpenSessionOwnerFilterModal();
+        await this._finalizePostCatalogRefresh({
+            previousActive,
+            previousNavigationGeneration,
+            isSteadyPoll: mode === "full",
+            forceActiveDetailSync: mode === "full",
+        });
+    }
+
+    async _resolveCatalogIntentAndActive(sessions, pendingIntent, pendingGroupRows, preRefreshState, previousActive) {
+        let resolved = sessions;
         if (pendingIntent?.status === "pending" && isSessionGroupRowId(pendingIntent.sessionId)) {
-            // A folder link ("group:<uuid>") is not a session: never ask the
-            // server for it. A known folder stays pending, and the reducer
-            // selects it. Any other folder is not found. When the folder fetch
-            // failed, we cannot tell, so the link fails as retryable.
             const folderRows = pendingGroupRows || preRefreshState.sessions.groupRows || [];
             if (!folderRows.some((row) => row?.sessionId === pendingIntent.sessionId)) {
                 const folderFetchFailed = !pendingGroupRows && typeof this.transport.listSessionGroups === "function";
@@ -3102,13 +3465,13 @@ export class PilotSwarmUiController {
             }
         } else if (
             pendingIntent?.status === "pending"
-            && !sessions.some((session) => session?.sessionId === pendingIntent.sessionId)
+            && !resolved.some((session) => session?.sessionId === pendingIntent.sessionId)
             && typeof this.transport.getSession === "function"
         ) {
             try {
                 const intentSession = await this.transport.getSession(pendingIntent.sessionId);
                 if (intentSession?.sessionId) {
-                    sessions = [...sessions, normalizeSessionListRow(intentSession)];
+                    resolved = [...resolved, normalizeSessionListRow(intentSession)];
                 } else {
                     this.dispatch({
                         type: "sessions/navigationIntentFailed",
@@ -3128,46 +3491,18 @@ export class PilotSwarmUiController {
         if (
             active
             && !isVirtualSessionRowId(active)
-            && !sessions.some((session) => session?.sessionId === active)
+            && !resolved.some((session) => session?.sessionId === active)
             && typeof this.transport.getSession === "function"
         ) {
             const activeSession = await this.transport.getSession(active).catch(() => null);
             if (activeSession?.sessionId) {
-                sessions = [...sessions, normalizeSessionListRow(activeSession)];
+                resolved = [...resolved, normalizeSessionListRow(activeSession)];
             }
         }
-        // Everything above is READ-ONLY on the store (bar the navigation-intent
-        // failures, which are keyed to a specific session and stay true). From
-        // here down the run WRITES, so a run that a newer one has overtaken
-        // must stop: its snapshot is older than what the store already holds.
-        if (refreshSeq !== this.sessionRefreshSeq) return;
-        if (recoveringConnection) {
-            this.dispatch({
-                type: "connection/ready",
-                workersOnline: typeof this.transport.getWorkerCount === "function" ? this.transport.getWorkerCount() : null,
-                ...(shouldClearRefreshFailureBanner ? { statusText: "Connected" } : {}),
-            });
-        }
-        if (pendingGroupRows) {
-            this.dispatch({ type: "sessions/groupsLoaded", groups: pendingGroupRows, sessions });
-        }
-        // Canvas summaries ride the list rows (session_canvases join) — seed
-        // the store so rows mark on cold load, before any session is selected
-        // or any live event arrives. Never regresses what live events already
-        // know; see the canvas/seed reducer.
-        const canvasSeed = [];
-        for (const row of sessions) {
-            for (const c of Array.isArray(row?.canvases) ? row.canvases : []) {
-                canvasSeed.push({ sessionId: row.sessionId, slot: c.slot, name: c.name, latestRev: c.latestRev, sizeBytes: c.sizeBytes });
-            }
-        }
-        if (canvasSeed.length) this.dispatch({ type: "canvas/seed", entries: canvasSeed });
-        this.dispatch({ type: "sessions/loaded", sessions });
-        // A row that says only "waiting" says nothing anyone can act on. Which
-        // limit, whose allowance, which hold, which missing name — that lives
-        // in the provider reads, so take them while the list holds a wait.
-        this.refreshBudgetPausesIfStale(sessions).catch(() => {});
-        this.refreshOpenSessionOwnerFilterModal();
+        return resolved;
+    }
+
+    async _finalizePostCatalogRefresh({ previousActive, previousNavigationGeneration, isSteadyPoll = false, forceActiveDetailSync = false }) {
         const selected = this.getState().sessions.activeSessionId;
         const syncedIds = new Set();
         if (selected) {
@@ -3194,7 +3529,7 @@ export class PilotSwarmUiController {
                 return;
             }
             const existingHistory = this.getState().history.bySessionId.get(selected);
-            if (!existingHistory?.events?.length) {
+            if (!Array.isArray(existingHistory?.events)) {
                 await this.ensureSessionHistory(selected, { force: true }).catch(() => {});
             }
             if (this.getState().sessions.activeSessionId !== selected
@@ -3204,11 +3539,16 @@ export class PilotSwarmUiController {
             // sessions refresh is a race), so the canvas snapshot must be
             // armed here too. Memoized — refreshes after the first are free.
             this.ensureCanvasSnapshot(selected).catch(() => {});
-            if (this.activeSessionSubscriptionId !== selected) {
+            const hasLiveSub = this.activeSessionSubscriptionId === selected && Boolean(this.activeSessionUnsub);
+            if (!hasLiveSub) {
                 this.attachActiveSession(selected);
             }
-            await this.syncSessionDetail(selected).catch(() => {});
-            await this.syncSessionEvents(selected).catch(() => {});
+            if (!isSteadyPoll || forceActiveDetailSync || this.shouldSyncSessionDetail(selected)) {
+                await this.syncSessionDetail(selected).catch(() => {});
+            }
+            if (!hasLiveSub || !this.isLiveSessionStreamOpen()) {
+                await this.syncSessionEvents(selected).catch(() => {});
+            }
             // Review UI2-F1: the Workflow button's dot reads the Workflows' models; read changed ones whether or not shown.
             this.refreshWorkflowAttention();
             syncedIds.add(selected);
@@ -3218,13 +3558,13 @@ export class PilotSwarmUiController {
                 const siblingIds = Object.values(state.sessions.byId)
                     .filter((session) => session?.parentSessionId === activeSession.parentSessionId)
                     .map((session) => session.sessionId)
-                    .filter((sessionId) => sessionId && sessionId !== selected)
+                    .filter((sessionId) => sessionId && sessionId !== selected && (!isSteadyPoll || this.shouldSyncSessionDetail(sessionId)))
                     .slice(0, 6);
                 await Promise.all(siblingIds.map((sessionId) => this.syncSessionDetail(sessionId).catch(() => {})));
                 for (const sessionId of siblingIds) syncedIds.add(sessionId);
             }
         }
-        await this.syncVisibleSessionDetails(syncedIds).catch(() => {});
+        await this.syncVisibleSessionDetails(syncedIds, { onlyChangedOrActive: isSteadyPoll }).catch(() => {});
         this.ensureInspectorData().catch(() => {});
         this.evictStaleSessionState();
     }
@@ -3319,7 +3659,7 @@ export class PilotSwarmUiController {
         }
     }
 
-    async syncVisibleSessionDetails(excludedIds = new Set()) {
+    async syncVisibleSessionDetails(excludedIds = new Set(), { onlyChangedOrActive = false } = {}) {
         if (typeof this.transport.getSession !== "function") return;
 
         const state = this.getState();
@@ -3340,7 +3680,10 @@ export class PilotSwarmUiController {
             visibleRows
                 .map((row) => row.sessionId)
                 // Folder and Terminated rows are visible rows but not sessions (R4).
-                .filter((sessionId) => sessionId && !isVirtualSessionRowId(sessionId) && !excludedIds.has(sessionId)),
+                .filter((sessionId) => sessionId
+                    && !isVirtualSessionRowId(sessionId)
+                    && !excludedIds.has(sessionId)
+                    && (!onlyChangedOrActive || this.shouldSyncSessionDetail(sessionId))),
         )];
         if (sessionIds.length === 0) return;
 
@@ -3385,23 +3728,25 @@ export class PilotSwarmUiController {
                 Array.isArray(history.events) ? history.events.length : 0,
             ),
         };
-        this.dispatch({ type: "history/set", sessionId, history });
-        for (const event of newEvents) {
-            this.reconcileOutboxAgainstEvent(sessionId, event, { exact: !appended.has(event) });
-        }
-        const derivedModel = extractSessionModelFromEvents(newEvents);
-        const currentSession = this.getState().sessions.byId[sessionId] || { sessionId };
-        const derivedContextUsage = extractSessionContextUsageFromEvents(currentSession.contextUsage, newEvents);
-        if (derivedModel || derivedContextUsage) {
-            this.dispatch({
-                type: "sessions/merged",
-                session: {
-                    sessionId,
-                    ...(derivedModel || {}),
-                    ...(derivedContextUsage ? { contextUsage: derivedContextUsage } : {}),
-                },
-            });
-        }
+        this.batch(() => {
+            this.dispatch({ type: "history/set", sessionId, history });
+            for (const event of newEvents) {
+                this.reconcileOutboxAgainstEvent(sessionId, event, { exact: !appended.has(event) });
+            }
+            const derivedModel = extractSessionModelFromEvents(newEvents);
+            const currentSession = this.getState().sessions.byId[sessionId] || { sessionId };
+            const derivedContextUsage = extractSessionContextUsageFromEvents(currentSession.contextUsage, newEvents);
+            if (derivedModel || derivedContextUsage) {
+                this.dispatch({
+                    type: "sessions/merged",
+                    session: {
+                        sessionId,
+                        ...(derivedModel || {}),
+                        ...(derivedContextUsage ? { contextUsage: derivedContextUsage } : {}),
+                    },
+                });
+            }
+        });
         return history;
     }
 
@@ -3494,33 +3839,35 @@ export class PilotSwarmUiController {
                 }
             }
             history = preserveNativeTaskProgress(history, current, sessionId);
-            this.dispatch({
-                type: "history/set",
-                sessionId,
-                history,
-            });
-            // Bulk-loaded events bypass mergeSessionEvent, so reconcile the
-            // outbox here too. Without this, an outbox item whose durable
-            // user.message arrived before the page subscribed (e.g., because
-            // ensureSessionHistory ran first on attach, or after a force
-            // refresh) stays stuck as "queued" or "cancelling" forever.
-            // Historical events: exact client message ids only.
-            for (const event of events || []) {
-                this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
-            }
-            const derivedModel = extractSessionModelFromEvents(events);
-            const currentSession = this.getState().sessions.byId[sessionId] || { sessionId };
-            const derivedContextUsage = extractSessionContextUsageFromEvents(currentSession.contextUsage, events);
-            if (derivedModel || derivedContextUsage) {
+            this.batch(() => {
                 this.dispatch({
-                    type: "sessions/merged",
-                    session: {
-                        sessionId,
-                        ...(derivedModel || {}),
-                        ...(derivedContextUsage ? { contextUsage: derivedContextUsage } : {}),
-                    },
+                    type: "history/set",
+                    sessionId,
+                    history,
                 });
-            }
+                // Bulk-loaded events bypass mergeSessionEvent, so reconcile the
+                // outbox here too. Without this, an outbox item whose durable
+                // user.message arrived before the page subscribed (e.g., because
+                // ensureSessionHistory ran first on attach, or after a force
+                // refresh) stays stuck as "queued" or "cancelling" forever.
+                // Historical events: exact client message ids only.
+                for (const event of events || []) {
+                    this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
+                }
+                const derivedModel = extractSessionModelFromEvents(events);
+                const currentSession = this.getState().sessions.byId[sessionId] || { sessionId };
+                const derivedContextUsage = extractSessionContextUsageFromEvents(currentSession.contextUsage, events);
+                if (derivedModel || derivedContextUsage) {
+                    this.dispatch({
+                        type: "sessions/merged",
+                        session: {
+                            sessionId,
+                            ...(derivedModel || {}),
+                            ...(derivedContextUsage ? { contextUsage: derivedContextUsage } : {}),
+                        },
+                    });
+                }
+            });
             return history;
         })();
         return loadPromise;
@@ -8133,12 +8480,46 @@ export class PilotSwarmUiController {
                 throw error;
             }
             if (!Array.isArray(events) || events.length === 0) return;
-            for (const event of events) {
-                this.mergeSessionEvent(sessionId, event);
-            }
+            this.mergeSessionEvents(sessionId, events);
             if (events.length < SYNC_PAGE || maxPages <= 1) return;
         }
         await this.ensureSessionHistory(sessionId, { force: true });
+    }
+
+    mergeSessionEvents(sessionId, events) {
+        if (!sessionId || !Array.isArray(events) || events.length === 0) return 0;
+        let merged = 0;
+        this.batch(() => {
+            for (const event of events) {
+                if (this.mergeSessionEvent(sessionId, event)) merged += 1;
+            }
+        });
+        return merged;
+    }
+
+    queueLiveSessionEvent(sessionId, event) {
+        if (!sessionId || !event) return;
+        if (!this._pendingLiveEventsBySession) this._pendingLiveEventsBySession = new Map();
+        let queue = this._pendingLiveEventsBySession.get(sessionId);
+        const scheduleFlush = !queue;
+        if (!queue) {
+            queue = [];
+            this._pendingLiveEventsBySession.set(sessionId, queue);
+        }
+        queue.push(event);
+        if (scheduleFlush) {
+            queueMicrotask(() => {
+                this.flushPendingLiveEvents(sessionId);
+            });
+        }
+    }
+
+    flushPendingLiveEvents(sessionId) {
+        const queued = this._pendingLiveEventsBySession?.get(sessionId);
+        if (!queued || queued.length === 0) return 0;
+        this._pendingLiveEventsBySession.delete(sessionId);
+        if (this.activeSessionSubscriptionId !== sessionId) return 0;
+        return this.mergeSessionEvents(sessionId, queued);
     }
 
     attachActiveSession(sessionId) {
@@ -8148,7 +8529,7 @@ export class PilotSwarmUiController {
         this.detachActiveSession();
         this.activeSessionSubscriptionId = sessionId;
         this.activeSessionUnsub = this.transport.subscribeSession(sessionId, (event) => {
-            this.mergeSessionEvent(sessionId, event);
+            this.queueLiveSessionEvent(sessionId, event);
         }, () => {
             // After a reconnect: read the events missed during the gap.
             this.syncSessionEvents(sessionId).catch(() => {});
@@ -8192,6 +8573,8 @@ export class PilotSwarmUiController {
         }
         if (!session) return;
         const previousSession = this.getState().sessions.byId[sessionId] || null;
+        if (!this._lastDetailSyncedAt) this._lastDetailSyncedAt = new Map();
+        this._lastDetailSyncedAt.set(sessionId, Math.max(sessionUpdatedAtMs(previousSession), sessionUpdatedAtMs(session)));
         const patch = buildSessionMergePatch(previousSession, session);
         if (patch || previousSession?.rowVisualStatusCandidate) {
             this.dispatch({ type: "sessions/merged", session: patch || { sessionId } });
@@ -12916,14 +13299,16 @@ export class PilotSwarmUiController {
                 };
             }
             history = preserveNativeTaskProgress(history, this.getState().history.bySessionId.get(sessionId), sessionId);
-            this.dispatch({
-                type: "history/set",
-                sessionId,
-                history,
+            this.batch(() => {
+                this.dispatch({
+                    type: "history/set",
+                    sessionId,
+                    history,
+                });
+                for (const event of history?.events || []) {
+                    this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
+                }
             });
-            for (const event of history?.events || []) {
-                this.reconcileOutboxAgainstEvent(sessionId, event, { exact: true });
-            }
 
             const hadChatBefore = Array.isArray(currentHistory?.chat) && currentHistory.chat.length > 0;
             if (preserveChatView && !hadChatBefore) {

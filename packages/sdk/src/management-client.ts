@@ -583,6 +583,7 @@ function sessionViewFromCmsRow(row: SessionRow): PilotSwarmSessionView {
         orchestrationVersion: undefined,
         createdAt: row.createdAt.getTime(),
         updatedAt: row.updatedAt?.getTime(),
+        ...(row.deletedAt ? { deletedAt: row.deletedAt.getTime() } : {}),
         iterations: row.currentIteration ?? 0,
         parentSessionId: row.parentSessionId ?? undefined,
         viewerGroupId: row.groupId ?? undefined,
@@ -625,6 +626,7 @@ export interface PilotSwarmSessionView {
     orchestrationVersion?: string;
     createdAt: number;
     updatedAt?: number;
+    deletedAt?: number;
     iterations?: number;
     parentSessionId?: string;
     /** The requesting viewer's private group placement for this session's root. */
@@ -699,6 +701,20 @@ export interface ListSessionsPageOptions {
     includeDeleted?: boolean;
     /** Restrict the page to system sessions, regular sessions, or keep both. */
     systemFilter?: "all" | "only" | "exclude";
+    /**
+     * Optional inclusive lower bound (epoch ms or Date) on `updated_at` for
+     * incremental delta sync.
+     *
+     * Delta callers MUST:
+     * 1. Pass `includeDeleted: true` to receive soft-delete tombstones (`deletedAt`),
+     *    because soft deletion updates both `deleted_at` and `updated_at` and the
+     *    default `includeDeleted: false` hides deleted rows.
+     * 2. Subtract a safety overlap window (`>= 2,000 ms`, e.g. `lastCutoffMs - 2_000`)
+     *    and deduplicate by `sessionId`, because `sessions.updated_at` uses
+     *    PostgreSQL transaction-start `now()` so a transaction that started before
+     *    the cutoff and committed after it carries `updated_at < cutoff`.
+     */
+    updatedAfter?: number | Date | null;
     /** When set, restrict rows to what this principal can read (viewer-scoped listing). */
     viewer?: { provider: string; subject: string; systemVisible?: boolean } | null;
     /** When set, root rows carry this principal's private group placement as viewerGroupId. */
@@ -1034,6 +1050,7 @@ export class PilotSwarmManagementClient {
     private _catalog: SessionCatalog | null = null;
     private _factStore: FactStore | null = null;
     private _graphStore: GraphStore | null = null;
+    private _provider: any = null;
     private _duroxideClient: any = null;
     private _modelProviders: ModelProviderRegistry | null = null;
     private _systemAgents: AgentConfig[] = [];
@@ -1096,6 +1113,7 @@ export class PilotSwarmManagementClient {
         } else {
             throw new Error(`Unsupported duroxide store URL: ${storage.duroxide.url}`);
         }
+        this._provider = provider;
         this._duroxideClient = new Client(provider);
 
         // Create CMS catalog
@@ -1163,7 +1181,24 @@ export class PilotSwarmManagementClient {
             this._catalog = null;
         }
         this._duroxideClient = null;
+        this._provider = null;
         this._started = false;
+    }
+
+    /**
+     * @internal Expose initialized storage pools so a co-located PilotSwarmClient
+     * can bind via `_startOnShared(...)` without opening duplicate PG pools.
+     */
+    _sharedClientStorage(): { provider: any; catalog: SessionCatalog; factStore: FactStore } {
+        this._ensureStarted();
+        if (!this._provider || !this._catalog || !this._factStore) {
+            throw new Error("PilotSwarmManagementClient shared storage is not initialized.");
+        }
+        return {
+            provider: this._provider,
+            catalog: this._catalog,
+            factStore: this._factStore,
+        };
     }
 
     private async _readJsonValue<T>(sessionId: string, key: string): Promise<T | null> {
@@ -1345,12 +1380,21 @@ export class PilotSwarmManagementClient {
             if (!cursorSessionId) throw new Error("cursor.sessionId must be a non-empty string");
         }
 
+        let updatedAfterDate: Date | null = null;
+        if (opts.updatedAfter != null) {
+            updatedAfterDate = opts.updatedAfter instanceof Date
+                ? opts.updatedAfter
+                : new Date(opts.updatedAfter);
+            assertValidDate(updatedAfterDate, "updatedAfter");
+        }
+
         const rows = await this._catalog!.listSessionsPage({
             limit: limit + 1,
             cursorUpdatedAt,
             cursorSessionId,
             includeDeleted: opts.includeDeleted,
             systemFilter,
+            updatedAfter: updatedAfterDate,
             viewer: opts.viewer ?? null,
             placement: opts.placement ?? null,
         });
