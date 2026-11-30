@@ -76,6 +76,9 @@ export const WORKFLOW_TOOL_GLYPHS = Object.freeze({
         h("circle", { cx: "12", cy: "18", r: "2.6" }), h("path", { d: "M8.6 6h6.8" }), h("path", { d: "M7.4 8.3l3.2 7.4" }), h("path", { d: "M16.6 8.3l-3.2 7.4" })),
     workflows: () => glyph(h("path", { d: "M9 6h11" }), h("path", { d: "M9 12h11" }), h("path", { d: "M9 18h11" }),
         h("path", { d: "M4.5 6h.01" }), h("path", { d: "M4.5 12h.01" }), h("path", { d: "M4.5 18h.01" })),
+    // Owner, 2026-11-30T03:17Z: the run shown: two nodes of a graph and a play mark (it is running, or ran).
+    run: () => glyph(h("circle", { cx: "6", cy: "6", r: "2.6" }), h("circle", { cx: "6", cy: "18", r: "2.6" }), h("path", { d: "M6 8.6v6.8" }),
+        h("path", { d: "M12.5 7.5l8 4.5-8 4.5z" })),
     "start-another": () => glyph(h("path", { d: "M20 12a8 8 0 1 1-2.3-5.7" }), h("path", { d: "M20 4v4h-4" }), h("path", { d: "M10 9l5 3-5 3z" })),
     "chevron-down": () => glyph(h("path", { d: "m7 10 5 5 5-5" })),
     yaml: () => glyph(h("path", { d: "M8 7l-5 5 5 5" }), h("path", { d: "M16 7l5 5-5 5" }), h("path", { d: "M14 4l-4 16" })),
