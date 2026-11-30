@@ -320,18 +320,33 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
         if (result?.ok) setTab({ sessionRevision: "newest" });
         else setPackageNotice(sessionRefusal("Update refused", result, "the newer version was not taken."));
     };
-    // Review R4-3, R5-1: this row owns the focus after a Package choice. Once the action settles, and only while this row is
-    // shown for the same definition and revision, a focus lost from the row goes to Package, else the package action left,
-    // else the Rev picker, each searched in this row only. Leaving the definition or revision cancels it.
+    // Review R4-3, R5-1, R6-1, R6-2: this row owns the focus after a package action (Make a copy, Use it for the next
+    // Workflow; from Package on a phone, a button of its own elsewhere). The action takes a ticket { definitionId,
+    // fromRevision, expectedRevision } (Use newer: the revision it adds; Make a copy: fromRevision). When it settles, one
+    // frame later, the focus moves only if every condition holds:
+    //   the row          | still mounted and connected, for the ticket's definition     | else: nothing
+    //   its revision     | fromRevision or expectedRevision                              | else: nothing
+    //   the focus        | none, the body, or a removed element (Package, Use newer)     | on any connected element: left alone
+    // and then goes to the first of Package, Make a copy, Use newer, the Rev picker that is in this row. The ticket is
+    // cancelled on unmount (a copy shown, another definition) and on a change to any other revision.
     const rowRef = React.useRef(null);
     const handoff = React.useRef(null);
-    React.useEffect(() => () => {
+    const shownNow = React.useRef(null);
+    shownNow.current = { definitionId: definition.definitionId, revision };
+    const cancelHandoff = () => {
         const pending = handoff.current;
         handoff.current = null;
         if (pending?.frame && typeof window !== "undefined") window.cancelAnimationFrame(pending.frame);
+    };
+    React.useEffect(() => cancelHandoff, []);
+    React.useEffect(() => {
+        const pending = handoff.current;
+        if (pending && (pending.definitionId !== definition.definitionId
+            || (revision !== pending.fromRevision && revision !== pending.expectedRevision))) cancelHandoff();
     }, [definition.definitionId, revision]);
-    const runPackageAction = async action => {
-        const ticket = { frame: 0 };
+    const runPackageAction = async (action, expectedRevision = revision) => {
+        cancelHandoff();
+        const ticket = { definitionId: definition.definitionId, fromRevision: revision, expectedRevision, frame: 0 };
         handoff.current = ticket;
         await action();
         if (handoff.current !== ticket || typeof window === "undefined") return;
@@ -339,20 +354,24 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
             if (handoff.current !== ticket) return;
             handoff.current = null;
             const row = rowRef.current;
-            if (!row?.isConnected) return;
+            const shown = shownNow.current;
+            if (!row?.isConnected || shown.definitionId !== ticket.definitionId) return;
+            if (shown.revision !== ticket.fromRevision && shown.revision !== ticket.expectedRevision) return;
             const active = document.activeElement;
-            if (active && active !== document.body && !row.contains(active)) return;
-            const target = row.querySelector("[data-action='package']")
-                ?? row.querySelector(":is([data-action='copy'], [data-action='use-newer']):not([hidden] *)")
-                ?? row.querySelector(".ps-wf-picker.is-revision select");
+            if (active && active !== document.body && active.isConnected) return;
+            const target = ["[data-action='package']", "[data-action='copy']", "[data-action='use-newer']", ".ps-wf-picker.is-revision select"]
+                .map(selector => row.querySelector(`${selector}:not([hidden] *)`)).find(Boolean);
             target?.focus();
         });
     };
+    // Use it for the next Workflow adds the definition's next revision.
+    const newerRevision = definition.revisions.reduce((top, item) => Math.max(top, item.revision ?? 0), 0) + 1;
     const packageActions = [
-        packageWords && mayChange ? { action: "copy", label: "Make a copy", glyph: "copy", disabled: packageBusy !== null, onClick: copy,
+        packageWords && mayChange ? { action: "copy", label: "Make a copy", glyph: "copy", disabled: packageBusy !== null,
+            onClick: () => runPackageAction(copy),
             title: packageBusy === "copy" ? "Making a copy…" : `make an editable copy of ${definition.name} in this session, at revision 1` } : null,
         packageWords?.update && mayChange ? { action: "use-newer", label: "Use it for the next Workflow", glyph: "use-newer", disabled: packageBusy !== null,
-            onClick: useNewer, title: packageBusy === "update" ? "Taking it…"
+            onClick: () => runPackageAction(useNewer, newerRevision), title: packageBusy === "update" ? "Taking it…"
                 : `${packageWords.update}: Workflows already started keep the version they started with` } : null,
     ].filter(Boolean);
     const removeButton = commands ? h(WorkflowToolButton, { label: "Delete…", glyph: "delete", "data-action": "delete", disabled: !deleteEnabled, title: deleteTitle,
@@ -370,7 +389,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
             // package's locked definition) and Use it for the next Workflow (its newer version). Review R3-4: a phone with
             // both has one Package icon that opens them (seven 44 px targets do not fit a 320 px phone's row).
             h(DefinitionActions, { definition, revision, read, decisionBlocked, tab, setTab },
-                compact && packageActions.length > 1 ? h(PackageMenu, { items: packageActions, onChoose: runPackageAction })
+                compact && packageActions.length > 1 ? h(PackageMenu, { items: packageActions })
                     : packageActions.map(item => h(WorkflowToolButton, { key: item.action, label: item.label, glyph: item.glyph, "data-action": item.action,
                         disabled: item.disabled, title: item.title, onClick: item.onClick })),
                 removeButton),
@@ -426,10 +445,10 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
  * Review header-two-rows R3-4: a phone's Package icon, for a package's locked definition with a newer version: it opens a
  * small group under the row with Make a copy and Use it for the next Workflow (`items`: { action, label, glyph, title,
  * disabled, onClick }), each two taps away. Escape, a tap outside or a choice closes it; Escape returns to the icon.
- * Review R4-3, R5-1: a choice returns the focus to Package at once; the Definition view hands it on once the action settles
- * (`onChoose(run)`, its runPackageAction).
+ * Review R4-3: a choice returns the focus to Package at once; the Definition row hands it on once the action settles
+ * (its runPackageAction).
  */
-function PackageMenu({ items, onChoose }) {
+function PackageMenu({ items }) {
     const [open, setOpen] = React.useState(false);
     const id = `wf-package-${React.useId().replace(/:/g, "")}`;
     const wrap = React.useRef(null);
@@ -442,7 +461,7 @@ function PackageMenu({ items, onChoose }) {
         return () => document.removeEventListener("pointerdown", dismiss, true);
     }, [open]);
     const close = () => { setOpen(false); wrap.current?.querySelector("[data-action='package']")?.focus(); };
-    const choose = item => { close(); onChoose(item.onClick); };
+    const choose = item => { close(); item.onClick(); };
     return h("span", { ref: wrap, className: "ps-wf-package",
         onKeyDown: event => { if (open && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); } } },
         h(WorkflowToolButton, { label: "Package", glyph: "package", "data-action": "package", "aria-expanded": open, "aria-controls": id,
