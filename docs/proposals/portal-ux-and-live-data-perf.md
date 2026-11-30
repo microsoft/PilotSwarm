@@ -225,6 +225,7 @@ PERFORM pg_notify(
 
 | Subsystem | Repository Path | Line Anchors (`3af323998`) |
 |---|---|---|
+| Implementation plan, Before/After benchmarks & UX verification | `docs/proposals/portal-ux-and-live-data-perf/` | `implementation-plan.md`, `benchmarks-and-report.md`, `live-browser-ux-verification.md` |
 | Express static, SPA & WS attach | `packages/app/web/server.js` | `33-49`, `113-118`, `304-394` |
 | Vite chunk config & license notices | `packages/app/web/vite.config.ts`, `packages/app/web/third-party-notices.js` | `19-67`, `15-102` |
 | Build freshness test | `packages/app/web/test/build-freshness.test.mjs` | `1-74` |
