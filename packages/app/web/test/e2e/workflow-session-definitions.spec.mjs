@@ -844,57 +844,93 @@ for (const [width, height] of [[320, 640], [390, 844], [844, 390]]) {
             await expect(main.locator('[data-field="package-notice"]')).toContainText("Update refused");
             await expect(pack).toBeFocused();
             // Use it for the next Workflow, two taps away, takes the newer version; the newer version shown has no newer one,
-            // so Package gives way to Make a copy.
+            // so Package gives way to Make a copy, which takes the focus (review R6-1).
             state.updateRefused = false;
             await pack.click();
             await group.locator('[data-action="use-newer"]').click();
             await expect.poll(() => state.updates.length).toBe(2);
             await expect(row.locator('[data-action="package"]')).toHaveCount(0);
             await expect(row.locator('[data-action="copy"]')).toBeVisible();
+            await expect(row.locator('[data-action="copy"]')).toBeFocused();
             expect(errors).toEqual([]);
         });
     });
 }
 
-// Review header-two-rows R5-1: the Definition row owns the focus after a Package choice. A choice whose action settles after
-// the person switched to another definition moves no focus in the definition now shown.
-// Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs -g "R5-1" (from packages/app/web, after build).
-test.describe("R5-1: a phone (390 x 844, touch)", () => {
-    test.use({ hasTouch: true, isMobile: true });
-    test("R5-1: a Package choice that settles after a switch to another definition moves no focus there", async ({ page }) => {
-        await page.setViewportSize({ width: 390, height: 844 });
-        const errors = [];
-        page.on("pageerror", collectPageErrors(errors));
-        const state = await routePackages(page);
-        state.made = true;
-        await page.goto(`http://127.0.0.1:${stub.port}/?session=${COORD_ID}`);
-        const main = await showPanel(page);
-        const definitions = main.getByRole("combobox", { name: "Definition", exact: true });
-        const locked = main.locator('.ps-wf-bar.is-def-actions[data-session-definition="locked"]');
-        // A second definition to switch to: Make a copy (two taps) shows the copy; then back to the locked one.
-        await locked.locator('[data-action="package"]').click();
-        await locked.getByRole("group", { name: "Package" }).locator('[data-action="copy"]').click();
-        await expect.poll(() => state.copies.length).toBe(1);
-        await expect(main).toHaveAttribute("data-definition", "release-watch");
-        await definitions.selectOption("def-pkg");
-        await expect(main).toHaveAttribute("data-definition", "release-tools/release-watch");
-        // Use it for the next Workflow, held; the person switches to the copy; the focus is nowhere in particular.
-        let release;
-        state.updateGate = new Promise((resolve) => { release = resolve; });
-        await locked.locator('[data-action="package"]').click();
-        await locked.getByRole("group", { name: "Package" }).locator('[data-action="use-newer"]').click();
-        await expect.poll(() => state.updates.length).toBe(1);
-        await definitions.selectOption("def-copy");
-        await expect(main).toHaveAttribute("data-definition", "release-watch");
-        await page.evaluate(() => document.activeElement?.blur());
-        expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
-        release();
-        await page.waitForTimeout(800);
-        expect(await page.evaluate(() => document.activeElement === document.body), "no focus moved into the definition shown").toBe(true);
-        await expect(main).toHaveAttribute("data-definition", "release-watch");
-        expect(errors).toEqual([]);
-    });
-});
+// Review header-two-rows R5-1, R6-1, R6-2: the Definition row owns the focus after a package action (Package on a phone, its
+// own button on a desktop). One table, on a phone and on a desktop:
+//   (a) Use newer succeeds: the button pressed is gone; the focus lands on Make a copy.
+//   (b) Use newer is refused: the focus stays where the action left it (Package; the desktop's Use newer).
+//   (c) the person moves the focus to Compare while it is pending, then it is refused: the focus stays on Compare.
+//   (d) the person switches to another definition while it is pending, then it succeeds: no focus moves in the view shown.
+// Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs -g "R6 focus" (from packages/app/web, after build).
+for (const [layout, size, touch] of [["390", { width: 390, height: 844 }, true], ["1440", { width: 1440, height: 900 }, false]]) {
+    for (const [name, outcome] of [["(a) success", "success"], ["(b) refused", "refused"], ["(c) focus moved to Compare, refused", "moved"],
+        ["(d) another definition, success", "switched"]]) {
+        test(`R6 focus (${layout}) ${name}: the package action's focus handoff`, async ({ browser }) => {
+            const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+            const page = await context.newPage();
+            const errors = [];
+            page.on("pageerror", collectPageErrors(errors));
+            const state = await routePackages(page);
+            state.made = true;
+            await page.goto(`http://127.0.0.1:${stub.port}/?session=${COORD_ID}`);
+            const main = await showPanel(page);
+            const row = main.locator('.ps-wf-body > .ps-wf-bar.is-def-actions');
+            const locked = main.locator('.ps-wf-bar.is-def-actions[data-session-definition="locked"]');
+            const definitions = main.getByRole("combobox", { name: "Definition", exact: true });
+            const act = async (action) => {
+                if (touch) {
+                    await locked.locator('[data-action="package"]').click();
+                    await locked.getByRole("group", { name: "Package" }).locator(`[data-action="${action}"]`).click();
+                } else await locked.locator(`[data-action="${action}"]`).click();
+            };
+            if (outcome === "switched") {
+                // A second definition to switch to: Make a copy shows the copy; then back to the locked one.
+                await act("copy");
+                await expect.poll(() => state.copies.length).toBe(1);
+                await expect(main).toHaveAttribute("data-definition", "release-watch");
+                await definitions.selectOption("def-pkg");
+                await expect(main).toHaveAttribute("data-definition", "release-tools/release-watch");
+            }
+            let release;
+            state.updateGate = new Promise((resolve) => { release = resolve; });
+            state.updateRefused = outcome === "refused" || outcome === "moved";
+            await act("use-newer");
+            await expect.poll(() => state.updates.length).toBe(1);
+            const left = touch ? locked.locator('[data-action="package"]') : locked.locator('[data-action="use-newer"]');
+            if (outcome === "moved") {
+                await row.getByRole("button", { name: "Compare", exact: true }).focus();
+            } else if (outcome === "switched") {
+                await definitions.selectOption("def-copy");
+                await expect(main).toHaveAttribute("data-definition", "release-watch");
+                await page.evaluate(() => document.activeElement?.blur());
+            } else {
+                await expect(left).toBeFocused();
+            }
+            release();
+            if (outcome === "success") {
+                await expect(row.locator('[data-action="use-newer"]')).toHaveCount(0);
+                await expect(row.locator('[data-action="package"]')).toHaveCount(0);
+                await expect(row.locator('[data-action="copy"]')).toBeFocused();
+            } else if (outcome === "refused") {
+                await expect(main.locator('[data-field="package-notice"]')).toContainText("Update refused");
+                await page.waitForTimeout(300);
+                await expect(left).toBeFocused();
+            } else if (outcome === "moved") {
+                await expect(main.locator('[data-field="package-notice"]')).toContainText("Update refused");
+                await page.waitForTimeout(300);
+                await expect(row.getByRole("button", { name: "Compare", exact: true })).toBeFocused();
+            } else {
+                await page.waitForTimeout(800);
+                expect(await page.evaluate(() => document.activeElement === document.body), "no focus moved into the definition shown").toBe(true);
+                await expect(main).toHaveAttribute("data-definition", "release-watch");
+            }
+            expect(errors).toEqual([]);
+            await context.close();
+        });
+    }
+}
 
 // Final review FUI-F1: on a phone held sideways (844 x 390, a touch screen) a session's definition keeps its 44 px targets as at
 // 390 px: the Start dialog's controls (portalled out of the tab), the Delete… at the end of the line under the pickers, and a
