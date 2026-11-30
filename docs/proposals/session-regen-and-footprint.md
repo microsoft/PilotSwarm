@@ -27,7 +27,7 @@ a new `session.db`, a new `checkpoints/` dir, a new workspace. The new
 transcript starts from a **ResumePackage** distilled from the old epoch by a
 fresh-context Distiller, not from the degraded in-window summary.
 
-Regeneration is callable from the API, TUI, portal, MCP — and **by the
+Regeneration is callable from the API, portal, MCP — and **by the
 session's own LLM as a tool**, which in turn requires that both the LLM and
 the operator can measure how degraded the session is. That sensor is the
 **footprint** surface (§11).
@@ -112,7 +112,7 @@ and files differ.
 ```mermaid
 sequenceDiagram
     autonumber
-    participant C as Caller<br/>(API / MCP / TUI / LLM tool)
+    participant C as Caller<br/>(API / MCP / portal / LLM tool)
     participant O as Orchestration<br/>session-S (1.0.67)
     participant A as Activities
     participant D as Distiller<br/>(ephemeral session)
@@ -424,7 +424,7 @@ GC.
 ### 6.6 What deliberately does NOT change
 
 **CMS `session_events` is untouched by regeneration.** Regen compacts what
-the *LLM carries*, not the user-visible history — the portal/TUI timeline
+the *LLM carries*, not the user-visible history — the portal timeline
 stays continuous across the flip, with an epoch-divider row rendered from
 the `session.epoch_committed` event. `seq` cursors keep working. Consumers
 that reconstruct conversation across the boundary (`debug_session`,
@@ -580,7 +580,7 @@ belongs to a root session, visible in that tree, and nothing else.
   all of a tree's machinery collects in one visible place.
 - **Well-defined name**: `agentId: "regen-distiller"`, title
   `Regen Distiller — <shortId> e<from>→e<to>`.
-- **Read-only to users**: the portal/TUI render a distinct icon (the
+- **Read-only to users**: the portal render a distinct icon (the
   distiller gets an alembic) and no prompt input. Its transcript and
   events are fully inspectable — the session IS the trace: `user.message`
   carries the exact distiller input, `assistant.message` the raw output,
@@ -748,7 +748,7 @@ see it: the `session.regenerate_*` events ride the normal feed, the epoch
 chip and `assessment.level` headline ride `get_session_detail`, and
 `getSessionFootprint` returns the full footprint.
 
-### 10.1 Manage-session UX (portal + TUI)
+### 10.1 Manage-session UX (portal + portal)
 
 Regen lives inside the existing **Manage session** modal
 (web-app.js:2128 — today: rename / model / sharing), not as a new
@@ -772,10 +772,10 @@ top-level control:
   row (the shared ui-core renderer already degrades gracefully on unknown
   event types — history.js:843-849 — so the styled divider is additive
   polish); the epoch chip increments.
-- **TUI parity** rides the shared spine: a `regenerateSession` entry in
+- **portal parity** rides the shared spine: a `regenerateSession` entry in
   ui-core's `UI_COMMANDS` dispatched through the same controller →
-  transport path the portal uses, surfaced in the TUI's manage menu with
-  the same health line and confirm; no TUI-only code paths.
+  transport path the portal uses, surfaced in the portal's manage menu with
+  the same health line and confirm; no terminal-only code paths.
 - Rollback UX stays minimal in M2 (API/MCP only); a picker over retained
   epochs can come with M4 alongside the policy work.
 
@@ -924,7 +924,7 @@ dehydrated session.
   `get_session_metrics` and inside `debug_session` (both already use the
   isolated per-axis `grab()` pattern, observability.ts:37-83); headline
   fields (`epoch`, `utilization`, `assessment.level`) on
-  `get_session_detail` and the portal/TUI panel; and the `context_health`
+  `get_session_detail` and the portal panel; and the `context_health`
   LLM tool (same object minus fleet axes, plus the recommendation string).
 - **Escalation ladder**, all fed by the same counters:
   1. **Visibility** — the tool/API above.
@@ -1049,7 +1049,7 @@ deletions — if the key scheme ever changes, that test is what fails.
 
 Everything is additive: new ops (old clients never call them), new
 detail/footprint fields (unknown JSON ignored), new event types (graceful
-UI fallback). A newer TUI against an older server gets a clean
+UI fallback). A newer portal against an older server gets a clean
 unknown-operation error. The proposal depends only on stable
 `createSession`/`resumeSession` plus tar-the-whole-dir; SDK upgrades that
 change the session dir's internal layout are absorbed automatically (the
@@ -1265,7 +1265,7 @@ MCP:
   (per-axis `grab` isolation: a footprint failure degrades that axis, not
   the whole call); headline fields on `get_session_detail`.
 
-Manage-modal UX (portal + TUI via the shared ui-core spine):
+Manage-modal UX (portal + portal via the shared ui-core spine):
 
 - Health section renders the footprint (epoch, gauge, assessment +
   reasons) on modal open.
@@ -1276,8 +1276,8 @@ Manage-modal UX (portal + TUI via the shared ui-core spine):
 - While `state.regen` is set: "regenerating" chip from the status signal;
   afterwards: epoch divider row in the timeline (fallback label at
   minimum) and the epoch chip increments.
-- TUI: the same `UI_COMMANDS` entry drives the same flow — assert no
-  TUI-only dispatch path exists.
+- portal: the same `UI_COMMANDS` entry drives the same flow — assert no
+  terminal-only dispatch path exists.
 
 ### 15.12 Parent-initiated regen (`regenerate_agent`)
 
@@ -1393,7 +1393,7 @@ Self-regen e2e (the loop the sensor exists for — agent regens itself):
    sender / parent-of checks shipping in the same milestone).
 3. **M2 — UX + refusal semantics**: Regenerate in the Manage modal with
    footprint readout and the `regenEligibility` read model; refusal-event
-   handling on every surface; status/rebuilding chips; epoch divider; TUI
+   handling on every surface; status/rebuilding chips; epoch divider; portal
    parity.
 4. **M3 — Distiller as a service session + map-reduce**: the distiller
    becomes an orchestration-modeled **service session** under the root

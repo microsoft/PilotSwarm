@@ -1016,7 +1016,7 @@ function onWebFontsLoaded(callback) {
  * The pane's own truth for content width, in character columns.
  *
  * Character-cell panes (chat code fences and tables, the sequence grid, the
- * stats boxes) were sized from the legacy TUI layout model's split of a
+ * stats boxes) were sized from the legacy terminal layout model's split of a
  * window-level probe — a model that knows nothing about the portal's
  * draggable grid columns, so its imagined pane widths drift arbitrarily far
  * from the real ones. Content rendered for the imagined width then spills
@@ -1185,7 +1185,7 @@ function normalizeLines(lines) {
 
 function resolveColor(theme, token) {
     if (!token) return undefined;
-    return theme?.tui?.[token] || theme?.terminal?.[token] || theme?.page?.[token] || token;
+    return theme?.palette?.[token] || theme?.terminal?.[token] || theme?.page?.[token] || token;
 }
 
 function runsToText(runs = []) {
@@ -1253,17 +1253,17 @@ function applyDocumentTheme(themeId) {
     const root = document.documentElement;
     root.style.setProperty("--ps-page-background", theme.page.background);
     root.style.setProperty("--ps-page-foreground", theme.page.foreground);
-    root.style.setProperty("--ps-surface", theme.tui.surface);
-    root.style.setProperty("--ps-background", theme.tui.background);
-    root.style.setProperty("--ps-foreground", theme.tui.foreground);
-    root.style.setProperty("--ps-muted", theme.tui.gray);
-    root.style.setProperty("--ps-border", theme.tui.border || theme.tui.gray);
+    root.style.setProperty("--ps-surface", theme.palette.surface);
+    root.style.setProperty("--ps-background", theme.palette.background);
+    root.style.setProperty("--ps-foreground", theme.palette.foreground);
+    root.style.setProperty("--ps-muted", theme.palette.gray);
+    root.style.setProperty("--ps-border", theme.palette.border || theme.palette.gray);
     // UX2D-F7: a form control's edge, 3:1 against the background and the panel (themeControlBorder).
-    root.style.setProperty("--ps-control-border", themeControlBorder(theme) || theme.tui.border || theme.tui.gray);
-    root.style.setProperty("--ps-selection-background", theme.tui.selectionBackground);
-    root.style.setProperty("--ps-selection-foreground", theme.tui.selectionForeground);
-    root.style.setProperty("--ps-highlight-background", theme.tui.activeHighlightBackground);
-    root.style.setProperty("--ps-highlight-foreground", theme.tui.activeHighlightForeground);
+    root.style.setProperty("--ps-control-border", themeControlBorder(theme) || theme.palette.border || theme.palette.gray);
+    root.style.setProperty("--ps-selection-background", theme.palette.selectionBackground);
+    root.style.setProperty("--ps-selection-foreground", theme.palette.selectionForeground);
+    root.style.setProperty("--ps-highlight-background", theme.palette.activeHighlightBackground);
+    root.style.setProperty("--ps-highlight-foreground", theme.palette.activeHighlightForeground);
     root.style.setProperty("--ps-modal-backdrop", theme.page.modalBackdrop);
     root.style.setProperty("--ps-modal-background", theme.page.modalBackground);
     root.style.setProperty("--ps-modal-border", theme.page.modalBorder);
@@ -1276,10 +1276,10 @@ function applyDocumentTheme(themeId) {
     // through resolveColor(). The stylesheet already referenced these names in
     // a dozen rules; nothing published them, so those rules either fell back to
     // a hardcoded GitHub hex in every theme or were invalid and did nothing.
-    root.style.setProperty("--ps-accent", theme.tui.cyan);
-    root.style.setProperty("--ps-success", theme.tui.green);
-    root.style.setProperty("--ps-warning", theme.tui.yellow);
-    root.style.setProperty("--ps-danger", theme.tui.red);
+    root.style.setProperty("--ps-accent", theme.palette.cyan);
+    root.style.setProperty("--ps-success", theme.palette.green);
+    root.style.setProperty("--ps-warning", theme.palette.yellow);
+    root.style.setProperty("--ps-danger", theme.palette.red);
     // Text colours for code and files (the Workspace tab): the theme's own,
     // each one readable on the panel (themeCodeColors checks 4.5:1).
     const code = themeCodeColors(theme);
@@ -2377,7 +2377,7 @@ const Line = React.memo(function Line({ line, theme, className = "" }) {
     if (line.kind === "systemNotice") {
         return React.createElement(SystemNoticeLine, { line, theme });
     }
-    // Checked before `kind`: the canvas-action line carries runs for the TUI
+    // Checked before `kind`: the canvas-action line carries runs for the host
     // but the portal renders it as its own collapsed row, not as those runs.
     if (line.canvasAction) {
         return React.createElement(CanvasActionLine, { line, theme });
@@ -2743,7 +2743,7 @@ function isDiffArtifact(filename, contentType) {
 }
 
 /**
- * Drop the TUI's "(press a to download)" tail that the shared link decorator
+ * Drop the host's "(press a to download)" tail that the shared link decorator
  * appends after an artifact link.
  *
  * It arrives as ordinary text immediately following the link, so it survives
@@ -3212,7 +3212,7 @@ function renderInlineMarkdown(source, theme, keyPrefix = "md") {
     const tokens = tokenizeInlineMarkdown(source);
     return tokens.map((token, index) => {
         const key = `${keyPrefix}:${index}`;
-        // The shared decorator appends the TUI's download hint as plain text
+        // The shared decorator appends the host's download hint as plain text
         // right after the artifact link; the portal drops it.
         if (index > 0 && tokens[index - 1]?.type === "link" && parseArtifactHref(tokens[index - 1]?.href)) {
             const stripped = stripArtifactDownloadHint(token.text || "");
@@ -4563,7 +4563,7 @@ function parseStructuredChatBlocks(lines = []) {
 }
 
 function StructuredChatBlocks({ lines, theme, controller = null }) {
-    // canvasUpdate-flagged lines are the TUI's affordance (an artifact link
+    // canvasUpdate-flagged lines are the host's affordance (an artifact link
     // for a host that cannot render the canvas). In the browser the canvas
     // pane updating IS the signal, so the chat skips them outright — desktop
     // and mobile share this renderer, so one filter covers both.
@@ -5349,7 +5349,7 @@ function ScrollLinesPanel({ title, titleRight = null, color, focused, actions, l
  * lives here instead, at a fixed spot the eye can return to — so switching
  * sessions no longer reflows the list.
  *
- * Web-only by construction: the TUI renders `row.detailRuns` itself and is
+ * Web-only by construction: the host renders `row.detailRuns` itself and is
  * untouched by this.
  */
 const SESSION_DETAIL_NONE = "—";
@@ -5832,7 +5832,7 @@ const SessionListRow = React.memo(function SessionListRow({
  * which is unreadable without a legend.
  *
  * Both runs are tagged by the selector precisely so a host can do this; the
- * TUI renders text+colour, ignores the tags, and keeps its glyphs.
+ * host renders text+colour, ignores the tags, and keeps its glyphs.
  */
 function portalRowRuns(runs, theme) {
     if (!Array.isArray(runs)) return { statusColor: null, rest: runs };
@@ -5915,7 +5915,7 @@ function OwnerAvatar({ badge, size = "sm" }) {
 }
 
 /**
- * Drop the TUI-only text chips: the portal draws OwnerAvatar instead of the owner chip, and a chip for a Workflow's state
+ * Drop the terminal-only text chips: the portal draws OwnerAvatar instead of the owner chip, and a chip for a Workflow's state
  * (WorkflowStateChip) instead of its words (Workflow Simplified, S2).
  */
 function withoutOwnerChip(runs) {
@@ -5949,7 +5949,7 @@ function WorkflowStateChip({ state }) {
 
 /**
  * Plan 4 (F1): a desktop row's title runs, split where its suffixes start. `title`: the runs before the first suffix (the
- * name, and the "Has Workflows" mark after it); `suffixes`, in ui/core's order, which the TUI's line also follows: the
+ * name, and the "Has Workflows" mark after it); `suffixes`, in ui/core's order, which the host's line also follows: the
  * Workflow's state ("state", drawn as its chip), the [+N] badge ("badge"), and the runs after them, the pause and timer
  * marks ("marks"). Without a state or a badge there is nothing to split: the marks follow the name in the title.
  */
@@ -11856,7 +11856,7 @@ function PromptComposer({ controller, mobile, compact = false, active = true, on
                 // Arrow keys are NOT intercepted while text is edited: the
                 // textarea's native cursor movement understands soft-wrapped
                 // lines and goal columns; onSelect mirrors every move into the
-                // shared model. (The old hijack routed through the TUI's
+                // shared model. (The old hijack routed through the host's
                 // logical-line cursor and made Down jump whole paragraphs
                 // inside wrapped text.) Only ↑ from an empty box selects the
                 // latest queued message, and ↑/↓ cycle while one is selected
@@ -16740,7 +16740,7 @@ function AdminWorkersPane({ controller, view, mobile = false }) {
     const counts = workers.counts || {};
     // Liveness is heartbeat recency (~20s beats, 90s window): a static
     // snapshot rots into "0 live" while the pane sits open. Poll while
-    // mounted; the TUI refreshes on `r`.
+    // mounted; the host refreshes on `r`.
     React.useEffect(() => {
         const timer = window.setInterval(() => {
             void controller.refreshAdminWorkers();
@@ -17347,7 +17347,7 @@ function splitFrontmatter(text) {
 /**
  * Content-aware package-file preview: markdown renders as a document
  * (frontmatter as a meta strip), JSON pretty-prints, code highlights.
- * The TUI keeps its plain-text preview — this is portal presentation only.
+ * the host keeps its plain-text preview — this is portal presentation only.
  */
 function AdminWorkspacePreviewBody({ file, theme }) {
     const language = file.language || "text";
@@ -18857,7 +18857,7 @@ export function PilotSwarmWebApp({ controller, suspended = false, moa = null, vi
             style: {
                 // Continuous PIXEL split, minmax-clamped so neither pane can
                 // be dragged away or collapse behind your back. The old
-                // `${rows}fr` template rode the TUI's row-quantized layout —
+                // `${rows}fr` template rode the host's row-quantized layout —
                 // ~20px notches and threshold-triggered collapse flips.
                 // minmax(0,...): either pane may be dragged fully shut and
                 // pulled back open with the same seam. The handle clamps the

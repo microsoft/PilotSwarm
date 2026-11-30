@@ -95,7 +95,7 @@ client-supplied capability or owner selector may grant authority.
   publishing, pinning, scope changes, enablement, deletion and editor grants.
   Apply effective bypass authority in service pre-checks and atomic catalog
   authorization. Check source and destination independently on copy/republish.
-- **All surfaces:** portal, public API (REST and legacy RPC), Web-mode CLI/TUI,
+- **All surfaces:** portal, public API (REST and legacy RPC), Web-mode CLI/portal,
   MCP, package import/export and agent tools must agree. Non-system personal
   and recurring agents act with their owner's effective resource permissions,
   not raw admin status. Genuine system agents, including recurring system
@@ -194,7 +194,7 @@ with known token totals. Never use production conversations as fixtures.
 | System-session compatibility and accepted bypass | In both modes, admins can list/read/subscribe to system sessions and send prompts; ordinary-user visibility and existing lifecycle restrictions stay unchanged. Genuine system agents retain current cross-user session/package access and maintenance behavior. Characterize the admin-to-system-to-private-resource route with synthetic fixtures as an accepted phase 1 exception, not a test expecting denial |
 | Diagnostics | Worker health and adoption counts remain available without private names/files in ordinary diagnostic views; scan direct errors, logs, audit and usage payloads for seeded canary secrets. System-session transcripts/output are explicitly exempt from new phase 1 filtering |
 | Live access and cache invalidation | Open a foreign non-system session under unrestricted mode, activate cluster mode across two portal/worker replicas, reconnect and verify no further data; exercise share/editor revocation and stale viewer caches; admin system subscriptions continue to work |
-| Portal/TUI UX and performance | Admin controls, system-session chat and per-user accounting remain; inaccessible non-system sessions/packages and edit actions disappear; direct links fail safely; desktop/mobile views clear stale content; paginated lists and ledger queries avoid per-row authorization queries/unbounded fetch-and-filter |
+| Portal UX and performance | Admin controls, system-session chat and per-user accounting remain; inaccessible non-system sessions/packages and edit actions disappear; direct links fail safely; desktop/mobile views clear stale content; paginated lists and ledger queries avoid per-row authorization queries/unbounded fetch-and-filter |
 
 Authorization tests should primarily invoke real public APIs/tool handlers
 deterministically, not rely on an LLM choosing to attempt a forbidden action.

@@ -45,7 +45,7 @@ plugin/
 - `mode: "allowlist"` — only loaded non-system agents are creatable as top-level sessions.
 - `mode: "open"` — any session can be created (current behavior).
 - `allowGeneric` — whether blank sessions (no agent binding) are allowed.
-- `defaultAgent` — a preferred named agent hint for app UIs. The shared TUI/portal `n` shortcut still fast-starts a generic session when `allowGeneric=true`; `Shift+N` exposes the picker after model selection.
+- `defaultAgent` — a preferred named agent hint for app UIs. The shared portal `n` shortcut still fast-starts a generic session when `allowGeneric=true`; `Shift+N` exposes the picker after model selection.
 - `bundledAgents` — optional PilotSwarm-shipped named agents to make available in this app. Bundled agents are hidden unless explicitly listed. For example, `"generic-crawler"` enables the SDK's built-in crawler agent.
 - `protectSystem` — whether system sessions are deletion-protected (default `true`).
 
@@ -82,7 +82,7 @@ Named-agent sessions use a prefixed title format: `"Agent Title: <suffix>"`.
 
 | Stage | Generic session | Named agent session | System agent session |
 |-------|----------------|--------------------|--------------------|
-| Creation | No title (TUI shows shortId) | `"Alpha Agent: a1b2c3d4"` | `"Sweeper Agent"` (fixed) |
+| Creation | No title (portal shows shortId) | `"Alpha Agent: a1b2c3d4"` | `"Sweeper Agent"` (fixed) |
 | After summarization | `"Database Migration Plan"` | `"Alpha Agent: Database Migration Plan"` | Never summarized |
 | User override | `"My Custom Title"` | `"My Custom Title"` (prefix lost, user's choice) | Not allowed |
 
@@ -101,7 +101,7 @@ Named-agent sessions use a prefixed title format: `"Agent Title: <suffix>"`.
 - If policy is loaded and `mode=allowlist`:
   - Reject if no `agentName` provided and `allowGeneric=false`
   - Reject if `agentName` is not in the loaded non-system agent list
-- This is a convenience for early error messages in the TUI and CLI.
+- This is a convenience for early error messages in the portal and CLI.
 
 `PilotSwarmClient.createSessionForAgent(agentName, opts?)`:
 - New convenience method that resolves agent config, sets title/splash/agentId.
@@ -157,7 +157,7 @@ For each creatable agent, the following metadata comes from `.agent.md` frontmat
 - `namespace` — source plugin qualifier
 - `title` — display name (fallback: capitalized name)
 - `description` — one-line summary
-- `splash` — optional TUI banner
+- `splash` — optional portal banner
 
 ## Implementation Plan
 
@@ -195,7 +195,7 @@ New test file: `test/local/session-policy.test.js`
 | Agent namespacing | Worker | Agents have correct namespace from plugin source |
 | Deletion still protects system | CMS | `deleteSession()` on system session → rejected |
 
-### Phase 4: TUI integration
+### Phase 4: portal integration
 
 1. `n` key: show agent selector when policy present.
 2. Agent selector shows namespace-qualified agents with title + description.

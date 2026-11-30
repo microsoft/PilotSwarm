@@ -192,7 +192,7 @@ All three surfaces are thin shells over the mgmt API above — same validation, 
 
 ### `psctl` — the admin CLI (new)
 
-A new `psctl` binary for operators, distinct from the existing `pilotswarm` TUI. Lives in a new `packages/psctl/`. Connects to the same DB/mgmt API workers use.
+A new `psctl` binary for operators, distinct from the existing `pilotswarm` portal. Lives in a new `packages/psctl/`. Connects to the same DB/mgmt API workers use.
 
 ```
 psctl plugin upload ./my-plugin            # calls uploadPlugin()
@@ -206,7 +206,7 @@ psctl plugin sessions acme-pipelines       # calls listSessionsUsingPlugin()
 
 `psctl` stays small and scriptable — no interactive UX, every command exits non-zero on failure, machine-parseable output via `--json`. This is the tool that ends up in CI pipelines and admin scripts.
 
-### TUI (existing `pilotswarm` binary)
+### portal (existing `pilotswarm` binary)
 
 Admin mode (`Ctrl-Shift-A`, as proposed earlier) replaces the session-list + chat panes with a plugin/agent admin view. The primary actions are:
 
@@ -214,11 +214,11 @@ Admin mode (`Ctrl-Shift-A`, as proposed earlier) replaces the session-list + cha
 - **List / inspect**: the plugin tree on the left, `getPlugin` detail on the right.
 - **Remove**: confirmation dialog shows the `listSessionsUsingPlugin` result; refused if non-empty.
 
-No in-app editing of plugin source. The developer's editor is their editor; the TUI's job is "take the folder, put it in the DB."
+No in-app editing of plugin source. The developer's editor is their editor; the portal's job is "take the folder, put it in the DB."
 
 ### Portal
 
-Portal gets a `/admin` route backed by the same methods through the existing `browser-transport` shim ([browser-transport.js](../../packages/portal/src/browser-transport.js)). UX parity with the TUI — upload-from-folder action (an OS file picker selecting a directory), table listing installed plugins, remove button with the same session-impact confirm. No plugin authoring surface.
+Portal gets a `/admin` route backed by the same methods through the existing `browser-transport` shim ([browser-transport.js](../../packages/portal/src/browser-transport.js)). UX parity with the portal — upload-from-folder action (an OS file picker selecting a directory), table listing installed plugins, remove button with the same session-impact confirm. No plugin authoring surface.
 
 ## Loader Contract: Unpacked Folder → Runtime
 
@@ -278,7 +278,7 @@ Six shippable steps:
 
 **Step 5 — Session binding + resume.** `ManagedSession.plugins[]`. `unsatisfiable_plugins` state. Resume path fetches session-bound versions (whitelisted against the roster by name).
 
-**Step 6 — Admin surfaces.** Ship `psctl` (new `packages/psctl/`), the TUI Admin mode, and the portal `/admin` route — in that order. Each is a thin shell over Step 3's mgmt API; nothing bypasses it.
+**Step 6 — Admin surfaces.** Ship `psctl` (new `packages/psctl/`), the portal Admin mode, and the portal `/admin` route — in that order. Each is a thin shell over Step 3's mgmt API; nothing bypasses it.
 
 ## Open Questions
 

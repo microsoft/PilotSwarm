@@ -43,7 +43,7 @@ const cobalt2Theme = createTheme({
         brightCyan: "#80ffbb",
         brightWhite: "#ffffff",
     },
-    tui: {
+    palette: {
         surface: "#193549",
         activeHighlightBackground: "#0f5f91",
         activeHighlightForeground: "#ffffff",

@@ -1,6 +1,6 @@
 // Named branches (owner decision 2026-11-08T00:35Z), the minimal UI: a parallel step with branches says their
 // names instead of "Item N" in its Node panel (its Branches section and results table), a branch step says its branch,
-// the branch picker and a step's places name the branch, and the TUI's node details count and list branches by name.
+// the branch picker and a step's places name the branch, and the host's node details count and list branches by name.
 // Slice 2: the graph draws the branches as lanes side by side in one box (no stack), the parallel step leading into
 // each lane by an edge labelled with its name; the card, the box, a blocked join, why a visit was canceled and the
 // replay say "branch" (and its name) where a For each says "item".
@@ -11,9 +11,9 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
-    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore, selectWorkflowViewModal,
+    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore,
 } from "../src/index.js";
-import { workflowViewNodes } from "../src/workflow-tui.js";
+import { workflowViewNodes } from "../src/workflow-projection.js";
 import { formatWorkflowEventText } from "../src/workflow-sessions.js";
 import {
     projectWorkflow, workflowEventText, workflowDefinition, workflowItemList, workflowNodeLabel, workflowReplayFrames, workflowReplayLabel,
@@ -89,36 +89,8 @@ test("the Node panel names the branches: its Branches section, a blocked join, t
     assert.match(forEach, /<span>Item<\/span><select[^>]*data-field="branch"/);
 });
 
-test("the TUI's node details count branches and list them by name", async () => {
+test("workflowViewNodes groups each named branch's steps together, lane by lane, after the parallel step", () => {
     const shown = model();
-    const transport = { getSessionEventsBefore: async () => [], readWorkflow: async () => shown };
-    const store = createStore(appReducer, createInitialState({ mode: "local" }));
-    const controller = new PilotSwarmUiController({ store, transport });
-    store.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "wf", title: "Workflow: views", status: "completed", sessionKind: "workflow" }] });
-    store.dispatch({ type: "sessions/selected", sessionId: "wf" });
-    store.dispatch({ type: "history/set", sessionId: "wf", history: buildHistoryModel([]) });
-    store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { readModel: shown, readModelRunId: null } });
-    await controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    store.dispatch({ type: "ui/modal", modal: { ...store.getState().ui.modal, selectedNodeId: "views", detailsScroll: 0 } });
-    const lines = selectWorkflowViewModal(store.getState(), 120).detailsLines.map(line => line.text);
-    assert.ok(lines.some(line => /^Branches: 1\/2 ok/.test(line)), lines.join("\n"));
-    assert.ok(lines.includes("  Join blocked by branch careful"), lines.join("\n"));
-    assert.ok(lines.some(line => line.startsWith("  quick · ")), lines.join("\n"));
-    assert.ok(lines.some(line => line.startsWith("  careful · ")), lines.join("\n"));
-    assert.ok(!lines.some(line => /^\s+item \d/.test(line)), lines.join("\n"));
-    // Slice 2: where each branch starts, by its name; a branch's end says its branch.
-    assert.ok(lines.includes("Runs its branches (quick, careful) all at once, then joins them."), lines.join("\n"));
-    assert.ok(lines.includes("  quick → quick_work · where branch quick starts"), lines.join("\n"));
-    assert.ok(lines.includes("  careful → careful_work · where branch careful starts"), lines.join("\n"));
-    assert.ok(!lines.some(line => line.includes("each item")), lines.join("\n"));
-    store.dispatch({ type: "ui/modal", modal: { ...store.getState().ui.modal, selectedNodeId: "careful_end", detailsScroll: 0 } });
-    const end = selectWorkflowViewModal(store.getState(), 120).detailsLines.map(line => line.text);
-    assert.ok(end.includes("Branch careful ends here."), end.join("\n"));
-    assert.ok(end.some(line => /^Ends branch careful: /.test(line)), end.join("\n"));
-    store.dispatch({ type: "ui/modal", modal: { ...store.getState().ui.modal, selectedNodeId: "careful_work", detailsScroll: 0 } });
-    const work = selectWorkflowViewModal(store.getState(), 120).detailsLines.map(line => line.text);
-    assert.ok(work.includes("  ✕ error → branch ends"), work.join("\n"));
-    // The list shows each branch's steps together, lane by lane, after the parallel step.
     const order = workflowViewNodes(projectWorkflow({ readModel: shown })).map(entry => entry.id);
     assert.deepEqual(order.slice(order.indexOf("views"), order.indexOf("views") + 5), ["views", "quick_work", "quick_end", "careful_work", "careful_end"]);
 });
@@ -234,7 +206,7 @@ test("the card, the box, a blocked join, why a visit was canceled and the replay
     assert.doesNotMatch(table, /For each/);
 });
 
-test("NB-R7: a named fork's branch results say branch: canceled rows, the limit notices, the first column and the TUI", () => {
+test("NB-R7: a named fork's branch results say branch: canceled rows, the limit notices, the first column and the host", () => {
     const timedOut = (winner, outcome = "timed_out") => readModel({ graph, run: { status: "completed", outcome: "blocked" }, nodeExecutions: [
         done("views", 1, outcome, { branches: 2, ...(outcome === "timed_out" ? { resultKind: "runtime_error",
             errorPreview: JSON.stringify({ code: "timed_out", message: "The parallel state's time limit passed before its join." }) } : {}) }),
@@ -291,19 +263,9 @@ test("NB-R7 in the terminal: detail lines say branch for a named fork's rows, th
             done(`${name}_end`, 2, "succeeded", { nodeExecutionId: `nx-${name}-end`, ...at(index + 1) }),
         ]),
     ] });
-    const transport = { getSessionEventsBefore: async () => [], readWorkflow: async () => shown };
-    const store = createStore(appReducer, createInitialState({ mode: "local" }));
-    const controller = new PilotSwarmUiController({ store, transport });
-    store.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "wf", title: "Workflow: views", status: "completed", sessionKind: "workflow" }] });
-    store.dispatch({ type: "sessions/selected", sessionId: "wf" });
-    store.dispatch({ type: "history/set", sessionId: "wf", history: buildHistoryModel([]) });
-    store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { readModel: shown, readModelRunId: null } });
-    await controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    store.dispatch({ type: "ui/modal", modal: { ...store.getState().ui.modal, selectedNodeId: "views", detailsScroll: 0 } });
-    const lines = selectWorkflowViewModal(store.getState(), 160, 200).detailsLines.map(line => line.text);
-    assert.ok(lines.includes("  Limit passed after enough branches succeeded; the join used them."), lines.join("\n"));
-    assert.ok(lines.includes("  … 1 more branch · the portal lists them all"), lines.join("\n"));
-    assert.ok(!lines.some(line => /items|Another item|For each node/.test(line)), lines.join("\n"));
-    // The row of the branch the limit cut says branch (the twelve shown are b1 to b12; b13 is the one not shown).
-    assert.ok(lines.some(line => line.startsWith("  b1 · ") && line.endsWith("the parallel node's limit passed, so this branch was canceled")), lines.join("\n"));
+    const projection = projectWorkflow({ readModel: shown });
+    const views = projection.nodes.find(node => node.id === "views");
+    assert.equal(views.namedBranches.length, 13);
+    assert.equal(views.evidence.rows.length, 13);
+    assert.equal(views.evidence.rows[0].why, "The parallel node's limit passed, so this branch was canceled");
 });

@@ -43,7 +43,7 @@ const gruvboxDarkTheme = createTheme({
         brightCyan: "#8ec07c",
         brightWhite: "#ebdbb2",
     },
-    tui: {
+    palette: {
         surface: "#282828",
         activeHighlightBackground: "#504945",
         activeHighlightForeground: "#fbf1c7",

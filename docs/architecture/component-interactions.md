@@ -2,7 +2,7 @@
 
 How the runtime components talk to each other **inside a deployment**. This
 doc describes the machinery *below* the Web API seam — user-facing clients
-(TUI, portal UI, MCP, SDK apps) never issue these calls themselves; they go
+(portal, portal UI, MCP, SDK apps) never issue these calls themselves; they go
 through `/api/v1`, and the **portal server** performs these operations on
 their behalf. Start with [Layering](./layering.md) for the seam; use this doc
 to trace behavior underneath it.

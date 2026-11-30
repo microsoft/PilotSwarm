@@ -1,5 +1,5 @@
 // Owner decision join-k-of-n: a parallel step's join of the first k and its own time limit, as the portal and the
-// TUI show them. The join bar says the rule ("all required", "first success", "first 2 of 4", "first 2") and the real
+// host show them. The join bar says the rule ("all required", "first success", "first 2 of 4", "first 2") and the real
 // time limit (its length; when the shown visit's ends; that it passed); timed_out leaves from the bar; the Branches
 // table says how each branch ended (succeeded, failed, canceled · limit, canceled after the join, cancelled,
 // not started), a branch cut between two of its steps included; the details say the rule and the time limit in words.
@@ -14,7 +14,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { appReducer, buildHistoryModel, createInitialState, createStore, selectWorkflowViewModal } from "../src/index.js";
+import { appReducer, buildHistoryModel, createInitialState, createStore } from "../src/index.js";
 import {
     projectWorkflow, workflowEventText, workflowDefinition, workflowJoinFirst, workflowJoinLimit, workflowJoinRule, workflowJoinWords,
     workflowVisitEnding,
@@ -297,22 +297,4 @@ test("the activity list says why branches were cancelled", () => {
     assert.equal(workflowEventText("workflow.branches_cancelled", { reason: "join" }).text,
         "⊘ Other items canceled · the join had enough");
     assert.equal(workflowEventText("workflow.branches_cancelled", {}).text, "⊘ Other items canceled");
-});
-
-test("the TUI's join line says the rule, its state and the time limit; its details say the rule in words", () => {
-    const store = createStore(appReducer, createInitialState({ mode: "local" }));
-    store.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "wf", title: "Workflow: watch-flow", status: "running", sessionKind: "workflow" }] });
-    store.dispatch({ type: "sessions/selected", sessionId: "wf" });
-    store.dispatch({ type: "history/set", sessionId: "wf", history: buildHistoryModel([]) });
-    const model = readModel({ graph: { revision: 1, initial: "fan", states: statesOf(fan({ timeoutSeconds: 30, concurrency: 1 })) },
-        nodeExecutions: [row("fan", 1, "pending", { branches: 2, deadline: DEADLINE }), ...through(0, "prepare")] });
-    store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { readModel: model, readModelRunId: null } });
-    store.dispatch({ type: "ui/modal", modal: { type: "workflowView", sessionId: "wf", selectedNodeId: "fan", detailsScroll: 0 } });
-    const view = selectWorkflowViewModal(store.getState(), 160, 80);
-    const rows = view.rows.map(cells => cells.map(cell => cell.text).join("").trim());
-    assert.ok(rows.includes("⋯ Joins when all succeed · waiting · limit 2026-11-04 20:30:00"), rows.join("\n"));
-    const lines = view.detailsLines.map(line => line.text.trim());
-    assert.ok(lines.includes("Joins when all succeed · waiting"), lines.join("\n"));
-    assert.ok(lines.includes("All must succeed"), lines.join("\n"));
-    assert.ok(lines.some(line => line.startsWith("Time limit 30 s from the node's start; it passes at")), lines.join("\n"));
 });

@@ -1,5 +1,5 @@
 import { describe, it } from "vitest";
-import { NodeSdkTransport } from "../../../app/tui/src/node-sdk-transport.js";
+import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { PilotSwarmUiController } from "../../../app/ui/core/src/controller.js";
 import { buildHistoryModel } from "../../../app/ui/core/src/history.js";
 import { appReducer } from "../../../app/ui/core/src/reducer.js";
@@ -9,9 +9,9 @@ import { selectActivityPane, selectChatLines, selectChatPaneChrome, selectFileBr
 import { DEFAULT_THEME_ID, getTheme } from "../../../app/ui/core/src/themes/index.js";
 import { assert, assertEqual, assertIncludes } from "../helpers/assertions.js";
 
-function resolveTuiColor(color) {
+function resolvePaletteColor(color) {
     const theme = getTheme(DEFAULT_THEME_ID);
-    return theme?.tui?.[color] || color;
+    return theme?.palette?.[color] || color;
 }
 
 function createController(transportOverrides = {}) {
@@ -761,8 +761,8 @@ describe("history pane UI behavior", () => {
 
         assertEqual(labelRun?.color, "userChatLabel", "user label should carry the brighter yellow theme token");
         assertEqual(bodyRun?.color, "userChat", "user body should carry the shared yellow theme token");
-        assertEqual(resolveTuiColor(labelRun?.color), "#ffec99", "user label token should resolve to the brighter yellow tint");
-        assertEqual(resolveTuiColor(bodyRun?.color), "#ffd866", "user body token should resolve to the shared yellow tint");
+        assertEqual(resolvePaletteColor(labelRun?.color), "#ffec99", "user label token should resolve to the brighter yellow tint");
+        assertEqual(resolvePaletteColor(bodyRun?.color), "#ffd866", "user body token should resolve to the shared yellow tint");
     });
 
     it("shows child-session artifacts in the selected session tree and still offers all-sessions scope", async () => {

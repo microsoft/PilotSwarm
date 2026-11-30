@@ -64,7 +64,7 @@ Try to answer these in order:
 ## Investigation Workflow
 
 1. Pin the identifiers.
-   - Session ID from CMS / TUI.
+   - Session ID from CMS / portal.
    - Instance ID is usually `session-<session_id>`.
 
 2. Read the CMS row first.

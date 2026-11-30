@@ -1,15 +1,24 @@
 /**
- * DevOps Command Center — Worker Module for the terminal UI
+ * DevOps Command Center — Worker Extension Module
  *
- * This module is loaded by the TUI via --worker.
- * It exports the custom tools so the embedded workers can use them.
+ * Registers mock DevOps tools for the DevOps Command Center agents.
+ * Load via PILOTSWARM_EXTENSION_MODULES when running pilotswarm-web or a
+ * PilotSwarmWorker process.
  *
  * Usage:
- *   npx pilotswarm local --env ../../.env --plugin ./plugin --worker ./worker-module.js
+ *   PILOTSWARM_EXTENSION_MODULES=./examples/devops-command-center/worker-module.js \
+ *   PLUGIN_DIRS=./examples/devops-command-center/plugin \
+ *   PORTAL_MODE=local pilotswarm-web
  */
 
 import { createDevopsTools } from "./tools.js";
 
+export function register(worker, context) {
+    const workerMarker = context?.workerNodeId || undefined;
+    worker.registerTools(createDevopsTools(workerMarker ? { workerMarker } : undefined));
+}
+
 export default {
+    register,
     createTools: ({ workerNodeId }) => createDevopsTools({ workerMarker: workerNodeId }),
 };

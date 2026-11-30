@@ -136,7 +136,7 @@ export function NodeCodeSections({ node, yaml = null, pending = false, hidden = 
  * decision prompts"), closed by default as a script is: its type and size on the closed line ("Decision question · Choice ·
  * 3 options"); inside, the whole instructions and the criteria as a table: a choice's options and their descriptions, a
  * yes-or-no question's Yes and No, a score's levels with their place (0 first). `definition`: workflowDecisionDefinition's,
- * else made from `node`. The same words as the TUI.
+ * else made from `node`. The same words as the host.
  */
 export function DecisionQuestionSection({ definition = null, node = null }) {
     const shown = definition ?? (node ? workflowDecisionDefinition(node) : null);

@@ -176,5 +176,5 @@ Common docs:
 - Configuration: `https://github.com/microsoft/PilotSwarm/blob/main/docs/developer/reference/configuration.md`
 - Architecture: `https://github.com/microsoft/PilotSwarm/blob/main/docs/architecture/system.md`
 
-If you want the shipped terminal UI, portal, and MCP server, install
+If you want the shipped browser portal, headless CLI, and MCP server, install
 `pilotswarm` (`pilotswarm-cli` is only a bin alias inside that package).

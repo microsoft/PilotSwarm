@@ -5,7 +5,7 @@
  * output is its semantic result in words. A preview that was cut short says so, and Show all reads the visit's whole
  * input and output (one read: readWorkflow with its execution id). While the timeline shows a moment before the visit
  * ended, its output is still shown, labelled with when it was recorded. The words are the shared model's
- * (workflowVisitIo), as the TUI says them. Every value is a React text child.
+ * (workflowVisitIo), as the host says them. Every value is a React text child.
  */
 import React from "react";
 import { workflowExecutionValue, workflowWholeValue } from "../../core/src/workflow-view.js";

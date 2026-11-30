@@ -43,7 +43,7 @@ const hackerXOrionPrimeTheme = createTheme({
         brightCyan: "#a2f5ff",
         brightWhite: "#ffffff",
     },
-    tui: {
+    palette: {
         surface: "#0c1325",
         activeHighlightBackground: "#173052",
         activeHighlightForeground: "#f3fbff",

@@ -7,7 +7,7 @@
  * timer marks; then the context %. The badge's tag (`role: "collapseBadge"`)
  * is what lets the portal draw it as its own element (the one the Terminated
  * row shares, Plan 3), and the badge stays inside titleRuns, right after the
- * title, so the TUI's flat runs keep it inline exactly where it was.
+ * title, so the host's flat runs keep it inline exactly where it was.
  *
  * History: the portal used to clamp `.ps-session-row-title__text` with an
  * ellipsis. The badge trailed the title, so on a narrow session pane it was
@@ -63,7 +63,7 @@ test("splitting on the tag leaves the title intact and the badge whole", () => {
 
 test("the badge stays inline in titleRuns for renderers that do not clip", () => {
     const row = collapsedParentRow();
-    // The TUI renders the flat `runs`; the badge must still sit right after the
+    // the host renders the flat `runs`; the badge must still sit right after the
     // title there, not be relocated to the end of the row.
     const titleIndex = row.titleRuns.findIndex((run) => String(run?.text || "").includes("HDB Test Lead Builder"));
     const badgeIndex = row.titleRuns.findIndex((run) => run?.role === "collapseBadge");

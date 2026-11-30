@@ -5,7 +5,7 @@ Two tracks: building **on** PilotSwarm, and contributing **to** it.
 ## Building on PilotSwarm
 
 Start with [SDK apps](./building/sdk-apps.md) (services, harnesses, custom
-workflows) or [CLI/TUI apps](./building/cli-apps.md) (plugin-driven terminal
+workflows) or [CLI/portal apps](./building/cli-apps.md) (plugin-driven terminal
 apps). Both paths share the same plugin model —
 [Plugin architecture & layering](./building/plugins.md) is the deep reference.
 
@@ -37,7 +37,7 @@ Building a **UI** rather than an app? That's the API section:
 [Working on PilotSwarm](./contributing/working-on-pilotswarm.md) is the
 landing page: repo map, workflows, checklists. Then:
 
-- [TUI implementor guide](./contributing/tui-implementor-guide.md)
+- [portal implementor guide](./contributing/working-on-pilotswarm.md)
 - [Resumable local test validation](./contributing/resumable-test-validation.md)
 - [Local test spec](./contributing/local-test-spec.md) · [Local integration test plan](./contributing/local-integration-test-plan.md)
 - [Facts table test spec](./contributing/facts-table-tests.md)

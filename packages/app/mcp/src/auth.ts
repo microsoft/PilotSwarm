@@ -7,13 +7,13 @@ import { ApiClient } from "pilotswarm-sdk/api";
  * Bearer-token supplier for the MCP server's Web API (`--api-url`) mode.
  *
  * The MCP server is headless (launched by an MCP host), so it cannot run the
- * interactive browser sign-in the TUI uses. Two credential paths, discovered
+ * interactive browser sign-in the host uses. Two credential paths, discovered
  * from the deployment's public `GET /api/v1/auth/config`:
  *
  *   - **no-auth deployments** → no token.
  *   - **Entra deployments** →
  *       1. `PILOTSWARM_API_TOKEN` (static bearer — service principal / CI), else
- *       2. the cached user token the TUI writes at
+ *       2. the cached user token the host writes at
  *          `~/.config/pilotswarm/auth/<origin>.json` — run `pilotswarm auth
  *          login --api-url <url>` once, and the MCP server acquires silently
  *          from that cache (dev convenience).

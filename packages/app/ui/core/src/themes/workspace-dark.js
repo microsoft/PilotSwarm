@@ -5,7 +5,7 @@ import { createTheme, THEME_GROUP_OTHER } from "./helpers.js";
  * surfaces, hairlines, quiet uppercase labels, no panel borders. The palette
  * derives from GitHub Dark; the LOOK lives in the portal's
  * `[data-ps-theme="workspace-dark"]` chrome layer (win95 pattern — a theme
- * may carry chrome, not just colours). The TUI renders it as a plain
+ * may carry chrome, not just colours). A plain surface renders it as a
  * dark palette and keeps its borders, which are correct in a terminal.
  */
 const workspaceDarkTheme = createTheme({
@@ -51,7 +51,7 @@ const workspaceDarkTheme = createTheme({
         brightCyan: "#56d4dd",
         brightWhite: "#f0f6fc",
     },
-    tui: {
+    palette: {
         surface: "#161b22",
         border: "#272e37",
         activeHighlightBackground: "#1f4b7a",

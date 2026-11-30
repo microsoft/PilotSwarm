@@ -22,7 +22,7 @@ import { FEATURE_FLAGS, isAlwaysOn } from "../../src/feature-flags.js";
 import { stopTurnQueueName } from "../../src/types.js";
 import { PortalRuntime } from "../../../app/web/runtime.js";
 import { createApiRouter } from "../../../app/web/api/router.js";
-import { NodeSdkTransport } from "../../../app/tui/src/node-sdk-transport.js";
+import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { createTestEnv } from "../helpers/local-env.js";
 import { withClient } from "../helpers/local-workers.js";
 

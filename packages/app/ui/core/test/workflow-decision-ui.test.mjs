@@ -1,4 +1,4 @@
-// Decision node Portal/TUI UI contract. These tests run against the mounted shared Workflow views, not a parallel canvas.
+// Decision node portal UI contract. These tests run against the mounted shared Workflow views, not a parallel canvas.
 // Run: node --test packages/app/ui/core/test/workflow-decision-ui.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -18,7 +18,7 @@ import {
 } from "../src/workflow-decision.js";
 import {
     PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore,
-    selectAdminConsole, selectWorkflowViewModal,
+    selectAdminConsole,
 } from "../src/index.js";
 import { workflowRunCommandArgs, workflowRunCommandWire } from "../src/workflow-commands.js";
 import { workflowExecutionOfRow, projectWorkflow, workflowRouteKind } from "../src/workflow-view.js";
@@ -484,7 +484,7 @@ test("Portal node summary and Output view show the semantic result, including un
     assert.doesNotMatch(failureHtml, /request-secret|provider-secret|latencyMs|tokens|usage/i);
 });
 
-test("the Portal Decision result box and TUI show the supplied summary from the read model", async () => {
+test("the Portal Decision result box shows the supplied summary from the read model", async () => {
     const output = { questionType: "choice", outcome: "engineering", selection: "engineering", model: null };
     const text = "Supplied · engineering · Engineering confirmed.";
     const execution = {
@@ -500,9 +500,6 @@ test("the Portal Decision result box and TUI show the supplied summary from the 
     assert.match(html, /Decision result/);
     assert.ok(html.includes(text));
     assert.doesNotMatch(html, /needs its whole value|Read the whole value/);
-    const tui = await tuiDecisionLines({ output, execution });
-    assert.ok(tui.includes(text));
-    assert.doesNotMatch(tui, /Model:|Confidence:|second provider call/);
 });
 
 test("the mounted Portal summaries render the exact production score object and preserve provider level order", () => {
@@ -555,13 +552,6 @@ test("a completed Decision uses the server summary when its valid output preview
     assert.match(summaryHtml, /data-fact="decision-levels"/);
     assert.ok(summaryHtml.includes(longLevel));
     assert.doesNotMatch(summaryHtml, /Not run|No Decision result yet/);
-
-    const tui = await tuiDecisionLines({ output, states: SCORE_STATES, execution: { outputPreview, decisionSummary } });
-    assert.ok(tui.includes("Status: Done"));
-    assert.ok(tui.includes("Decision outcome: scored"));
-    assert.ok(tui.includes("Score: 2.37"));
-    assert.ok(tui.includes("Levels: Cosmetic"));
-    assert.doesNotMatch(tui, /Not run|No Decision result yet/);
 });
 
 test("a truncated Decision summary stays completed and offers the whole-value recovery path", async () => {
@@ -590,9 +580,6 @@ test("a truncated Decision summary stays completed and offers the whole-value re
     }));
     assert.match(outputHtml, /This Decision summary was cut short/);
     assert.match(outputHtml, /data-action="whole-value"/);
-    const tui = await tuiDecisionLines({ output, states: SCORE_STATES, execution: { outputPreview, decisionSummary } });
-    assert.match(tui, /Decision summary cut short · f reads all/);
-    assert.doesNotMatch(tui, /Not run|No Decision result yet/);
 });
 
 test("one Decision warning comes from normalized ledger evidence, never node output or an attempt identifier", () => {
@@ -664,51 +651,6 @@ test("a completed node with an unsettled claimed call exposes a distinct durable
     const html = renderToStaticMarkup(React.createElement(WorkflowNodeSummary, { selected, nodes: [selected], select() {} }));
     assert.match(html, /Usage settlement is incomplete/);
     assert.match(html, /may be missing from usage totals/);
-    const tui = await tuiDecisionLines({ execution: { decisionInference: [{ nodeExecutionId: "node-incomplete",
-        attempt: 2, usageKnown: null, usageState: "settlement_incomplete" }] } });
-    assert.match(tui, /Usage settlement is incomplete/);
-});
-
-async function tuiDecisionLines({ output = CHOICE_OUTPUT, states = DECISION_STATES, execution = {} } = {}) {
-    const shown = decisionRead({ output, states, execution: {
-        inference: { operationId: "operation-secret", attempt: 2, tokensTotal: null, settledAt: "2026-11-19T00:00:00Z" },
-        ...execution,
-    } });
-    const transport = { getSessionEventsBefore: async () => [], readWorkflow: async () => shown };
-    const store = createStore(appReducer, createInitialState({ mode: "local" }));
-    const controller = new PilotSwarmUiController({ store, transport });
-    store.dispatch({ type: "sessions/loaded", sessions: [
-        { sessionId: "owner", title: "Triage session", status: "idle", model: "shared-chat:gpt-chat" },
-        { sessionId: "wf", title: "Workflow: triage", status: "running", sessionKind: "workflow", parentSessionId: "owner" },
-    ] });
-    store.dispatch({ type: "sessions/selected", sessionId: "wf" });
-    store.dispatch({ type: "history/set", sessionId: "wf", history: buildHistoryModel([]) });
-    store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { readModel: shown, readModelRunId: null } });
-    await controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    store.dispatch({ type: "ui/modal", modal: { ...store.getState().ui.modal, selectedNodeId: states[0].id, detailsScroll: 0 } });
-    return selectWorkflowViewModal(store.getState(), 120).detailsLines.map(line => line.text).join("\n");
-}
-
-test("the TUI-adjacent mounted Workflow details use the same semantic Decision summary", async () => {
-    const text = await tuiDecisionLines();
-    for (const expected of ["Type: Decision", "Model: shared-decision:ps-decision-1-1", "Uncertain", "engineering 75%", "second provider call", "Usage was not reported"])
-        assert.ok(text.includes(expected), expected + "\n" + text);
-    assert.doesNotMatch(text, /operation-secret|attemptId|providerPayload|requestId|latencyMs|tokensTotal/);
-});
-
-test("the TUI renders the exact production score object in provider level order without transport fields", async () => {
-    const text = await tuiDecisionLines({
-        output: {
-            ...SCORE_OUTPUT, attemptId: "score-attempt-secret", requestId: "score-request-secret",
-            providerPayload: { raw: "score-provider-secret" }, latencyMs: 321, usage: { total: 77 },
-        },
-        states: SCORE_STATES,
-    });
-    for (const expected of [
-        "Model: shared-decision:review-decision", "Decision outcome: scored", "Score: 2.37",
-        "Levels: Cosmetic 1% · Minor 7% · Major 42% · Critical 50%",
-    ]) assert.ok(text.includes(expected), expected + "\n" + text);
-    assert.doesNotMatch(text, /questionType|policy|attemptId|requestId|providerPayload|latencyMs|usage\s*:|score-(?:attempt|request|provider)-secret/i);
 });
 
 test("Admin Decision choices come only from decisionModels and the clear action remains admin-only", () => {

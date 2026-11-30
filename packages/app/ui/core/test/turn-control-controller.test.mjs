@@ -1,4 +1,4 @@
-// Session turn control in the shared controller (portal and TUI): request
+// Session turn control in the shared controller (portal): request
 // ids per action (P14), Retry with the same id after a lost response, the
 // message fallback only after a definite refusal, Steer eligibility (flag,
 // legacy turn, service session, refresh to false) and Stop answers.
@@ -655,10 +655,10 @@ test("Ctrl+T retries an unconfirmed steer even with an outbox message selected, 
 });
 
 // QC-10: the steering decision belongs to the viewer, not to a session. A
-// session restored at startup (TUI user config, portal profile) is already
+// session restored at startup (host user config, portal profile) is already
 // active, so the first catalog refresh loads no session; the decision must
 // still be read.
-for (const host of ["TUI (restored from user config)", "portal (restored from the profile)"]) {
+for (const host of ["local (restored from user config)", "portal (restored from the profile)"]) {
     test(`${host}: the steering decision is read at startup for the restored session; its controls are offered`, async () => {
         const calls = { features: 0 };
         const session = { sessionId: SID, title: "T", status: "running", acceptsTurnControl: true, activeTurnIndex: 2, turnHigh: 2 };
@@ -671,12 +671,12 @@ for (const host of ["TUI (restored from user config)", "portal (restored from th
             subscribeSession: () => () => {},
             getMyFeatureFlags: async () => { calls.features += 1; return { userId: 1, flags: [{ featureKey: "sessions.steering", effective: true }] }; },
         };
-        const initial = host.startsWith("TUI")
+        const initial = host.startsWith("local")
             ? createInitialState({ mode: "remote", activeSessionId: SID })
             : createInitialState({ mode: "remote" });
         const store = createStore(appReducer, initial);
         const controller = new PilotSwarmUiController({ store, transport });
-        if (!host.startsWith("TUI")) {
+        if (!host.startsWith("local")) {
             store.dispatch({ type: "sessions/loaded", sessions: [session] });
             store.dispatch({ type: "sessions/selected", sessionId: SID });
         }

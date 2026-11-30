@@ -1,5 +1,5 @@
 // Live activity status line — single dim line pinned outside the scrolling
-// transcript (portal: bottom-sticky strip; TUI: below the transcript).
+// transcript (portal: bottom-sticky strip; host: below the transcript).
 // Replaces the old multi-line bordered card: spinner + "Working" + elapsed +
 // a HIGH-LEVEL phase only ("running tool: X…", "thinking…") — never raw event
 // payloads; detail lives in the Inspector.

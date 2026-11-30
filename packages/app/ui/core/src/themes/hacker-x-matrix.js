@@ -43,7 +43,7 @@ const hackerXMatrixTheme = createTheme({
         brightCyan: "#98ffe0",
         brightWhite: "#e8ffe8",
     },
-    tui: {
+    palette: {
         surface: "#030603",
         activeHighlightBackground: "#1a3a1a",
         activeHighlightForeground: "#e8ffe8",

@@ -7,7 +7,7 @@ import { jsonResult, errorResult, withToolErrors } from "../util/respond.js";
 
 // Cache session objects so send_and_wait can reuse them instead of
 // calling resumeSession() which incorrectly assumes the orchestration
-// is already running. Mirrors the TUI pattern of holding onto sess.
+// is already running. Mirrors the host pattern of holding onto sess.
 const sessionCache = new Map<string, PilotSwarmSession>();
 
 export function cacheSessionHandle(session: PilotSwarmSession): void {

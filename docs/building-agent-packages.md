@@ -457,7 +457,7 @@ editable one. See `docs/developer/building/workflow-sessions.md`.
 - Every upload is normalized to a canonical tarball and hashed; the sha you
   see in the UI identifies the exact content.
 - **Ship a `CHANGELOG.md`.** It lives inside the package, so it is versioned,
-  diffable, and travels with the artifact; the portal and TUI render it on the
+  diffable, and travels with the artifact; the portal render it on the
   package detail page. The Agent Manager (§11) refuses to publish a version
   that has no entry, and signs its own entries with the approver's name —
   which is how a reader tells an agent edit from a human `agents push`.
@@ -531,7 +531,7 @@ running sessions are never affected by scope changes.
   named sessions. For a zero-agent package, this is the normal entry point;
   there is no named agent to add to the agent picker.
 - If the package contains agents, users bind to one by name (`create_session {agent: "greeter"}`
-  via MCP, the portal's agent picker, or the TUI). The package name appears
+  via MCP, the portal's agent picker, or the portal). The package name appears
   as the agent's namespace. A bare name resolves to **your own enabled copy
   first, then the shared one**; these forms reach past that default:
 
@@ -568,7 +568,7 @@ scripts/install-from-release.sh X.Y.Z
 ```
 
 To use subcommands that have not been published yet, run the repo entry point
-instead: `node /path/to/pilotswarm/packages/app/tui/bin/tui.js agents …`.
+instead: `node /path/to/pilotswarm/packages/app/cli/bin/cli.js agents …`.
 
 **Signing in:**
 

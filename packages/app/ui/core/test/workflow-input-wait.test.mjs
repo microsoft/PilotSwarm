@@ -1,7 +1,7 @@
 // The portal composer of a session that may be in a workflow agent state's subtree waits for the server's word before
 // it shows the message box (owner decision q18): "checking" until the access read answers, "failed" with Retry when it
 // could not be read; a session known to be outside every workflow, a deployment that cannot tell, and an answered read
-// keep today's behaviour. The TUI's side is in workflow-tui-runs-input.test.mjs and tui/test/workflow-input-composer.
+// keep today's behaviour. The host's side is in workflow-host-runs-input.test.mjs and host/test/workflow-input-composer.
 //
 // Run: node --test packages/app/ui/core/test/workflow-input-wait.test.mjs
 import test from "node:test";

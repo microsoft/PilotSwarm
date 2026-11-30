@@ -201,7 +201,7 @@ export async function installAgentPackages(opts: {
  *
  * The import URL is cache-busted by the package sha, so a refreshed package
  * version gets a genuinely fresh module while an unchanged one reuses the
- * ESM cache. Module contract (same as the CLI --worker module):
+ * ESM cache. Module contract:
  *   export default { createTools({ workerNodeId }) => Tool[] }  // or
  *   export default { tools: Tool[] }                            // or
  *   export const tools = [...]

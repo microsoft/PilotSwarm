@@ -306,7 +306,7 @@ function migration_0003_facts_stats_procs(schema: string): string {
 -- byte totals (pg_column_size of the JSONB value), and timestamps.
 --
 -- These power the agent-tuner's facts-observability tools and the
--- TUI/portal stats pane "Facts" cards. They never expose fact values.
+-- portal stats pane "Facts" cards. They never expose fact values.
 
 -- Helper: classify a key into a namespace bucket.
 -- Top-level segment for the curated/intake namespaces; '(other)' otherwise.

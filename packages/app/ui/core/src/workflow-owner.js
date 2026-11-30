@@ -954,11 +954,10 @@ export function workflowTabContextEqual(a, b) {
 }
 
 /**
- * What the terminal UI's Workflow pane opens (18: the session plus a Workflow pane toggle, the portal's model): the
- * Workflow the active session's Workflow tab shows (selectWorkflowTabContext: a selected Workflow row of this session, the
- * one its tab last showed, an agent node session's own Workflow with that node, or a workflow child that is active itself),
- * else this session's newest started Workflow, else its newest definition. { workflowId, nodeStateId } or null when the
- * session has none. Pure.
+ * Which Workflow the session's Workflow pane targets: the Workflow the active session's Workflow tab shows
+ * (selectWorkflowTabContext: a selected Workflow row of this session, the one its tab last showed, an agent node
+ * session's own Workflow with that node, or a workflow child that is active itself), else this session's newest
+ * started Workflow, else its newest definition. { workflowId, nodeStateId } or null when the session has none. Pure.
  */
 export function workflowPaneTarget(state) {
     const context = selectWorkflowTabContext(state);

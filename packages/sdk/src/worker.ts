@@ -1312,7 +1312,7 @@ export class PilotSwarmWorker {
         await new Promise(r => setTimeout(r, 200));
 
         // Auto-start system agents defined in plugins (idempotent), but do not
-        // block worker.start() on the bootstrap race. The TUI should become
+        // block worker.start() on the bootstrap race. The portal should become
         // interactive even if first-run system-agent startup is slow.
         // Provider routing was refreshed above, before the runtime started.
         this._reconcileProvidersAndSystemAgents(false);

@@ -31,7 +31,6 @@ run_args=(
     "${docker_run_platform_args[@]}"
     --name "${PILOTSWARM_DOCKER_CONTAINER}"
     -p "127.0.0.1:${PILOTSWARM_DOCKER_PORTAL_PORT}:3001"
-    -p "127.0.0.1:${PILOTSWARM_DOCKER_SSH_PORT}:2222"
     -e "GITHUB_TOKEN=${GITHUB_TOKEN}"
     -v "${PILOTSWARM_DOCKER_VOLUME}:/data"
 )
@@ -44,11 +43,6 @@ if [[ -n "${AZURE_STORAGE_CONNECTION_STRING:-}" ]]; then
 fi
 if [[ -n "${AZURE_STORAGE_CONTAINER:-}" ]]; then
     run_args+=(-e "AZURE_STORAGE_CONTAINER=${AZURE_STORAGE_CONTAINER}")
-fi
-if [[ -f "${PILOTSWARM_DOCKER_AUTHORIZED_KEYS_PATH}" ]]; then
-    run_args+=(-v "${PILOTSWARM_DOCKER_AUTHORIZED_KEYS_PATH}:/run/pilotswarm/authorized_keys:ro")
-else
-    echo "[docker-local] No SSH public key found at ${PILOTSWARM_DOCKER_AUTHORIZED_KEYS_PATH}; browser portal will work, SSH login will be disabled."
 fi
 
 run_args+=("${PILOTSWARM_DOCKER_IMAGE}")

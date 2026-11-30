@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { NodeSdkTransport } from "../../../app/tui/src/node-sdk-transport.js";
+import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 
 const ORIGINAL_LOG_DIR = process.env.PILOTSWARM_LOG_DIR;
 const ORIGINAL_POLL_INTERVAL = process.env.PILOTSWARM_LOG_POLL_INTERVAL_MS;
@@ -39,7 +39,7 @@ afterEach(() => {
 });
 
 describe("starter local log tailing", () => {
-    it("tails rotated local worker log files for client-only portal and TUI runs", async () => {
+    it("tails rotated local worker log files for client-only portal runs", async () => {
         const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-local-logs-"));
         const workerLog = path.join(tempDir, "worker-a.log");
         fs.writeFileSync(workerLog, "2026-04-10T12:00:00Z INFO starter booted\n", "utf8");

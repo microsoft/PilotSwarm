@@ -83,7 +83,7 @@ Verified against the code on 2026-07-01. These are the constraints the design is
 Everything happens in the existing session orchestration. The client enqueues a stop event on a **turn-scoped stop queue**; `processPrompt` races the in-flight `runTurn` activity against a dequeue on that queue; when the stop wins, the orchestration schedules the same-affinity `abortTurn` activity (it owns `state.affinityKey`) and then performs the authoritative stop bookkeeping.
 
 ```
-UI (portal/TUI)
+UI (portal)
   └─ transport.stopSessionTurn(sessionId)
        └─ PilotSwarmManagementClient.stopSessionTurn()
             reads CMS: state + active_turn_index N  (no turn running → return no_active_turn)
@@ -320,7 +320,7 @@ Shared core:
 - Controller: resolve active session id; reject group/container rows (system sessions expose Stop like user sessions); dispatch transient `stopping` marker; `await transport.stopSessionTurn(sessionId, { reason: "Stopped by user" })`; surface the outcome (`no_active_turn` → status line "No active turn to stop"); refresh session detail/events.
 - Selectors: `Stop` visible/enabled when derived status is `running` (same signal that drives the "Working" indicator today).
 
-Portal (`packages/ui-react/src/web-app.js`): `Stop` in the session action strip, visually separated from `Terminate`. Native TUI: start with the action in the session pane/help modal; add a keybinding only if a non-conflicting key exists (update `docs/keybindings.md` and `.github/skills/pilotswarm-tui/SKILL.md` if so).
+Portal (`packages/ui-react/src/web-app.js`): `Stop` in the session action strip, visually separated from `Terminate`. portal: start with the action in the session pane/help modal; add a keybinding only if a non-conflicting key exists (update `docs/keybindings.md` and `.github/skills/pilotswarm-portal/SKILL.md` if so).
 
 Do not ship the UI before the backend path exists.
 

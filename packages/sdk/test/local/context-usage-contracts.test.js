@@ -36,17 +36,17 @@ describe("context usage contracts", () => {
         );
     });
 
-    it("renders context usage in the TUI header and warning badge in the session list", () => {
+    it("renders context usage in the host header and warning badge in the session list", () => {
         const selectors = readRepoFile("packages/app/ui/core/src/selectors.js");
-        const tuiHelpers = readRepoFile("packages/app/ui/core/src/context-usage.js");
+        const uiHelpers = readRepoFile("packages/app/ui/core/src/context-usage.js");
         const client = readRepoFile("packages/sdk/src/client.ts");
         const management = readRepoFile("packages/sdk/src/management-client.ts");
 
         assertIncludes(selectors, "getContextHeaderBadge", "selectors should import shared context-usage helpers");
-        assertIncludes(tuiHelpers, "export function getContextHeaderBadge", "chat header should have a shared context meter helper");
-        assertIncludes(tuiHelpers, 'text: `ctx ${formatTokenCount(contextUsage.currentTokens)}/${formatTokenCount(contextUsage.tokenLimit)} ${percent}%`', "chat header should show compact context usage");
-        assertIncludes(tuiHelpers, 'text: `[ctx ${percent}%]`', "session list should show a compact warning badge");
-        assertIncludes(tuiHelpers, "export function formatCompactionActivityRuns", "compaction lifecycle should be rendered as explicit activity lines");
+        assertIncludes(uiHelpers, "export function getContextHeaderBadge", "chat header should have a shared context meter helper");
+        assertIncludes(uiHelpers, 'text: `ctx ${formatTokenCount(contextUsage.currentTokens)}/${formatTokenCount(contextUsage.tokenLimit)} ${percent}%`', "chat header should show compact context usage");
+        assertIncludes(uiHelpers, 'text: `[ctx ${percent}%]`', "session list should show a compact warning badge");
+        assertIncludes(uiHelpers, "export function formatCompactionActivityRuns", "compaction lifecycle should be rendered as explicit activity lines");
         assertIncludes(client, "contextUsage: customStatus?.contextUsage", "client session info should surface context usage from status");
         assertIncludes(management, "contextUsage: customStatus?.contextUsage", "management getSession should surface context usage from status");
     });

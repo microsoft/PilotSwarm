@@ -406,9 +406,9 @@ Portal runtime becomes the primary place where public request parameters are nor
 
 CLI transport forwards the same bounded contracts and therefore inherits the same safer behavior.
 
-### TUI
+### portal
 
-The TUI is not the focus of this design, but any affected browsing or management reads should continue to work as long as they tolerate paged and bounded APIs. TUI-specific coverage should be added if a given PR slice materially affects TUI-facing behavior.
+The portal is not the focus of this design, but any affected browsing or management reads should continue to work as long as they tolerate paged and bounded APIs. portal-specific coverage should be added if a given PR slice materially affects portal-facing behavior.
 
 ## Compatibility and Rollout
 
@@ -476,7 +476,7 @@ Consumers using SDK exports should remain compatible if they accept bounded beha
 #### Mitigation
 
 - Document limits clearly
-- Validate affected portal, CLI, and TUI flows
+- Validate affected portal, CLI, and portal flows
 
 #### Rollback
 
@@ -815,7 +815,7 @@ The DB optimization work now has a reproducible rollout and verification procedu
 - Do any consumers still need transitional support for full-list session reads?
 - Should some guardrail limits be more broadly environment-tunable?
 - Does production-scale top-emitter analysis need additional indexing?
-- Which TUI flows need explicit validation in the first DB-focused slices?
+- Which portal flows need explicit validation in the first DB-focused slices?
 
 ## Recommendation
 

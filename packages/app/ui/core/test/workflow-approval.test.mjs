@@ -57,7 +57,7 @@ test("a row stamped mayAnswer false for a Workflow without approval_respond show
         assert.ok(html.includes("This Workflow does not accept a person"));
     }
 });
-test("approval graphs project as approval nodes and TUI words direct the person to the portal", () => {
+test("approval graphs project as approval nodes and host words direct the person to the portal", () => {
     const graph = { initial: "consent", states: [{ id: "consent", type: "approval", question: approval.question, timeoutSeconds: 172800,
         outcomes: ["approved", "rejected"], next: { approved: "done", rejected: "done", timed_out: "done" } }, { id: "done", type: "terminal", outcome: "succeeded" }] };
     const projection = projectWorkflow({ readModel: readModel({ graph: { ...graph, revision: 1 }, nodeExecutions: [execution] }) });

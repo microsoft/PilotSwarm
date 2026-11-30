@@ -37,7 +37,7 @@ This proposal adds:
 - A mobile Canvas tab, shown once the canvas is non-empty.
 - Chat stays quiet in the browser: canvas updates never render as links or
   cards in the portal chat, desktop or mobile — the canvas pane updating IS
-  the signal. The TUI, which cannot render the canvas, shows each revision in
+  the signal. The portal, which cannot render the canvas, shows each revision in
   the transcript as an ordinary artifact link instead.
 
 Decided up front (previously open questions):
@@ -95,7 +95,7 @@ can read what it last wrote.*
   the v1 contract, as it is for summaries.
 - Named or multiple canvases per session.
 - Sub-agent access to any canvas, including the parent's.
-- Canvas rendering in the TUI.
+- Canvas rendering in the portal.
 - Collaborative human editing of the canvas. The agent draws; humans watch.
 - Revision history browsing. Only the current revision is addressable in v1.
 
@@ -225,7 +225,7 @@ document.
   screen.* A link per redraw would drown the chat with cards for a surface
   that is already visibly changing. Omitting the link from the result
   removes the temptation as well as the instruction — belt and braces. (The
-  canvas remains one click away in Files, and the TUI gets its link from the
+  canvas remains one click away in Files, and the portal gets its link from the
   event, below.)
 - Does **not** end the turn; the agent keeps talking.
 - The description points at the `html-visuals` skill: the canvas renders in
@@ -411,7 +411,7 @@ do not grow a dead tab. The pane is the same preview component the artifact
 overlay already uses full-viewport. Auto-flip on mobile switches the tab
 under the same guards.
 
-### Chat quiet in the browser; artifact link in the TUI
+### Chat quiet in the browser; artifact link in the portal
 
 Two paths could leak canvas noise into the chat, and both are closed:
 
@@ -425,11 +425,11 @@ Two paths could leak canvas noise into the chat, and both are closed:
    **activity feed** keeps a `[canvas] rev N — note` diagnostic line; chat
    is what stays clean, not the event log.
 
-The TUI renders the same flagged line as an ordinary artifact link — the
+The portal renders the same flagged line as an ordinary artifact link — the
 usual `[artifact: canvas.html](artifact://…)` affordance, press-`a` and all —
 because a host that cannot render the canvas needs the link, and its
 transcript is where artifacts have always appeared. Same shared-data,
-host-chooses-affordance precedent as the download hint. No TUI pane, no
+host-chooses-affordance precedent as the download hint. No portal pane, no
 toggle.
 
 ### Durability and lifecycle
@@ -469,7 +469,7 @@ Phase 1 — core (no migration, no schema change):
    returns to Canvas mode when it displaced it.
 4. `history.js` — `canvas_updated` builds the flagged chat line (with the
    artifact href) plus the `[canvas]` activity line; the portal chat
-   renderer skips `canvasUpdate`-flagged lines, the TUI renders them as
+   renderer skips `canvasUpdate`-flagged lines, the portal renders them as
    artifact links.
 5. Base prompt — the Agent guidance section above, essentially verbatim.
    Version bump; the cron-contracts test pins the version string and must
@@ -482,7 +482,7 @@ Phase 2 — polish:
 
 - `get_session_detail(include: ["canvas"])` for MCP/API callers (meta only:
   rev, note, size — bytes stay on the download path).
-- TUI notice line with deep link.
+- portal notice line with deep link.
 - Regen handoff mentions the canvas.
 
 Phase 3 — only if pulled by real use:
@@ -541,7 +541,7 @@ Threat model: the HTML is agent-authored, so a payload is agent-shaped at
 best and must be treated as untrusted user input to the agent (same trust
 level as a chat message, which is exactly how it is delivered). The payload
 cap and rate limit bound the blast radius of a runaway `setInterval` page.
-The TUI renders no canvas, so it gains no controls — parity is not attempted.
+The portal renders no canvas, so it gains no controls — parity is not attempted.
 
 Cost: one web op + CMS wake path, a CanvasFrame listener, prompt/skill
 paragraphs, and tests — comparable to the badge/flip slice of Phase 1.

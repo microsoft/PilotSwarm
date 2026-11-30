@@ -16,7 +16,7 @@ import { createTheme, THEME_GROUP_OTHER } from "./helpers.js";
 // head, which is exactly what a column of status dots needs.
 //
 // Note the cyan slot carries the sponge yellow: the portal derives
-// `--ps-accent` from `tui.cyan`, so that slot is the accent role regardless of
+// `--ps-accent` from `palette.cyan`, so that slot is the accent role regardless of
 // its name. Squidward's actual teal takes `blue`.
 const spongebobTheme = createTheme({
     id: "spongebob",
@@ -94,7 +94,7 @@ const spongebobTheme = createTheme({
         brightCyan: "#fff08a",
         brightWhite: "#ffffff",
     },
-    tui: {
+    palette: {
         border: "#1d6a8c",
         userChat: "#ffa62b",
         userChatLabel: "#ffc46b",

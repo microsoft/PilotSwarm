@@ -76,7 +76,7 @@ Cutting the turn at the first spawn means the model loses normal same-turn conti
 - parent sessions can look failed even when child sessions completed successfully
 - `abort` and cancellation events are harder to interpret in traces
 - replay complexity grows because queued control actions must be reconstructed outside the LLM turn
-- the TUI can show misleading red failed rows for sessions that really only performed normal control-plane work
+- the portal can show misleading red failed rows for sessions that really only performed normal control-plane work
 
 ---
 

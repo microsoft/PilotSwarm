@@ -126,7 +126,7 @@ test("admitted, paused, pending and ended runs keep their own labels and pending
     const pausing = projectWorkflow({ readModel: readModel({ run: { status: "paused", pausedFrom: "running", pauseSettled: false },
         nodeExecutions: [row("poll", 1, "pending")] }) });
     assert.equal(pausing.status.phase, "paused");
-    // Review 19:27Z (D-W13): one word; the detail is the TUI's notice line.
+    // Review 19:27Z (D-W13): one word; the detail is the host's notice line.
     assert.equal(pausing.status.label, "Paused");
     assert.equal(pausing.status.detail, "Started work and timers continue");
     assert.equal(pausing.readModel.run.pauseSettled, false);

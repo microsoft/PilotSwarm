@@ -5,7 +5,7 @@
 Reorganize `docs/` into five audience-first sections:
 
 1. **Quick Start** — Docker starter first, running in minutes
-2. **User Guide** — using the TUI and portal (exists, already good)
+2. **User Guide** — using the portal (exists, already good)
 3. **Architecture** — how the system works, from the layering picture down
 4. **API Reference** — the Web API and every client surface over it
 5. **Developer Guide** — building ON PilotSwarm, and contributing TO it
@@ -26,13 +26,13 @@ is now the primary integration surface.
 
 - `layer-diagram.md` (Mar 6) — app layering with direct client-to-store wiring
 - `component-interactions.md` (Mar 9) — message flows that bypass the seam
-- `tui-apps.md` — describes an AppAdapter framework that does not exist
+- `portal-apps.md` — describes an AppAdapter framework that does not exist
 
 **Legacy trio still linked from the root README**: `building-apps.md`,
 `writing-agents.md`, `guide.md` — all marked legacy in March, all still
 receiving traffic from inbound links.
 
-**Point-in-time debris mixed with living docs**: `tui-cleanup-status.md`,
+**Point-in-time debris mixed with living docs**: `portal-cleanup-status.md`,
 `agent-tuning-log.md`, `models/eval-2026-03-24.md`, `documentation-audit.md`,
 `orchestration-hardening-plan.md`, and an **empty file**
 (`contributors/nano-bonanza-review-guide.md`, 0 lines).
@@ -45,7 +45,7 @@ docs/
   quickstart/
     docker.md                     ← getting-started-docker-appliance.md (THE quick start)
     local.md                      ← getting-started.md (from-source / manual Postgres)
-  user-guide/                     ← unchanged shape (README, tui.md, portal.md)
+  user-guide/                     ← unchanged shape (README, portal.md, portal.md)
     keybindings.md                ← moved from docs/
   architecture/
     README.md                     ← new 1-pager: start at layering, then descend
@@ -58,7 +58,7 @@ docs/
     internals/                    ← cms-schema.md, session-manager.md (as-is)
     facts.md                      ← facts-table.md (design spec)
     session-creation-policy.md
-    tui.md                        ← tui-architecture.md
+    portal.md                        ← portal-architecture.md
     component-interactions.md     ← REWRITE for the Web API era (or fold into layering)
   api/
     reference.md                  ← as-is (generated from the ops table)
@@ -90,7 +90,7 @@ docs/
       agent-contracts.md          ← contracts/agent-contracts.md
     contributing/
       working-on-pilotswarm.md    ← landing (as-is)
-      tui-implementor-guide.md
+      working-on-pilotswarm.md
       local-test-spec.md, local-integration-test-plan.md
       facts-table-tests.md
   proposals/  proposals-impl/  bugreports/  inbox/    ← unchanged (design records)
@@ -105,16 +105,16 @@ docs/
 | getting-started.md | → `quickstart/local.md` |
 | user-guide/* | keep as-is (current: May–Jul) |
 | keybindings.md | → `user-guide/` |
-| layering.md, architecture.md, system-reference.md, orchestration-*.md, internals/*, facts-table.md, session-creation-policy.md, tui-architecture.md | → `architecture/` per tree above |
+| layering.md, architecture.md, system-reference.md, orchestration-*.md, internals/*, facts-table.md, session-creation-policy.md, portal-architecture.md | → `architecture/` per tree above |
 | api/reference.md | keep; add the two new companion docs |
 | sdk/*, cli/*, plugin-architecture-guide.md, builder-agents.md, examples.md, blog-*.md | → `developer/building/` |
 | deploying-to-aks.md, aks-topology.md, portal-entra-app-roles.md, harvester-deployment.md, signoz-observability.md | → `developer/deploy/` |
 | configuration.md, contracts/agent-contracts.md | → `developer/reference/` |
-| contributors/* (except empty file), tui-implementor-guide.md, facts-table-tests.md | → `developer/contributing/` |
+| contributors/* (except empty file), working-on-pilotswarm.md, facts-table-tests.md | → `developer/contributing/` |
 | **component-interactions.md** | **rewrite** for the Web API world, or fold its sequence diagrams into `architecture/layering.md` and retire |
 | **layer-diagram.md** | **archive** — superseded by layering.md + the plugin guide's app diagram |
-| **guide.md, building-apps.md, writing-agents.md, tui-apps.md** | **archive** — merge any still-unique paragraphs into their successors first (writing-agents.md has the most salvageable detail) |
-| **tui-cleanup-status.md, documentation-audit.md, agent-tuning-log.md, models/eval-2026-03-24.md, orchestration-hardening-plan.md, design-default-agent.md** | **archive** (point-in-time records; design-default-agent → `proposals-impl/`) |
+| **guide.md, building-apps.md, writing-agents.md, portal-apps.md** | **archive** — merge any still-unique paragraphs into their successors first (writing-agents.md has the most salvageable detail) |
+| **portal-cleanup-status.md, documentation-audit.md, agent-tuning-log.md, models/eval-2026-03-24.md, orchestration-hardening-plan.md, design-default-agent.md** | **archive** (point-in-time records; design-default-agent → `proposals-impl/`) |
 | **contributors/nano-bonanza-review-guide.md** | **delete** (empty file) |
 
 Net: 55 active docs → ~38 active (organized) + ~11 archived + 1 deleted +
@@ -126,7 +126,7 @@ One screen, five doors, in reading order:
 
 ```markdown
 1. Quick Start      — running in 5 minutes with Docker
-2. User Guide       — driving sessions from the TUI or portal
+2. User Guide       — driving sessions from the portal
 3. Architecture     — the layering map, then the deep dives
 4. API Reference    — the Web API and every client over it
 5. Developer Guide  — build on PilotSwarm / contribute to PilotSwarm

@@ -80,7 +80,7 @@ const as = (subject, role = "user") => ({ principal: { provider: "dev", subject 
 test("the Portal still offers and sends an owner answer after approval owner masking", async () => {
     const { runtime, calls } = runtimeWith({ enforce: true });
     const { workflowApprovalView } = await import("../../ui/core/src/workflow-commands.js");
-    const { NodeSdkTransport } = await import("../../tui/src/node-sdk-transport.js");
+    const { NodeSdkTransport } = await import("../../host/src/node-sdk-transport.js");
     const approval = { approvalId: "visit", status: "pending", owner: { by: "a person", name: "Alice" },
         deadlineAt: new Date(Date.now() + 172800000).toISOString(), mayAnswer: true, answerReason: null };
     const mgmt = { readWorkflow: async (_id, _options, context) => ({

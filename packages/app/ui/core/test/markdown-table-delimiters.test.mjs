@@ -3,7 +3,7 @@
 // three dashes, so a model emitting the common right-aligned short form
 // (`|---|--:|`) had its whole table demoted to raw pipe text in the chat.
 // Shared selectors, so this covers both the portal (sentinel tables) and the
-// TUI (box-art tables).
+// host (box-art tables).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { parseMarkdownLines } from "../src/index.js";

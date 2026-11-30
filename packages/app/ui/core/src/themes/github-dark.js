@@ -43,7 +43,7 @@ const githubDarkTheme = createTheme({
         brightCyan: "#56d4dd",
         brightWhite: "#f0f6fc",
     },
-    tui: {
+    palette: {
         surface: "#0d1117",
         activeHighlightBackground: "#1f4b7a",
         activeHighlightForeground: "#f0f6fc",

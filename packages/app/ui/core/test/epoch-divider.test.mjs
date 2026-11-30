@@ -1,7 +1,7 @@
 // Session-regeneration surfaces in the transcript: buildHistoryModel turns a
 // session.epoch_committed event into an inline epoch divider, and selectChatLines
 // renders it as a magenta rule carrying the epoch and archived-turn count.
-// Shared ui-core selectors, so this covers both the portal and the TUI.
+// Shared ui-core selectors, so this covers both the portal.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildHistoryModel, appendEventToHistory, selectChatLines } from "../src/index.js";

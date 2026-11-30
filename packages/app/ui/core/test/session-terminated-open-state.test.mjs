@@ -598,7 +598,7 @@ test("R11: after an empty-space deselect, - acts as it does today (on the active
     await assertRealRowLoadsAndNoVirtualCall(harness);
 });
 
-test("R11: the TUI window is placed on the selected Terminated row", () => {
+test("R11: the host window is placed on the selected Terminated row", () => {
     const children = Array.from({ length: 12 }, (_, i) => agent(`c${String(i + 1).padStart(2, "0")}`, "P", i + 1, "running"));
     let state = expandAll(loaded([session("P"), ...children, agent("done", "P", 30, "completed"), session("Z", { createdAt: at(40), updatedAt: at(40) })]));
     state = appReducer(state, { type: "sessions/selected", sessionId: "c01" });
@@ -831,7 +831,7 @@ test("R7 amended: an ancestor two levels up finishing opens the outer row once; 
     assert.deepEqual(highlighted(state), ["x1"]);
 });
 
-test("R7 amended, TUI: - closes the row that holds the chat's session, and catalog refreshes leave it closed", async () => {
+test("R7 amended, host: - closes the row that holds the chat's session, and catalog refreshes leave it closed", async () => {
     let reads = 0;
     // Every read differs a little (a root's time, a sibling's status), as a live catalog does.
     const catalog = () => {

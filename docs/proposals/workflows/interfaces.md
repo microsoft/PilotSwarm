@@ -100,7 +100,7 @@ The current portal keeps the owner session's conversation and shows a Workflow t
 | `workflow-lifecycle.js:1` | Auto-open once, then attention marker on meaningful lifecycle changes; bounded background reads |
 | `workflow-words.js:1` | Shared state/outcome/duration/time/model wording |
 | `workflow-error-words.js:1` | Short readable error headlines with separate detail |
-| `workflow-tui.js:1` | Terminal projections, controls and input-policy messages |
+| `workflow-projection.js:1` | Terminal projections, controls and input-policy messages |
 | `themes/workflow-colors.js:1` | Theme-dependent graph colors and contrast |
 
 The read model separates newest paged rows from still-open rows, even if those open rows are older. A caller can fetch older pages or one whole result rather than treating a clipped preview as the full value. Read errors and stale editor responses must not overwrite another definition's draft. See `packages/app/mcp/src/tools/workflows.ts:31-52`, `packages/app/ui/core/src/workflow-view.js:377-450`, `packages/app/ui/core/src/workflow-session-definitions.js:291-398`.

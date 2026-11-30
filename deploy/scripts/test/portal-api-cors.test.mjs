@@ -92,7 +92,7 @@ for (const [edge, tls] of overlays) {
             assert.deepEqual(explicit.valueFrom.configMapKeyRef, { name: config.metadata.name, key: KEY, optional: true });
             assert.equal(container.envFrom[0].configMapRef.name, config.metadata.name);
             assert.equal(container.envFrom[1].secretRef.name, "pilotswarm-portal-secrets");
-            for (const name of ["PORTAL_TUI_MODE", "PLUGIN_DIRS", "TLS_CERT_PATH", "TLS_KEY_PATH", "PS_MODEL_PROVIDERS_PATH"]) {
+            for (const name of ["PORTAL_MODE", "PLUGIN_DIRS", "TLS_CERT_PATH", "TLS_KEY_PATH", "PS_MODEL_PROVIDERS_PATH"]) {
                 assert.ok(container.env.some(e => e.name === name), name);
             }
         });

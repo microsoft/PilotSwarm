@@ -5,7 +5,7 @@ import { systemAgentUUID, systemChildAgentUUID } from "../../src/agent-loader.js
 import { assert, assertEqual, assertIncludes } from "../helpers/assertions.js";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
-import { NodeSdkTransport } from "../../../app/tui/src/node-sdk-transport.js";
+import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 
 function makeRow(sessionId, overrides = {}) {
     return {

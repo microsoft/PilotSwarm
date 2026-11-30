@@ -14,7 +14,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { PilotSwarmUiController, appReducer, buildHistoryModel, createInitialState, createStore, selectWorkflowViewModal } from "../src/index.js";
+import { PilotSwarmUiController, appReducer, buildHistoryModel, createInitialState, createStore } from "../src/index.js";
 import {
     projectWorkflow, workflowEventText, workflowActivity, workflowActorText, workflowEventTime, workflowRunEnding, workflowSessionSubtree, workflowVisitEnding,
 } from "../src/workflow-view.js";
@@ -233,23 +233,4 @@ test("an agent step lists the sessions its session started, each openable read-o
     assert.match(html, /<li data-session="nested"[^>]*>nested · completed/);
     // Only the transition buttons and the agent's own session use the transition class; the session buttons do not.
     assert.equal([...html.matchAll(/class="ps-workflow-transition"/g)].length, 2);
-});
-
-test("the TUI says why the run and the visit shown ended, lists that visit's activity and the sessions under an agent session", () => {
-    const store = createStore(appReducer, createInitialState({ mode: "local" }));
-    store.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "wf", title: "Workflow: watch-flow", status: "cancelled", sessionKind: "workflow" },
-        { sessionId: "parent-1234567890", title: "Release session", status: "idle" }] });
-    store.dispatch({ type: "sessions/selected", sessionId: "wf" });
-    store.dispatch({ type: "history/set", sessionId: "wf", history: buildHistoryModel(EVENTS) });
-    store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { readModel: cancelledModel(), readModelRunId: null } });
-    store.dispatch({ type: "ui/modal", modal: { type: "workflowView", sessionId: "wf", selectedNodeId: "poll", detailsScroll: 0 } });
-    new PilotSwarmUiController({ store, transport: {} });
-    const lines = selectWorkflowViewModal(store.getState(), 160, 80).detailsLines.map(line => line.text.trim());
-    const text = lines.join(" ");
-    // Review 19:27Z (row 20): who asked, by the session's name.
-    assert.ok(text.includes("Why it ended: Canceled at once: No longer needed · by Release session · 2026-11-03 08:06:00"), lines.join("\n"));
-    assert.ok(!text.includes("parent-1"), "never the session's id");
-    assert.ok(lines.includes("Why it ended: The Workflow was canceled while it ran."), lines.join("\n"));
-    assert.ok(lines.includes("Activity of this visit · newest first:"), lines.join("\n"));
-    assert.ok(lines.includes("2026-11-03 08:05:00 · ⊘ poll canceled: The workflow run was cancelled."), lines.join("\n"));
 });

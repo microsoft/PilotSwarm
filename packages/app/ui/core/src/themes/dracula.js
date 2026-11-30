@@ -43,7 +43,7 @@ const draculaTheme = createTheme({
         brightCyan: "#a4ffff",
         brightWhite: "#ffffff",
     },
-    tui: {
+    palette: {
         surface: "#282a36",
         activeHighlightBackground: "#44475a",
         activeHighlightForeground: "#f8f8f2",

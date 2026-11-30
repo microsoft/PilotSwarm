@@ -56,13 +56,13 @@ Target: `.github/skills/pilotswarm-aks-deploy/SKILL.md` (and its agent).
    subscription" whenever ambient `az` state points elsewhere. Set
    `AZURE_SUBSCRIPTION_ID` in `.env.remote`; the deploy scripts pass it to
    every `az` call.
-5. **Operator TUI over the API** (`pilotswarm-tui` skill / docs): operators can
-   now connect with `pilotswarm remote --api-url
+5. **Operator portal over the API** (`pilotswarm-portal` skill / docs): operators can
+   now connect with `pilotswarm auth login --api-url
    https://<portal-host>` + `pilotswarm auth
    login` (entra device code) instead of `--store $DATABASE_URL`. No DB
    credentials needed. Requires the portal app registration to allow public
    client flows (device-code grant) — see `pilotswarm-portal-app-reg` skill;
-   confirm/set that before advertising the TUI API path to users.
+   confirm/set that before advertising the portal API path to users.
 
 ## Manual-build caveat (for anyone bypassing the scripts)
 

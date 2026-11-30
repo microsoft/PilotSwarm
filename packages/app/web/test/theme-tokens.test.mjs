@@ -83,7 +83,7 @@ test("the Workflow viewer's --ps-wf-* colours count as published only through we
 });
 
 test("the semantic status colours come from the theme palette", () => {
-    // These four are the palette bridge: the terminal rows read theme.tui.green
+    // These four are the palette bridge: the terminal rows read theme.palette.green
     // through resolveColor(), and the DOM chrome must read the same value or
     // the two halves of the same screen disagree about what "ready" looks like.
     for (const token of ["--ps-accent", "--ps-success", "--ps-warning", "--ps-danger"]) {

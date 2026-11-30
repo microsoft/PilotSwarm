@@ -6,7 +6,7 @@ spike branch. Durable/async wait cards below remain deferred design work.
 
 The implementation observes native tasks through bounded read-only registry
 refreshes and existing lifecycle events. The portal receives latest-value
-snapshots independently of assistant streaming; the TUI also renders compact
+snapshots independently of assistant streaming; the portal also renders compact
 task summaries. Raw task-change notifications no longer become Activity rows.
 Existing recordings reconstruct from lifecycle events and failed-turn summaries.
 
@@ -153,7 +153,7 @@ The first implementation would add:
 - Shared task derivation in `packages/app/ui/core/src/history.js`, used by both
   bulk replay and live append.
 - Native task groups in the active portal chat renderer, plus a concise textual
-  counterpart in the TUI. Preserve ordinary assistant streaming behavior.
+  counterpart in the portal. Preserve ordinary assistant streaming behavior.
 - Filtering of empty task-change activity rows, including existing history.
 
 No individual stop, steer, retry, or promote controls in this first pass: those

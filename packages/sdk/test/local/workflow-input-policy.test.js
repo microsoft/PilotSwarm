@@ -6,7 +6,7 @@
  * - The store's lineage read: levels from the session rows (deleted rows
  *   included), the nearest agent state's child with its workflow and
  *   controlling agent, and no level for a cyclic or broken lineage.
- * - The SDK chokepoints every transport reaches (the portal and the TUI and
+ * - The SDK chokepoints every transport reaches (the portal and
  *   MCP direct modes through the management client and the client session):
  *   a person's prompt, answer, steer, custom event, canvas write and
  *   workspace command to a session in an agent state's subtree are refused

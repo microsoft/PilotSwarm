@@ -32,7 +32,7 @@ describe("lossy handoff observability", () => {
         assertIncludes(orchestration, 'yield* releaseAffinity(runtime, "lossy_handoff", {', "closed-connection exhaustion should release affinity for worker handoff (state is already committed per turn)");
     });
 
-    it("surfaces lossy handoffs and detailed dehydration reasons in the TUI", () => {
+    it("surfaces lossy handoffs and detailed dehydration reasons in the host", () => {
         const sessionId = "session-lossy-ui";
         const events = [
             {

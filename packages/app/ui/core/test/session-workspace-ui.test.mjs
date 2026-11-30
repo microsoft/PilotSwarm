@@ -7,7 +7,7 @@
  *     content, and which actions apply
  *   - the stats tab shows a Workspace block only for a session with one
  *   - set, clear and retry send the revision the view was read at
- *   - both hosts reach the same three commands: the TUI through W (set, or
+ *   - both hosts reach the same three commands: the host through W (set, or
  *     clear with an empty value) and Y (retry); the portal through its
  *     Manage dialog
  *   - default folders (section 4.11), which are not in the record: the
@@ -173,14 +173,9 @@ test("the dialog has a footer hint, and the help lists the keys", async () => {
     assert.match(help, /W \/ Y\s+workspace — set or clear \/ retry now/);
 });
 
-test("both hosts reach the same three commands", () => {
+test("portal reaches the three workspace commands", () => {
     const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
-    const tui = read("../../../tui/src/app.js");
     const web = read("../../react/src/web-app.js");
-    // TUI: W opens the dialog (set, or clear with an empty value); Y retries.
-    assert.match(tui, /if \(plainShortcut && isShiftW\) \{\s*controller\.handleCommand\(UI_COMMANDS\.OPEN_SET_WORKSPACE\)/);
-    assert.match(tui, /if \(plainShortcut && isShiftY\) \{\s*controller\.handleCommand\(UI_COMMANDS\.RETRY_WORKSPACE\)/);
-    assert.match(tui, /modal\.type === "sessionWorkspace"\) \{/, "the TUI edits the dialog like the other text dialogs");
     // Portal: the Manage dialog's Workspace row, gated by the selector's actions.
     assert.ok(web.includes("controller.handleCommand(UI_COMMANDS.OPEN_SET_WORKSPACE)"));
     assert.match(web, /workspace\?\.actions\.clear \? React\.createElement\("button", \{[\s\S]{0,200}UI_COMMANDS\.CLEAR_WORKSPACE/);
@@ -318,7 +313,7 @@ test("the Set dialog lists the roots when the folder list answers; none when it 
     assert.equal(viewer.state().ui.modal?.type, "sessionWorkspace", "the dialog still opens");
     assert.doesNotMatch(selectSessionWorkspaceModal(viewer.state()).helpLines.map(lineText).join("\n"), /Roots:/);
 
-    // No folder list at all (the TUI without workspace files): none.
+    // No folder list at all (the host without workspace files): none.
     const plain = await seeded(READY);
     await plain.controller.handleCommand(UI_COMMANDS.OPEN_SET_WORKSPACE);
     assert.doesNotMatch(selectSessionWorkspaceModal(plain.state()).helpLines.map(lineText).join("\n"), /Roots:/);

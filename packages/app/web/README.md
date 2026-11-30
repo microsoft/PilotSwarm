@@ -2,7 +2,7 @@
 
 Web portal for PilotSwarm — browser-based durable agent orchestration UI.
 
-Full feature parity with the TUI: session management, real-time chat, agent
+Includes session management, real-time chat, agent
 splash screens (ASCII art), sequence diagrams, node maps, worker logs,
 binary-safe artifact downloads, metadata-aware browser previews, and keyboard shortcuts.
 
@@ -30,21 +30,17 @@ node server.js           # API server at http://localhost:3001
 
 The web portal reads app-facing customization from `plugin.json` in your app
 plugin directory. Pass the plugin path with `--plugin` or set `PLUGIN_DIRS`
-so the portal process can see the same metadata the TUI and worker use.
+so the portal process can see the same metadata the worker uses.
 
 Supported keys:
 
 ```json
 {
-  "tui": {
-    "title": "DevOps Command Center",
-    "splashFile": "./tui-splash.txt"
-  },
   "portal": {
     "branding": {
       "title": "DevOps Command Center",
       "pageTitle": "DevOps Command Center Portal",
-      "splashFile": "./tui-splash.txt",
+      "splashFile": "./splash.txt",
       "logoFile": "./assets/logo.svg",
       "faviconFile": "./assets/favicon.png"
     },
@@ -75,7 +71,6 @@ Fallback order:
 
 - `portal.branding.*` / `portal.ui.*` / `portal.auth.*`
 - flat `portal.*`
-- `tui.title` / `tui.splash` / `tui.splashFile`
 - built-in `PilotSwarm` defaults
 
 Named-agent creation in the portal comes from the same plugin metadata surface.
@@ -176,7 +171,7 @@ The browser UI talks `/api/v1` itself via `BrowserPortalTransport`, which
 extends `HttpApiTransport` from `pilotswarm-sdk/api` — the same client
 surface external integrations use.
 
-Same public API boundary as the TUI — only `PilotSwarmClient`,
+Uses the public SDK boundary — only `PilotSwarmClient`,
 `PilotSwarmManagementClient`, and `PilotSwarmWorker` APIs. No internal
 module imports.
 
@@ -194,7 +189,7 @@ them.
 
 ```
 pilotswarm             (the app package; this dir is its web/ tree)
-  ├── pilotswarm/host  (shared node/runtime host glue, tui/src/portal.js)
+  ├── pilotswarm/host  (shared node/runtime host glue, host/src/index.js)
   │   └── pilotswarm-sdk
   ├── pilotswarm/ui-core, pilotswarm/ui-react (internal UI layers)
   ├── express
@@ -203,7 +198,7 @@ pilotswarm             (the app package; this dir is its web/ tree)
   └── vite             (devDependency)
 ```
 
-The browser portal and native TUI ship together in `pilotswarm`. The portal
+The browser portal, host glue, headless CLI, and MCP server ship together in `pilotswarm`. The portal
 uses the supported `pilotswarm/host` surface rather than monorepo-relative
 imports, keeping the publishable package graph explicit while reusing the same
 Node transport and plugin configuration behavior.

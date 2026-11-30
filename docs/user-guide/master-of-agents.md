@@ -3,7 +3,7 @@
 Master of Agents is an alternate browser workspace. On desktop, use the
 **Master of Agents** tiled-panel icon between Workspace and Budget
 in the PilotSwarm header, followed by Admin/Settings. Those view buttons stay
-available in MoA, except in zen. It is unavailable in the native TUI.
+available in MoA, except in zen. It is unavailable in the portal.
 
 MoA supports up to **five personal dashboards**, saved to your user profile.
 Each dashboard remembers its name, session and canvas references, split geometry,

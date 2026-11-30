@@ -94,18 +94,18 @@ depend on an inferred cloud.
 
 ### 5. App transport and client authentication are only partly abstracted — medium priority
 
-- `packages/app/tui/src/node-sdk-transport.js` implements Kubernetes API pod/log
+- `packages/app/host/src/node-sdk-transport.js` implements Kubernetes API pod/log
   access, service-account handling and `kubectl` log streaming inside the general
   transport. It also constructs the Azure blob implementation.
 - Portal server and browser authentication already have provider modules under
   `packages/app/web/auth/providers/` and `web/src/auth/providers/`.
-- TUI auth dispatch in `tui/src/auth/cli.js` has provider-specific branches, and
+- portal auth dispatch in `portal/src/auth/cli.js` has provider-specific branches, and
   `mcp/src/auth.ts` implements Entra/MSAL cache access directly.
   `packages/app/package.json` requires both Azure MSAL packages.
 
 **Required boundary:** configurable log-source and client-auth providers; keep
 Entra behavior and MSAL dependencies in optional auth adapters. Retain the
-portal's provider contracts and reuse that separation across TUI and MCP.
+portal's provider contracts and reuse that separation across portal and MCP.
 
 ### 6. Model and enhanced-storage adapters still leak into runtime — medium priority
 

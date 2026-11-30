@@ -479,7 +479,7 @@ test("artifact refs encode delimiters and token stripping does not collapse file
     assert.doesNotMatch(sent, /📎/);
 });
 
-test("TUI attach-by-path: upload modal stages the image; send refs it without re-upload", async () => {
+test("host attach-by-path: upload modal stages the image; send refs it without re-upload", async () => {
     const { controller, calls } = makeController({
         uploadArtifactFromPath: async (sessionId, filePath) => ({ sessionId, filename: "shot.png", filePath }),
         getArtifactMetadata: async () => null,
@@ -1047,7 +1047,7 @@ test("image paste/staging is refused with source-owned status during queued edit
     assert.match(store.getState().ui.promptStatusBySession.s1, /Finish editing.*before attaching files/);
 });
 
-test("TUI clipboard image paste is refused before capture during queued edit", async () => {
+test("host clipboard image paste is refused before capture during queued edit", async () => {
     let captures = 0;
     const { controller, store } = makeController({
         captureClipboardImage: async () => {

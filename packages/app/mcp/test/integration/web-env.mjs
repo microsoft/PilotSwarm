@@ -40,7 +40,7 @@ export async function startWebEnv(root) {
         throw new Error("DATABASE_URL not set — the portal server needs the datastore.");
     }
     process.env.WORKERS ||= "1";
-    process.env.PORTAL_TUI_MODE ||= "local";
+    process.env.PORTAL_MODE ||= "local";
     process.env.SESSION_STATE_DIR ||= mkdtempSync(resolve(tmpdir(), "ps-mcp-web-live-"));
 
     const { startServer } = await import("pilotswarm/web");

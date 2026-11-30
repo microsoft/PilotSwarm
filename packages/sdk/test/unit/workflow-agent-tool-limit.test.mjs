@@ -2,7 +2,7 @@
  * Workflow Simplified stage 2.1c, FU-17: an agent node's tool limit (`tools: none` or a list of tool names).
  * - The compiler takes `tools: none` (no tools but complete_workflow_node) or a list of 1 to 64 distinct tool names; it
  *   refuses anything else in words. The IR has `tools` only when it is set (`[]` for none), and a stored IR keeps it.
- * - The graph (describeWorkflowStates) says the limit, so the portal and the TUI show it.
+ * - The graph (describeWorkflowStates) says the limit, so the portal show it.
  * - A session in the subtree of a state that limits its tools is offered only those (the Copilot session's
  *   availableTools); the state's own session also keeps complete_workflow_node; another session is offered every tool. A
  *   change of the limit is a new binding (the handle is made again). PilotSwarm's own tools (the SDK `tools`) are cut to the

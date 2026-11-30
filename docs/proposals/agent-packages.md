@@ -172,7 +172,7 @@ Settings            │ Package: incident-kit [shared]      │ Workspace · inc
 - **Package workspace** (inspector slot): the full untarred file tree, folders expanding on click; **file preview** below it (activity-viewer slot) — `.agent.md`/`SKILL.md` render frontmatter as a table plus formatted markdown, JSON/JS syntax-styled. Served by two new ops that untar from the artifact store into a portal tmp cache: `getAgentPackageTree(name, semver)` / `getAgentPackageFile(name, semver, path)`.
 - **Add package dialog**: four tabs (GitHub / Azure DevOps / URL / Upload folder), ref+path fields, write-only token field, Shared/User scope radio, "Validate & register".
 - **Create Session picker**: headed groups **Shared** and **My agents** plus the Generic row — the non-clickable heading rows (`rowItemIndexes`) the model picker already uses; details pane gains package, semver, scope. Baked creatable agents appear under Shared with a built-in label.
-- Every new section gets its TUI lines-builder twin in `components.js` — admin surfaces render in both hosts off one selector.
+- Every new section gets its portal lines-builder twin in `components.js` — admin surfaces render in both hosts off one selector.
 
 ## API and MCP surface
 
@@ -215,7 +215,7 @@ pilotswarm agents pin <name>@<semver>
 ## Phasing (each independently shippable)
 
 1. **Registry + normalization + CLI + startup install** — migrations 0038+, the four source kinds funneling to the reserved artifact identity, `pilotswarm agents push/validate`, entrypoint pre-fetch + `tools/worker-module.js` discovery. Packages apply on pod restart. End-to-end usable.
-2. **Portal** — API ops, Admin workspace (tree/detail/workspace/preview, TUI parity), grouped create picker, catalog union with scope filtering.
+2. **Portal** — API ops, Admin workspace (tree/detail/workspace/preview, portal parity), grouped create picker, catalog union with scope filtering.
 3. **Hot refresh + fleet truth** — epoch poll, in-place map swap, `agent_worker_state` heartbeat, fleet adoption in the detail pane.
 4. **MCP management surface** — the tool set + config flag; promote/demote/pin polish.
 
@@ -265,7 +265,7 @@ Layers map onto the existing suites: `packages/sdk/test/unit/*.test.mjs` (node:t
 - Picker selector emits heading rows via `rowItemIndexes` (Shared / My agents / generic) and the package/semver/scope detail fields.
 - Admin tree selector: grouping, badges, action visibility (owner vs admin vs other).
 - Workspace selectors: tree expand/collapse state, preview formatting dispatch by file type.
-- **TUI parity**: every new admin section has its lines-builder twin asserted (the both-hosts gotcha — a section without one silently doesn't exist in the TUI).
+- **portal parity**: every new admin section has its lines-builder twin asserted (the both-hosts gotcha — a section without one silently doesn't exist in the portal).
 
 ### 7. MCP + CLI — phases 1 & 4
 

@@ -61,7 +61,7 @@ function portalEnv(env) {
         PILOTSWARM_DUROXIDE_SCHEMA: env.duroxideSchema,
         PILOTSWARM_CMS_SCHEMA: env.cmsSchema,
         PILOTSWARM_FACTS_SCHEMA: env.factsSchema,
-        PORTAL_TUI_MODE: "remote",
+        PORTAL_MODE: "remote",
         WORKERS: "0",
         PORTAL_AUTH_PROVIDER: "dev",
         PORTAL_AUTH_DEV_ALLOW: "true",

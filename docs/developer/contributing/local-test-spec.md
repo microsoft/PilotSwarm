@@ -183,7 +183,7 @@ Hardening ideas:
 
 Purpose:
 
-- orchestration command and command-response behavior without the TUI
+- orchestration command and command-response behavior without the portal
 
 Tests:
 

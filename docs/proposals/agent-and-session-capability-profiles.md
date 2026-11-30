@@ -4,7 +4,7 @@
 **Date:** 2026-07-16 (updated 2026-07-17: decisions recorded, see Decisions)
 **Scope:** agent-definition capability declarations (MCP servers, skills, tools),
 a deployment capability catalog, per-session capability overrides at create and
-at turn boundaries, and the API / MCP / portal / TUI surfaces for all of it
+at turn boundaries, and the API / MCP / portal / portal surfaces for all of it
 
 ## Summary
 
@@ -360,11 +360,11 @@ session rows.
 
 Update `docs/api/reference.md` and the MCP tool descriptions accordingly.
 
-## Portal / TUI UX
+## Portal / portal UX
 
 The multi-select checkbox precedent already exists — the session owner-filter
 modal (`[x]` rows, space-to-toggle, modal stays open;
-`controller.js:1599-1670`, `selectors.js:4727`, `web-app.js:4245`, TUI
+`controller.js:1599-1670`, `selectors.js:4727`, `web-app.js:4245`, portal
 `app.js:428`). Reuse it for capability toggles.
 
 - **New+Model flow** — the create chain is a controller-owned sequence of list
@@ -384,7 +384,7 @@ modal (`[x]` rows, space-to-toggle, modal stays open;
   note mirroring the model-switch status).
 - **Switch-model parity** — "Configure session" is offered next to "Switch model"
   in the same surface; both are turn-boundary reconfigurations.
-- **TUI** — glyph/keybinding parity for the create step and a configure action,
+- **portal** — glyph/keybinding parity for the create step and a configure action,
   reusing the shared controller flow.
 
 ## Security and privacy
@@ -448,7 +448,7 @@ Each phase is independently shippable; order minimizes durable-contract churn.
 - **Authz:** non-manage callers are refused; a session override cannot reference
   off-catalog capabilities.
 - **UX:** the New+Model Capabilities step pre-checks the agent profile and is
-  skippable; the Manage-session Capabilities tab stages and Applies; TUI parity.
+  skippable; the Manage-session Capabilities tab stages and Applies; portal parity.
 
 ## Decisions (open questions resolved 2026-07-17)
 

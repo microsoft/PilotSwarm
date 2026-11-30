@@ -1,6 +1,6 @@
 // OF-S2-7 (owner 2026-11-07T21:32Z): per-node models, as people read them. An agent node uses the model its start chose
 // for it ("chosen at start"), else the model of the session that owns the Workflow ("from the session"): the Node panel, the
-// node's tooltip and the TUI's node details say which, with its reasoning effort and context tier; an agent node's Log
+// node's tooltip and the host's node details say which, with its reasoning effort and context tier; an agent node's Log
 // says what each visit's session used; the package picker says "your default" and shows the card's model hints.
 // Review OF7-R8: what a visit ran on is its spawn's record (workflow.agent_spawned model); where only the session's current
 // model is known, it says "now".
@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
-    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore, selectWorkflowViewModal,
+    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore,
 } from "../src/index.js";
 import { projectWorkflow } from "../src/workflow-view.js";
 import { workflowNodeSummary } from "../src/workflow-node-summary.js";
@@ -81,32 +81,6 @@ test("the Node panel and the node's tooltip: chosen at start for a node its run 
     assert.equal(plain.nodes.find(node => node.id === "classify").model.source, "session");
     const definitionOnly = projectWorkflow({ workflowModel: model({ agentModels: CHOSEN }), sessionModel: SESSION_MODEL });
     assert.equal(definitionOnly.nodes.find(node => node.id === "classify").model.source, "session", "a run's choice shows only on its own run");
-});
-
-/** The TUI's node details of `nodeId` in a Workflow of session "session" (on azure:chat-model, medium), its run's choice CHOSEN. */
-async function tuiDetails(nodeId) {
-    const shown = model({ agentModels: CHOSEN });
-    const transport = { getSessionEventsBefore: async () => [], readWorkflow: async () => shown };
-    const store = createStore(appReducer, createInitialState({ mode: "local" }));
-    const controller = new PilotSwarmUiController({ store, transport });
-    store.dispatch({ type: "sessions/loaded", sessions: [
-        { sessionId: "chat", title: "Triage session", status: "idle", model: "azure:chat-model", reasoningEffort: "medium" },
-        { sessionId: "wf", title: "Workflow: triage", status: "running", sessionKind: "workflow", parentSessionId: "chat" },
-    ] });
-    store.dispatch({ type: "sessions/selected", sessionId: "wf" });
-    store.dispatch({ type: "history/set", sessionId: "wf", history: buildHistoryModel([]) });
-    store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { readModel: shown, readModelRunId: null } });
-    await controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    store.dispatch({ type: "ui/modal", modal: { ...store.getState().ui.modal, selectedNodeId: nodeId, detailsScroll: 0 } });
-    return selectWorkflowViewModal(store.getState(), 120).detailsLines.map(line => line.text);
-}
-
-test("the TUI's node details have a Model line, from the run's choice or the session that owns the Workflow", async () => {
-    const classify = await tuiDetails("classify");
-    assert.ok(classify.includes("Model: anthropic:fast · low reasoning · long context · chosen at start"), classify.join("\n"));
-    const review = await tuiDetails("review");
-    assert.ok(review.some(line => line.startsWith("review · Agent")), review.join("\n"));
-    assert.ok(review.includes("Model: from the session · now azure:chat-model · medium reasoning"), review.join("\n"));
 });
 
 /** A continued session's two visits: visit 1 ran on azure:model-a, then the session was switched to anthropic:model-b. */

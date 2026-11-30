@@ -8,7 +8,7 @@ deployment URL. This guide is the recipe; the
 
 Everything here uses [`pilotswarm-sdk/api`](../../packages/sdk/api/README.md) —
 zero-dependency, isomorphic (browser + Node ≥ 22), and the same client the
-shipped portal UI and remote TUI are built on.
+shipped portal UI and remote portal are built on.
 
 ## The shape of a UI
 
@@ -154,7 +154,7 @@ the token. A `403` body carries the authorization engine's reason — show it.
 
 ## 5. Or start one level up: `HttpApiTransport`
 
-If your UX is session-list-shaped (like the portal or TUI), skip the raw calls
+If your UX is session-list-shaped (like the portal), skip the raw calls
 and use `HttpApiTransport` — the flat transport surface the shipped UIs are
 built on. It wraps every operation as a method (`listSessionsPage`,
 `sendMessage`, `startLogTail`, `uploadArtifactContent`, …), handles the

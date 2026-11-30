@@ -6,7 +6,7 @@ const githubLightTheme = createTheme({
     description: "GitHub light palette with crisp neutrals, blue actions, and high-contrast status colors.",
     group: THEME_GROUP_VSCODE,
     page: {
-        // Canvas, deliberately NOT the same as tui.surface (#ffffff). When the
+        // Canvas, deliberately NOT the same as palette.surface (#ffffff). When the
         // page and the panes are both pure white there is nothing for a pane to
         // sit on, and every surface-vs-transparent color-mix in the stylesheet
         // collapses to white. GitHub's own light UI uses exactly this pairing.
@@ -47,7 +47,7 @@ const githubLightTheme = createTheme({
         brightCyan: "#0f6f78",
         brightWhite: "#1f2328",
     },
-    tui: {
+    palette: {
         surface: "#ffffff",
         border: "#d0d7de",
         userChat: "#0969da",

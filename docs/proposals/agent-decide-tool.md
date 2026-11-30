@@ -229,7 +229,7 @@ run passed the same day: the chat model called `decide`, Microsoft Decision 1.1 
 |---|---|---|
 | **0 — Gap fixes** (IMPLEMENTED) | `set_model_default` `purpose: decision` on MCP and the agent tool. Static Decision line in the guidance. | An administrator sets the default over MCP. A prompt built after the change states nothing about Decision availability. |
 | **1 — MVP** (IMPLEMENTED) | Shared core. `decide` for all system-layer sessions. Live resolution. Admission and ledger. Script denylist. Generic tool rendering. | Node/tool parity test passes. Live qualification of `choice`, `noul` and `score` against Microsoft Decision 1.1. |
-| **2 — Reach and surfaces** (follow-up) | Agent `decisionModel` setting (only if a real agent needs it). Native-task opt-in. Decision section in `list_available_models`. One-line portal and TUI summary. Session-scoped HTTP and MCP `decide`. Review the ledger (system-session calls included) and tune the per-turn cap from it. | The same results on the portal, HTTP, MCP and the agent tool. Two weeks of ledger data with no budget surprise. |
+| **2 — Reach and surfaces** (follow-up) | Agent `decisionModel` setting (only if a real agent needs it). Native-task opt-in. Decision section in `list_available_models`. One-line portal summary. Session-scoped HTTP and MCP `decide`. Review the ledger (system-session calls included) and tune the per-turn cap from it. | The same results on the portal, HTTP, MCP and the agent tool. Two weeks of ledger data with no budget surprise. |
 
 ## 6. Decisions (approved)
 

@@ -646,7 +646,7 @@ run_mcp_server_tests() {
 }
 
 # The node --test suites: packages/sdk/test/unit and the packages/app
-# workspaces (tui, web, ui). They were reachable ONLY through their own npm
+# workspaces (host, cli, web, ui, mcp). They were reachable ONLY through their own npm
 # scripts, so a full local pass reported green without ever running 500+
 # tests — including the surface-parity guard, which exists precisely to fail
 # when the HTTP, MCP and agent-tool surfaces drift apart.
@@ -688,7 +688,7 @@ run_app_tests() {
         record_run_phase "packages/app tests" "SKIPPED"
         return 0
     fi
-    echo "🧪 Running packages/app tests (tui + web + ui)..."
+    echo "🧪 Running packages/app tests (host + cli + web + ui + mcp)..."
     (cd "$REPO_ROOT" && npm test --prefix packages/app) \
         || { echo "❌ packages/app tests failed"; exit 1; }
     record_run_phase "packages/app tests" "PASS"

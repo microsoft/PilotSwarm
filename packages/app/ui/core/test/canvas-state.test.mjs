@@ -324,7 +324,7 @@ test("the BULK loader survives canvas events and builds the same chat item as th
     assert.match(model.activity.map((a) => JSON.stringify(a)).join(""), /\[canvas\]/);
 });
 
-test("the chat line is flagged for the portal to skip and carries the TUI's affordances", async () => {
+test("the chat line is flagged for the portal to skip and carries the host's affordances", async () => {
     const { selectChatLines } = await import("../src/selectors.js");
     const c = controllerWith({});
     c.mergeSessionEvent("s1", canvasEvent({ rev: 2, note: "MSFT refresh", seq: 41 }));
@@ -344,7 +344,7 @@ test("the chat line is flagged for the portal to skip and carries the TUI's affo
     assert.ok(line, "the rendered line must carry the canvasUpdate flag — it is the portal's skip signal");
     const runs = line.runs || [];
     const link = runs.find((r) => r?.href === "artifact://s1/canvas.html");
-    assert.ok(link, "the rendered line links the artifact for the TUI display");
+    assert.ok(link, "the rendered line links the artifact for the host display");
     assert.match(runs.map((r) => r.text).join(""), /rev 2 — MSFT refresh/);
 });
 

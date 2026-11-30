@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { BrowserPortalTransport } from "../../../app/web/src/browser-transport.js";
 import { PROMPT_ARTIFACT_UPLOAD_MAX_BYTES, TEXT_ARTIFACT_MAX_BYTES } from "../../../app/ui/core/src/artifact-content-type.js";
-import { NodeSdkTransport } from "../../../app/tui/src/node-sdk-transport.js";
+import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { PilotSwarmUiController } from "../../../app/ui/core/src/controller.js";
 import { appReducer } from "../../../app/ui/core/src/reducer.js";
 import { selectFileBrowserItems } from "../../../app/ui/core/src/selectors.js";

@@ -1,6 +1,6 @@
 /**
- * SHA-256 (FIPS 180-4) of a text's UTF-8 bytes, as 64 lowercase hex digits. Pure and synchronous, so the portal and the
- * terminal UI can check a file they show against a digest the server recorded (review SF-4) without WebCrypto, which a
+ * SHA-256 (FIPS 180-4) of a text's UTF-8 bytes, as 64 lowercase hex digits. Pure and synchronous, so the portal
+ * can check a file it shows against a digest the server recorded (review SF-4) without WebCrypto, which a
  * page served over plain HTTP does not have.
  */
 

@@ -139,7 +139,7 @@ function renderState(history, principal = null) {
     };
 }
 
-test("the TUI renders a steer as a user line with its badge and a Stop as a short line", () => {
+test("the host renders a steer as a user line with its badge and a Stop as a short line", () => {
     const history = live([
         steer(1, "use metric units"), outcome(2, 1, "delivered"),
         stop(3), outcome(4, 3, "too_late"),
@@ -170,11 +170,11 @@ test("the portal gets one turnControl line per control and a group around an ord
     assert.equal(lines[start].group, "transcript-user-message");
     assert.deepEqual(lines[start].clientMessageIds, ["cm-1"]);
     assert.match(lines.slice(start + 1, end).map((line) => (Array.isArray(line) ? line.map((run) => run.text).join("") : "")).join(""), /hello/);
-    // The TUI never sees the portal-only bounds.
+    // the host never sees the portal-only bounds.
     assert.equal(selectChatLines(renderState(history), 80).some((line) => line?.kind === "groupStart"), false);
 });
 
-test("a parent agent's Steer and Stop name the parent agent in the TUI and the portal", () => {
+test("a parent agent's Steer and Stop name the parent agent in the portal", () => {
     const actor = { kind: "agent", sessionId: "parent-1", display: "Coordinator" };
     const history = live([
         evt(1, "user.steer", { turn: 1, text: "use metric units", requestId: "r-1", actor }), outcome(2, 1, "delivered"),

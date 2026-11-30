@@ -169,7 +169,7 @@ start_portal() {
     fi
     unset PILOTSWARM_EXTENSION_MODULES PS_WORKSPACE_ROOTS PS_PLAIN_ROOTS PS_HOME_ROOT PS_DEFAULT_EXTRAS \
         REPO_SERVICE_URL PORTAL_WORKSPACE_ROOTS PORTAL_CANVAS_COMMANDS_RUNNER
-    export PLUGIN_DIRS="$REPO_ROOT/packages/app/tui/plugins"
+    export PLUGIN_DIRS="$REPO_ROOT/packages/app/host/plugins"
     if [[ "$WORKSPACES" != off ]]; then
         export PLUGIN_DIRS="$PLUGIN_DIRS,$EXAMPLE/plugin"
         export PILOTSWARM_EXTENSION_MODULES="$EXAMPLE/index.mjs"

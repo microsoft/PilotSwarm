@@ -1,5 +1,5 @@
 import React from "react";
-import { WORKFLOW_INPUT_CHECKING_TEXT, WORKFLOW_INPUT_CHECK_FAILED_TEXT } from "../../core/src/workflow-tui.js";
+import { WORKFLOW_INPUT_CHECKING_TEXT, WORKFLOW_INPUT_CHECK_FAILED_TEXT } from "../../core/src/workflow-projection.js";
 
 const h = React.createElement;
 

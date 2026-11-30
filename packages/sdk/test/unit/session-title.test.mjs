@@ -79,7 +79,7 @@ test("nothing reads the runtime's session.title_changed event as a session's tit
             else if (/\.(m?[jt]sx?)$/.test(name)) files.push(path);
         }
     };
-    for (const dir of ["sdk/src", "app/ui", "app/web/src", "app/web/api", "app/tui", "app/mcp"]) {
+    for (const dir of ["sdk/src", "app/ui", "app/web/src", "app/web/api", "app/host", "app/cli", "app/mcp"]) {
         try { walk(join(root, dir)); } catch { /* a package this checkout does not have */ }
     }
     assert.ok(files.length > 100, String(files.length));

@@ -1,4 +1,4 @@
-# Proposal: Management Client and TUI Boundary Cleanup
+# Proposal: Management Client and portal Boundary Cleanup
 
 ## Status
 
@@ -6,7 +6,7 @@ Implemented
 
 ## Goal
 
-Clean up the TUI/runtime boundary so the TUI interfaces with PilotSwarm only through:
+Clean up the portal/runtime boundary so the portal interfaces with PilotSwarm only through:
 
 - `PilotSwarmClient`
 - `PilotSwarmWorker`
@@ -18,7 +18,7 @@ Clean up the TUI/runtime boundary so the TUI interfaces with PilotSwarm only thr
 
 ### Explicit exception
 
-We will keep **`kubectl logs`-based log streaming** in the TUI for now.
+We will keep **`kubectl logs`-based log streaming** in the portal for now.
 
 That means:
 - per-worker logs
@@ -33,7 +33,7 @@ Everything else should move behind supported PilotSwarm APIs.
 
 ## Problem
 
-Today the terminal UI is intentionally split across [packages/cli/](../../packages/cli), [packages/ui-core/](../../packages/ui-core), and [packages/ui-react/](../../packages/ui-react) rather than being a monolithic UI file.
+Today the console client is intentionally split across [packages/cli/](../../packages/cli), [packages/ui-core/](../../packages/ui-core), and [packages/ui-react/](../../packages/ui-react) rather than being a monolithic UI file.
 It also acts as a:
 
 - duroxide client
@@ -47,16 +47,16 @@ It also acts as a:
 This creates several problems:
 
 1. **Boundary leakage**
-   - TUI depends on private client internals like `_getCatalog()` and `_getDuroxideClient()`.
+   - portal depends on private client internals like `_getCatalog()` and `_getDuroxideClient()`.
 
 2. **API confusion**
    - `PilotSwarmClient` is trying to be both a Copilot-SDK-like chat client and an admin/runtime client.
 
 3. **Tight coupling to implementation details**
-   - TUI understands duroxide instance state, CMS tables, custom status versions, and orchestration event semantics directly.
+   - portal understands duroxide instance state, CMS tables, custom status versions, and orchestration event semantics directly.
 
 4. **Harder evolution**
-   - Changing runtime internals risks breaking the TUI because the UI reaches through the abstraction boundary.
+   - Changing runtime internals risks breaking the portal because the UI reaches through the abstraction boundary.
 
 ---
 
@@ -94,13 +94,13 @@ It should own:
 - system-session management
 - later: diagnostics/traces/log APIs if we formalize them
 
-This client should be what the TUI uses for management concerns.
+This client should be what the portal uses for management concerns.
 
 ---
 
 ## Boundary Rule
 
-After this cleanup, the TUI should not directly use:
+After this cleanup, the portal should not directly use:
 
 - private client methods
 - raw duroxide client handles
@@ -115,7 +115,7 @@ The only intentional exception is **log streaming via `kubectl`**.
 
 ---
 
-## What the TUI should use
+## What the portal should use
 
 ### Chat/session interaction
 
@@ -143,11 +143,11 @@ Use `PilotSwarmManagementClient` for:
 
 ---
 
-## Current TUI Boundary Violations
+## Current portal Boundary Violations
 
 ### Private/internal access
 
-The TUI currently reaches into private methods such as:
+The portal currently reaches into private methods such as:
 
 - `client._getDuroxideClient()`
 - `client._getCatalog()`
@@ -156,7 +156,7 @@ These should be removed entirely.
 
 ### Direct duroxide operations
 
-The TUI currently performs raw orchestration operations directly, including:
+The portal currently performs raw orchestration operations directly, including:
 
 - listing instances
 - getting orchestration info/status
@@ -168,7 +168,7 @@ These should move behind public client methods.
 
 ### Direct CMS usage
 
-The TUI currently performs direct catalog work for things like:
+The portal currently performs direct catalog work for things like:
 
 - rename
 - dump/export
@@ -178,7 +178,7 @@ These should be exposed as public management APIs.
 
 ### Direct model-registry access
 
-The TUI currently reads model-provider state directly from implementation details.
+The portal currently reads model-provider state directly from implementation details.
 
 Model listing/default-model lookup should come from a supported management API.
 
@@ -234,7 +234,7 @@ class PilotSwarmManagementClient {
 
 ## Proposed `PilotSwarmSessionView`
 
-The TUI should not merge CMS + orchestration data itself.
+The portal should not merge CMS + orchestration data itself.
 That merge should happen in the management client.
 
 ```ts
@@ -275,31 +275,31 @@ Add the new client with these methods first:
 
 This enables immediate removal of the worst private/internal calls.
 
-## Phase 2 — Move TUI admin actions to management API
+## Phase 2 — Move portal admin actions to management API
 
-Refactor TUI usages of:
+Refactor portal usages of:
 
 - `_getCatalog()`
 - `_getDuroxideClient()` for cancel/delete/list/status
 - direct model-provider imports
 
 Target result:
-- no private client method access in the TUI
+- no private client method access in the portal
 
 ## Phase 3 — Move session-list aggregation into management API
 
-Replace the large session-list merge logic in the TUI with:
+Replace the large session-list merge logic in the portal with:
 
 - `mgmt.listSessions()` returning `PilotSwarmSessionView[]`
 
-This removes direct TUI knowledge of:
+This removes direct portal knowledge of:
 
 - duroxide instance enumeration
 - orchestration status joins
 - CMS joins
 - customStatusVersion bookkeeping
 
-## Phase 4 — Replace raw event/status polling APIs in TUI
+## Phase 4 — Replace raw event/status polling APIs in portal
 
 Add supported high-level methods for:
 
@@ -309,7 +309,7 @@ Add supported high-level methods for:
 - command sending
 
 Goal:
-- remove direct `enqueueEvent()` and `waitForStatusChange()` from the TUI
+- remove direct `enqueueEvent()` and `waitForStatusChange()` from the portal
 
 ## Phase 5 — Re-evaluate diagnostics/logging boundary
 
@@ -331,7 +331,7 @@ Later we can decide whether to formalize them into a diagnostics API.
 This proposal does **not** attempt to:
 
 - remove `kubectl` log streaming right now
-- redesign the TUI itself
+- redesign the portal itself
 - change plugin loading architecture
 - change the durable orchestration model
 
@@ -343,9 +343,9 @@ The focus is strictly on **API boundary cleanup**.
 
 We are done when:
 
-1. The TUI no longer calls private methods like `_getCatalog()` or `_getDuroxideClient()`.
-2. The TUI no longer performs direct duroxide admin operations.
-3. The TUI no longer performs direct CMS mutations.
+1. The portal no longer calls private methods like `_getCatalog()` or `_getDuroxideClient()`.
+2. The portal no longer performs direct duroxide admin operations.
+3. The portal no longer performs direct CMS mutations.
 4. Session-list rendering uses a public management view model.
 5. `PilotSwarmClient` remains close to Copilot SDK semantics.
 6. Only log streaming remains intentionally out-of-band.
@@ -358,7 +358,7 @@ The right architecture is:
 
 - **`PilotSwarmClient`** → app/session-facing, Copilot-SDK-like
 - **`PilotSwarmManagementClient`** → runtime/session fleet management
-- **TUI** → uses only those public APIs plus plugins
+- **portal** → uses only those public APIs plus plugins
 - **Exception** → keep `kubectl` log streaming for now
 
-This gives us a clean boundary without sacrificing current TUI observability.
+This gives us a clean boundary without sacrificing current portal observability.

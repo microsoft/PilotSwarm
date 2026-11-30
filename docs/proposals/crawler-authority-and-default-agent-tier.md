@@ -54,7 +54,7 @@ Also simplify new-session UX:
 - Keep the bundled generic crawler invisible unless an app explicitly opts in
   through session policy.
 - Preserve the ordinary session safety model for non-crawler sessions.
-- Make the TUI/portal new-session path faster for the common generic case.
+- Make the portal new-session path faster for the common generic case.
 
 ## Non-Goals
 
@@ -403,7 +403,7 @@ Update the shared controller so:
   and all registered non-system named agents.
 
 This is a shared UI behavior and must be implemented in `packages/ui-core` so
-the native TUI and portal stay in sync.
+the portal stay in sync.
 
 The bundled default-agent tier does not need special UI handling. Once an app
 opts in to `generic-crawler`, the generic crawler behaves like any other
@@ -411,7 +411,7 @@ app-provided named agent in the picker and session creation policy. The fast
 generic path should continue to let the existing create-time model credential
 checks surface errors, including missing GitHub Copilot credentials.
 
-The `New` behavior intentionally changes the current TUI contract that opens an
+The `New` behavior intentionally changes the current portal contract that opens an
 agent picker whenever named creatable agents exist. If this UX change lands, the
 actual keybinding behavior, status hints, help text, `docs/keybindings.md`, and
 `.github/copilot-instructions.md` must all be updated in the same PR.
@@ -425,8 +425,8 @@ Surfaces to update together:
 - `packages/cli/src/app.js` if keybinding help changes
 - portal help components that mention New/New+Model
 - `docs/keybindings.md`
-- `.github/copilot-instructions.md` TUI keybinding guidance
-- `.github/skills/pilotswarm-tui/SKILL.md`
+- `.github/copilot-instructions.md` portal keybinding guidance
+- `.github/skills/pilotswarm-portal/SKILL.md`
 
 ## Implementation Plan
 
@@ -548,7 +548,7 @@ Surfaces to update together:
 - The picker includes only non-system creatable named agents.
 - Active group default inheritance still works for fast generic creation and the
   model/agent wizard.
-- Portal and native TUI use the same controller behavior.
+- portal use the same controller behavior.
 
 ### Regression suites
 
@@ -609,7 +609,7 @@ Update these user-facing docs when implementation lands:
   - Explain `crawler: true` as an authored agent capability and warn that it
     grants broad source/corpus authority.
 
-- Package READMEs where they describe plugins, named agents, or the TUI.
+- Package READMEs where they describe plugins, named agents, or the portal.
 
 ## Builder Template Updates
 
@@ -646,9 +646,9 @@ Update these repo-local instruction surfaces when implementation lands:
 - `.github/copilot-instructions.md`
   - Add crawler authority boundaries.
   - Add the `default-agents/` tier and `creation.bundledAgents` convention.
-  - Update TUI keybinding guidance for `New` and `New + Model`.
+  - Update portal keybinding guidance for `New` and `New + Model`.
 
-- `.github/skills/pilotswarm-tui/SKILL.md`
+- `.github/skills/pilotswarm-portal/SKILL.md`
   - Update New/New+Model workflow expectations and status/help surfaces.
 
 - `.github/skills/agent-versioning/SKILL.md`

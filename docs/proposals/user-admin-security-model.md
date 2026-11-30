@@ -59,7 +59,7 @@ model, in four moves:
 - Identity catalog: `users` (`cms-migrations.ts:970`), `session_owners`
   (`:983`), `session_group_owners` (`:2847`). Owner stamped at create
   (`runtime.js:361-379`), inherited down spawn trees via
-  `resolveEffectiveSpawnOwner` (`cms.ts:393-421`), local TUI uses
+  `resolveEffectiveSpawnOwner` (`cms.ts:393-421`), local portal uses
   `LOCAL_DEFAULT_USER_PRINCIPAL`, system sessions use `SYSTEM_USER_PRINCIPAL`.
 - Per-owner credential resolution (GitHub Copilot keys) already keys off
   ownership — proof the identity spine works.
@@ -234,7 +234,7 @@ sender: {
   display?: string,                        // "Affan Dar" — for rendering/prompt
   relation?: "owner" | "collaborator" | "admin", // vs the session owner, at send time
   sessionId?: string,                      // kind=agent: the sending session
-  origin?: "portal" | "tui" | "mcp" | "api" // which surface sent it (audit)
+  origin?: "portal" | "portal" | "mcp" | "api" // which surface sent it (audit)
 }
 ```
 
@@ -517,7 +517,7 @@ decides. What actually needs doing:
   otherwise retry blindly.
 - **Sender origin.** Messages sent via MCP are stamped with the
   authenticated human's principal like any API call, plus an
-  `origin: "mcp" | "portal" | "tui" | "api"` field on `sender` — useful in
+  `origin: "mcp" | "portal" | "portal" | "api"` field on `sender` — useful in
   audit ("was this the person or their agent?") and free to add now.
 - **Direct mode (`--store`/`DATABASE_URL`) stays unconditionally admin**
   (`context.ts:151`) — possession of the DB credential is definitionally
@@ -529,7 +529,7 @@ decides. What actually needs doing:
 
 ## UX sketches
 
-Portal-first (shared react web-app); TUI gets glyph parity later.
+Portal-first (shared react web-app); portal gets glyph parity later.
 
 ### Session list — visibility at a glance
 

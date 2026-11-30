@@ -64,7 +64,7 @@ const msDosTheme = createTheme({
         brightCyan: "#55ffff",
         brightWhite: "#ffffff", // attribute 15, emphasis only
     },
-    tui: {
+    palette: {
         surface: "#000000",
         // Frames are drawn in body grey so they read as CP437 line characters
         // rather than as chrome borrowed from a modern UI.

@@ -3,7 +3,7 @@ import type { SessionOwnerInfo } from "./types.js";
 export type SessionOwnerKind = "user" | "system" | "unowned";
 
 /**
- * Synthetic principal used by the native TUI / non-authenticated local
+ * Synthetic principal used by the local host / non-authenticated local
  * deployments so user-scoped surfaces (Admin Console, profile settings,
  * per-user GitHub Copilot key) have a stable identity to attach to.
  *

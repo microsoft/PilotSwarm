@@ -32,7 +32,7 @@ canvas event types as already-persisted so no path can double-insert. Rev
 derivation reads fail loud: a transient catalog error fails the draw rather
 than reading as "no canvas" (which would mint rev 1 over a live canvas).
 
-Clients — portal, TUI — learn revisions from the same event they'd learn
+Clients — portal, portal — learn revisions from the same event they'd learn
 anything else from: live push and cold snapshot alike, no side channel. The
 portal keeps per-session, per-slot canvas prefs (selection, last viewed
 rev/dataRev, and dismissal opt-outs) merged max-wins across devices. A catalog

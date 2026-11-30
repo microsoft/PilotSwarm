@@ -10,7 +10,7 @@
  * boundary had the icon clipped.
  *
  * The run is therefore tagged role:"selection" and the portal drops it, the
- * same contract role:"status" and role:"depth" already use. The TUI ignores
+ * same contract role:"status" and role:"depth" already use. the host ignores
  * the tag and keeps the bar, which is why the run still exists at all.
  *
  * Run: node --test test/selection-run-role.test.mjs
@@ -68,8 +68,8 @@ test("stripping the tag leaves selected and unselected rows the SAME width", () 
     );
 });
 
-test("the bar is still present for hosts that render it (the TUI)", () => {
-    // Deleting the run outright would silently remove the TUI's only
+test("the bar is still present for hosts that render it (the host)", () => {
+    // Deleting the run outright would silently remove the host's only
     // selection affordance, so the tag — not removal — is the fix.
     const rows = rowsWithSelection(["s-a", "s-b"]);
     for (const id of ["s-a", "s-b"]) {

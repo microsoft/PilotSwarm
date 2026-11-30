@@ -85,7 +85,7 @@ const winampTheme = createTheme({
         brightCyan: "#6fe0e0",
         brightWhite: "#ffffff",
     },
-    tui: {
+    palette: {
         // The frame is METAL. This one value does more to separate the theme
         // from Terminal Green than any other, because it is the outline of
         // every pane on screen.

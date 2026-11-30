@@ -4,7 +4,7 @@
 // WHY THIS EXISTS: the rails are per-row background images so the list stays a
 // FLAT row sequence (memoised rendering, keyboard nav and the drag hit-test
 // all depend on that). Nothing in a unit test can tell you a rail landed at
-// the right depth, that the "└ " glyph actually left the portal while the TUI
+// the right depth, that the "└ " glyph actually left the portal while the host
 // kept it, or that a folder survived a transient empty listing.
 import { test, expect } from "@playwright/test";
 import { startStubServer } from "./stub-server.mjs";

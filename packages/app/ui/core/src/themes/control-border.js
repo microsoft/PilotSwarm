@@ -21,10 +21,10 @@ function mix(from, to, share) {
 }
 
 export function themeControlBorder(theme) {
-    const border = theme?.tui?.border || theme?.tui?.gray;
+    const border = theme?.palette?.border || theme?.palette?.gray;
     const from = hex(border);
-    const text = hex(theme?.tui?.foreground || theme?.page?.foreground);
-    const grounds = [theme?.tui?.background, theme?.tui?.surface].map(hex).filter(Boolean);
+    const text = hex(theme?.palette?.foreground || theme?.page?.foreground);
+    const grounds = [theme?.palette?.background, theme?.palette?.surface].map(hex).filter(Boolean);
     if (!from || !text || grounds.length === 0) return border ?? null;
     const seen = color => grounds.every(ground => (contrastRatio(color, ground) ?? 0) >= CONTROL_BORDER_MIN_CONTRAST);
     for (let step = 0; step <= 10; step += 1) {

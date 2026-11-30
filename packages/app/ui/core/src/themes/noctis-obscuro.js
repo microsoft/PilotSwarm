@@ -43,7 +43,7 @@ const noctisObscuroTheme = createTheme({
         brightCyan: "#7ad7df",
         brightWhite: "#e5edf5",
     },
-    tui: {
+    palette: {
         surface: "#060b10",
         activeHighlightBackground: "#123142",
         activeHighlightForeground: "#eef6ff",

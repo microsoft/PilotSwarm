@@ -45,10 +45,10 @@ spec:
                   name: portal-env
                   key: PORTAL_API_CORS_ALLOWED_ORIGINS
                   optional: true
-            - name: PORTAL_TUI_MODE
+            - name: PORTAL_MODE
               value: "remote"
             - name: PLUGIN_DIRS
-              value: "/app/packages/app/tui/plugins"
+              value: "/app/packages/app/host/plugins"
             # The CSI driver synthesizes a `kubernetes.io/tls` Secret
             # (`pilotswarm-portal-tls`) from the AKV-managed cert; we
             # mount that Secret separately below to get split

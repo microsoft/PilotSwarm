@@ -1,5 +1,5 @@
 // Workflow Simplified: an agent node that continues its session (owner decision agent-node-continue-20261106). The Node
-// details say the mode in words in the portal and the TUI ("New each visit" / "Same each visit"), from the
+// details say the mode in words in the portal ("New each visit" / "Same each visit"), from the
 // graph's `session` (describeWorkflowState shows it only for `continue`); the Workflow log says a later visit reuses the
 // session, that a visit ended while its session stays open, that the owner session ended with the Workflow, and that a session which had
 // ended on its own was replaced.
@@ -9,9 +9,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import {
-    PilotSwarmUiController, UI_COMMANDS, appReducer, buildHistoryModel, createInitialState, createStore, selectWorkflowViewModal,
-} from "../src/index.js";
 import { projectWorkflow, workflowEventText, workflowAgentSessionMode } from "../src/workflow-view.js";
 import { WorkflowNodeContent } from "../../react/src/workflow-panels.js";
 import { readModel } from "./workflow-fixtures.mjs";
@@ -38,19 +35,6 @@ test("the session mode in words, from the graph", () => {
         }));
         assert.ok(html.includes(words), `${id}: ${words}`);
     }
-});
-
-test("the TUI's node details say the session mode as the portal does", async () => {
-    const transport = { getSessionEventsBefore: async () => [], readWorkflow: async () => model };
-    const store = createStore(appReducer, createInitialState({ mode: "local" }));
-    const controller = new PilotSwarmUiController({ store, transport });
-    store.dispatch({ type: "sessions/loaded", sessions: [{ sessionId: "wf", title: "Workflow: chatter", status: "running", sessionKind: "workflow" }] });
-    store.dispatch({ type: "sessions/selected", sessionId: "wf" });
-    store.dispatch({ type: "history/set", sessionId: "wf", history: buildHistoryModel([]) });
-    store.dispatch({ type: "ui/workflowView", sessionId: "wf", view: { readModel: model, readModelRunId: null } });
-    await controller.handleCommand(UI_COMMANDS.OPEN_WORKFLOW_VIEW);
-    const lines = selectWorkflowViewModal(store.getState(), 110).detailsLines.map(line => line.text);
-    assert.ok(lines.includes("Session: Same each visit"), lines.join("\n"));
 });
 
 test("the Workflow log says a later visit reuses the session, a visit ended with its session open, the owner session ended, and a session was replaced", () => {

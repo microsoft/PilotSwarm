@@ -186,13 +186,13 @@ export function workflowAgentTask(node) {
         : "Inline prompt";
 }
 
-/** An agent state's session mode in words (owner decision agent-node-continue-20261106), the same in the portal and the TUI. */
+/** An agent state's session mode in words (owner decision agent-node-continue-20261106), the same in the portal. */
 export function workflowAgentSessionMode(node) {
     return node?.session === "continue" ? "Same each visit" : "New each visit";
 }
 
 /**
- * FU-17: an agent state's tool limit in words, the same in the portal and the TUI: "None" (workflowAgentToolsTitle says
+ * FU-17: an agent state's tool limit in words, the same in the portal: "None" (workflowAgentToolsTitle says
  * what that means), the tools listed, or null for a state that sets no limit (its agent has its session's tools).
  */
 export function workflowAgentTools(node) {
@@ -236,7 +236,7 @@ export function workflowAgentBinding(node, source = null) {
     return { interface: named, pinnedBy: pin ? source.by : null, mocked: source?.by === "mocked", pin };
 }
 
-/** The binding as `[label, value]` rows for a state's details, in the same words in the portal and the TUI. */
+/** The binding as `[label, value]` rows for a state's details, in the same words in the portal. */
 export function workflowAgentBindingRows(binding) {
     if (!binding) return [];
     const rows = [];
@@ -975,7 +975,7 @@ export function workflowRunStatus({ run = null, events = [], runId = null, readM
         // Review 19:27Z (D-W13, row 3): one word; a failure's why is its own line (workflowFailure), never a raw code here.
         const label = end.status === "completed" ? (end.outcome && end.outcome !== "succeeded" ? `Completed · ${workflowOutcomeWord(end.outcome)}` : "Completed")
             : end.status === "cancelled" || end.status === "stopped" ? "Canceled" : "Failed";
-        // Review 18:45Z (D-W1): a stop either way reads Canceled; how it was stopped is the tooltip, and the TUI's detail line.
+        // Review 18:45Z (D-W1): a stop either way reads Canceled; how it was stopped is the tooltip, and the host's detail line.
         const title = end.status === "stopped" ? "Canceled after started nodes finished" : end.status === "cancelled" ? "Canceled at once" : null;
         return { phase: end.status, ended: true, label: mode + label, ...(title ? { title, detail: title } : {}), businessOutcome: business ? end.outcome : null,
             error: end.error, terminalState: end.stateId };
@@ -989,7 +989,7 @@ export function workflowRunStatus({ run = null, events = [], runId = null, readM
     if (contradicts) {
         const modelSays = run.status === "paused" ? "paused" : run.status;
         const eventsSay = control.kind === "paused" ? "paused" : "resumed";
-        // Review 19:27Z (D-W13): one word; its reason is a detail line (the TUI) and the banner.
+        // Review 19:27Z (D-W13): one word; its reason is a detail line (the host) and the banner.
         return { phase: "unverified", ended: false, stale: true, conflict: { readModel: modelSays, events: eventsSay },
             label: `${mode}${WORKFLOW_RUN_STATE_WORDS.notCertain}`, detail: `Not certain · its data says ${modelSays}, its latest event says ${eventsSay}` };
     }
@@ -1210,7 +1210,7 @@ function compareEnded(a, b) {
 }
 
 /**
- * The latest of ended visits (R3-UI-1: one end-time order for a step's result, which the graph, Output and the TUI's f
+ * The latest of ended visits (R3-UI-1: one end-time order for a step's result, which the graph, Output and the host's f
  * show, and for its branch picker's default ended branch): the one that ended last (compareEnded). Only when no end time
  * tells does each keep its own earlier rule: the step's result the higher visit number, then the one listed last
  * (`byNumber`); the branch picker the one listed last (its highest-numbered branch, review UI7-6). Null when none. Pure.
@@ -1314,7 +1314,7 @@ function nodeView(node, executions, context) {
     const history = [...list].reverse();
     const binding = workflowAgentBinding(node, context.pins);
     // OF-S2-7: an agent node's model (chosen at start, or from the session), plus a Decision node's effective eligible model.
-    // Both reach the Node panel, its tooltip and the TUI; a Decision node never reads the session's chat model.
+    // Both reach the Node panel, its tooltip and the host; a Decision node never reads the session's chat model.
     const shownVisit = pending || latestDone;
     const model = kind === "agent"
         ? workflowAgentModel(isRecord(context.agentModels?.[node.id]) ? context.agentModels[node.id] : null, context.sessionModel,
@@ -1453,7 +1453,7 @@ export function projectWorkflow({ definition = null, readModel = null, workflowM
         status = { ...status, ended: false, terminalState: null, label: `Replay · ${workflowEventTime(new Date(asOf).toISOString()) ?? ""}`.trim() };
     }
     if (status.phase === "unverified") {
-        // Review 19:27Z: the not-certain reason in the Workflow's words; the TUI prints it as its notice line.
+        // Review 19:27Z: the not-certain reason in the Workflow's words; the host prints it as its notice line.
         banners.push({ level: "warning", text: `Not certain: its data says ${status.conflict.readModel}, its latest event says ${status.conflict.events}. Refresh to read it again.` });
     }
     if (ignoredEvents) banners.push({ level: "warning", text: `${ignoredEvents} workflow event${ignoredEvents === 1 ? "" : "s"} had an unknown format and ${ignoredEvents === 1 ? "was" : "were"} ignored.` });
@@ -2092,7 +2092,7 @@ export function workflowActorText(actor) {
 
 /**
  * An event's or a deadline's time as people read it (owner decision local-time-20261104): "YYYY-MM-DD HH:MM:SS <zone>"
- * in the reader's own time zone, the browser's (the terminal machine's in the TUI), with the zone's short name
+ * in the reader's own time zone, the browser's (the terminal machine's in the host), with the zone's short name
  * (formatLocalTime); null for no time. `timeZone` (an IANA name) fixes the zone, for tests. Stored data stays ISO UTC.
  */
 export function workflowEventTime(value, timeZone = undefined) {

@@ -3,7 +3,7 @@
 // The SDK records a session.turn_stopped event carrying the interrupted
 // prompt's clientMessageIds; the client flags matching transcript messages
 // and renders the amber ⊘ ("no parking") marker instead of ✓✓. Shared
-// selectors, so this covers both the portal and the TUI.
+// selectors, so this covers both the portal.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { appendEventToHistory, selectChatLines } from "../src/index.js";

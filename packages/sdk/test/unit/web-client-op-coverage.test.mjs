@@ -107,7 +107,7 @@ test("the ergonomic layer still rides the same wire with its own signatures", as
     const { client, calls } = clientWithFakeApi();
 
     // Positional, not a flat params object — this is the signature the MCP
-    // server, the TUI and the portal depend on.
+    // server, the portal depend on.
     await client.renameSession("s2", "New Title");
 
     assert.deepEqual(calls, [{ name: "renameSession", params: { sessionId: "s2", title: "New Title" } }]);

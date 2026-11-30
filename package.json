@@ -46,8 +46,6 @@
     "perf:spawn": "node --env-file=.env scripts/perf/run-sdk-spawn-perf.mjs",
     "perf:spawn:raw": "npm run test:perf:spawn --workspace=packages/sdk",
     "chat": "node --env-file=.env packages/sdk/examples/chat.js",
-    "tui": "npm run start --workspace=pilotswarm",
-    "tui:remote": "npm run start:remote --workspace=pilotswarm",
     "portal:start": "./scripts/portal-start.sh",
     "portal:stop": "./scripts/portal-stop.sh",
     "docker:local:start": "bash ./scripts/docker-local-start.sh",

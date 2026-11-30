@@ -120,7 +120,7 @@ test("the press renders as a flagged line carrying its name and full payload", (
     assert.ok(line, "the transcript must carry a canvasAction-flagged line");
     assert.equal(line.canvasActionName, "request");
     // The portal opens this row to show the payload, so it must be the whole
-    // object — not the 120-char summary the TUI runs are truncated to.
+    // object — not the 120-char summary the host runs are truncated to.
     assert.match(line.canvasActionPayload, /"id": "mt820mzl-gt4p"/);
     assert.doesNotMatch(JSON.stringify(lines), /\[canvas-action\]/,
         "no rendered line may show the raw wire format");
@@ -205,7 +205,7 @@ test("merged canvas action + typed text splits in order into a card and an ordin
     assert.equal(cardLines.length, 1);
     assert.equal(cardLines[0].canvasActionName, "decide");
     assert.match(cardLines[0].canvasActionPayload, /"choice": "accept-all"/);
-    // TUI compact line runs must also carry the action name, never raw JSON prose.
+    // host compact line runs must also carry the action name, never raw JSON prose.
     assert.match(cardLines[0].runs.map((r) => r.text).join(""), /\[canvas\] decide/);
     assert.doesNotMatch(JSON.stringify(lines), /\[canvas-action\]/);
     assert.match(JSON.stringify(lines), /ok what was the thing I wanted to discuss\?/);

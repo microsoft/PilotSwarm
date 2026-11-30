@@ -1,5 +1,5 @@
 """
-Generate the TUI specimen as exactly-aligned box-drawing text.
+Generate the portal specimen as exactly-aligned box-drawing text.
 
 Hand-padding 14 lines × 3 themes is how alignment bugs get into a specimen,
 so the frame is computed instead. Content is identical across themes — only
@@ -75,6 +75,6 @@ def build(logo):
 
 
 for name, logo in [("winamp", "▂▄█▅▂"), ("doom", "[▀▄▀]"), ("quake", "─[Q]─")]:
-    with open(f"tui-{name}.html", "w") as f:
+    with open(f"portal-{name}.html", "w") as f:
         f.write(build(logo))
-    print(f"tui-{name}.html")
+    print(f"portal-{name}.html")

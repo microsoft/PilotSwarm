@@ -2918,7 +2918,7 @@ function baseReducer(state, action) {
         // The stored list spans every level; ordering only ever compares
         // siblings, so writing a global list is safe and keeps one array to
         // persist. The reducer is deliberately permissive about ids it does
-        // not recognise — the desktop is the only writer, but a phone or TUI
+        // not recognise — the desktop is the only writer, but a phone or host
         // may hold a narrower slice of the fleet, and dropping unknown ids
         // here would let the smaller surface erase the larger one's placements.
         case "sessions/reorder": {

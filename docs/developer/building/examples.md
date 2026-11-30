@@ -7,13 +7,13 @@ The best current reference for a layered PilotSwarm app.
 It demonstrates:
 
 - plugin-driven app structure
-- custom TUI branding via `plugin.json`
+- custom portal branding via `plugin.json`
 - root and child system agents
 - named user-creatable agents
 - skills and session policy
 - worker-registered tools
 - affinity-aware local-vs-remote build monitoring
-- TUI usage and SDK/programmatic usage from the same app
+- portal usage and SDK/programmatic usage from the same app
 
 Key files:
 
@@ -23,13 +23,10 @@ Key files:
 - [examples/devops-command-center/sdk-app.js](../../../examples/devops-command-center/sdk-app.js)
 - [examples/devops-command-center/worker-module.js](../../../examples/devops-command-center/worker-module.js)
 
-Run the TUI version:
+Run the portal version:
 
 ```bash
-npx pilotswarm local \
-   --env .env \
-   --plugin ./examples/devops-command-center/plugin \
-   --worker ./examples/devops-command-center/worker-module.js
+./scripts/portal-start.sh --plugin ./examples/devops-command-center/plugin
 ```
 
 Run the SDK/programmatic version:
@@ -166,22 +163,18 @@ const response = await session.sendAndWait(input, 300_000);
 
 ---
 
-## TUI (`packages/app/tui/`)
+## Portal (`packages/app/web/` + `packages/app/host/`)
 
-A full-featured terminal UI for managing multiple concurrent durable sessions, with real-time log visualization and a sequence diagram view.
+A browser portal for managing multiple concurrent durable sessions, with real-time log visualization and a sequence diagram view.
 
 ### Running
 
 ```bash
-# Local mode — 4 embedded workers + TUI
-npm run tui
+# Local mode — embedded workers + browser portal
+npm run portal:start
 
-# Remote mode — AKS workers, TUI is client-only
-npm run tui:remote
-
-# Or use the convenience script
-./run.sh              # local mode
-./run.sh remote       # remote mode
+# Remote mode — AKS workers, portal is client-only
+npm run portal:start -- remote
 ```
 
 ### What It Demonstrates
@@ -221,7 +214,7 @@ npm run tui:remote
 
 ### Keyboard Shortcuts
 
-See [Keybindings](../../user-guide/keybindings.md) for the up-to-date TUI reference. The shortcut list in this file is intentionally brief because the TUI evolves faster than this examples overview.
+See the [Browser Portal Guide](../../user-guide/portal.md) for the up-to-date portal reference.
 
 ### Log View Modes
 

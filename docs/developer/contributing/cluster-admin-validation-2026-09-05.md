@@ -42,7 +42,7 @@ revision with a `-dirty` suffix, and both Copilot versions.
   sessions retain existing cross-user authority and lifecycle restrictions.
   A package name such as `token-manager` does not establish system identity.
 - REST/RPC, Web-mode MCP, session tools, package staging/publishing, diagnostics,
-  accounting and portal/TUI capability presentation use the same server policy.
+  accounting and portal capability presentation use the same server policy.
   Direct-store SDK/MCP remains a trusted operator interface.
 - Accounting retains exact all-user spend, including private workloads, while
   masking inaccessible session references and other users' agent labels.
@@ -149,7 +149,7 @@ SDK JSON directory:
 | SDK units | 778 passed |
 | UI core units | 633 passed |
 | Web units under full harness | 133 passed; no skips |
-| TUI units | 21 passed |
+| portal units | 21 passed |
 | Deployment/configuration units | 250 passed |
 | Browser suite (separate command) | 113 passed |
 

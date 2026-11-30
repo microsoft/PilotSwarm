@@ -1,12 +1,12 @@
 # Building Agents For CLI Apps
 
-This is the agent-authoring guide for CLI/TUI-based apps.
+This is the agent-authoring guide for CLI/portal-based apps.
 
-For a full reference plugin that uses named agents, system agents, skills, a session policy, and custom TUI branding, see [examples/devops-command-center](../../../examples/devops-command-center).
+For a full reference plugin that uses named agents, system agents, skills, a session policy, and custom portal branding, see [examples/devops-command-center](../../../examples/devops-command-center).
 
 The good news is that the agent format is the same as the SDK path. The practical difference is how those files get loaded:
 
-- in local CLI mode, the TUI loads your plugin directory into embedded workers
+- in local CLI mode, the portal loads your plugin directory into embedded workers
 - in remote CLI mode, the deployed workers must already have the same plugin content
 
 ## The Fastest Working Setup
@@ -32,7 +32,7 @@ worker-tools.js
 
 for custom tool handlers.
 
-If you want the CLI to feel like an app instead of stock PilotSwarm, also add `plugin.json` with a `tui.title` and `tui.splash` or `tui.splashFile`.
+If you want the CLI to feel like an app instead of stock PilotSwarm, also add `plugin.json` with a `palette.title` and `palette.splash` or `palette.splashFile`.
 
 ## Step 1: Write `default.agent.md`
 
@@ -119,18 +119,18 @@ export default {
 };
 ```
 
-## Step 5: Run the CLI app
+## Step 5: Run the layered app
 
-### Local mode
+### Local mode (embedded workers)
 
 ```bash
-npx pilotswarm local --env .env --plugin ./plugin --worker ./worker-tools.js
+PLUGIN_DIRS=./plugin PORTAL_MODE=local npx pilotswarm-web
 ```
 
-### Remote mode
+### Remote mode (external workers)
 
 ```bash
-npx pilotswarm remote --env .env.remote --store "$DATABASE_URL"
+PLUGIN_DIRS=./plugin PORTAL_MODE=remote npx pilotswarm-web
 ```
 
 In remote mode, make sure the remote workers were deployed with the same plugin files and worker tool code.
@@ -163,12 +163,12 @@ Use system agents only when you really want background durable behavior. Named a
 - named agents use `agent_name`, not `task`, when spawned by name
 - tool names in agent files do not implement the tools; worker code does
 - sub-agent model overrides should use exact `provider:model` values returned by `list_available_models`
-- `initialPrompt` is treated as bootstrap session startup content, not as a normal user-authored chat line in the TUI
+- `initialPrompt` is treated as bootstrap session startup content, not as a normal user-authored chat line in the portal
 
 See [Agent Contracts](../reference/agent-contracts.md) for the authoritative version of these rules.
 
 ## What To Read Next
 
-- [Building CLI Apps](./cli-apps.md)
+- [Building Portal & CLI Apps](./cli-apps.md)
 - [Building Agents For SDK Apps](./sdk-agents.md)
-- [Keybindings](../../user-guide/keybindings.md)
+- [Browser Portal Guide](../../user-guide/portal.md)

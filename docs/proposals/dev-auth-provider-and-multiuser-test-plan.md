@@ -26,7 +26,7 @@ existing credential path unchanged:
 - WebSocket: subprotocol `["access_token", "dev:alice"]`
 - Headless MCP / CI: `PILOTSWARM_API_TOKEN=dev:alice` — the pass-through
   slot in `packages/app/mcp/src/auth.ts` needs **no changes**
-- TUI remote: same env, or a `pilotswarm auth login --dev <persona>`
+- portal remote: same env, or a `pilotswarm auth login --dev <persona>`
   convenience that writes the token cache
 
 No JWT, no signature, no JWKS. Any holder of the string is that persona —
@@ -230,7 +230,7 @@ assignment, not the email allowlist.
 ## Open questions
 
 1. Does `pilotswarm auth login --dev <persona>` earn its keep, or is
-   `PILOTSWARM_API_TOKEN=dev:<persona>` enough for TUI/headless? (Leaning:
+   `PILOTSWARM_API_TOKEN=dev:<persona>` enough for portal/headless? (Leaning:
    env var is enough.)
 2. Should the dev roster support per-persona GitHub Copilot keys to test
    owner-bound credential resolution in shared sessions? (Probably yes,

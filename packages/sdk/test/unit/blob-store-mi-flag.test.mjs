@@ -10,7 +10,7 @@
  * but the factory read only the unsuffixed (database) flag, returned
  * null, and the portal silently fell back to an empty
  * FilesystemArtifactStore. Workers mapped the _BLOB_ flag themselves, so
- * agents exchanged artifacts via blob while every portal/TUI/MCP
+ * agents exchanged artifacts via blob while every portal/MCP
  * download and listing returned "artifact not found" — which agents then
  * rationalized into a "first-class artifact" compliance ceremony.
  *
@@ -126,7 +126,7 @@ test("worker Blob override false is not lost to truthy database identity", () =>
 });
 
 const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
-for (const entrypoint of ["packages/sdk/examples/worker.js", "packages/app/tui/src/embedded-workers.js"]) {
+for (const entrypoint of ["packages/sdk/examples/worker.js", "packages/app/host/src/embedded-workers.js"]) {
     for (const [flag, expected] of [["1", true], [" FALSE ", false], [undefined, undefined]]) {
         test(`${entrypoint} forwards Blob flag ${String(flag)} independently of database auth`, () => {
             const sdkUrl = new URL("../../dist/index.js", import.meta.url).href;
@@ -177,8 +177,8 @@ for (const entrypoint of ["packages/sdk/examples/worker.js", "packages/app/tui/s
 // workers still take test options a caller passes.
 for (const [entrypoint, embeddedTestOptions, expected] of [
     ["packages/sdk/examples/worker.js", null, null],
-    ["packages/app/tui/src/embedded-workers.js", null, null],
-    ["packages/app/tui/src/embedded-workers.js", { intakeAdmissionRetryDelaysMs: [1] }, { intakeAdmissionRetryDelaysMs: [1] }],
+    ["packages/app/host/src/embedded-workers.js", null, null],
+    ["packages/app/host/src/embedded-workers.js", { intakeAdmissionRetryDelaysMs: [1] }, { intakeAdmissionRetryDelaysMs: [1] }],
 ]) {
     test(`${entrypoint} with test options ${JSON.stringify(embeddedTestOptions)}`, () => {
         const sdkUrl = new URL("../../dist/index.js", import.meta.url).href;

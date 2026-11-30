@@ -2,7 +2,7 @@
 //
 // WHY THIS EXISTS: scroll-up expands the transcript automatically only until
 // AUTO_HISTORY_EVENT_SOFT_CAP, then stops and emits "Press e to load more older
-// CMS events". `e` is a TUI binding — EXPAND_HISTORY was never wired into the
+// CMS events". `e` is a host binding — EXPAND_HISTORY was never wired into the
 // portal at all. So on a busy session (56k events observed in production) the
 // history simply became unreachable in a browser, with a status line pointing
 // at a key that does nothing. Nothing was wrong with the data: backward paging

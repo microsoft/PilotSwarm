@@ -91,7 +91,7 @@ export function normalizeStoredLayoutAdjustments(layoutAdjustments) {
         canvasPaneAdjust: Number.isFinite(canvasPaneAdjust) ? Math.trunc(canvasPaneAdjust) : 0,
         diagnosticsPaneAdjust: Number.isFinite(diagnosticsPaneAdjust) ? Math.trunc(diagnosticsPaneAdjust) : 0,
         // The inspector/activity seam inside Diagnostics, in PIXELS from an
-        // even split. The old row-quantized TUI adjust made browser drags
+        // even split. The old row-quantized host adjust made browser drags
         // jump in ~20px notches.
         diagnosticsSplitAdjust: Number.isFinite(diagnosticsSplitAdjust) ? Math.trunc(diagnosticsSplitAdjust) : 0,
     };
@@ -116,7 +116,7 @@ export function normalizeStoredPinnedSessionIds(value) {
  * Same shape and same discipline as the pinned list — deduped, trimmed, and
  * tolerant of anything a stored profile might hold. Ids of sessions that no
  * longer exist are NOT dropped here: the list is written from the desktop but
- * read on every surface, and pruning on read would let a phone or a TUI
+ * read on every surface, and pruning on read would let a phone or a host
  * (which may hold a narrower slice of the fleet) quietly erase placements for
  * sessions it simply cannot see.
  */
@@ -505,7 +505,7 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // the hand-opening path's side effects (it neither withdraws a canvas opt-out nor closes Budget).
             workflowAutoOpenSeq: 0,
             // What a person may send to a session in a workflow agent state's subtree, as the server reported it
-            // (normalizeWorkflowInputPolicy; read by the TUI's composer). Per session; absent until read.
+            // (normalizeWorkflowInputPolicy; read by the host's composer). Per session; absent until read.
             workflowInputPolicies: {},
             // Review SF-D5: whether the server says workflow test mode is on (its bootstrap's workflows.testMode); only
             // then does a session show a stored "Workflow · test waiting" card. Off until the server says so.
@@ -698,7 +698,7 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             // list keeps its own stacked list-above-preview view, because
             // taking over the column would hide the list being browsed.
             //
-            // The TUI ignores this entirely — it has no such pane.
+            // the host ignores this entirely — it has no such pane.
             paneOpen: false,
             // What the right column looked like BEFORE the pane opened, so ✕
             // can put it back. When the user had already resized the column
@@ -882,10 +882,10 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             ghcpKey: {
                 // Editing flag is the single host-neutral signal that the
                 // user is composing a new key. Both the portal's inline
-                // form and the native TUI's overlay render against this.
+                // form and the local host's overlay render against this.
                 editing: false,
                 draft: "",
-                // cursorIndex is only consumed by the native TUI overlay
+                // cursorIndex is only consumed by the local host overlay
                 // (browser <input> elements manage their own cursor). It
                 // is kept in shared state so the controller mutators can
                 // remain host-neutral.

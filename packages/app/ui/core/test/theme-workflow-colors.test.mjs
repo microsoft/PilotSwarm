@@ -24,28 +24,28 @@ const mix = (from, to, share) => `#${[1, 3, 5].map(at => Math.round(parseInt(hex
 
 /** Every theme's viewer, as the stylesheet draws it with these colours: [what, colour, ground, target]. */
 function drawn(theme) {
-    const tui = theme.tui;
+    const colors = theme.palette;
     const w = themeWorkflowColors(theme);
-    const ground = hex(theme.page.workflowGround ?? tui.background);
-    const card = mix(tui.surface, tui.foreground, 0.06);
+    const ground = hex(theme.page.workflowGround ?? colors.background);
+    const card = mix(colors.surface, colors.foreground, 0.06);
     const rows = [
         ["card edge on the canvas", w["node-border"], ground, 3],
-        ["node name on its card", tui.foreground, card, 4.5],
+        ["node name on its card", colors.foreground, card, 4.5],
         ["node type line on its card", w.meta, card, 4.5],
         ["edge line on the canvas", w.edge, ground, 3],
-        ["edge label on its label", w["edge-text"], tui.surface, 4.5],
-        ["error edge label on its label", w["danger-text"], tui.surface, 4.5],
+        ["edge label on its label", w["edge-text"], colors.surface, 4.5],
+        ["error edge label on its label", w["danger-text"], colors.surface, 4.5],
         ["selected card edge on the canvas", w.selected, ground, 3],
         // Owner 2026-11-09 (the timeline): the lit trail and the current step's ring at full strength, and a name on the current
         // step's fill (the lit colour at 20% over the card).
         ["lit trail and ring on the canvas", w.lit, ground, 3],
-        ["node name on the current step's fill", tui.foreground, mix(card, w.lit, 0.2), 4.5],
+        ["node name on the current step's fill", colors.foreground, mix(card, w.lit, 0.2), 4.5],
         ["Start on the canvas", w.start, ground, 4.5],
         ["not valid on the tab", w["danger-text"], ground, 4.5],
         ["a node not reached: its name", w["dim-text"], card, 4.5],
         ["a node not reached: its icon", w["dim-icon"], card, 3],
-        ["the line under the pickers", tui.gray, ground, 4.5],
-        ["a picker's label", tui.foreground, ground, 4.5],
+        ["the line under the pickers", colors.gray, ground, 4.5],
+        ["a picker's label", colors.foreground, ground, 4.5],
     ];
     for (const kind of ["script", "agent", "wait", "request", "message", "decision", "other"]) {
         rows.push([`icon ${kind} on its well`, w[`icon-${kind}`], mix(card, w[`icon-${kind}`], 0.16), 3]);
@@ -53,7 +53,7 @@ function drawn(theme) {
     for (const mark of ["done", "running", "failed", "canceled"]) rows.push([`mark ${mark} on its card`, w[`mark-${mark}`], card, 3]);
     for (const end of ["succeeded", "blocked", "failed", "cancelled"]) rows.push([`end ${end} ring on the canvas`, w[`end-${end}`], ground, 3]);
     // Code (YAML, JSON, scripts) on its box: the theme's background, a white well in win95.
-    const box = theme.id === "win95" ? "#ffffff" : hex(tui.background);
+    const box = theme.id === "win95" ? "#ffffff" : hex(colors.background);
     for (const [role, colour] of Object.entries(themeCodeColors(theme))) {
         if (["keyword", "string", "number", "function", "type", "property", "variable", "comment", "invalid"].includes(role)) rows.push([`code ${role}`, colour, box, 4.5]);
     }
@@ -82,7 +82,7 @@ test("every theme gives every colour; a colour already seen is kept (the dark th
     assert.deepEqual([dark["icon-script"], dark["icon-agent"], dark["icon-wait"], dark["icon-request"], dark["icon-message"], dark["icon-decision"]],
         [WORKFLOW_ICON_COLORS.script, WORKFLOW_ICON_COLORS.agent, WORKFLOW_ICON_COLORS.wait, WORKFLOW_ICON_COLORS.request, WORKFLOW_ICON_COLORS.message,
             WORKFLOW_ICON_COLORS.decision]);
-    assert.equal(dark.edge, getTheme("workspace-dark").tui.gray);
+    assert.equal(dark.edge, getTheme("workspace-dark").palette.gray);
 });
 
 test("win95 is no longer grey on grey: its window face is the ground, its icons are its own VGA colours, its edges dark", () => {
@@ -95,7 +95,7 @@ test("win95 is no longer grey on grey: its window face is the ground, its icons 
     assert.ok(contrastRatio(w.edge, "#c0c0c0") >= 3);
     // Before: the stylesheet's own icon colours and the theme's border on the face.
     assert.ok(contrastRatio("#60a5fa", mix("#b5b5b5", "#60a5fa", 0.16)) < 1.5);
-    assert.ok(contrastRatio(theme.tui.border, "#c0c0c0") < 3);
+    assert.ok(contrastRatio(theme.palette.border, "#c0c0c0") < 3);
 });
 
 test("the stylesheet draws with them, and the portal sets them per theme", () => {

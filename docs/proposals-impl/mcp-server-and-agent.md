@@ -12,7 +12,7 @@ Ship a new `packages/mcp-server` package (`pilotswarm-mcp-server`) that exposes 
 
 ## Motivation
 
-The TUI is powerful but requires a terminal, SSH, or port-forward to the cluster. Many workflows — checking session status, sending a message, browsing events, renaming sessions, picking models — are lightweight management operations that don't need a full terminal UI.
+The portal is powerful but requires a terminal, SSH, or port-forward to the cluster. Many workflows — checking session status, sending a message, browsing events, renaming sessions, picking models — are lightweight management operations that don't need a full console client.
 
 An MCP server makes the same operations available to any MCP-capable host: GitHub Copilot in VS Code, GitHub CLI (`gh copilot`), Claude Desktop, or custom agents. The user gets PilotSwarm fleet management inside their existing AI assistant.
 
@@ -226,7 +226,7 @@ Change detection uses CMS `updatedAt` timestamps and facts store `updatedAt` for
 
 ## Configuration
 
-The MCP server reads its config from environment variables (same names as the worker/TUI):
+The MCP server reads its config from environment variables (same names as the worker/portal):
 
 | Variable | Required | Description |
 |---|---|---|
@@ -387,4 +387,4 @@ Published as `pilotswarm-mcp-server` with a `bin` entry so `npx pilotswarm-mcp-s
 - [Management Client Boundary Cleanup](management-client-boundary-cleanup.md) — the refactor that created the management API surface this MCP server wraps
 - [Plugin Architecture Guide](../developer/building/plugins.md) — MCP server config format (`.mcp.json`)
 - [Building Apps](../_archive/building-apps.md) — SDK usage patterns
-- [TUI Design Spec](../proposals/tui-design-spec.md) — TUI operations reference
+- [portal Design Spec](../proposals/portal-web-experience.md) — portal operations reference

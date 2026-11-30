@@ -1,7 +1,7 @@
 // The Node panel says what you are looking at (owner feedback 2026-11-06, finding 7): what the node does in one sentence,
 // Now and Runs in one line each, the last result as readable text, an agent node's session and what its agent is told, and
 // Next in words, one line per outcome, with what happens when it fails. No Details / Output / History tabs inside the
-// panel's tab, and no engine words ("runtime error route"). One model (workflowNodeSummary) for the portal and the TUI.
+// panel's tab, and no engine words ("runtime error route"). One model (workflowNodeSummary) for the portal.
 //
 // Run: node --test packages/app/ui/core/test/workflow-simplified-node-summary.test.mjs
 import test from "node:test";

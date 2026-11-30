@@ -26,9 +26,9 @@ deployment/runtime configuration.
 
 `plugin.json` is now used by the shipped UI layers for app branding. In addition to human-readable metadata, it may contain:
 
-- `tui.title` — app title for the terminal/tab and root system-session heading
-- `tui.splash` — inline terminal-markup splash text
-- `tui.splashFile` — path to a text file containing the splash markup
+- `palette.title` — app title for the terminal/tab and root system-session heading
+- `palette.splash` — inline terminal-markup splash text
+- `palette.splashFile` — path to a text file containing the splash markup
 - `portal.branding.title` — browser portal title shown in the header and shared UI
 - `portal.branding.pageTitle` — browser tab title
 - `portal.branding.splash` / `portal.branding.splashFile` — browser portal splash markup
@@ -168,7 +168,7 @@ Agents are defined as Markdown files with YAML frontmatter. The frontmatter decl
 | `id` | string | No | Deterministic slug for system agents (e.g. `"sweeper"`). Used to derive a stable session UUID. |
 | `title` | string | No | Display name in session lists. Falls back to capitalized `name` + " Agent". |
 | `parent` | string | No | Parent system agent's `id`. Makes this agent a child spawned by the parent. |
-| `splash` | string | No | Blessed markup banner shown in the TUI when the session is selected. |
+| `splash` | string | No | Blessed markup banner shown in the portal when the session is selected. |
 | `initialPrompt` | string | No | First prompt sent when a system agent is created. |
 | `initialRequiredTool` | string | No | Schema-v3 contract requiring this declared tool to execute during the initial turn. PilotSwarm corrects once, then fails closed. |
 
@@ -640,7 +640,7 @@ for every skill or tool.
 
 **Disable management agents in tests.** Set `disableManagementAgents: true` to avoid spawning sweeper and resource manager during integration tests.
 
-**Use `plugin.json` for documentation and TUI branding.** It remains the right place to record your plugin's name, version, and author, and the CLI/TUI also reads it for app title and splash configuration.
+**Use `plugin.json` for documentation and portal branding.** It remains the right place to record your plugin's name, version, and author, and the CLI/portal also reads it for app title and splash configuration.
 
 ```json
 {

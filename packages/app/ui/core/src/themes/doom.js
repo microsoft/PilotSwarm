@@ -22,7 +22,7 @@ const doomTheme = createTheme({
     group: THEME_GROUP_RETRO,
     // The face, drawn as data rather than markup so ui/core stays free of any
     // framework and nothing has to inject raw HTML. The portal renders it in
-    // place of the deployment's logo; the TUI ignores it.
+    // place of the deployment's logo; the portal alone displays it.
     //
     // In DOOM the face was never decoration — it reported your state. Keeping
     // it as the mark leaves that door open.
@@ -89,7 +89,7 @@ const doomTheme = createTheme({
         brightCyan: "#6fb5b5",
         brightWhite: "#fff4d6",
     },
-    tui: {
+    palette: {
         border: "#6f5432",
         // The transcript is prose, so speakers keep the keycard colours rather
         // than everything collapsing into bone-on-brown.
