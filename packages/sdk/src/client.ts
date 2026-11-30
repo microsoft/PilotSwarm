@@ -9,6 +9,7 @@ import { DURABLE_SESSION_ORCHESTRATION_NAME, DURABLE_SESSION_ORCHESTRATION_REGIS
 // (registry -> orchestration_1_0_82 -> session-proxy -> client -> registry).
 import {
     DURABLE_SESSION_LATEST_VERSION,
+    extractSessionOrchestrationVersion,
     isRetiredSessionOrchestrationVersion,
     retiredSessionOrchestrationError,
 } from "./orchestration-version.js";
@@ -1233,10 +1234,7 @@ export class PilotSwarmClient {
         }
         try {
             const info = await this.duroxideClient.getInstanceInfo(orchestrationId);
-            const version = typeof info?.orchestrationVersion === "string"
-                ? info.orchestrationVersion.trim()
-                : "";
-            return version || null;
+            return extractSessionOrchestrationVersion(info);
         } catch {
             return null;
         }

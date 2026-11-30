@@ -565,23 +565,63 @@ lists them; a connection without them keeps the stage 1 grouping above):
   YAML, and the input schema and errors without what their author wrote; Start,
   Delete and Run again are off and say why.
 - **Timeline** (the replay of stage 2.4, FU-26, as a viewing mode). Every
-  Workflow, running or ended, has a timeline under its graph: **Step back**,
-  **Play**/**Pause**, **Step on**, a slider over its visits (arrow keys, Page
-  Up and Page Down by ten, Home, End) and **Live**, which reads **Latest**
-  once the run has ended. With no visit yet its controls are off and it says
-  "No steps yet". The slider's scale is time: each visit sits at the moment
+  Workflow, running or ended, has a timeline under its graph: five icons
+  that never move (**Full rewind**, **Step back**, **Play**/**Pause**, **Step
+  forward**, **Full forward**), then a slider over its visits (arrow keys, Page
+  Up and Page Down by ten, Home, End). A control that cannot act is off, not
+  hidden. A status on the graph's top-left says **● Live**, **Latest** (an
+  ended run at its end) or **Replay · time · step visit n**. Its words are read
+  aloud from a separate status line that changes only when the mode changes
+  (Live, Latest, Replay) or after a step the person moved to, not on Play's
+  steps or new live visits. A fit keeps the graph clear of the status and of
+  the zoom controls in any graph height; to do so it may zoom out as far as
+  0.05. With no visit yet the controls are off and the slider's
+  value says "No steps yet". The slider's scale is time: each visit sits at the moment
   it began, between the run's start (its session's creation) and the newest
   visit (UXP-TL-04). A visit therefore keeps its place while older visits
   load and new ones arrive; only the scale's growth at the right end moves it
-  a little to the left. The words beside the slider have a width of their
-  own, so the slider's length does not change with them.
+  a little to the left. A click or tap on the track before the oldest visit
+  loaded loads the older visits and shows the one begun at that moment.
   - **Live** is the default. The slider's right end is the newest visit; the
     graph shows the Workflow as it is now and follows new visits. Live never
     changes the step a person selected.
   - **History.** **Step back** from Live shows the visit before the newest;
-    **Step back** and **Step on** move one visit, and the slider any. **Step
-    on** from the visit before the newest, the slider at its right end, End, or
-    **Live** returns to Live. At a visit the graph shows each step as it stood
+    **Step back** and **Step forward** move one visit, and the slider any.
+    **Step forward** from the visit before the newest, the slider at its right
+    end, End, or **Full forward** returns to Live. **Full rewind** shows the
+    first visit, loading older ones first (at most 25 pages per press). It
+    reaches the start only when the server says no older page is left and the
+    timeline still keeps the first visit (it keeps 20,000).
+  - **Seeking older visits.** A tap on the track before the oldest visit
+    loaded, **Full rewind** (the run's start) and **Step back** from the
+    oldest visit loaded (the visit sorted just before it, by its id: time,
+    then visit number, then id, so one begun in the same millisecond is not
+    skipped) are one kind of step: a seek (`workflow-timeline-seek.js`, one
+    pure reducer that also owns the loader: one read at a time, by
+    generation). While it loads, the view stays where it was (Live, Latest or
+    the visit shown), the thumb waits at the moment sought, and **Full
+    forward** is on (also from Live) to end it. Each read joins one already
+    under way (the controller answers a second caller with the read in
+    flight; there is no polling). A newer seek replaces the moment sought and
+    the read goes on; only the latest moves the view. Where a seek lands is
+    read from the visits the timeline KEEPS (at most 20,000), after each
+    render and each read answered: a moment is reached when a kept visit began
+    before it (every visit of a millisecond is then loaded) or none older is
+    left. A moment older than the oldest visit kept, once older ones were let
+    go, lands on the oldest kept at once, never reading on. If a page fails,
+    25 pages run out or the moment was let go, the seek ends and the status
+    adds "— the start could not be loaded", with the reason in its tooltip;
+    another press goes on. Full forward, Live, Play, a step or a node
+    chosen ends a seek; so does leaving the run (another Workflow, another
+    view). Pages that arrive afterwards only load. The guarantee: after that
+    cleanup the UI starts no new paging batch. A
+    controller request already in flight may still finish reading its
+    sections (executions, then any other section with an older cursor); its
+    answer is kept for that run and does not move the view. The status
+    line read aloud empties a few seconds after each announcement; the badge
+    is the current status while browsing. The timeline never
+    selects a node: the Node panel and **Step re-run** use the node the person
+    selected, and only without one the visit shown. At a visit the graph shows each step as it stood
     when that visit began (a visit that ended later is shown running, one that
     began later is not reached, and a send's delivery and the recipient's check
     show only from when they happened), and the Node panel follows that visit:
@@ -621,8 +661,8 @@ lists them; a connection without them keeps the stage 1 grouping above):
     reads older events, page by page, until it is there (the portal keeps at
     most about 3,000 events of a session); otherwise it says "This visit's
     line is not among the Log lines loaded".
-  - The timeline reads the stored visits only; **Load older visits** reads a
-    long run's older ones (a running run's too). It keeps every visit of the
+  - The timeline reads the stored visits only; **Full rewind** and **Step
+    back** read a long run's older ones (a running run's too). It keeps every visit of the
     run it has seen, so a visit shown never leaves it while the loaded pages
     and events move on with a long run; **Step back** from the oldest visit
     seen loads the older ones first, then shows the one before.
@@ -733,7 +773,9 @@ workflow, a link) instead of its cron.
   an unrelated step. The graph is fitted to its area once, the first time it
   is shown. After that, when the area changes size (a pane opens, closes or is
   resized), the zoom stays and the graph's top-left stays in place; only **Fit
-  to screen** fits it again. Its zoom and position are kept for this workflow,
+  to screen** fits it again. On a phone, opening or closing the panes keeps
+  the zoom too, and moves the selected step (else the replay's or the latest
+  one) into view when it is not. Its zoom and position are kept for this workflow,
   so switching tabs, panels or sessions and back shows it exactly as you left
   it. Use **Zoom in**, **Zoom out** and **Fit to screen** at its bottom left. With **Move the
   graph** (the hand, on by default) drag the background to move the graph,
@@ -1305,8 +1347,10 @@ The local fields `definition.currentRevision`,
 use them. A Workflow without the stored session-definition pin returns
 `definition.source: null`. Do not infer a source from a matching name or
 the owner's current definition. Portal and terminal labels say
-"Saved definition revision 2"; a local number beside it is called
-"Workflow copy revision 1".
+"Saved definition revision 2" (the portal's Workflow header shows "Rev 2",
+with the full words as its tooltip and accessible name; a narrow phone shows
+it in the state's details); a local number
+beside it is called "Workflow copy revision 1".
 
 ## Finite change watchers
 

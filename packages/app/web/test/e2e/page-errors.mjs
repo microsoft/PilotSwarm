@@ -20,3 +20,21 @@ export function collectPageErrors(errors) {
         if (!ignoredPageError(error?.message)) errors.push(error.message);
     };
 }
+
+/**
+ * Console errors the Workflow specs leave out: WebKit's report that it does not know the viewport's `interactive-widget`
+ * key (index.html sets it for Chromium and Android, where it is right). Exactly this message, compared whole; any other
+ * console error is kept.
+ */
+export const IGNORED_CONSOLE_ERRORS = Object.freeze([
+    'Viewport argument key "interactive-widget" not recognized and ignored.',
+]);
+
+/** The console listener the Workflow specs use: it adds every console error to `errors` as "console: <text>", but the ignored ones. */
+export function collectConsoleErrors(errors) {
+    return (message) => {
+        if (message.type() !== "error") return;
+        const text = message.text();
+        if (!IGNORED_CONSOLE_ERRORS.includes(text)) errors.push(`console: ${text}`);
+    };
+}

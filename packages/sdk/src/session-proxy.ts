@@ -40,6 +40,7 @@ import type { AgentConfig } from "./agent-loader.js";
 import { systemChildAgentUUID } from "./agent-loader.js";
 import { PilotSwarmClient } from "./client.js";
 import {
+    extractSessionOrchestrationVersion,
     isRetiredSessionOrchestrationVersion,
     retiredSessionOrchestrationError,
 } from "./orchestration-version.js";
@@ -1135,10 +1136,7 @@ async function readTargetOrchestrationVersion(
     if (!duroxideClient || typeof duroxideClient.getInstanceInfo !== "function") return null;
     try {
         const info = await duroxideClient.getInstanceInfo(targetOrchId);
-        const version = typeof info?.orchestrationVersion === "string"
-            ? info.orchestrationVersion.trim()
-            : "";
-        return version || null;
+        return extractSessionOrchestrationVersion(info);
     } catch {
         return null;
     }
