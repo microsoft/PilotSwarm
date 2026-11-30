@@ -1574,8 +1574,9 @@ for (const [name, size] of [["390 x 844", PHONE], ["320 x 640", { width: 320, he
         const panes = main.getByRole("button", { name: /^Panes — Node, Log/ });
         // An icon only, 44 px, a toggle.
         await expect(panes).toHaveAttribute("aria-expanded", "false");
-        await expect(panes).toHaveAttribute("title", /^Panes — Node, Log/);
-        expect((await panes.textContent()).trim()).toBe("");
+        // An icon (a tool button: a long-press shows its tooltip), no word beside it.
+        await expect(panes).toHaveClass(/ps-workflow-tool-button/);
+        await expect(main.locator(".ps-wf-panes-word")).toHaveCount(0);
         const panesBox = await panes.boundingBox();
         expect(Math.min(panesBox.width, panesBox.height)).toBeGreaterThanOrEqual(44 - 0.01);
         await panes.click();
@@ -1616,6 +1617,37 @@ for (const [name, size] of [["390 x 844", PHONE], ["320 x 640", { width: 320, he
         expect(shape.graph).toBeGreaterThanOrEqual(120);
         if (size.width > size.height) expect(shape.beside, "sideways: the panes beside the graph").toBe(true);
         await shot(page, `panes-open-${size.width}x${size.height}`);
+        // Review panes-split F1: a tap at the timeline's bottom edge is the timeline's (the panes' handle stays in its box).
+        const back = timeline.getByRole("button", { name: "Step back", exact: true });
+        const backBox = await back.boundingBox();
+        const hit = await page.evaluate(({ x, y }) => Boolean(document.elementFromPoint(x, y)?.closest(".ps-wf-replay")),
+            { x: backBox.x + backBox.width / 2, y: backBox.y + backBox.height - 1 });
+        expect(hit, "the timeline's bottom edge").toBe(true);
+        // Review panes-split F6: the Tab order is the graph's controls, then the timeline, then the panes.
+        await graphOf(main).getByRole("button", { name: "Zoom out", exact: true }).focus();
+        const order = [];
+        for (let press = 0; press < 30; press += 1) {
+            const where = await page.evaluate(() => {
+                const active = document.activeElement;
+                return active?.closest(".ps-wf-panel.is-panes") ? "panes" : active?.closest(".ps-wf-replay") ? "timeline" : active?.closest(".ps-wf-main") ? "graph" : "other";
+            });
+            if (order.at(-1) !== where) order.push(where);
+            if (where === "panes") break;
+            await page.keyboard.press("Tab");
+        }
+        expect(order, "Tab order").toEqual(["graph", "timeline", "panes"]);
+        // Review panes-split F6: the panes resize down to the graph's floor (End: the most) and back (Home: the least).
+        const handle = sheet.getByRole("separator", { name: "Resize the bottom panel" });
+        if (size.width < size.height) {
+            await handle.focus();
+            await page.keyboard.press("End");
+            await expect.poll(async () => Math.round((await graphArea.boundingBox()).height)).toBeLessThanOrEqual(126);
+            expect((await graphArea.boundingBox()).height).toBeGreaterThanOrEqual(120 - 0.5);
+            await page.keyboard.press("Home");
+            // The least (120 px), or less where the room is shorter (the panes give way first).
+            await expect.poll(async () => Math.round((await sheet.boundingBox()).height)).toBeLessThanOrEqual(120);
+            expect((await graphArea.boundingBox()).height).toBeGreaterThanOrEqual(120 - 0.5);
+        } else await expect(handle).toBeHidden();
         // A tap on a node shows it in the Node pane; nothing opens or closes (after Fit, in the smaller graph).
         await graphOf(main).getByRole("button", { name: "Fit to screen", exact: true }).click();
         await page.waitForTimeout(300);
@@ -1646,12 +1678,70 @@ for (const [name, size] of [["390 x 844", PHONE], ["320 x 640", { width: 320, he
         await panes.click();
         await expect(sheet).toHaveCount(0);
         await expect(panes).toBeFocused();
-        // Back closes them.
+        // Back closes them; review panes-split F2: with the focus on a timeline control too, it goes back to Panes.
         await panes.click();
         await expect(sheet).toBeVisible();
+        await back.focus();
         await page.goBack();
         await expect(sheet).toHaveCount(0);
+        await expect(panes).toBeFocused();
         await expect(main.locator(`.ps-wf-body[data-session-id="${W2}"]`)).toBeVisible();
+        expect(errors).toEqual([]);
+        await context.close();
+    });
+}
+
+// Review panes-split F3: on a phone held sideways (844 x 390), an open, long failure's details scroll in their own box; the
+// graph keeps 120 px and the timeline stays in view, panes open or not.
+test("panes (844 x 390): a long failure's open details never push the timeline out of view", async ({ browser }) => {
+    const size = { width: 844, height: 390 };
+    const context = await browser.newContext({ viewport: size, hasTouch: true, isMobile: true });
+    const page = await context.newPage();
+    const errors = watchErrors(page);
+    const long = `configure stopped: ${"the provider answered with an error that goes on and on ".repeat(30)}`;
+    await routeRerun(page, { rerunDone: true, rerunFailed: long });
+    const main = await openWorkflow(page, 3);
+    await main.locator(".ps-wf-failure-details > summary").click();
+    await expect(main.locator(".ps-wf-failure-details")).toHaveAttribute("open", "");
+    const timeline = main.getByRole("group", { name: "Timeline" });
+    for (const open of [false, true]) {
+        if (open) await main.getByRole("button", { name: /^Panes — / }).click();
+        const [t, g] = [await timeline.boundingBox(), await main.locator(".ps-wf-main").boundingBox()];
+        expect(t.y + t.height, `${open ? "panes open" : "panes closed"}: the timeline in view`).toBeLessThanOrEqual(size.height + 1);
+        expect(g.height, "the graph keeps 120 px").toBeGreaterThanOrEqual(120 - 0.5);
+        expect(await main.locator(".ps-wf-failure").evaluate((element) => element.scrollHeight > element.clientHeight), "the details scroll").toBe(true);
+    }
+    expect(errors).toEqual([]);
+    await context.close();
+});
+
+// Review panes-split F6: the Definition view's panes are the same split: the graph keeps 120 px, nothing overlaps, its
+// strip is inside it, nothing is inert.
+for (const [name, size] of [["390 x 844", PHONE], ["844 x 390", { width: 844, height: 390 }]]) {
+    test(`panes open in the Definition view (${name}): the same split`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: size, hasTouch: true, isMobile: true });
+        const page = await context.newPage();
+        const errors = watchErrors(page);
+        await routeRerun(page);
+        const main = await openWorkflow(page, 2);
+        await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Definition", exact: true }).click();
+        await expect(graphOf(main)).toHaveAttribute("data-renderer", "flow");
+        await main.getByRole("button", { name: /^Panes — / }).click();
+        const sheet = main.locator(".ps-wf-panel.is-panes");
+        await expect(sheet).toBeVisible();
+        await expect(main.locator("[inert]")).toHaveCount(0);
+        const [g, p, strip] = [await main.locator(".ps-wf-main").first().boundingBox(), await sheet.boundingBox(), await main.locator(".ps-workflow-graph-controls").boundingBox()];
+        const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
+        expect(g.height).toBeGreaterThanOrEqual(120 - 0.5);
+        expect(apart(g, p)).toBe(true);
+        expect(strip.x >= g.x - 0.5 && strip.y >= g.y - 0.5 && strip.x + strip.width <= g.x + g.width + 0.5 && strip.y + strip.height <= g.y + g.height + 0.5).toBe(true);
+        await graphOf(main).getByRole("button", { name: "Fit to screen", exact: true }).click();
+        await page.waitForTimeout(300);
+        await graphOf(main).getByRole("button", { name: "Inspect plan", exact: true }).tap();
+        await expect(sheet.locator(".ps-wf-panel-body")).toContainText("plan");
+        await sheet.getByRole("button", { name: "Close panes", exact: true }).click();
+        await expect(sheet).toHaveCount(0);
+        await expect(main.getByRole("button", { name: /^Panes — / })).toBeFocused();
         expect(errors).toEqual([]);
         await context.close();
     });
@@ -1710,8 +1800,13 @@ test("phone panes: a timeline that mounts after a slow run read, and the YAML ed
     await expect(timeline).toHaveCount(0);
     await main.getByRole("button", { name: /^Panes — / }).click();
     await expect(main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)")).toBeVisible();
+    const handle = main.getByRole("separator", { name: "Resize the bottom panel" });
+    const most = async () => Number(await handle.getAttribute("aria-valuemax"));
+    const before = await most();
     release();
     await expect(timeline).toHaveCount(1);
+    // Review panes-split F5: the timeline that mounted takes its room from the panes' limit (End, aria-valuemax).
+    await expect.poll(most).toBeLessThan(before);
     expect(await timeline.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(false);
     await main.locator(".ps-wf-panel:is(.is-sheet, .is-panes)").getByRole("button", { name: /^Close (panes|the panel)$/ }).click();
     expect(await timeline.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(false);
@@ -1737,6 +1832,12 @@ test("a tablet (800 x 1000): an open panel leaves the graph and its controls wor
     await panelTab(main, "Log").click();
     await expect(main.locator('.ps-wf-panel[data-panel="log"]')).toBeVisible();
     await expect(main.locator("[inert]")).toHaveCount(0);
+    // Owner 2026-11-30T07:35Z (review panes-split F4): the tablet's overlay panel has × too, not "← Graph".
+    const panel = main.locator('.ps-wf-panel[data-panel="log"]');
+    await expect(panel.getByRole("button", { name: "← Graph" })).toHaveCount(0);
+    const close = panel.getByRole("button", { name: "Close the panel", exact: true });
+    const closeBox = await close.boundingBox();
+    expect(Math.min(closeBox.width, closeBox.height)).toBeGreaterThanOrEqual(44 - 0.01);
     // The graph still takes a tap (its node opens in the panel); its view controls and the timeline are not inert.
     for (const control of [graphOf(main).getByRole("group", { name: "Graph view" }), main.getByRole("group", { name: "Timeline" })]) {
         expect(await control.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(false);

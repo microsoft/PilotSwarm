@@ -5530,7 +5530,13 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
 .ps-workflow-notes { display: block; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ps-foreground); }
 .ps-workflow-definition-notes { position: absolute; z-index: 5; top: 4px; left: 4px; max-width: min(360px, calc(100% - 8px)); max-height: 40%; overflow: auto; padding: 6px; background: var(--ps-chrome); border: 1px solid var(--ps-border); border-radius: 4px; color: var(--ps-foreground); font-size: 12px; }
 .ps-workflow-node-meta { color: var(--ps-muted); font-size: 10px; line-height: 1.4; padding-right: 3.5em; }
-.ps-workflow-node.is-selected, .ps-workflow-node:focus-visible { border-color: var(--ps-wf-selected, var(--ps-accent)); box-shadow: inset 0 0 0 1.5px var(--ps-wf-selected, var(--ps-accent)); }
+/* Owner 2026-11-30T08:09Z ("the teal around the selected node is too light"): a thicker ring (2.5 px inside, 1 px outside)
+   with a soft glow, in the selection colour mixed toward the foreground (brighter on a dark theme, darker on a light one).
+   Shadows take no room: the node does not move. */
+.ps-workflow-node.is-selected, .ps-workflow-node:focus-visible {
+  border-color: var(--ps-wf-selected, var(--ps-accent));
+  box-shadow: inset 0 0 0 2.5px var(--ps-wf-selected, var(--ps-accent)), 0 0 0 1px var(--ps-wf-selected, var(--ps-accent)), 0 0 10px color-mix(in srgb, var(--ps-wf-selected, var(--ps-accent)) 45%, transparent);
+}
 .ps-workflow-node.is-running { background: color-mix(in srgb, var(--ps-accent) 15%, var(--ps-surface)); }
 .ps-workflow-node.is-done:not(.is-selected) { border-color: var(--ps-success); }
 /* FUI-F2 (DEV run of 297824f4): a failed card's edge in the Workflow's danger colour, seen on the canvas in every theme
@@ -5646,7 +5652,7 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
 .ps-workflow-join.is-blocked .ps-workflow-join-bar, .ps-workflow-join.is-failed .ps-workflow-join-bar,
 .ps-workflow-join.is-timed_out .ps-workflow-join-bar { background: var(--ps-wf-danger-text, var(--ps-danger)); }
 .ps-workflow-join.is-cancelled .ps-workflow-join-bar { background: var(--ps-warning); }
-.ps-workflow-join.is-selected .ps-workflow-join-bar, .ps-workflow-join:focus-visible .ps-workflow-join-bar { box-shadow: 0 0 0 2px var(--ps-accent); }
+.ps-workflow-join.is-selected .ps-workflow-join-bar, .ps-workflow-join:focus-visible .ps-workflow-join-bar { box-shadow: 0 0 0 3px var(--ps-wf-selected, var(--ps-accent)), 0 0 10px color-mix(in srgb, var(--ps-wf-selected, var(--ps-accent)) 45%, transparent); }
 /* React Flow, in the app's colours in every theme: edges and arrowheads in the muted text colour, the dots of the
    background from the border colour, the attribution on the surface. */
 .ps-workflow-flow {
@@ -13232,19 +13238,22 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
    colour (cobalt2, hearth) it vanished (1:1), on every press. Only the fill and edge stop easing: the hover lift keeps its
    120 ms (dropping it too changed when a second Zoom out lands during the first one's 150 ms zoom; 997ee50c). */
 .ps-wf-tab .ps-mini-button.ps-workflow-tool-button { transition: transform 120ms ease; }
-.ps-wf-tab .ps-mini-button.ps-workflow-tool-button[aria-pressed="true"] {
+.ps-wf-tab .ps-mini-button.ps-workflow-tool-button[aria-pressed="true"],
+.ps-wf-tab .ps-wf-panes .ps-mini-button.ps-workflow-tool-button[aria-expanded="true"] {
   border-color: var(--ps-modal-selected-border);
   background: var(--ps-modal-selected-background);
   color: var(--ps-modal-selected-foreground);
 }
-:root[data-ps-theme="win95"] .ps-wf-tab .ps-mini-button.ps-workflow-tool-button[aria-pressed="true"] {
+:root[data-ps-theme="win95"] .ps-wf-tab .ps-mini-button.ps-workflow-tool-button[aria-pressed="true"],
+:root[data-ps-theme="win95"] .ps-wf-tab .ps-wf-panes .ps-mini-button.ps-workflow-tool-button[aria-expanded="true"] {
   border-color: var(--w95-dark) var(--w95-light) var(--w95-light) var(--w95-dark);
   box-shadow: none;
   background:
     repeating-conic-gradient(var(--w95-face) 0% 25%, #dfdfdf 0% 50%) 0 0 / 2px 2px;
   color: var(--w95-dark);
 }
-:root[data-ps-theme="ms-dos"] .ps-wf-tab .ps-mini-button.ps-workflow-tool-button[aria-pressed="true"] {
+:root[data-ps-theme="ms-dos"] .ps-wf-tab .ps-mini-button.ps-workflow-tool-button[aria-pressed="true"],
+:root[data-ps-theme="ms-dos"] .ps-wf-tab .ps-wf-panes .ps-mini-button.ps-workflow-tool-button[aria-expanded="true"] {
   background: var(--dos-fg);
   color: #000000;
   border-color: var(--dos-bright);
@@ -13904,9 +13913,8 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-state.has-glyph > .ps-wf-state-glyph { flex: none; }
 .ps-wf-state.has-glyph > .ps-wf-state-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ps-wf-state.has-glyph > .ps-wf-state-time { flex: none; white-space: pre; font-variant-numeric: tabular-nums; }
-.ps-wf-panes { display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none; box-sizing: border-box; min-width: 44px; min-height: 44px; }
-.ps-wf-panes[aria-expanded="true"] { color: var(--ps-accent); border-color: var(--ps-accent); }
-.ps-wf-panes-glyph { display: inline-flex; line-height: 1; }
+.ps-wf-panes { display: inline-flex; flex: none; }
+.ps-wf-panes .ps-mini-button.ps-workflow-tool-button { min-width: 44px; min-height: 44px; }
 /* Under about 380 px (the inset pane of a 390 px phone is 374 px) the state shows its shape and time; the word is its name
    and tooltip. */
 @container wf-compact (max-width: 379.98px) {
@@ -13951,6 +13959,13 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-stage.has-panes > .ps-wf-stage-graph { flex: 1 0 auto; }
 .ps-wf-stage.has-panes > .ps-wf-stage-graph > .ps-wf-main { min-height: 120px; }
 .ps-wf-panel.is-panes { position: relative; flex: 0 1 auto; min-height: 56px; }
+/* Review panes-split F1: the panes' handle stays inside their own box (no reach over the timeline above them). */
+.ps-wf-panel.is-panes > .ps-wf-panel-resize { margin-top: 0; }
+/* Review panes-split F3: the graph (120 px) and its timeline always keep their room: a long failure's open details scroll
+   in a box of their own, at most the height the screen leaves after the header, the graph and the timeline. */
+.ps-wf-tab.is-compact .ps-wf-body > .ps-wf-failure {
+  flex: 0 0 auto; max-height: max(44px, calc(100dvh - 300px)); overflow-y: auto; overscroll-behavior: contain;
+}
 .ps-wf-tab.is-mobile .ps-wf-panel-close { min-width: 44px; min-height: 44px; font-size: 18px; }
 @media (orientation: landscape) and (max-height: 500px) {
   .ps-wf-tab.is-compact .ps-wf-stage { flex-direction: row; }
@@ -14225,7 +14240,7 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-workflow-node.is-terminal.is-selected,
 .ps-workflow-node.is-terminal:focus-visible { box-shadow: none; }
 .ps-workflow-node.is-terminal.is-selected .ps-workflow-node-ring,
-.ps-workflow-node.is-terminal:focus-visible .ps-workflow-node-ring { box-shadow: 0 0 0 2px var(--ps-wf-selected, var(--ps-accent)); }
+.ps-workflow-node.is-terminal:focus-visible .ps-workflow-node-ring { box-shadow: 0 0 0 3px var(--ps-wf-selected, var(--ps-accent)), 0 0 10px color-mix(in srgb, var(--ps-wf-selected, var(--ps-accent)) 45%, transparent); }
 .ps-workflow-join-bar { display: none; }
 .ps-workflow-join-rule { color: var(--ps-muted); font-weight: 500; }
 .ps-workflow-join.is-blocked .ps-workflow-join-rule,

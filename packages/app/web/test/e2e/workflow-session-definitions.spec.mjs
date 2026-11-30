@@ -818,7 +818,7 @@ for (const [width, height] of [[320, 640], [390, 844], [844, 390]]) {
             expect(measured.sideways, "no sideways overflow").toBe(false);
             expect(measured.controls.filter((item) => item.small || item.outside), JSON.stringify(measured.controls)).toEqual([]);
             for (const name of ["YAML", "Compare", "Start…", "Delete…"]) await expect(row.getByRole("button", { name, exact: true })).toBeVisible();
-            await expect(row.locator('[data-action="panes"], .ps-wf-panes')).toBeVisible();
+            await expect(row.locator('[data-action="panes"]')).toBeVisible();
             // Package opens both, each a 44 px target in view; Escape closes it and returns to Package.
             await pack.click();
             await expect(pack).toHaveAttribute("aria-expanded", "true");
