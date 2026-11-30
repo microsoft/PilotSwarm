@@ -13,7 +13,6 @@ vi.mock('../../src/client.js', () => ({ PilotSwarmClient: class {
 } }));
 import { handoffHarness } from '../helpers/parent-child-handoff.mjs';
 import { beginGracefulShutdown, finalizePendingShutdown, getChildResultFromStatus, handleSubAgentAction, parseChildUpdate, refreshTrackedSubAgents } from '../../src/orchestration/agents.ts';
-import { beginGracefulShutdown as frozenShutdown } from '../../src/orchestration_1_0_76/agents.ts';
 import { bufferChildUpdate, buildPendingChildDigestSystemPrompt, buildContinueInput } from '../../src/orchestration/lifecycle.ts';
 import { createInitialState, deriveOptions } from '../../src/orchestration/state.ts';
 import { handleTurnResult } from '../../src/orchestration/turn.ts';
@@ -275,11 +274,4 @@ describe.each(['done', 'failed', 'cancelled', 'deleted'])('literal child answer 
             transport.getSessionInfo = null;
         }
     });
-});
-
-it('retains frozen 1.0.76 notification behavior', () => {
-    const f = fixture();
-    f.drive(frozenShutdown(f.runtime, 'done', { type: 'cmd', cmd: 'done', id: 'close-child', requestedBy: 'parent' }));
-    expect(f.sent).toHaveLength(1);
-    expect(parseChildUpdate(f.sent[0].prompt)).toMatchObject({ updateType: 'completed', verdict: 'success' });
 });

@@ -39,6 +39,10 @@ import type { ManagedSession } from "./managed-session.js";
 import type { AgentConfig } from "./agent-loader.js";
 import { systemChildAgentUUID } from "./agent-loader.js";
 import { PilotSwarmClient } from "./client.js";
+import {
+    isRetiredSessionOrchestrationVersion,
+    retiredSessionOrchestrationError,
+} from "./orchestration-version.js";
 import { buildStoredSessionTitle, getNamedAgentTitlePrefix, PilotSwarmManagementClient, type SessionOrchestrationStats } from "./management-client.js";
 import { replyInternalSessionMessage, sendInternalSessionMessage } from "./session-messages.js";
 import { loadKnowledgeIndexFromFactStore } from "./knowledge-index.js";
@@ -698,10 +702,6 @@ function stripMissingSessionStatePrefix(message?: string): string {
     return normalized.slice(index + SESSION_STATE_MISSING_PREFIX.length).trim();
 }
 
-function isMissingDehydrateSnapshotErrorMessage(message?: string): boolean {
-    return /Session state directory not ready during dehydrate/i.test(String(message || ""));
-}
-
 function buildUnrecoverableSessionLossMessage(sessionId: string, detail: string): string {
     return `${SESSION_STATE_MISSING_PREFIX} unrecoverable live Copilot session loss for ${sessionId}. ` +
         `The runtime attempted to resume or rehydrate the session, but recovery failed. ` +
@@ -885,38 +885,35 @@ function observeToolCompletion(event: { eventType: string; data: unknown }): voi
     } catch {}
 }
 
-async function tryReadSnapshotSizeBytes(sessionStore: SessionStateStore | null | undefined, sessionId: string): Promise<number | undefined> {
-    if (!sessionStore) return undefined;
-
+async function readTargetOrchestrationVersion(
+    duroxideClient: any,
+    targetOrchId: string,
+): Promise<string | null> {
+    if (!duroxideClient || typeof duroxideClient.getInstanceInfo !== "function") return null;
     try {
-        const store = sessionStore as any;
-        if (typeof store.getSnapshotSizeBytes === "function") {
-            const sizeBytes = finiteMetricNumber(await store.getSnapshotSizeBytes(sessionId));
-            if (sizeBytes != null) return sizeBytes;
-        }
+        const info = await duroxideClient.getInstanceInfo(targetOrchId);
+        const version = typeof info?.orchestrationVersion === "string"
+            ? info.orchestrationVersion.trim()
+            : "";
+        return version || null;
+    } catch {
+        return null;
+    }
+}
 
-        if (typeof store.metaPath === "function") {
-            const metadataPath = store.metaPath(sessionId);
-            if (metadataPath && fs.existsSync(metadataPath)) {
-                const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
-                const sizeBytes = finiteMetricNumber(metadata?.sizeBytes);
-                if (sizeBytes != null) return sizeBytes;
-            }
-        }
-    } catch {}
-
-    try {
-        const store = sessionStore as any;
-        if (typeof store.tarPath === "function") {
-            const tarPath = store.tarPath(sessionId);
-            if (tarPath && fs.existsSync(tarPath)) {
-                const sizeBytes = finiteMetricNumber(fs.statSync(tarPath).size);
-                if (sizeBytes != null) return sizeBytes;
-            }
-        }
-    } catch {}
-
-    return undefined;
+async function assertTargetOrchestrationSupported(
+    duroxideClient: any,
+    targetOrchId: string,
+    targetSessionId: string,
+    operation: string,
+): Promise<void> {
+    const version = await readTargetOrchestrationVersion(duroxideClient, targetOrchId);
+    if (isRetiredSessionOrchestrationVersion(version)) {
+        throw retiredSessionOrchestrationError(version!, {
+            sessionId: targetSessionId,
+            operation,
+        });
+    }
 }
 
 // ─── SessionProxy ────────────────────────────────────────────────
@@ -1050,27 +1047,9 @@ export function createSessionProxy(
                 ...(legacyToolNames ? { legacyToolNames: true } : {}),
             }, affinityKey));
         },
-        dehydrate(reason: string, eventData?: Record<string, unknown>) {
-            return ctx.scheduleActivityOnSession(
-                "dehydrateSession",
-                {
-                    sessionId,
-                    reason,
-                    ...(eventData && Object.keys(eventData).length > 0 ? { eventData } : {}),
-                },
-                affinityKey,
-            );
-        },
         hydrate() {
             return ctx.scheduleActivityOnSession(
                 "hydrateSession",
-                { sessionId },
-                affinityKey,
-            );
-        },
-        needsHydration() {
-            return ctx.scheduleActivityOnSession(
-                "needsHydrationSession",
                 { sessionId },
                 affinityKey,
             );
@@ -1097,13 +1076,6 @@ export function createSessionProxy(
                 { sessionId, ...args },
                 affinityKey,
             ));
-        },
-        checkpoint() {
-            return ctx.scheduleActivityOnSession(
-                "checkpointSession",
-                { sessionId },
-                affinityKey,
-            );
         },
         /**
          * Stop-turn fast-path interrupt: lands on the worker owning the warm
@@ -3269,15 +3241,21 @@ export function registerActivities(
                     }
 
                     const target = await catalog!.getSession(targetId).catch(() => null);
+                    const sdkClient = await getInlineClient();
+                    const targetOrchId = `session-${targetId}`;
+                    await assertTargetOrchestrationSupported(
+                        (sdkClient as any)._getDuroxideClient(),
+                        targetOrchId,
+                        targetId,
+                        "message_agent_session",
+                    );
                     if (target && ["failed", "terminated"].includes(String(target.state))) {
                         return `[SYSTEM: message_agent_session failed — session ${targetId.slice(0, 8)} is ${target.state} and cannot accept messages.]`;
                     }
-
-                    const sdkClient = await getInlineClient();
                     bridgeStep("message_agent_session", "queueing the message");
                     // FU-9: an agent's words, from this session, never merged with a person's.
                     await (sdkClient as any)._getDuroxideClient().enqueueEvent(
-                        `session-${targetId}`,
+                        targetOrchId,
                         "messages",
                         JSON.stringify({ prompt: message, sender: agentSender(input.sessionId, `agent ${input.sessionId.slice(0, 8)}`) }),
                     );
@@ -3321,27 +3299,35 @@ export function registerActivities(
 
                     const target = await catalog!.getSession(targetId).catch(() => null);
                     const sdkClient = await getInlineClient();
+                    const targetOrchId = `session-${targetId}`;
+                    const targetVersion = await readTargetOrchestrationVersion(sdkClient._getDuroxideClient(), targetOrchId);
+                    const targetRetired = isRetiredSessionOrchestrationVersion(targetVersion);
                     const reason = args.reason ?? `${action} requested by agent-manager`;
 
                     if (action === "delete") {
-                        // A terminal session has no live orchestration to ask,
-                        // so the row is removed directly — mirroring
-                        // deleteAgent rather than inventing a second rule.
-                        if (target && ["completed", "failed", "cancelled", "terminated"].includes(String(target.state))) {
+                        // A terminal or retired session has no supported live
+                        // orchestration to ask, so the row is removed directly.
+                        if (targetRetired || (target && ["completed", "failed", "cancelled", "terminated"].includes(String(target.state)))) {
                             bridgeStep("manage_agent_session", "deleting the session");
                             await sdkClient.deleteSession(targetId);
-                            return `[SYSTEM: session ${targetId.slice(0, 8)} was already ${target.state} and has been deleted. Reason: ${reason}]`;
+                            return `[SYSTEM: session ${targetId.slice(0, 8)} was already ${targetRetired ? `retired (${targetVersion})` : target!.state} and has been deleted. Reason: ${reason}]`;
                         }
                         const deleteCommand = { type: "cmd", cmd: "delete", id: `delete-mgr-${Date.now()}`, args: { reason } };
                         // S7-DX2 follow-up: a workflow is deleted in its store at once; any other session gets the command queued.
                         bridgeStep("manage_agent_session", "applying the delete");
                         if (!await operatorCommandApplied(sdkClient, targetId, deleteCommand)) {
                             bridgeStep("manage_agent_session", "queueing the delete");
-                            await sdkClient._getDuroxideClient().enqueueEvent(`session-${targetId}`, "messages", JSON.stringify(deleteCommand));
+                            await sdkClient._getDuroxideClient().enqueueEvent(targetOrchId, "messages", JSON.stringify(deleteCommand));
                         }
                         return `[SYSTEM: graceful deletion requested for ${targetId}. It cancels its descendants first, then deletes itself. Poll read_session_info to confirm. Reason: ${reason}]`;
                     }
 
+                    if (targetRetired) {
+                        throw retiredSessionOrchestrationError(targetVersion!, {
+                            sessionId: targetId,
+                            operation: `manage_agent_session:${action}`,
+                        });
+                    }
                     const cmd = action === "complete" ? "done" : "cancel";
                     const command = { type: "cmd", cmd, id: `${cmd}-mgr-${Date.now()}`, args: { reason } };
                     // S7-DX2 follow-up: a workflow's active run ends in its store at once; the command is then queued only when
@@ -3352,7 +3338,7 @@ export function registerActivities(
                         // The mark and its command are one step for the fence, so it never leaves a mark without its command.
                         bridgeStep("manage_agent_session", `queueing the ${action}`);
                         if (catalog) await recordSessionEndRequested(catalog, targetId, command, input.sessionId);
-                        await sdkClient._getDuroxideClient().enqueueEvent(`session-${targetId}`, "messages", JSON.stringify(command));
+                        await sdkClient._getDuroxideClient().enqueueEvent(targetOrchId, "messages", JSON.stringify(command));
                     }
                     return `[SYSTEM: ${action} requested for ${targetId}. It settles on its own schedule — poll read_session_info to confirm. Reason: ${reason}]`;
                 } catch (error: any) {
@@ -3463,8 +3449,12 @@ export function registerActivities(
                         store: host.store,
                         authorizeNotice: (workflowSessionId, parentSessionId) => authorizeWorkflowTestNotice(
                             id => catalog!.getSession(id), workflowSessionId, parentSessionId),
-                        notice: (parentSessionId, prompt, clientMessageId) => host.duroxideClient.enqueueEvent(`session-${parentSessionId}`, "messages",
-                            JSON.stringify({ prompt, sender: { kind: "system", display: "workflow test" }, clientMessageIds: [clientMessageId] })),
+                        notice: async (parentSessionId, prompt, clientMessageId) => {
+                            const parentOrchId = `session-${parentSessionId}`;
+                            await assertTargetOrchestrationSupported(host.duroxideClient, parentOrchId, parentSessionId, "workflowTestNotice");
+                            await host.duroxideClient.enqueueEvent(parentOrchId, "messages",
+                                JSON.stringify({ prompt, sender: { kind: "system", display: "workflow test" }, clientMessageIds: [clientMessageId] }));
+                        },
                     }, workflowTestScope, input.sessionId)(tool, args);
                 },
             } : {}),
@@ -4133,6 +4123,12 @@ export function registerActivities(
                 try {
                     const child = await resolveManagedChild(args.agent_id);
                     const sdkClient = await getInlineClient();
+                    await assertTargetOrchestrationSupported(
+                        sdkClient._getDuroxideClient(),
+                        child.orchId,
+                        child.sessionId,
+                        "regenerate_agent",
+                    );
                     bridgeStep("regenerate_agent", "queueing the regeneration");
                     await sdkClient._getDuroxideClient().enqueueEvent(
                         child.orchId,
@@ -4198,6 +4194,12 @@ export function registerActivities(
                     }
                     const queue = async () => {
                         const sdkClient = await getInlineClient();
+                        await assertTargetOrchestrationSupported(
+                            sdkClient._getDuroxideClient(),
+                            child.orchId,
+                            child.sessionId,
+                            "message_agent",
+                        );
                         bridgeStep("message_agent", "queueing the message");
                         await sdkClient._getDuroxideClient().enqueueEvent(
                             child.orchId,
@@ -4419,6 +4421,12 @@ export function registerActivities(
                         );
                     }
                     const sdkClient = await getInlineClient();
+                    await assertTargetOrchestrationSupported(
+                        sdkClient._getDuroxideClient(),
+                        child.orchId,
+                        child.sessionId,
+                        "complete_agent",
+                    );
                     const cmdId = `done-inline-${Date.now()}`;
                     const command = { type: "cmd", cmd: "done", id: cmdId, args: { reason: "Completed by parent" }, requestedBy: input.sessionId };
                     // S7-DX2: a workflow child's command goes through the store first, as the orchestration's path sends it.
@@ -4463,6 +4471,12 @@ export function registerActivities(
                         );
                     }
                     const sdkClient = await getInlineClient();
+                    await assertTargetOrchestrationSupported(
+                        sdkClient._getDuroxideClient(),
+                        child.orchId,
+                        child.sessionId,
+                        "cancel_agent",
+                    );
                     const cmdId = `cancel-inline-${Date.now()}`;
                     const command = { type: "cmd", cmd: "cancel", id: cmdId, args: { reason: args.reason ?? "Cancelled by parent" }, requestedBy: input.sessionId };
                     // S7-DX2: a workflow child's command goes through the store first, as the orchestration's path sends it.
@@ -4500,7 +4514,8 @@ export function registerActivities(
                 try {
                     const child = await resolveManagedChild(args.agent_id);
                     const sdkClient = await getInlineClient();
-                    if (child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
+                    const childVersion = await readTargetOrchestrationVersion(sdkClient._getDuroxideClient(), child.orchId);
+                    if (isRetiredSessionOrchestrationVersion(childVersion) || child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
                         bridgeStep("delete_agent", "deleting the child");
                         await sdkClient.deleteSession(child.sessionId);
                         return `[SYSTEM: Sub-agent ${child.orchId} has been deleted.${args.reason ? ` Reason: ${args.reason}` : ""}]`;
@@ -6129,187 +6144,12 @@ export function registerActivities(
         return result;
     });
 
-    // ── LEGACY LIFECYCLE ACTIVITIES (compat surface, not dead code) ──
-    //
-    // dehydrateSession / hydrateSession / needsHydrationSession /
-    // checkpointSession are scheduled ONLY by frozen orchestration versions
-    // (≤ 1.0.56: their processPrompt probes needsHydrationSession before
-    // every turn, their wait policy dehydrates, their warm continue-as-new
-    // checkpoints) and by 1.0.57's one-shot normalization of a legacy CAN
-    // input (hydrateSession when input.needsHydration=true). The lifecycle
-    // protocol itself never schedules any of them — hydrate/commit live
-    // inside the runTurn activity (P5).
-    //
-    // Retirement condition: when the ≤1.0.56 handlers are dropped from
-    // DURABLE_SESSION_ORCHESTRATION_REGISTRY, delete these registrations
-    // (and the session-proxy methods that schedule them) in the same
-    // change. Until then they must stay byte-compatible.
-
-    // ── dehydrateSession ────────────────────────────────────
-    runtime.registerActivity("dehydrateSession", async (
-        activityCtx: any,
-        input: { sessionId: string; reason?: string; eventData?: Record<string, unknown> },
-    ): Promise<{ lossyHandoff?: Record<string, unknown> } | void> => {
-        const reason = input.reason ?? "unknown";
-        const eventData = normalizeEventData(input.eventData);
-        const trace = activityTrace(activityCtx, "dehydrateSession");
-        const finishDehydrationMetrics = runtimeMetrics().startLifecycle("dehydration");
-        let dehydrationResult: "completed" | "error" | "lossy_handoff" | "checkpoint_fallback" | "unpublished" = "error";
-        let checkpointFallback = false;
-        const dehydrationSpan = otelTrace.getTracer("pilotswarm-lifecycle").startSpan("session.dehydration", {
-            attributes: {
-                "pilotswarm.session_id": input.sessionId,
-                "pilotswarm.dehydration_reason": reason,
-                "pilotswarm.worker_node_id": workerNodeId,
-            },
-        });
-        trace(`session=${input.sessionId} start reason=${reason}`);
-
-        let dehydrateOutcome: { unpublished: string } | void;
-        try {
-            try {
-                dehydrateOutcome = await sessionManager.dehydrate(input.sessionId, reason, {
-                    trace,
-                    onCheckpointFallback: () => { checkpointFallback = true; },
-                });
-            } catch (err: any) {
-                const message = err?.message || String(err);
-                if (isMissingDehydrateSnapshotErrorMessage(message)) {
-                    const sessionStoreAttemptCount = Number(err?.sessionStoreAttemptCount) || undefined;
-                    const lossyHandoffData = {
-                        ...(eventData ?? {}),
-                        reason,
-                        cause: "missing_local_session_state_during_dehydrate",
-                        message:
-                            `Worker lost local Copilot session state before dehydrate completed for ${input.sessionId}. ` +
-                            "The next turn will recreate a fresh Copilot session and continue with possible data loss.",
-                        detail:
-                            "Local session files were unavailable during dehydrate, so the latest live Copilot state " +
-                            "could not be durably archived.",
-                        error: message,
-                        recoveryMode: "fresh_session_replay",
-                        nextStep: "recreate_copilot_session_on_next_turn",
-                        ...(sessionStoreAttemptCount ? { sessionStoreAttemptCount } : {}),
-                        ...(typeof err?.sessionStoreError === "string" ? { sessionStoreError: err.sessionStoreError } : {}),
-                    };
-                    trace(`session=${input.sessionId} lossy handoff reason=${reason} error=${message}`);
-                    dehydrationResult = "lossy_handoff";
-                    dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "lossy_handoff");
-                    dehydrationSpan.setAttribute("pilotswarm.lossy_handoff", true);
-                    dehydrationSpan.setStatus({ code: SpanStatusCode.ERROR, message });
-                    await recordLossyHandoffEvent(
-                        catalog,
-                        input.sessionId,
-                        workerNodeId,
-                        lossyHandoffData,
-                        (failureMessage) => activityCtx.traceInfo(`[dehydrateSession] ${failureMessage}`),
-                    );
-                    return { lossyHandoff: lossyHandoffData };
-                }
-                trace(`session=${input.sessionId} failed reason=${reason} error=${message}`);
-                dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "error");
-                dehydrationSpan.recordException(err);
-                dehydrationSpan.setStatus({ code: SpanStatusCode.ERROR, message });
-                if (catalog) {
-                    const sessionStoreAttemptCount = Number(err?.sessionStoreAttemptCount) || undefined;
-                    await catalog.recordEvents(input.sessionId, [{
-                        eventType: "session.error",
-                        data: {
-                            ...(eventData ?? {}),
-                            reason,
-                            message,
-                            ...(sessionStoreAttemptCount ? { sessionStoreAttemptCount } : {}),
-                            ...(typeof err?.sessionStoreError === "string" ? { sessionStoreError: err.sessionStoreError } : {}),
-                        },
-                    }], workerNodeId).catch((catalogErr: any) => {
-                        activityCtx.traceInfo(`[dehydrateSession] CMS failure event write failed: ${catalogErr}`);
-                    });
-                    await catalog.updateSession(input.sessionId, {
-                        lastError: message,
-                        lastActiveAt: new Date(),
-                    }).catch((catalogErr: any) => {
-                        activityCtx.traceInfo(`[dehydrateSession] CMS lastError update failed: ${catalogErr}`);
-                    });
-                }
-                throw err;
-            }
-
-            // Review M1 (#376): the local files held an uncommitted turn and were not published. The store keeps its
-            // last commit, and the next turn resumes from it, as after the lost turn itself; nothing was dehydrated.
-            const unpublished = dehydrateOutcome?.unpublished;
-            if (unpublished) {
-                trace(`session=${input.sessionId} unpublished reason=${reason} cause=${unpublished}`);
-                dehydrationResult = "unpublished";
-                dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "unpublished");
-                if (catalog) {
-                    await cmsRetryBestEffort(
-                        `dehydrateSession.recordEvent snapshot-unpublished session=${input.sessionId}`,
-                        () => catalog!.recordEvents(input.sessionId, [{
-                            eventType: "session.snapshot_unpublished",
-                            data: {
-                                ...(eventData ?? {}),
-                                reason: unpublished,
-                                dehydrateReason: reason,
-                                modelMemoryCommitted: false,
-                                message: "Dehydrate did not publish the local session files: they hold a turn that never "
-                                    + "committed. The store keeps its last committed snapshot; the next turn resumes from it.",
-                            },
-                        }], workerNodeId),
-                        (msg) => activityCtx.traceInfo(msg),
-                    );
-                }
-                return;
-            }
-
-            trace(`session=${input.sessionId} complete reason=${reason}`);
-            dehydrationResult = checkpointFallback ? "checkpoint_fallback" : "completed";
-
-            dehydrationSpan.setAttribute("pilotswarm.dehydration_result", "completed");
-            if (catalog) {
-                const snapshotSizeBytes = await tryReadSnapshotSizeBytes(sessionStore, input.sessionId);
-                if (snapshotSizeBytes != null) {
-                    dehydrationSpan.setAttribute("pilotswarm.snapshot_size_bytes", snapshotSizeBytes);
-                }
-                await catalog.upsertSessionMetricSummary(input.sessionId, {
-                    ...(snapshotSizeBytes != null ? { snapshotSizeBytes } : {}),
-                    dehydrationCountIncrement: 1,
-                    lastDehydratedAt: true,
-                }).catch((err: any) => {
-                    activityCtx.traceInfo(`[dehydrateSession] CMS summary update failed: ${err}`);
-                });
-                await catalog.recordEvents(input.sessionId, [{
-                    eventType: "session.dehydrated",
-                    data: {
-                        reason,
-                        ...(eventData ?? {}),
-                    },
-                }], workerNodeId).catch((err: any) => {
-                    activityCtx.traceInfo(`[dehydrateSession] CMS success event write failed: ${err}`);
-                });
-            }
-        } finally {
-            finishDehydrationMetrics(dehydrationResult);
-            dehydrationSpan.end();
-        }
-    });
-
-    runtime.registerActivity("needsHydrationSession", async (
-        activityCtx: any,
-        input: { sessionId: string },
-    ): Promise<boolean> => {
-        const trace = activityTrace(activityCtx, "needsHydrationSession");
-        trace(`session=${input.sessionId} start`);
-        try {
-            const result = await sessionManager.needsHydration(input.sessionId, { trace });
-            trace(`session=${input.sessionId} result=${result}`);
-            return result;
-        } catch (error: unknown) {
-            trace(`session=${input.sessionId} failed error=${errorMessage(error)}`);
-            throw error;
-        }
-    });
-
     // ── hydrateSession ──────────────────────────────────────
+    // Still referenced by retained 1.0.82..1.0.86 turn.ts when a carried
+    // continue-as-new input arrives with `needsHydration: true`.
+    // Legacy <=1.0.57-only activities (`dehydrateSession`,
+    // `needsHydrationSession`, `checkpointSession`) were retired alongside
+    // orchestration_1_0_26..81; see docs/developer/legacy-orchestration-build.md.
     runtime.registerActivity("hydrateSession", async (
         activityCtx: any,
         input: { sessionId: string },
@@ -6460,32 +6300,6 @@ export function registerActivities(
             );
         }
         return result;
-    });
-
-    // ── checkpointSession ───────────────────────────────────
-    runtime.registerActivity("checkpointSession", async (
-        activityCtx: any,
-        input: { sessionId: string },
-    ): Promise<void> => {
-        const checkpointOutcome = await sessionManager.checkpoint(input.sessionId);
-        // Review M1 (#376): files holding an uncommitted turn were not checkpointed; nothing new is in the store.
-        if (checkpointOutcome?.unpublished) {
-            activityCtx.traceInfo?.(`[checkpointSession] session=${input.sessionId} not checkpointed (${checkpointOutcome.unpublished})`);
-            return;
-        }
-        if (catalog) {
-            const snapshotSizeBytes = await tryReadSnapshotSizeBytes(sessionStore, input.sessionId);
-            // Best-effort: metric summary is observability only. The blob has
-            // already been written by sessionManager.checkpoint above.
-            await cmsRetryBestEffort(
-                `checkpointSession.upsertSummary session=${input.sessionId}`,
-                () => catalog!.upsertSessionMetricSummary(input.sessionId, {
-                    ...(snapshotSizeBytes != null ? { snapshotSizeBytes } : {}),
-                    lastCheckpointAt: true,
-                }),
-                (msg) => activityCtx.traceInfo(msg),
-            );
-        }
     });
 
     // ── listModels ──────────────────────────────────────────
@@ -6976,6 +6790,13 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
+            const orchestrationId = `session-${input.sessionId}`;
+            await assertTargetOrchestrationSupported(
+                (sdkClient as any).duroxideClient,
+                orchestrationId,
+                input.sessionId,
+                "sendToSession",
+            );
             const info = await (sdkClient as any)._getSessionInfo(input.sessionId);
             if (info?.status === "failed") {
                 throw new Error(
@@ -6995,7 +6816,6 @@ export function registerActivities(
             }
             // Enqueue directly to the orchestration's event queue. FU-9: the calling orchestration is an agent session
             // (a parent's message_agent, a child's failure report), so its prompt is an agent's, never a person's.
-            const orchestrationId = `session-${input.sessionId}`;
             const sender = agentSender(sessionIdOfInstance(activityCtx?.instanceId),
                 input.message.startsWith("[CHILD_UPDATE") ? "sub-agent" : "parent agent");
             await (sdkClient as any).duroxideClient.enqueueEvent(
@@ -7069,6 +6889,23 @@ export function registerActivities(
         try {
             await startInternalClient(sdkClient);
             const orchestrationId = `session-${input.sessionId}`;
+            const targetVersion = await readTargetOrchestrationVersion(
+                (sdkClient as any).duroxideClient,
+                orchestrationId,
+            );
+            if (isRetiredSessionOrchestrationVersion(targetVersion)) {
+                if (input.command?.cmd === "delete") {
+                    await sdkClient.deleteSession(input.sessionId);
+                    activityCtx.traceInfo(
+                        `[sendCommandToSession] deleted retired session ${input.sessionId} (${targetVersion})`,
+                    );
+                    return;
+                }
+                throw retiredSessionOrchestrationError(targetVersion!, {
+                    sessionId: input.sessionId,
+                    operation: "sendCommandToSession",
+                });
+            }
             await (sdkClient as any).duroxideClient.enqueueEvent(
                 orchestrationId,
                 "messages",
@@ -7221,6 +7058,8 @@ export function registerActivities(
         if (!provider) throw new Error("No provider available");
         const { Client } = (await import("node:module")).createRequire(import.meta.url)("duroxide");
         const client = new Client(provider);
+        const parentSessionId = input.parentOrchId.replace(/^session-/, "");
+        await assertTargetOrchestrationSupported(client, input.parentOrchId, parentSessionId, "notifyParent");
         await client.enqueueEvent(
             input.parentOrchId,
             "child_updates",
@@ -7486,8 +7325,15 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
+            const distillerOrchId = `session-${distillerSessionId}`;
+            await assertTargetOrchestrationSupported(
+                (sdkClient as any).duroxideClient,
+                distillerOrchId,
+                distillerSessionId,
+                `distiller:${cmd}`,
+            );
             await (sdkClient as any).duroxideClient.enqueueEvent(
-                `session-${distillerSessionId}`,
+                distillerOrchId,
                 "messages",
                 JSON.stringify({ type: "cmd", cmd, id: `${idPrefix}-${randomUUID()}` }),
             );

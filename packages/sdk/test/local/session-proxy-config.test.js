@@ -1,5 +1,4 @@
 import { handleSubAgentAction } from "../../src/orchestration/agents.ts";
-import { handleSubAgentAction as frozenSpawn } from "../../src/orchestration_1_0_73/agents.ts";
 import { resolveTopLevelAgentConfig } from "../../src/orchestration/runtime.ts";
 import { describe, expect, it, vi } from "vitest";
 import { PilotSwarmClient } from "../../src/client.ts";
@@ -166,11 +165,8 @@ describe("spawn context override and replay", () => {
             model: "review:model", contextTier: "default", reasoningEffort: "high",
         });
     });
-    it("keeps 1.0.73 frozen while 1.0.74 marks custom children as detached", () => {
-        const frozenConfig = payload(frozenSpawn, {})[1];
+    it("marks custom children as detached on the active orchestration", () => {
         const activeConfig = payload(handleSubAgentAction, {})[1];
-        expect(frozenConfig.contextTier).toBe("long_context");
-        expect(frozenConfig.detachedPackageToolPolicy).toBeUndefined();
         expect(activeConfig).toMatchObject({
             contextTier: "long_context",
             detachedPackageToolPolicy: "drop",
