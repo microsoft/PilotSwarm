@@ -748,7 +748,7 @@ see it: the `session.regenerate_*` events ride the normal feed, the epoch
 chip and `assessment.level` headline ride `get_session_detail`, and
 `getSessionFootprint` returns the full footprint.
 
-### 10.1 Manage-session UX (portal + portal)
+### 10.1 Manage-session UX (Portal)
 
 Regen lives inside the existing **Manage session** modal
 (web-app.js:2128 — today: rename / model / sharing), not as a new
@@ -1265,7 +1265,7 @@ MCP:
   (per-axis `grab` isolation: a footprint failure degrades that axis, not
   the whole call); headline fields on `get_session_detail`.
 
-Manage-modal UX (portal + portal via the shared ui-core spine):
+Manage-modal UX (Portal via the shared ui-core spine):
 
 - Health section renders the footprint (epoch, gauge, assessment +
   reasons) on modal open.

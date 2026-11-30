@@ -102,7 +102,7 @@ The **same ASCII art** from [splash.txt](../../packages/app/host/splash.txt) ren
 
 **Rendering details:**
 - The ASCII art lives in a shared file (e.g. `splash.txt` or a new `splash.txt` in a shared location)
-- Blessed tags (`{cyan-fg}`, `{magenta-fg}`, `{yellow-fg}`) are converted to CSS `<span>` classes: `.splash-cyan { color: #00d4ff }`, `.splash-magenta { color: #ff00ff }`, `.splash-yellow { color: #ffd700 }`
+- Color tags (`{cyan-fg}`, `{magenta-fg}`, `{yellow-fg}`) are converted to CSS `<span>` classes: `.splash-cyan { color: #00d4ff }`, `.splash-magenta { color: #ff00ff }`, `.splash-yellow { color: #ffd700 }`
 - Background: radial gradient `#0d0d1a` → `#1a1a2e`
 - The `<pre>` block is inside a centered card with subtle border and `border-radius: 8px`
 - Entrance animation: card fades up 300ms, button pulses gently once
@@ -231,7 +231,7 @@ Chat messages rendered as styled HTML blocks — not monospace terminal text.
 
 ## Mock 4: Agent Splash (in-chat)
 
-When a session opens with an agent, the splash renders as the **same ASCII art from the portal** inside a styled `<pre>` card in the chat area. Blessed color tags are converted to CSS spans. The card gets a subtle accent border matching the agent's color.
+When a session opens with an agent, the splash renders inside a styled `<pre>` card in the chat area. Color tags are converted to CSS spans. The card gets a subtle accent border matching the agent's color.
 
 ```
 │────────────────────────────────────────│
@@ -503,9 +503,9 @@ The sidebar is more than a flat list — it's a structured, interactive tree:
 
 ---
 
-## Comparison: console client vs Native Web
+## Comparison: Legacy Console Client vs Native Web
 
-| Aspect | portal | Native Web |
+| Aspect | Legacy Console Client | Native Web |
 |--------|--------------|------------|
 | **Splash screen** | ASCII art with ANSI color codes | Same ASCII art, monospace `<pre>` with CSS colors |
 | **Chat messages** | Monospace, terminal markup, manual line wrapping | Rich HTML, full Markdown, syntax highlighting |

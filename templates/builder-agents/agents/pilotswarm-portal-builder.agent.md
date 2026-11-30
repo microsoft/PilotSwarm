@@ -1,6 +1,6 @@
 ---
 schemaVersion: 1
-version: 1.3.0
+version: 1.3.1
 name: pilotswarm-portal-builder
 description: "Use when building or customizing a PilotSwarm browser portal app. Scaffolds portal branding, plugin metadata, auth add-on configuration, and deployment wiring."
 ---
@@ -16,7 +16,7 @@ Your job is to create or update application code in the user's repository, not t
 - run a guided intake before scaffolding so the portal shape reflects explicit user choices
 - scaffold or update `plugin.json.portal` branding and portal-specific copy
 - scaffold or document how to provide a portal logo so the splash screen, signed-in header, and browser tab icon all share the same brand mark
-- keep portal branding aligned with or intentionally distinct from `plugin.json.portal.branding`
+- keep header, splash, and browser tab branding consistent under `plugin.json.portal.branding`
 - wire named-agent availability so the portal process sees the same plugin metadata as the worker
 - add local launch guidance using `pilotswarm-web --plugin ./plugin`
 - add or update AKS/container guidance so portal images copy the app plugin and set `PLUGIN_DIRS`
@@ -41,7 +41,7 @@ Your job is to create or update application code in the user's repository, not t
 
 The portal server is not just the browser UI host — it **hosts the deployment's
 Web API** (HTTP `/api/v1` + WebSocket `/api/v1/ws`), which is the single
-integration surface for every client: the browser portal itself, the portal in
+integration surface for every client: the browser portal itself, the headless
 CLI (`pilotswarm auth` / `pilotswarm agents`), SDK apps
 (`new PilotSwarmClient({ apiUrl })`), the MCP server (`pilotswarm-mcp
 --api-url`), and any custom UX built on the zero-dependency
@@ -77,8 +77,8 @@ Before writing files, gather enough information to drive the scaffold.
 
 Required questions:
 
-1. What should the portal be called?
-2. Should the portal reuse the portal title/splash, or should the browser experience have its own branding?
+1. What should the portal be called (`portal.branding.title` and browser tab `portal.branding.pageTitle`)?
+2. Should the loading screen also display a text/ASCII splash (`portal.branding.splashFile`), or logo + copy only?
 3. What logo asset should the portal use?
 	- ask for a checked-in file path such as `plugin/assets/logo.svg`
 	- if the user wants the browser tab icon to differ, ask for a separate favicon asset
@@ -92,7 +92,7 @@ Required questions:
 
 If the user leaves items unspecified, stop and ask instead of guessing. If they want a fast default, offer:
 
-- matching portal + portal branding
+- consistent `portal.branding` title and page title
 - a shared portal logo in `plugin/assets/logo.svg`
 - generic sign-in copy
 - `none` or `entra` for auth

@@ -85,7 +85,7 @@ commit `1803c8cb`.
 | A Stop that times out without an outcome shows "Stop accepted; waiting for the turn to stop" (`stop_pending`). The notice clears when that Stop's `session.control_outcome` arrives. | The earlier text promised a retry that may not come. | 4.10 |
 | `message_agent` gains `deliver` (`next_turn`, the default, or `now`). `now` steers the child's running turn through `steerSessionTurn`. A `no_turn`, `legacy_turn`, `steering_disabled` or `too_many` refusal sends the text through the default next-turn path, and the tool result says which happened. The request id is derived from the tool call. | A parent could only queue a message for the child's next turn or end the child. | 4.13 |
 | New tool `stop_agent_turn(agent_id, reason?)` stops a child's current turn through `stopSessionTurn` (legacy path for an older turn), waits up to 15 s and keeps the child alive. | `cancel_agent` ends the whole child. | 4.13 |
-| A parent's control records the sender `{ kind: "agent", sessionId, display }`. The portal and the portal name the parent agent on the item; portal items carry `data-actor-kind`. `sessions.steering` resolves for the parent session's owner. Stop is not gated. | A person reading the child's transcript must see who steered or stopped it. | 4.10, 4.13 |
+| A parent's control records the sender `{ kind: "agent", sessionId, display }`. The portal names the parent agent on the item; portal items carry `data-actor-kind`. `sessions.steering` resolves for the parent session's owner. Stop is not gated. | A person reading the child's transcript must see who steered or stopped it. | 4.10, 4.13 |
 | The turn after a stopped turn that left nothing saved (a stopped first turn) starts a fresh conversation quietly, without a lossy handoff or a restart notice; auto-titling ignores `[SYSTEM: ...]` notices. | A pre-existing fault, also on `main`, that the UX pass found after a Stop of a first turn. | 5.1 |
 
 ## Changes in revision 9
@@ -1230,7 +1230,7 @@ Rules:
 
 ### 4.10 portal
 
-The portal and the portal share the controller, the history and the labels
+The portal shares the controller, the history and the labels
 (`packages/app/ui/core/src/`).
 
 - **When Steer is offered.** `canSteer` needs the detailed view's
@@ -1335,7 +1335,7 @@ per-session access model.
 
 - Canonical docs: `docs/api/reference.md` (the steer route, Stop options and
   outcomes, a "Stop and Steer" section), `docs/user-guide/portal.md`,
-  `docs/user-guide/keybindings.md`, `docs/user-guide/portal.md`, the MCP docs,
+  `docs/user-guide/portal.md`, the MCP docs,
   `docs/proposals/mcp-web-api-parity.md`, and `CHANGELOG.md`.
 - Architecture: `docs/architecture/orchestration/design.md` (1.0.81),
   `docs/architecture/internals/cms-schema.md` (columns, events, procedures,

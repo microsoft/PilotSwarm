@@ -296,7 +296,7 @@ above rides on. Needs worker-side env (`DATABASE_URL`, model providers, …):
 pilotswarm-web --plugin ./plugin
 ```
 
-**Library surfaces** (used by the shipped UIs; importable for custom hosts):
+**Library surfaces** (used by the browser portal; importable for custom hosts):
 
 - `pilotswarm/ui-core` — framework-free UI controller/state/selectors
 - `pilotswarm/ui-react` — the shared browser React UI composition

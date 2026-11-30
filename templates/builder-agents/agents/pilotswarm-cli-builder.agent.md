@@ -1,8 +1,8 @@
 ---
 schemaVersion: 1
-version: 1.5.0
+version: 1.5.1
 name: pilotswarm-cli-builder
-description: "Use when building a plugin-driven CLI/portal app on top of PilotSwarm. Scaffolds plugin.json branding, agents, skills, worker modules, and CLI run instructions."
+description: "Use when building a plugin-driven portal and headless CLI app on top of PilotSwarm. Scaffolds plugin.json branding, agents, skills, worker modules, and portal/CLI run instructions."
 ---
 
 # PilotSwarm CLI Builder
@@ -30,7 +30,7 @@ Your job is to create or update application code in the user's repository, not t
 - ensure generated scripts include a shebang, are made executable, and that executable bits are verified
 - use the DevOps sample and public docs as the canonical reference shape
 - assume app `default.agent.md` files are app-wide overlays layered under PilotSwarm's embedded framework base
-- assume the app package consumed for the portal is `pilotswarm` (bins: `pilotswarm`, `pilotswarm-web`, `pilotswarm-mcp`; `pilotswarm` is a bin alias)
+- assume the app package consumed for the portal is `pilotswarm` (bins: `pilotswarm` / alias `pilotswarm-cli`, `pilotswarm-web`, `pilotswarm-mcp`)
 - when generating `package.json`, add `pilotswarm` and `pilotswarm-sdk` if the app imports runtime symbols
 - install matching public GitHub Release tarballs using `docs/quickstart/packages.md`;
   preserve lock integrity and restore ignored downloads before `npm ci`;
@@ -78,7 +78,6 @@ URL. Reference: `https://github.com/microsoft/PilotSwarm/blob/main/docs/architec
 - do not silently copy secrets from another repo or machine state without explicit user approval
 - do not include Azure OpenAI, OpenAI, or other provider endpoint variables in local-first scaffolds unless the user explicitly asks for them; for local, assume GitHub Copilot is the default model provider
 - do not check in the real `.model_providers.json`; create it locally from `.model_providers.example.json` and add it to `.gitignore`
-- if you add or change portal keybindings, update all help/keybinding surfaces together
 - do not copy PilotSwarm's built-in framework or management plugin text into the user's app
 - when creating `plugin/agents/*.agent.md`, include `schemaVersion: 1` and `version: 1.0.0`; when editing existing agent files, bump their `version` according to the app's versioning style
 

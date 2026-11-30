@@ -387,4 +387,4 @@ Published as `pilotswarm-mcp-server` with a `bin` entry so `npx pilotswarm-mcp-s
 - [Management Client Boundary Cleanup](management-client-boundary-cleanup.md) — the refactor that created the management API surface this MCP server wraps
 - [Plugin Architecture Guide](../developer/building/plugins.md) — MCP server config format (`.mcp.json`)
 - [Building Apps](../_archive/building-apps.md) — SDK usage patterns
-- [portal Design Spec](../proposals/portal-web-experience.md) — portal operations reference
+- [Browser Portal User Guide](../user-guide/portal.md) — portal operations reference

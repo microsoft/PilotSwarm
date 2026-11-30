@@ -5,7 +5,7 @@
 
 ## Problem
 
-The portal's sequence diagram and node map currently derive all data by **parsing raw duroxide log lines** (`parseSeqEvent()` in `palette.js`). This approach has serious limitations:
+The portal's sequence diagram and node map originally derived all data by **parsing raw duroxide log lines** (`parseSeqEvent()` in the client). This approach had serious limitations:
 
 1. **Log-dependent**: Only works when log streams are accessible (kubectl logs / local subprocess stdout). The portal web UI has no access to raw logs.
 2. **Fragile parsing**: 30+ regex patterns scrape unstructured log text. Any log format change silently breaks the diagram.
@@ -194,9 +194,9 @@ Log streaming stays for "Workers" and "Orchestration" raw log views.
 | **1b** | Turn/dehydrate/hydrate events (inline in activities) | `session-proxy.ts` | No |
 | **1c** | `recordSessionEvent` activity + orch-level events | `session-proxy.ts`, `orchestration.ts` | **Yes** |
 | **1d** | Freeze orchestration, register, bump version | `orchestration-registry.ts` | — |
-| **2** | Sequence diagram from CMS | `palette.js` or new `portal-sequence.js` | No |
-| **3** | Node map from CMS | `palette.js` or new `portal-nodemap.js` | No |
-| **4** | Delete log parsing for seq/nodemap | `palette.js` | No |
+| **2** | Sequence diagram from CMS | `portal-sequence.js` | No |
+| **3** | Node map from CMS | `portal-nodemap.js` | No |
+| **4** | Delete log parsing for seq/nodemap | UI client | No |
 
 Phases 1a–1b ship independently. Phase 1c–1d ship together. Phases 2–4 are one logical portal change.
 
@@ -302,7 +302,7 @@ Phases 1a–1b ship independently. Phase 1c–1d ship together. Phases 2–4 are
 ### Phase 4: Deletion
 
 **Contract test** (static):
-- `parseSeqEvent`, `seqLastActivityNode`, `seqEventBuffers`, `injectSeqUserEvent` do not exist in `palette.js`
+- `parseSeqEvent`, `seqLastActivityNode`, `seqEventBuffers`, `injectSeqUserEvent` do not exist in UI client code
 
 **Manual E2E**:
 - Sequence diagram backfills on session switch

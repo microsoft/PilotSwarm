@@ -118,7 +118,7 @@ This is the critical part — each section of the `.agent.md` maps to a specific
 │  id            → Deterministic session UUID slug (system agents) │
 │  title         → Display name in session list                    │
 │  parent        → Parent system agent ID (for sub-agents)         │
-│  splash        → Blessed markup banner for portal display           │
+│  splash        → Splash banner text for portal display              │
 │  initialPrompt → First user message sent to the agent            │
 │                                                                  │
 ├──────────────────────────────────────────────────────────────────┤
@@ -242,7 +242,7 @@ initialPrompt: >
 | `id` | Slug used to derive a deterministic UUID (`systemAgentUUID(id)`). All workers produce the same UUID. |
 | `parent` | ID of the parent system agent. Child agents are spawned by the parent via `spawn_agent(agent_name: "child_id")`. |
 | `title` | Display name in the portal session list. |
-| `splash` | Blessed markup banner shown in the portal chat pane. |
+| `splash` | Splash banner text shown in the portal chat pane. |
 | `initialPrompt` | Bootstrap prompt sent automatically after session creation. |
 
 **Root vs Child system agents:**

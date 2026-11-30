@@ -240,7 +240,7 @@ token accounting remain available to admins. See the
 | Durable timers | Watchdog uses `wait` tool for periodic monitoring |
 | Affinity-aware waits | Builder preserves worker affinity only for worker-local builds |
 | Storage-backed artifacts | Reporter and Investigator can exchange markdown and binaries via `write_artifact` and `read_artifact` (with `fromFile`/`toFile` for streamed byte handoff) |
-| Prompt reference workflow | portal `@` / `@@` autocomplete inserts durable artifact/session references that can also be reused from SDK prompts |
+| Prompt reference workflow | Portal `@` / `@@` autocomplete inserts durable artifact/session references that can also be reused from SDK prompts |
 | `ask_user` | Deployer asks for human approval before deploying |
 | Title prefixing | Named-agent sessions keep their prefix, e.g. "Investigator: CPU Spike Analysis" |
 | Portal layering | Sample plugin branding, named-agent session picker, and worker-module tools run on the shipped portal host |

@@ -369,26 +369,25 @@ LOG_LEVEL=info
 
 Blob storage (`AZURE_STORAGE_CONNECTION_STRING`) is required for remote mode — it enables session dehydration so sessions can migrate between workers. Without it, sessions are pinned to the worker that created them.
 
-## Watching It Work in the portal
+## Watching It Work in the Portal
 
-The portal is where the magic becomes visible. Once the coordinator spawns its specialists, the session list shows each sub-agent with status icons indicating their state:
+The browser portal is where the swarm becomes visible. Once the coordinator spawns its specialists, the **Sessions** tree shows each sub-agent with live status indicators:
 
 - **Running** — the agent is actively executing an LLM turn or tool call
 - **Waiting** — the agent is idle, waiting for input or for a child to complete
 - **Completed** — the agent has finished its work
 
-### portal Keybindings
+### Portal Views
 
-| Key | Action |
-|-----|--------|
-| `j` / `k` | Navigate up/down through the session list |
-| `Enter` | Switch to the selected session's conversation view |
-| `Tab` | Cycle between panes (session list, chat, logs) |
-| `m` | Cycle through log display modes |
-| `?` | Show the keybinding help modal |
-| `Esc` → `q` | Quit the portal |
+| Pane / Tab | What it shows |
+|------------|---------------|
+| **Sessions** | Parent and child agent hierarchy, status badges, search, and pinning |
+| **Chat + Activity** | Live Markdown conversation, collapsed tool-call previews, and real-time event stream |
+| **Sequence & Node Map** | Swimlane timeline of turns/timers and worker-node placement across the swarm |
+| **Logs & Files** | Orchestration/worker logs and downloadable or inline-previewed session artifacts |
+| **Master of Agents** | Multi-session workspace showing the coordinator and specialists side by side |
 
-Use `j`/`k` to scroll through the session list and `Enter` to jump into any agent's conversation. You can watch the analyzer scanning files, the test runner executing your test suite, and the reviewer flagging issues — all happening in parallel. Press `Tab` to switch to the log pane for a lower-level view of tool executions and orchestration events.
+Click any child row in **Sessions** (or arrange panels in **Master of Agents**) to watch the analyzer scanning files, the test runner executing your test suite, and the reviewer flagging issues in parallel. Open **Sequence** or **Logs** in the Inspector for a lower-level view of tool executions and orchestration events.
 
 When all specialists complete, the coordinator compiles their findings into a final artifact. The durable execution runtime ensures that if anything crashes mid-run — your machine restarts, a network blip kills a connection — the swarm picks up exactly where it left off. Sessions are check-pointed to PostgreSQL, so no work is lost.
 

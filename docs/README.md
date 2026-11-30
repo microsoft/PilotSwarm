@@ -26,7 +26,7 @@ How the system works. Start at the layering map, then descend.
 - [Architecture deep dive](./architecture/system.md) — durable runtime, CMS, client, worker
 - [Orchestration design](./architecture/orchestration/design.md) (+ [the loop, oriented](./architecture/orchestration/loop.md))
 - [System reference](./architecture/system-reference.md) — file map, lifecycle, schema, invariants
-- [Facts store design](./architecture/facts.md) · [Session creation policy](./architecture/session-creation-policy.md) · [portal architecture](./architecture/system.md)
+- [Facts store design](./architecture/facts.md) · [Session creation policy](./architecture/session-creation-policy.md)
 - [Internals](./architecture/internals/README.md) — CMS schema, session manager
 
 ## 4. [API Reference](./api/reference.md)
@@ -57,7 +57,6 @@ Building **on** PilotSwarm, deploying it, and contributing **to** it.
 
 **Contributing to PilotSwarm**
 - [Working on PilotSwarm](./developer/contributing/working-on-pilotswarm.md) — repo map, workflows, checklists
-- [portal implementor guide](./developer/contributing/working-on-pilotswarm.md)
 - [High-severity dependency plan](./developer/contributing/high-dependency-remediation.md) — advisory inventory and upgrade batches
 - [Local test spec](./developer/contributing/local-test-spec.md) · [integration test plan](./developer/contributing/local-integration-test-plan.md) · [facts table tests](./developer/contributing/facts-table-tests.md)
 

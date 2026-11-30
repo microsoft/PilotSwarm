@@ -320,7 +320,7 @@ Shared core:
 - Controller: resolve active session id; reject group/container rows (system sessions expose Stop like user sessions); dispatch transient `stopping` marker; `await transport.stopSessionTurn(sessionId, { reason: "Stopped by user" })`; surface the outcome (`no_active_turn` → status line "No active turn to stop"); refresh session detail/events.
 - Selectors: `Stop` visible/enabled when derived status is `running` (same signal that drives the "Working" indicator today).
 
-Portal (`packages/ui-react/src/web-app.js`): `Stop` in the session action strip, visually separated from `Terminate`. portal: start with the action in the session pane/help modal; add a keybinding only if a non-conflicting key exists (update `docs/keybindings.md` and `.github/skills/pilotswarm-portal/SKILL.md` if so).
+Portal (`packages/ui-react/src/web-app.js`): `Stop` in the session action strip, visually separated from `Terminate`.
 
 Do not ship the UI before the backend path exists.
 

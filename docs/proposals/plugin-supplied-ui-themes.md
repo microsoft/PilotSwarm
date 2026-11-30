@@ -17,7 +17,7 @@ This proposal adds a generic app-layer theme extension point. A plugin or deploy
 ## Motivation
 
 - **Keep app identity in the app layer.** App-specific colors, labels, and visual tone belong beside the app's existing `plugin/plugin.json` branding, not inside PilotSwarm's core packages.
-- **Preserve shared portal behavior.** A selected theme should apply to both the portal and the browser portal, using the existing theme picker and persistence paths.
+- **Preserve shared portal behavior.** A selected theme applies to the browser portal using the existing theme picker and persistence paths.
 - **Avoid vendored package churn.** Downstream apps should not need to edit `pilotswarm-ui-core-local/src/themes/*` just to add an app palette.
 - **Support deployment branding.** The same mechanism can serve other PilotSwarm-based apps without expanding the built-in theme catalog indefinitely.
 

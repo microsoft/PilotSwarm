@@ -565,7 +565,7 @@ worker adoption; workers report applied revisions/capability in their
 The code registry can mark a flag `alwaysOn` (one line in
 `packages/sdk/src/feature-flags.ts`). Such a flag is on everywhere before any
 stored setting is read: worker resolution, the management client, the Web API,
-MCP and the management agents' tools, the portal and the portal. Stored definition
+MCP, the management agents' tools, and the portal. Stored definition
 and setting rows for it are ignored and need no migration. Today
 `copilot.native_tasks`, `agents.base_v2` and `sessions.steering` are always on;
 `debug.enable_model_event_logging` is a normal flag, off by default.
@@ -585,7 +585,7 @@ and setting rows for it are ignored and need no migration. Today
   "Always on." and the notice, and no cluster or personal controls.
 
 `sessions.steering` is always on: the management client, the Web API, MCP,
-the portal and the portal offer Steer for every viewer, and the turn-control
+and the portal offer Steer for every viewer, and the turn-control
 procedures always receive `p_steering_allowed = true`.
 
 The SDK management client exposes the same operation names with a trusted

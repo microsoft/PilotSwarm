@@ -228,7 +228,7 @@ message from you or the user. The original is not changed.
 | Layer | What it is | Fork rule | Action |
 |---|---|---|---|
 | **Mind** | The model's context: the Copilot session state behind every answer. | Copied exactly from the last finished turn. Only internal ids change. | Copy |
-| **Story** | The transcript people read in the portal and the portal. | Copied up to the fork point, then a “Forked from …” divider. | Copy |
+| **Story** | The transcript people read in the portal. | Copied up to the fork point, then a “Forked from …” divider. | Copy |
 | **Things** | Facts, artifacts, canvases, sub-agents, repos, folders and the knowledge graph. | Private facts and artifacts copied. Shared facts renamed. Canvases copied. Sub-agents not forked unless the forker chooses **Fork them too**. Repos re-cloned. Folders re-attached. The graph is read live. | Copy + Rename + Re-clone + Re-attach + Read only |
 | **Outside world** | Pull requests, remote branches, cloud resources, tickets, locks. | Not touched. The prompt says they belong to the source. | Untouched |
 | **Machinery** | Schedules, timers, queued messages, settings. | Anything that acts on its own is off. Settings carry over, re-checked for the forker. | Reset + Carry |

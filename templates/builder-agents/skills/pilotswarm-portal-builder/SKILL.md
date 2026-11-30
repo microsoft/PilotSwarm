@@ -62,7 +62,7 @@ my-app/
 Before generating files, ask:
 
 1. What should the portal be called?
-2. Should the portal reuse the portal title and splash, or have its own branding?
+2. Should the loading screen also display a text/ASCII splash (`portal.branding.splashFile`), or logo and loading copy only?
 3. What logo asset should the portal use?
    - ask for a checked-in path such as `plugin/assets/logo.svg`
    - ask whether the browser tab icon should reuse that same asset or use a separate favicon
@@ -76,7 +76,7 @@ Before generating files, ask:
 
 Do not guess these answers when they materially affect the scaffold. If the user wants a fast default, offer:
 
-- matching portal + portal branding
+- consistent `portal.branding` title and page title
 - a shared portal logo at `plugin/assets/logo.svg`
 - generic sign-in copy
 - `none` or `entra` for auth
@@ -85,7 +85,7 @@ Do not guess these answers when they materially affect the scaffold. If the user
 ## Web API Guidance
 
 - The portal server hosts the deployment's Web API (`/api/v1` + WS) — the
-  single surface every client rides (browser UI, portal remote, SDK apps, MCP,
+  single surface every client rides (browser UI, headless CLI, SDK apps, MCP,
   custom UXes on `pilotswarm-sdk/api`).
 - Named agents reach all clients via `GET /api/v1/bootstrap`
   (`creatableAgents`); that is why portal images must package the app plugin
@@ -99,7 +99,6 @@ Do not guess these answers when they materially affect the scaffold. If the user
 - Prefer nested portal config: `portal.branding`, `portal.ui`, and `portal.auth`.
 - Keep page title, splash text, loading copy, and sign-in copy in plugin metadata instead of hardcoding them into app code.
 - Keep the logo path in plugin metadata so the splash screen, signed-in header, and browser tab icon stay in sync.
-- Use `plugin.json.portal.branding` only when the user explicitly wants the same title/splash across portal.
 - Keep agent prompts and personas in `plugin/agents/*.agent.md`, not inside portal UI files.
 - Every generated `.agent.md` must include `schemaVersion: 1` and a `version` string. Use `version: 1.0.0` for new agents by default, and bump `version` when editing an existing agent's prompt behavior, tools, workflow guidance, or metadata.
 - Use `session-policy.json` when the user wants the portal to offer only a curated agent roster instead of generic sessions. To expose SDK-bundled optional agents such as the generic crawler, add `"bundledAgents": ["generic-crawler"]` under `creation`; the portal bootstrap must see that policy through `PLUGIN_DIRS` so `creatableAgents` includes the bundled agent.

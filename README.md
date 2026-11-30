@@ -16,8 +16,6 @@ If you are building layered apps on top of PilotSwarm, this repo now ships distr
 
 These are not active agents in this repo. They are templates intended to be copied into a user repo under `.github/agents/` and `.github/skills/`.
 
-<img width="630" height="239" alt="image" src="https://github.com/user-attachments/assets/807cdf40-b228-41c1-bfe2-8100230544c9" />
-
 ## Quick Start
 
 ### Run from source

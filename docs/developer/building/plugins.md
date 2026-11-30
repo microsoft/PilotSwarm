@@ -168,7 +168,7 @@ Agents are defined as Markdown files with YAML frontmatter. The frontmatter decl
 | `id` | string | No | Deterministic slug for system agents (e.g. `"sweeper"`). Used to derive a stable session UUID. |
 | `title` | string | No | Display name in session lists. Falls back to capitalized `name` + " Agent". |
 | `parent` | string | No | Parent system agent's `id`. Makes this agent a child spawned by the parent. |
-| `splash` | string | No | Blessed markup banner shown in the portal when the session is selected. |
+| `splash` | string | No | Optional splash banner text shown in the portal when the session is selected. |
 | `initialPrompt` | string | No | First prompt sent when a system agent is created. |
 | `initialRequiredTool` | string | No | Schema-v3 contract requiring this declared tool to execute during the initial turn. PilotSwarm corrects once, then fails closed. |
 

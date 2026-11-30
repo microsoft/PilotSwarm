@@ -52,18 +52,18 @@ npm run portal:start -- remote   # Client-only portal against AKS workers
 | `resourcemgr-tools.ts` | Resource monitor tools | `createResourceManagerTools()` |
 | `artifact-tools.ts` | Agent artifact read/write | `createArtifactTools()` |
 
-### CLI & portal (`packages/app/host/`)
+### Application Package (`packages/app/`)
 
-| File | Responsibility |
+| Path | Responsibility |
 |------|---------------|
-| `bin/palette.js` | CLI entry point, argument parsing, env loading |
-| `src/index.js` | Terminal host bootstrap, render lifecycle, controller wiring |
-| `src/app.js` | Input handling, shortcut routing, mouse/prompt behavior |
-| `src/platform.js` | Terminal platform adapter and panel rendering |
+| `cli/bin/cli.js` | Headless CLI entry point (`pilotswarm auth`, `pilotswarm agents`) |
+| `host/src/index.js` | Node runtime host glue, SDK transport, plugin/config resolution |
+| `web/server.js` | Browser portal HTTP/WebSocket server (`/api/v1`, `/api/v1/ws`, static assets) |
+| `mcp/src/server.ts` | MCP server (`pilotswarm-mcp`) over Web API or direct store |
+| `ui/core/` | Framework-free UI state, controller, reducers, and selectors |
+| `ui/react/` | Shared browser React component tree and workspace views |
 
-Shared UI state/render layers live in `packages/app/ui/core/` and
-`packages/app/ui/react/`; the portal server and Web API live in
-`packages/app/web/`; the wire client in `packages/sdk/api/`.
+The wire client lives in `packages/sdk/api/`.
 
 ### Examples
 
@@ -575,36 +575,30 @@ Skills are loaded via `loadSkills()` and injected into CopilotSession system mes
 
 ---
 
-## 12. portal Architecture
+## 12. Portal Architecture
 
-The portal is a shared three-layer stack:
+The browser portal is a layered stack inside `packages/app/`:
 
-- `packages/app/ui/core/` for state, reducers, selectors, history shaping, and view models
-- `packages/app/ui/react/` for shared React components/layout
-- `packages/app/host/` for the terminal host
+- `packages/app/ui/core/` for framework-free state, reducers, selectors, history shaping, and view models
+- `packages/app/ui/react/` for the browser React component tree, lazy inspector/canvas chunks, and Master of Agents workspace
+- `packages/app/host/` for server-side SDK transport, embedded worker startup (`PORTAL_MODE=local`), and plugin/config resolution
+- `packages/app/web/` for the Express + `ws` portal server (`/api/v1` + `/api/v1/ws`) and static asset delivery
 
 ### Layout
 
 ```
 ┌──────────────────────────┬──────────────────────────────────┐
-│  Sessions List (25%)     │  Right Panel (55%)                │
-│  ├─ Parent sessions      │  Mode-dependent:                  │
-│  │  └─ Child sessions    │   • workers: per-pod log panes   │
-│  └─ Status icons         │   • orchestration: single log    │
-│     ✓ idle               │   • sequence: swimlane diagram   │
-│     * running            │   • nodemap: worker grid         │
-│     ~ waiting            │                                   │
-│     ? input_required     ├──────────────────────────────────┤
-│     ! error              │  Activity Pane (sticky bottom)    │
-│     z dehydrated         │  Tool calls, reasoning, events    │
-├──────────────────────────┤                                   │
-│  Chat Pane (75%)         │                                   │
-│  Markdown-rendered       │                                   │
-│  messages with artifact  │                                   │
-│  links                   │                                   │
-├──────────────────────────┤                                   │
-│  Input Bar               │                                   │
-│  Slash commands, prompts │                                   │
+│  Sessions Pane           │  Inspector / Workspace           │
+│  ├─ System sessions      │   • Workflows (Graph, Node, Log) │
+│  ├─ Groups & pinned      │   • Canvas (live HTML apps, KV)  │
+│  └─ Parent / child tree  │   • Activity & Stats             │
+├──────────────────────────┤   • Sequence & Node Map          │
+│  Chat + Activity         │   • Logs & Files                 │
+│  Markdown, tables,       │                                  │
+│  tool previews, canvas   │                                  │
+├──────────────────────────┤                                  │
+│  Composer                │                                  │
+│  Prompts, @/@@ refs      │                                  │
 └──────────────────────────┴──────────────────────────────────┘
 ```
 
@@ -612,28 +606,16 @@ The portal is a shared three-layer stack:
 
 | System | Mechanism |
 |--------|-----------|
-| **Session tracking** | `activeOrchId`, `orchIdOrder`, `sessionChatBuffers`, `orchHasChanges` |
-| **Live status** | Async `waitForStatusChange()` loops per session |
-| **Event streaming** | CMS poller via `session.on()` |
-| **Context visibility** | Active-header context meter, session-list warning badges, compaction activity lines |
-| **Rendering** | 100ms frame loop, coalesced via `_screenDirty` flag (10fps max) |
-| **Tree collapse** | `collapsedParents`, `orchChildrenOf`, `orchChildToParent` |
-| **Artifact system** | Detects `artifact://sessionId/filename` URIs, downloads to `~/pilotswarm-exports/` |
-| **Markdown** | `marked` + `marked-terminal` with bright color theme |
-| **Performance** | `dumps/perf-trace.jsonl` tracing, 30s memory summaries |
+| **Catalog sync** | Fast page-1 bootstrap (`limit=200` + ancestor backfill) plus incremental `?updatedAfter=` delta refresh |
+| **Live events** | Multiplexed `/api/v1/ws` subscriptions backed by PostgreSQL `LISTEN/NOTIFY` (`pilotswarm_live`) |
+| **Context visibility** | Active-header context meter, session-list warning badges, compaction activity cards |
+| **Rendering** | Memoized transcript block cards (`marked` + `DOMPurify` + `mermaid`), `store.batch()` signal coalescing, lazy secondary views |
+| **Tree & groups** | Collapsible parent trees, private per-viewer session groups, and saved/recency sort modes |
+| **Artifact system** | Inline preview and download over authenticated `/api/v1/sessions/:id/artifacts/*` endpoints |
 
-### Modes
+### Portal Boundary Rule
 
-| Mode | Key | Display |
-|------|-----|---------|
-| **workers** | `m` | Per-worker log panes, stacked vertically |
-| **orchestration** | `m` | Single orchestration log, colored by source pod |
-| **sequence** | `m` | Swimlane diagram (time + activity events) |
-| **nodemap** | `m` | Worker nodes as columns, sessions per node |
-
-### portal Boundary Rule
-
-The portal interacts with PilotSwarm **exclusively through the public API** (`PilotSwarmClient`, `PilotSwarmWorker`, `PilotSwarmManagementClient`). It never imports internal modules directly. The only exception is logging (duroxide trace logs).
+The portal interacts with PilotSwarm **exclusively through the public API** (`PilotSwarmClient`, `PilotSwarmWorker`, `PilotSwarmManagementClient`, and `HttpApiTransport` over `/api/v1`). It never imports SDK internal modules directly.
 
 ---
 

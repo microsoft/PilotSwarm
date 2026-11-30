@@ -102,7 +102,7 @@ present.
 2. A child can complete with a structured result, not just a final message.
 3. The runtime can validate expected outputs before declaring completion.
 4. A cancelled or timed-out child can still publish a partial result.
-5. Parent sessions, runtime code, SDK internals, Portal, and portal can all use the
+5. Parent sessions, runtime code, SDK internals, and the Portal can all use the
   same child-result model without exposing parent/child contracts as a
   standalone operator query surface.
 6. Existing uncontracted sessions remain supported.
