@@ -5,7 +5,7 @@ import { describe, it, expect } from "vitest";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { useSuiteEnv, testTime } from "../helpers/local-env.js";
 import { PgSessionCatalogProvider } from "../../src/cms.ts";
 import { registerWorkflow } from "../../src/workflow/runtime.ts";
 import { WORKFLOW_REQUEST_CAPABILITY } from "../../src/activity-routing.ts";
@@ -16,7 +16,8 @@ import { parseTestFixtures } from "../../src/workflow/test-mode.ts";
 
 const require = createRequire(import.meta.url);
 const { PostgresProvider, Client, Runtime } = require("duroxide");
-const TIMEOUT = 60_000;
+// Limits only. The workflow inputs below stay fixed: this file is mostly naps, so it is not much slower on HorizonDB.
+const TIMEOUT = testTime.ms(90_000);
 const OWNER = { provider: "dev", subject: "loop-limits-user", email: "ll@example.com", displayName: "Loop Limits" };
 const ENGINE = { kind: "system", label: "loop-limits-test" };
 const getEnv = useSuiteEnv(import.meta.url);
@@ -46,7 +47,7 @@ async function startHarness(env) {
         spawnChildHost: () => host,
     });
     await runtime.start();
-    const waitRun = async (runId, statuses = ["completed", "failed", "cancelled", "stopped"], ms = 30_000) => {
+    const waitRun = async (runId, statuses = ["completed", "failed", "cancelled", "stopped"], ms = testTime.ms(30_000)) => {
         const deadline = Date.now() + ms;
         while (Date.now() < deadline) {
             const run = await store.readRun(runId);
@@ -146,13 +147,14 @@ describe("Loop limits (Change C: maxVisits and wait.totalSeconds)", () => {
             expect(elapsedEvt, "E3: store-decided elapsed must emit workflow.state_completed").toBeTruthy();
             expect(elapsedEvt.data).toMatchObject({ stateId: "listen", step: 3, outcome: "elapsed", resultKind: "business" });
 
-            // 3. Remaining-time deadline on visit 2: totalSeconds=3, napSeconds=1, only 1 tick queued.
+            // 3. Remaining-time deadline on visit 2: totalSeconds=5, napSeconds=1, only 1 tick queued. Visit 2 enters
+            // after one nap, with 4 s to spare, so it gets the deadline left over from visit 1.
             let capturedStart3 = null;
             const r3 = await startSessionWorkflowDefinition({
                 ...h.host,
                 duroxideClient: { ...h.client, startOrchestrationVersioned: async (...args) => { capturedStart3 = args; } },
             }, {
-                ownerSessionId: chat, definition: { name: "receive-total-wait" }, inputs: { totalSeconds: 3, napSeconds: 1 },
+                ownerSessionId: chat, definition: { name: "receive-total-wait" }, inputs: { totalSeconds: 5, napSeconds: 1 },
                 actor: ENGINE, operationId: "start-total-wait-remaining", owner: OWNER,
             });
             await sendTypedWorkflowInput(h.host, {
@@ -167,9 +169,11 @@ describe("Loop limits (Change C: maxVisits and wait.totalSeconds)", () => {
             expect(remVisits).toHaveLength(2);
             expect(remVisits[0].outcome).toBe("received");
             expect(remVisits[1].outcome).toBe("elapsed");
+            expect(remVisits[1].deadlineAt, "visit 2 entered after the total expired, so it has no remaining deadline: "
+                + `visit 1 entered ${remVisits[0].enteredAt?.toISOString()}, visit 2 entered ${remVisits[1].enteredAt?.toISOString()}`).toBeTruthy();
             const deltaFromFirstMs = remVisits[1].deadlineAt.getTime() - remVisits[0].enteredAt.getTime();
-            expect(deltaFromFirstMs).toBeGreaterThanOrEqual(2950);
-            expect(deltaFromFirstMs).toBeLessThanOrEqual(3050);
+            expect(deltaFromFirstMs).toBeGreaterThanOrEqual(4950);
+            expect(deltaFromFirstMs).toBeLessThanOrEqual(5050);
 
             // 4. E2: maxVisits: 1 whose input & carry mappings fail on visit 2 routes exhausted (NOT invalid_input) with incoming value as output.
             const e2CleanYaml = "apiVersion: pilotswarm.dev/v1\nkind: Workflow\nmetadata: { name: max-visits-bad-input, version: \"1.0.0\" }\ninitial: seed\nstates:\n  seed:\n    type: script\n    outcomes: [go]\n    source: \"await setResult('go', { okKey: 42 });\"\n    transition: { next: { go: work, failure: failed } }\n  work:\n    type: script\n    maxVisits: 1\n    input:\n      x: \"${input.okKey}\"\n    carry:\n      c: \"${input.okKey}\"\n    outcomes: [again]\n    source: \"await setResult('again', { noOkKeyHere: 99 });\"\n    transition:\n      next:\n        again: work\n        exhausted: done\n        failure: failed\n  done: { type: terminal, outcome: succeeded, output: \"${input}\" }\n  failed: { type: terminal, outcome: failed, output: \"${runtime.error}\" }\n";
@@ -238,7 +242,7 @@ describe("Loop limits (Change C: maxVisits and wait.totalSeconds)", () => {
                 actor: ENGINE, operationId: "test-e1-virtual", owner: async () => OWNER, binding: async () => null,
             });
             const benchE1 = await definitionTestBench(h.host, chat, tE1.testId);
-            const reportE1 = await waitSessionWorkflowTest(h.host, benchE1, { waitMs: 20_000, actor: ENGINE });
+            const reportE1 = await waitSessionWorkflowTest(h.host, benchE1, { waitMs: testTime.ms(20_000), actor: ENGINE });
             expect(reportE1.status).toBe("passed");
             const tRunE1 = await h.store.readRun(reportE1.runId);
             const tVisitsE1 = (await h.store.listNodeExecutions(reportE1.runId)).filter(n => n.nodeId === "listen");
@@ -283,7 +287,7 @@ describe("Loop limits (Change C: maxVisits and wait.totalSeconds)", () => {
                 actor: ENGINE, operationId: "test-v1-virtual", owner: async () => OWNER, binding: async () => null,
             });
             const benchV1 = await definitionTestBench(h.host, chat, tV1.testId);
-            const reportV1 = await waitSessionWorkflowTest(h.host, benchV1, { waitMs: 20_000, actor: ENGINE });
+            const reportV1 = await waitSessionWorkflowTest(h.host, benchV1, { waitMs: testTime.ms(20_000), actor: ENGINE });
             expect(reportV1.status).toBe("passed");
             const tRunV1 = await h.store.readRun(reportV1.runId);
             const v1TestVisits = (await h.store.listNodeExecutions(reportV1.runId)).filter(n => n.nodeId === "listen");
