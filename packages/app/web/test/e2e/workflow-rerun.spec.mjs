@@ -2003,9 +2003,20 @@ async function sessionAction(page, name) {
 async function toolbarOf(page) {
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
     await page.getByRole("button", { name: "Theme", exact: true }).first().waitFor({ state: "attached" });
-    await page.waitForTimeout(400);
+    // The Workflow tab loads lazily (a surface of its own). A phone held sideways opens it maximized over the toolbar: wait
+    // for its Restore canvas and use it; then the toolbar takes a click.
+    await page.locator(".ps-wf-tab").first().waitFor({ state: "attached", timeout: 10_000 }).catch(() => {});
     const restore = page.getByRole("button", { name: "Restore canvas", exact: true }).filter({ visible: true });
-    if (await restore.count()) await restore.first().click();
+    const size = page.viewportSize();
+    if (size && size.width > size.height && size.height <= 500) {
+        await restore.first().waitFor({ state: "visible", timeout: 10_000 });
+        await restore.first().click();
+        await expect(restore).toHaveCount(0);
+    } else {
+        await page.waitForTimeout(400);
+        if (await restore.count()) await restore.first().click();
+    }
+    await page.locator(".ps-toolbar-button").filter({ visible: true }).first().click({ trial: true, timeout: 5_000 });
 }
 
 /**

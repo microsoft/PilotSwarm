@@ -56,6 +56,8 @@ export async function dialogReach(dialog, parts) {
             enabled: !action.matches(":disabled") && action.getAttribute("aria-disabled") !== "true",
             oneRow: closeBox.top < titleBox.bottom && titleBox.top < closeBox.bottom,
             sideways: all.some((element) => element.scrollWidth > element.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(element).overflowX)),
+            sidewaysWho: all.filter((element) => element.scrollWidth > element.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(element).overflowX))
+                .map((element) => `${element.tagName.toLowerCase()}.${[...element.classList].join(".")} ${element.scrollWidth}>${element.clientWidth}`),
             frameTop: Math.round(frameBox.top), frameBottom: Math.round(frameBox.bottom), viewport: innerHeight };
     }, parts);
 }
