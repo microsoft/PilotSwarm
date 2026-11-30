@@ -33,8 +33,9 @@
 - Portal (phones only, maximized or not): the Workflow screen gives the graph
   more room. A Workflow's controls are two rows: the Definition picker, the
   Workflow picker ("#2/2"), the view icons and maximize; then the state with
-  its time, "Rev 3" when the row has room (at 390 px and on a phone held
-  sideways, not at 320 px), Pause, Stop…, Step re-run, Full re-run and Panes,
+  its time, "Rev 3" only when it fits beside the whole state (for example an
+  ended Workflow at 390 px, or a phone held sideways; never at 320 px), Pause,
+  Stop…, Step re-run, Full re-run and Panes,
   all 44 px targets at 320 px too. The state is a
   button: a tap shows the whole state, the start, the revision and the
   Workflow's lineage (Re-run of, Re-run as, Spawned by). Each state has its own

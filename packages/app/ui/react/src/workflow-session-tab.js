@@ -80,11 +80,13 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
     const revision = definition ? sessionShownRevision(definition, tab.sessionRevision === "newest" ? definition.currentRevision
         : Number.isSafeInteger(tab.sessionRevision) ? tab.sessionRevision : found?.workflow?.revision ?? found?.draft?.revision ?? null) : null;
     const openWorkflow = React.useCallback(id => {
+        // Review header-two-rows F2: a Workflow known gone (deleted) is never stored, nor put over the one remembered.
+        if (id && goneIds?.includes?.(id)) return;
         setTab({ view: "workflows", workflowId: id ?? null, sessionRevision: null });
         // Opening one selects its row (W2); one whose row is not loaded yet (just started) is shown once it is.
         const target = id && byId?.[id] ? id : ownerId;
         if (target) controller.dispatch({ type: "sessions/selected", sessionId: target });
-    }, [controller, setTab, ownerId, byId]);
+    }, [controller, setTab, ownerId, byId, goneIds]);
     // Review S2UI-F3: the picker's choice and Make a copy's new definition take the same move (sessionDefinitionChoice).
     const chooseDefinition = React.useCallback((definitionId, view = null) => {
         const choice = sessionDefinitionChoice(definitionId, { workflowShown: Boolean(shownId), view });
@@ -627,7 +629,9 @@ export function listedState(runStatus) {
 
 /** The Workflows view: one row per Workflow of the definition, newest first, each with the revision it runs (R1). */
 function SessionWorkflowList({ controller, definition, byId, views, onOpen, onStart, onShowRevision, compact = false }) {
-    const rows = [...definition.workflows].reverse();
+    // Review header-two-rows F2: a Workflow known gone (deleted) leaves the list at once, while the cached list still has it.
+    const goneIds = useControllerSelector(controller, state => state.sessions.goneIds);
+    const rows = definition.workflows.filter(row => !goneIds?.includes?.(row.sessionId)).reverse();
     const histories = useControllerSelector(controller, state => state.history.bySessionId);
     const stamp = rows.map(row => `${row.sessionId}:${byId?.[row.sessionId]?.updatedAt ?? ""}`).join(",");
     React.useEffect(() => {
