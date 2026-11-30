@@ -35,7 +35,9 @@
   version, then the time), never cut. The Definition picker keeps one width
   in every view. Row two keeps row one's padding at 320 px. A click or tap
   on the timeline where the visits are not loaded yet loads them and shows
-  the visit begun then (it showed the oldest one loaded).
+  the visit begun then (it showed the oldest one loaded); the view stays
+  and the thumb waits at that place while they load, and a newer step (a
+  second place, Full forward) wins.
 
 - Portal (phones): Panes is an icon toggle (its name and tooltip say
   "Panes — Node, Log, Variables"); it opens the panes at the one shown last

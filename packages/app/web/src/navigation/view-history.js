@@ -5,6 +5,7 @@ export const MOBILE_PANES = ["workspace", "inspector", "activity", "canvas"];
 const text = value => typeof value === "string" && value.length <= 1024 ? value : null;
 const SIDE_TABS = ["canvas", "workspace", "workflow"];
 const WORKFLOW_TAB_VIEWS = ["definition", "workflows", "list"];
+const WORKFLOW_SCREENS = ["definition", "list", "run"];
 /**
  * Review UI-D3: the Workflow tab's context of a view (the session that owns its Workflows, the Workflow it shows, its
  * definition and Definition | Workflows | Run view), kept apart from the highlighted row. References only; null without an owner.
@@ -13,8 +14,11 @@ function cleanWorkflowTab(value) {
     const ownerId = value && typeof value === "object" ? text(value.ownerId) : null;
     if (!ownerId) return null;
     // Review header-two-rows F5: and the session definition chosen (a list's definition, with no Workflow remembered).
+    // Review ux-tester-fixes 8: and the revision chosen in its Definition view. 2: and the screen it showed (workflowScreen).
+    const revision = value.sessionRevision === "newest" || Number.isSafeInteger(value.sessionRevision) ? value.sessionRevision : null;
     return { ownerId, workflowId: text(value.workflowId), definition: text(value.definition), sessionDefinitionId: text(value.sessionDefinitionId),
-        view: WORKFLOW_TAB_VIEWS.includes(value.view) ? value.view : null };
+        view: WORKFLOW_TAB_VIEWS.includes(value.view) ? value.view : null, sessionRevision: revision,
+        screen: WORKFLOW_SCREENS.includes(value.screen) ? value.screen : null };
 }
 /**
  * Review UI-F2: the session a reload's startup view can be taken for: the active session once its row is loaded and no deep
@@ -29,7 +33,10 @@ export function reloadReadySessionId(state) {
 }
 /** The ui/workflowTab patch that shows a view's Workflow tab context again. */
 export function workflowTabPatch(tab) {
-    return { workflowId: tab.workflowId, definition: tab.definition, sessionDefinitionId: tab.sessionDefinitionId ?? null, view: tab.view };
+    // Review ux-tester-fixes 2: a view taken before anything was chosen in the tab shows the screen it showed then.
+    const view = tab.view ?? { definition: "definition", list: "list", run: "workflows" }[tab.screen] ?? null;
+    return { workflowId: tab.workflowId, definition: tab.definition, sessionDefinitionId: tab.sessionDefinitionId ?? null, view,
+        sessionRevision: tab.sessionRevision ?? null };
 }
 /**
  * Review UI-D3: after a reload, the Workflow tab context the tab's saved current view had, when that view is of the
@@ -39,6 +46,8 @@ export function workflowTabOnReload(entry, state) {
     const tab = entry && entry.mode === "workspace" ? cleanWorkflowTab(entry.workflowTab) : null;
     if (!tab || !entry.sessionId || entry.sessionId !== state?.sessions?.activeSessionId) return null;
     if (state.ui?.workflowTabs?.[tab.ownerId]) return null;
+    // Nothing was chosen in it then: the tab decides again (review ux-tester-fixes 2: a view now names its screen).
+    if (!tab.view && !tab.workflowId && !tab.definition && !tab.sessionDefinitionId && tab.sessionRevision === null) return null;
     return { ownerId: tab.ownerId, patch: workflowTabPatch(tab) };
 }
 export function cleanView(value) {
@@ -70,6 +79,8 @@ export function cleanView(value) {
  */
 export function workflowScreen(tab) {
     if (!tab) return null;
+    // Review ux-tester-fixes 2: the screen the person saw, as the view took it (the tab's own state may say nothing).
+    if (WORKFLOW_SCREENS.includes(tab.screen)) return tab.screen;
     if (tab.view === "definition") return "definition";
     if (tab.view === "list") return "list";
     if (tab.view === "workflows") return tab.workflowId ? "run" : "list";
@@ -109,6 +120,28 @@ export function createViewHistory(saved) {
             index = entries.length - 1; return true;
         },
         move(delta) { if (![-1, 1].includes(delta) || !entries[index + delta]) return null; index += delta; return entries[index]; },
+        /**
+         * Review ux-tester-fixes 2: drop the places that can no longer be shown (`stale(entry)`, e.g. a deleted Workflow's),
+         * other than the current one, and fold places next to each other that are now the same, so Back and Forward never
+         * show one screen twice. True when it changed anything.
+         */
+        prune(stale) {
+            const kept = [];
+            let at = -1;
+            entries.forEach((entry, position) => {
+                const current = position === index;
+                if (!current && stale(entry)) return;
+                if (kept.length && viewKey(kept.at(-1)) === viewKey(entry)) {
+                    if (current) { kept[kept.length - 1] = entry; at = kept.length - 1; }
+                    return;
+                }
+                kept.push(entry);
+                if (current) at = kept.length - 1;
+            });
+            const changed = kept.length !== entries.length;
+            if (changed) { entries = kept; index = at; }
+            return changed;
+        },
         serialize() { return JSON.stringify({ version: 1, entries, index }); },
     };
 }

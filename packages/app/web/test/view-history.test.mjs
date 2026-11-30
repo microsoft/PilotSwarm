@@ -71,9 +71,9 @@ test("UI-D3: a view keeps the Workflow tab's context; Back/Forward and a reload 
     const tab = (workflowId, definition, view) => ({ ownerId: "owner-1", workflowId, definition, view });
     // Bounded references only.
     assert.deepEqual(cleanView({ ...base, workflowTab: tab("wf-b", "watch-flow", "workflows") }).workflowTab,
-        { ownerId: "owner-1", workflowId: "wf-b", definition: "watch-flow", sessionDefinitionId: null, view: "workflows" });
+        { ownerId: "owner-1", workflowId: "wf-b", definition: "watch-flow", sessionDefinitionId: null, view: "workflows", sessionRevision: null, screen: null });
     assert.deepEqual(cleanView({ ...base, workflowTab: { ...tab(null, "x".repeat(2000), "junk") } }).workflowTab,
-        { ownerId: "owner-1", workflowId: null, definition: null, sessionDefinitionId: null, view: null });
+        { ownerId: "owner-1", workflowId: null, definition: null, sessionDefinitionId: null, view: null, sessionRevision: null, screen: null });
     assert.equal(cleanView({ ...base, workflowTab: { workflowId: "wf-b" } }).workflowTab, null, "no owner, no context");
     assert.equal(cleanView(base).workflowTab, null);
     // Choosing within one of the tab's screens is not a visit: the same view, its context updated in place.
@@ -95,10 +95,10 @@ test("UI-D3: a view keeps the Workflow tab's context; Back/Forward and a reload 
     assert.equal(history.move(-1).workflowRowId, "wf-b");
     const restored = createViewHistory(history.serialize());
     assert.deepEqual(restored.move(1).workflowTab, other.workflowTab);
-    assert.deepEqual(workflowTabPatch(other.workflowTab), { workflowId: null, definition: "report-flow", sessionDefinitionId: null, view: "definition" });
+    assert.deepEqual(workflowTabPatch(other.workflowTab), { workflowId: null, definition: "report-flow", sessionDefinitionId: null, view: "definition", sessionRevision: null });
     // A reload: the saved current view of the session now active, with nothing chosen in its tab yet, gives its context.
     const state = (activeSessionId, workflowTabs = {}) => ({ sessions: { activeSessionId }, ui: { workflowTabs } });
-    assert.deepEqual(workflowTabOnReload(shown, state("owner-1")), { ownerId: "owner-1", patch: { workflowId: "wf-b", definition: "watch-flow", sessionDefinitionId: null, view: "workflows" } });
+    assert.deepEqual(workflowTabOnReload(shown, state("owner-1")), { ownerId: "owner-1", patch: { workflowId: "wf-b", definition: "watch-flow", sessionDefinitionId: null, view: "workflows", sessionRevision: null } });
     assert.equal(workflowTabOnReload(shown, state("someone-else")), null, "another session opened");
     assert.equal(workflowTabOnReload(shown, state("owner-1", { "owner-1": { view: "definition" } })), null, "already chosen in this page");
     assert.equal(workflowTabOnReload({ ...shown, mode: "admin" }, state("owner-1")), null);
@@ -109,7 +109,8 @@ test("UI-D3: a view keeps the Workflow tab's context; Back/Forward and a reload 
 // reload show that definition's list, not the one chosen last or the default.
 test("header-two-rows F5: a saved list view keeps its session definition through Back/Forward, storage and a reload", () => {
     const base = { mode: "workspace", sessionId: "owner-1", canvasOpen: true, canvasSlot: 1, sidePaneTab: "workflow" };
-    const list = (sessionDefinitionId, workflowId = null) => ({ ownerId: "owner-1", workflowId, definition: null, sessionDefinitionId, view: "list" });
+    const list = (sessionDefinitionId, workflowId = null) => ({ ownerId: "owner-1", workflowId, definition: null, sessionDefinitionId, view: "list",
+        sessionRevision: null, screen: null });
     const a = cleanView({ ...base, workflowTab: list("def-a") });
     assert.deepEqual(a.workflowTab, list("def-a"));
     assert.equal(cleanView({ ...base, workflowTab: { ...list("x".repeat(2000)) } }).workflowTab.sessionDefinitionId, null, "bounded");
@@ -119,7 +120,7 @@ test("header-two-rows F5: a saved list view keeps its session definition through
     history.visit(cleanView({ ...base, workflowRowId: "wf-9", workflowTab: { ...list("def-b", "wf-9"), view: "workflows" } }));
     const restored = createViewHistory(history.serialize());
     const back = restored.move(-1);
-    assert.deepEqual(workflowTabPatch(back.workflowTab), { workflowId: null, definition: null, sessionDefinitionId: "def-a", view: "list" });
+    assert.deepEqual(workflowTabPatch(back.workflowTab), { workflowId: null, definition: null, sessionDefinitionId: "def-a", view: "list", sessionRevision: null });
     const state = { sessions: { activeSessionId: "owner-1" }, ui: { workflowTabs: {} } };
     assert.deepEqual(workflowTabOnReload(back, state).patch.sessionDefinitionId, "def-a");
 });
@@ -142,7 +143,7 @@ test("UI-F2: the startup view waits for the selected session's row and for a dee
     const shown = cleanView({ mode: "workspace", sessionId: "owner-1", canvasOpen: true, sidePaneTab: "workflow",
         workflowTab: { ownerId: "owner-1", workflowId: "wf-b", definition: "watch-flow", view: "workflows" } });
     const ready = { ...state("owner-1", { "owner-1": row }), ui: { workflowTabs: {} } };
-    assert.deepEqual(workflowTabOnReload(shown, ready), { ownerId: "owner-1", patch: { workflowId: "wf-b", definition: "watch-flow", sessionDefinitionId: null, view: "workflows" } });
+    assert.deepEqual(workflowTabOnReload(shown, ready), { ownerId: "owner-1", patch: { workflowId: "wf-b", definition: "watch-flow", sessionDefinitionId: null, view: "workflows", sessionRevision: null } });
 });
 
 test("a phone screen is part of the view: chat, diagnostics and canvas are separate stops", () => {
@@ -198,4 +199,31 @@ test("a saved view keeps canvas slots 1-10; anything else falls back to slot 1",
     assert.equal(at(6), 6);
     assert.equal(at(11), 1);
     assert.equal(at(0), 1);
+});
+
+// Review ux-tester-fixes 2, 8: a view names the screen the person saw (the tab may say nothing yet), so a default Definition
+// screen and a chosen one are one place; a saved Definition place keeps its revision; places that can no longer be shown
+// (a deleted Workflow's Run) are dropped and the places they separated fold into one.
+test("ux-tester-fixes 2, 8: screen keys, the revision kept, stale places pruned", () => {
+    const base = { mode: "workspace", sessionId: "owner-1", canvasOpen: true, canvasSlot: 1, sidePaneTab: "workflow" };
+    const tab = (fields) => ({ ownerId: "owner-1", workflowId: null, definition: null, sessionDefinitionId: null, view: null, ...fields });
+    const defaultDefinition = cleanView({ ...base, workflowTab: tab({ screen: "definition" }) });
+    const chosenDefinition = cleanView({ ...base, workflowTab: tab({ view: "definition", screen: "definition" }) });
+    assert.equal(viewKey(defaultDefinition), viewKey(chosenDefinition), "the default Definition screen and a chosen one");
+    assert.equal(workflowTabPatch(defaultDefinition.workflowTab).view, "definition", "restored, it shows Definition");
+    const older = cleanView({ ...base, workflowTab: tab({ view: "definition", sessionRevision: 2, screen: "definition" }) });
+    assert.equal(createViewHistory(JSON.stringify({ version: 1, entries: [older], index: 0 })).current.workflowTab.sessionRevision, 2);
+    assert.equal(workflowTabPatch(older.workflowTab).sessionRevision, 2);
+    assert.equal(cleanView({ ...base, workflowTab: tab({ sessionRevision: "x" }) }).workflowTab.sessionRevision, null, "bounded");
+    const list = cleanView({ ...base, workflowTab: tab({ view: "list", workflowId: "wf-3", screen: "list" }) });
+    const run = cleanView({ ...base, workflowTab: tab({ view: "workflows", workflowId: "wf-3", screen: "run" }) });
+    const history = createViewHistory(null);
+    for (const view of [list, run, list, chosenDefinition, run, list]) history.visit(view);
+    assert.equal(history.entries.length, 6);
+    const gone = (entry) => entry.workflowTab?.screen === "run" && entry.workflowTab.workflowId === "wf-3";
+    assert.equal(history.prune(gone), true);
+    assert.deepEqual(history.entries.map((entry) => entry.workflowTab.screen), ["list", "definition", "list"]);
+    assert.equal(history.index, 2);
+    assert.equal(history.move(-1).workflowTab.screen, "definition");
+    assert.equal(history.prune(gone), false);
 });

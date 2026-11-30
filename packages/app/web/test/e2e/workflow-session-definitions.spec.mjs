@@ -1003,6 +1003,37 @@ test("UX2D-F6: a revision saved from another page is known when this page is sho
     await expect(newer).toContainText("Revision 5 was saved after the one you are editing.");
     expect(errors).toEqual([]);
 });
+// Review ux-tester-fixes 8: a Definition view's place in Back and Forward keeps the revision chosen in it: an older revision,
+// then a Workflow (which shows its own), then Back to the list and to the Definition view: that revision again.
+// Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs -g "keeps the revision" (from packages/app/web, after build).
+test("Back to a Definition view keeps the revision chosen in it", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeSession(page);
+    await page.route("**/api/v1/bootstrap", (route) => route.fulfill({ json: { ok: true, result: {
+        auth: { principal: { provider: "none", subject: "test", email: "test@example.com", displayName: "Test User" },
+            authorization: { allowed: true, role: "user", reason: "test", matchedGroups: [] } },
+        workflows: { schema: 1, enabled: true } } } }));
+    const main = await openTab(page);
+    const views = main.getByRole("group", { name: "Definition, Workflows or Run" });
+    const revision = main.getByRole("combobox", { name: "Revision", exact: true });
+    await views.locator('[data-action="show-definition"]').click();
+    await revision.selectOption("2");
+    await expect(revision).toHaveValue("2");
+    await views.locator('[data-action="show-workflows"]').click();
+    const open = main.getByRole("button", { name: /^Open hn-top-watch #\d+$/ }).first();
+    await open.click();
+    await expect(views.locator('[data-action="show-run"]')).toHaveAttribute("aria-pressed", "true");
+    const back = page.getByRole("button", { name: /^Back.*\((Alt|Option)\+/ });
+    await back.click();
+    await expect(views.locator('[data-action="show-workflows"]')).toHaveAttribute("aria-pressed", "true");
+    await back.click();
+    await expect(views.locator('[data-action="show-definition"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(revision).toHaveValue("2");
+    expect(errors).toEqual([]);
+});
+
 // UX test 2026-11-30 (WebKit drew Compare's From and To white with faint words): they are drawn as the other Workflow
 // pickers, in the theme's ground and text and its light or dark, in Chromium and in WebKit.
 // Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs -g "From and To" (from packages/app/web, after build).

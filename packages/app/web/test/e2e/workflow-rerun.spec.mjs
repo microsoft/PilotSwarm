@@ -1602,6 +1602,93 @@ for (const [name, size] of [["320 x 640", { width: 320, height: 640 }], ["390 x 
     });
 }
 
+// Review ux-tester-fixes 3: with nothing selected by the person, the panes keep the latest step in view (never the first
+// node the view selects by default); panes opened right after entering Full screen keep the zoom too.
+// Selector: npx playwright test test/e2e/workflow-rerun.spec.mjs -g "nothing selected" (from packages/app/web, after build).
+for (const [name, size] of [["320 x 640", { width: 320, height: 640 }], ["390 x 844", PHONE]]) {
+    test(`panes (${name}): with nothing selected the latest step stays in view; panes right after Full keep the zoom`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: size, hasTouch: true, isMobile: true });
+        const page = await context.newPage();
+        const errors = watchErrors(page);
+        await routeRerun(page, { rerunDone: true, rerunActive: true });
+        const main = await openWorkflow(page, 3);
+        const graph = graphOf(main);
+        const flow = graph.locator(".react-flow").first();
+        const latest = graph.locator('.ps-workflow-node[data-current="true"]');
+        await expect(latest).toHaveCount(1);
+        const look = async (card) => {
+            const [box, area] = [await card.boundingBox(), await flow.boundingBox()];
+            return { width: Math.round(box.width * 10) / 10, inView: box.x >= area.x - 0.5 && box.x + box.width <= area.x + area.width + 0.5
+                && box.y >= area.y - 0.5 && box.y + box.height <= area.y + area.height + 0.5 };
+        };
+        const before = await look(latest);
+        const panes = main.getByRole("button", { name: /^Panes — Node, Log/ });
+        await panes.click();
+        await expect(main.locator(".ps-wf-panel.is-panes")).toBeVisible();
+        await page.waitForTimeout(400);
+        expect(await look(latest), `${name}: the latest step, ${await latest.getAttribute("data-node-id")}`).toEqual({ width: before.width, inView: true });
+        await panes.click();
+        await expect(main.locator(".ps-wf-panel.is-panes")).toHaveCount(0);
+        const maximize = main.locator(".ps-wf-tab-head .ps-wf-tab-modes").getByRole("button", { name: /^(Maximize canvas|Full screen canvas)$/ });
+        if (await maximize.count()) {
+            await maximize.first().click();
+            await page.waitForTimeout(250);
+            const full = await look(latest);
+            await panes.click();
+            await page.waitForTimeout(400);
+            expect((await look(latest)).width, `${name}: panes ${250} ms after Full`).toBe(full.width);
+        }
+        expect(errors).toEqual([]);
+        await context.close();
+    });
+}
+
+// Review ux-tester-fixes 2: Back and Forward show each screen the person saw once: the icon of the screen shown adds no
+// place, and a Workflow deleted since is no longer a place (the list it leaves is not shown twice).
+// Selector: npx playwright test test/e2e/workflow-rerun.spec.mjs -g "screen the person saw" (from packages/app/web, after build).
+test("header: Back and Forward show each screen the person saw once; a deleted Workflow's Run is skipped", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const state = await routeRerun(page, { rerunDone: true });
+    await page.route("**/me/profile", (route) => route.fulfill({ json: { ok: true, result: { isAdmin: false, profileSettings: { sessionOwnerFilter: { all: true } } } } }));
+    await page.route("**/api/v1/bootstrap", (route) => route.fulfill({ json: { ok: true, result: {
+        auth: { principal: { provider: "none", subject: "test", email: "test@example.com", displayName: "Test User" },
+            authorization: { allowed: true, role: "user", reason: "test", matchedGroups: [] } },
+        workflows: { schema: 1, enabled: true, rerun: true } } } }));
+    const main = await openWorkflow(page, 3);
+    const views = main.getByRole("group", { name: "Definition, Workflows or Run" });
+    const back = page.getByRole("button", { name: /^Back.*\((Alt|Option)\+/ });
+    const run3 = main.locator(`.ps-wf-body[data-session-id="${W3}"]`);
+    const screen = async () => {
+        for (const action of ["show-definition", "show-workflows", "show-run"]) {
+            if (await views.locator(`[data-action="${action}"]`).getAttribute("aria-pressed") === "true") return action;
+        }
+        return null;
+    };
+    await views.locator('[data-action="show-workflows"]').click();
+    await expect.poll(screen).toBe("show-workflows");
+    await views.locator('[data-action="show-definition"]').click();
+    await expect.poll(screen).toBe("show-definition");
+    await views.locator('[data-action="show-definition"]').click();
+    await views.locator('[data-action="show-run"]').click();
+    await expect(run3).toBeVisible();
+    // Delete #3: the list.
+    state.definitionsFail = true;
+    await page.getByRole("button", { name: "Terminate — stop, cancel or delete this Workflow", exact: true }).click();
+    await page.locator('.ps-modal [data-action="delete"]').click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+    await page.waitForTimeout(300);
+    // Back: never #3, never the same screen twice in a row.
+    const seen = [await screen()];
+    for (let press = 0; press < 3 && await back.isEnabled(); press += 1) {
+        await back.click();
+        await page.waitForTimeout(300);
+        expect(await run3.count(), `Back ${press + 1}: not the deleted Workflow`).toBe(0);
+        seen.push(await screen());
+    }
+    expect(seen.slice(0, 3), JSON.stringify(seen)).toEqual(["show-workflows", "show-definition", "show-workflows"]);
+});
+
 // UX test 2026-11-30 (a phone: the selected end read as "a slightly brighter circle"): a selected end has the selection's
 // 3 px ring and glow around its own ring, painted (counted in the screenshot's pixels, not read from its style).
 // Selector: npx playwright test test/e2e/workflow-rerun.spec.mjs -g "selected end" (from packages/app/web, after build).
@@ -1644,6 +1731,14 @@ test("graph (390 x 844): a selected end paints the selection's ring around its o
     await page.waitForTimeout(200);
     const shown = await painted();
     expect(shown, `selection-coloured pixels: ${plain} plain, ${shown} selected`).toBeGreaterThanOrEqual(Math.max(40, plain * 4));
+    // Review ux-tester-fixes 6: selected and focused by the keyboard: the focus outline lies outside the selection's band, which
+    // stays whole.
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect.poll(() => end.evaluate((element) => element === document.activeElement && element.matches(":focus-visible"))).toBe(true);
+    expect(parseFloat(await ring.evaluate((element) => getComputedStyle(element).outlineOffset))).toBeGreaterThanOrEqual(7);
+    const both = await painted();
+    expect(both, `selection-coloured pixels: ${shown} selected, ${both} selected and focused`).toBeGreaterThanOrEqual(shown * 0.9);
     await context.close();
 });
 
@@ -2381,6 +2476,16 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
             // UX test 2026-11-30: the Definition picker keeps one width in the Workflow, the list and the Definition view.
             const definitionWidth = () => main.locator(".ps-wf-tab-head > .ps-wf-picker-group").first().evaluate((element) => Math.round(element.getBoundingClientRect().width));
             const pickerInRun = await definitionWidth();
+            if (compact) {
+                // Review ux-tester-fixes 5: a wide Workflow number ("#12/12") does not take the Definition picker's room.
+                const face = main.locator(".ps-wf-tab-head .ps-wf-picker.is-number .ps-wf-picker-face-text");
+                const was = await face.textContent();
+                await face.evaluate((element) => { element.textContent = "#12/12"; });
+                await page.waitForTimeout(50);
+                expect(await definitionWidth(), `${sizeName}: the Definition picker beside "#12/12"`).toBe(pickerInRun);
+                expect((await headerRows(main)).sideways, `${sizeName}: "#12/12" runs nothing sideways`).toBe(false);
+                await face.evaluate((element, text) => { element.textContent = text; }, was);
+            }
             // The Workflow picker: in row one on a phone (its row two is full at 320 px), in the Workflow's row elsewhere.
             const numberPicker = main.getByRole("combobox", { name: "Workflow", exact: true });
             await expect(numberPicker).toHaveCount(1);
@@ -2601,11 +2706,16 @@ test("header: the Re-run of chip shows the keyboard's focus as the tool buttons 
         const style = getComputedStyle(element);
         return { focus: element.matches(":focus-visible"), style: style.outlineStyle, width: style.outlineWidth, color: style.outlineColor };
     });
+    // Reached with the Tab key (WebKit shows :focus-visible for the keyboard's moves, not for a script's focus()).
     const tool = bar.locator(".ps-workflow-tool-button").first();
-    await page.keyboard.press("Shift");
     await tool.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect.poll(() => tool.evaluate((element) => element === document.activeElement)).toBe(true);
     const toolRing = await ring(tool);
-    await chip.focus();
+    for (let presses = 0; presses < 8 && !(await chip.evaluate((element) => element === document.activeElement)); presses += 1) {
+        await page.keyboard.press("Shift+Tab");
+    }
     const chipRing = await ring(chip);
     expect(chipRing, JSON.stringify(chipRing)).toMatchObject({ focus: true, style: "solid", width: "2px", color: toolRing.color });
     const shotFocused = await chip.screenshot();

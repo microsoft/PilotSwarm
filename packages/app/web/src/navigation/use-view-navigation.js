@@ -31,12 +31,28 @@ function capture(controller, moa) {
         workflowTab: workflowTabOf(s),
     });
 }
-/** The Workflow tab's context for the active session: its owner's tab state, or null. */
+/**
+ * The Workflow tab's context for the active session: its owner's tab state and the screen it shows (review ux-tester-fixes
+ * 2: as the tab decides it, also before anything was chosen in it: Definition, the Workflows list, or Run when a Workflow
+ * not known gone is shown), or null without an owner.
+ */
 function workflowTabOf(state) {
-    const ownerId = selectWorkflowTabContext(state).ownerId;
-    const tab = ownerId ? state.ui.workflowTabs?.[ownerId] : null;
-    return tab ? { ownerId, workflowId: tab.workflowId ?? null, definition: tab.definition ?? null,
-        sessionDefinitionId: tab.sessionDefinitionId ?? null, view: tab.view ?? null } : null;
+    const context = selectWorkflowTabContext(state);
+    const ownerId = context.ownerId;
+    if (!ownerId) return null;
+    const tab = state.ui.workflowTabs?.[ownerId] ?? null;
+    const gone = state.sessions.goneIds ?? [];
+    const shownId = [tab?.workflowId, context.workflowId].find(id => id && !gone.includes(id)) ?? null;
+    const view = tab?.view ?? null;
+    const screen = view === "definition" ? "definition" : view === "list" ? "list" : shownId ? "run" : view === "workflows" ? "list" : "definition";
+    return { ownerId, workflowId: tab?.workflowId ?? null, definition: tab?.definition ?? null, sessionDefinitionId: tab?.sessionDefinitionId ?? null,
+        view, sessionRevision: tab?.sessionRevision ?? null, screen };
+}
+/** Review ux-tester-fixes 2: a saved place that can no longer be shown: a Workflow's Run since deleted. */
+function staleEntry(state, entry) {
+    const tab = entry?.mode === "workspace" ? entry.workflowTab : null;
+    const id = tab?.screen === "run" ? tab.workflowId : null;
+    return Boolean(id && state.sessions.goneIds?.includes?.(id));
 }
 /** The Workflow row selected under the active session, or null. */
 function workflowRowOf(state) {
@@ -233,6 +249,7 @@ export function useViewNavigation(controller, moa) {
 
     const move = React.useCallback(delta => {
         const history = data.current?.history;
+        if (history?.prune(entry => staleEntry(controller.getState(), entry))) publish();
         if (!history?.destination(delta)) return;
         gesture.current = null;
         history.replace(capture(controller, latest.current));
@@ -282,6 +299,7 @@ export function useViewNavigation(controller, moa) {
     }, [controller, move, publish]);
 
     const state = controller.getState(), history = data.current?.history;
+    history?.prune(entry => staleEntry(state, entry));
     const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "Option" : "Alt";
     return {
         back: () => move(-1), forward: () => move(1),

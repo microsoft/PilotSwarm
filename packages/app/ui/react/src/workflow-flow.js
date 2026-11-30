@@ -219,8 +219,8 @@ const panZoomReady = state => Boolean(state.panZoom);
  * changed (F8): until MODE_REFIT_MS after it, the area's new size fits the view again unless it was touched. `phone`
  * (UXP-TL-02): every fit leaves the controls' strip at the bottom of the area (`host`, the flow's element) clear.
  */
-function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, onReset, refit = 0, onInteract = null, phone = false, host = null,
-    notes = null, focusBox = null }) {
+function GraphView({ bounds, area, fitted, touched, modeChanged, panesChanged, hand, onHand, onReset, refit = 0, onInteract = null, phone = false,
+    host = null, notes = null, focusBox = null }) {
     const flow = useReactFlow();
     const ready = useStore(panZoomReady);
     const panel = React.useRef(null);
@@ -267,7 +267,9 @@ function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, o
     // F8: the area's size after a change of display mode.
     React.useEffect(() => {
         if (!ready || !area || !fitted.current) return;
-        if (!touched.current && Date.now() - modeChanged.current < MODE_REFIT_MS) fit();
+        // Review ux-tester-fixes 3: a phone's panes toggled soon after a change of display mode are a change of panes: they
+        // keep the zoom too.
+        if (!touched.current && Date.now() - modeChanged.current < MODE_REFIT_MS && panesChanged.current <= modeChanged.current) fit();
         else if (phone) keepInView();
     }, [ready, area]);
     // UI-6: the one hydration fit, when the person's saved places arrived after the first fit (see WorkflowFlow).
@@ -317,7 +319,7 @@ function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, o
  * its controls (UXP-TL-02).
  */
 export function WorkflowFlow({ layout, nodes, selected, select, viewport = null, onViewport = null, places = null, onPlaces = null, mode = "normal",
-    lit = null, phone = false, notes = null }) {
+    lit = null, phone = false, notes = null, anchor = undefined, panes = false }) {
     const [hand, setHand] = React.useState(true);
     const hostRef = React.useRef(null);
     const [start] = React.useState(() => workflowViewportOf(viewport));
@@ -334,6 +336,14 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
         modeNow.current = mode;
         modeChanged.current = Date.now();
     }, [mode]);
+    // When a phone's panes last opened or closed (a change of area that keeps the zoom).
+    const panesNow = React.useRef(panes);
+    const panesChanged = React.useRef(0);
+    React.useLayoutEffect(() => {
+        if (panesNow.current === panes) return;
+        panesNow.current = panes;
+        panesChanged.current = Date.now();
+    }, [panes]);
     const [area, setArea] = React.useState(null);
     React.useEffect(() => {
         const host = hostRef.current;
@@ -477,9 +487,10 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
         latest.current.onPlaces?.(null);
     }, []);
     const bounds = React.useMemo(() => workflowGraphBounds(layout, moved), [layout, moved]);
-    // The node a phone keeps in view when its area changes: the selected one, else the replay's or the latest step; where
-    // it is drawn (a step in a branch box is placed relative to the box).
-    const focusId = selectedId ?? lit?.current ?? null;
+    // The node a phone keeps in view when its area changes: `anchor`, the node the person chose (review ux-tester-fixes 3:
+    // never the first node a view selects by default), else the replay's or the latest step (lit.current); where it is
+    // drawn (a step in a branch box is placed relative to the box). Without `anchor` given, the selected node.
+    const focusId = (anchor !== undefined ? anchor : selectedId) ?? lit?.current ?? null;
     const focusPlace = focusId ? shown.get(focusId) : null;
     const focusSize = focusId ? layout.positions.get(focusId) : null;
     const focusParent = focusPlace?.parent ? shown.get(focusPlace.parent) : null;
@@ -510,5 +521,5 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
     },
     h(Background, { variant: BackgroundVariant.Dots, gap: 18, size: 1 }),
     h(GraphView, { bounds, area, fitted, touched, modeChanged, hand, onHand: setHand, onReset: moved.size ? reset : null, refit, onInteract, phone,
-        host: hostRef, notes, focusBox }));
+        host: hostRef, notes, focusBox, panesChanged }));
 }

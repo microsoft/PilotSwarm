@@ -643,8 +643,10 @@ function PanelTabs({ panels, panel, onPanel, mobile = false, vertical = false })
         const id = event.target?.closest?.('[role="tab"]')?.dataset.panel;
         if (panels.includes(id)) setRoving(id);
     };
+    // Review ux-tester-fixes 7: leaving the tabs, the Tab stop goes back to the shown tab.
+    const onBlur = event => { if (!listRef.current?.contains(event.relatedTarget)) setRoving(null); };
     // Owner 2026-11-30T04:30Z: icons (codicon style), each named by its word, its hint in the tooltip and the description.
-    return h("div", { ref: listRef, className: "ps-wf-panel-tabs is-icons", role: "tablist", "aria-label": "Workflow panel", onKeyDown, onFocus,
+    return h("div", { ref: listRef, className: "ps-wf-panel-tabs is-icons", role: "tablist", "aria-label": "Workflow panel", onKeyDown, onFocus, onBlur,
         ...(vertical ? { "aria-orientation": "vertical" } : {}) },
         panels.map(id => h(WorkflowToolButton, { key: id, label: WORKFLOW_PANEL_TABS[id].label, glyph: `pane-${id}`, title: WORKFLOW_PANEL_TABS[id].hint,
             role: "tab", "aria-selected": panel === id, "data-panel": id, tipAbove: !vertical, tabIndex: id === stop ? 0 : -1,
@@ -994,7 +996,8 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted
                     : null) },
         h("div", { className: "ps-wf-main", hidden: mode !== "graph" || undefined },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: sessionId, viewport: view.graphView ?? null, onViewport: onGraphView,
-                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)) })
+                places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)),
+                anchor: view.selectedNodeId ?? null, panes: compact && Boolean(panel) })
                 // No graph to draw: the line above says why; its errors are listed under it (folded while the session writes).
                 : projection && line ? (line.calm
                     ? h("details", { className: "ps-wf-errors" }, h("summary", null, "Errors so far"), h(WorkflowDiagnostics, { diagnostics: projection.diagnostics }))
@@ -1196,7 +1199,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const [deliberate, setDeliberate] = React.useState(0);
     // R3-1: a Full rewind that could not reach the run's start: the oldest loaded visit it showed and why.
     const [rewindShort, setRewindShort] = React.useState(null);
-    const navigate = () => { intent.current += 1; setRewindShort(null); return intent.current; };
+    // UX test 2026-11-30: a place on the track before the oldest visit loaded (onSeek): the moment sought, while it loads.
+    const [seekTo, setSeekTo] = React.useState(null);
+    const navigate = () => { intent.current += 1; setRewindShort(null); setSeekTo(null); return intent.current; };
     /** Show the visit at `index` (history), or Live for null and for the right end (timelineVisitAt). */
     // Review R3-3: the timeline never selects a node: a node the person selected stays selected; without one, the panel and
     // Step re-run follow the visit shown.
@@ -1234,17 +1239,6 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         waiting.current = null;
         if (pending) { clearTimeout(pending.timer); pending.resolve(); }
     }, [sessionId, runKey]);
-    const loadBefore = React.useCallback(async (beforeMs, stale = false) => {
-        const at = life.current;
-        for (let page = 0; page < TIMELINE_OLDER_PAGES_MAX; page += 1) {
-            if (life.current !== at) return;
-            const result = await controller.loadOlderWorkflowHistory(sessionId, stale && page === 0 ? { restart: true } : { continueOlder: true })
-                .catch(() => null);
-            const rows = controller.getState().ui.workflowViews?.[sessionId]?.olderHistory?.sections?.executions?.items;
-            if (Array.isArray(rows) && rows.some(row => Date.parse(row?.enteredAt ?? "") < beforeMs)) return;
-            if (!result?.ok || !result.rows) return;
-        }
-    }, [controller, sessionId]);
     // Owner 2026-11-30T04:30Z: Full rewind loads every older visit (page after page, as many as TIMELINE_OLDER_PAGES_MAX),
     // then shows the first. Review R3-1: it reaches the start only when the server says no older page is left and the
     // timeline still keeps the first visit; otherwise it shows the oldest visit loaded and says why (workflowRewindShort).
@@ -1252,14 +1246,24 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const [rewind, setRewind] = React.useState(null);
     const rewinding = React.useRef(null);
     const [rewindingToken, setRewindingToken] = React.useState(null);
-    const loadAll = React.useCallback(async (token, stale = false) => {
+    // Review ux-tester-fixes 1: the one reader of older visits for every timeline control (Full rewind, a Step back, a place
+    // sought on the track), under the intent that asked: page after page (as many as TIMELINE_OLDER_PAGES_MAX) until
+    // `beforeMs` is reached (a visit loaded that began at or before it; none: every older page), and only while that
+    // intent is the last. A read still loading for an earlier intent is waited for, then the pages go on.
+    const loadOlder = React.useCallback(async (token, stale = false, beforeMs = null) => {
         let waits = 0;
+        const reached = () => {
+            if (beforeMs === null) return false;
+            const rows = controller.getState().ui.workflowViews?.[sessionId]?.olderHistory?.sections?.executions?.items;
+            return Array.isArray(rows) && rows.some(row => Date.parse(row?.enteredAt ?? "") <= beforeMs);
+        };
         for (let page = 0; page < TIMELINE_OLDER_PAGES_MAX; page += 1) {
             if (intent.current !== token) return { outcome: "cancelled" };
             const result = await controller.loadOlderWorkflowHistory(sessionId, stale && page === 0 ? { restart: true } : { continueOlder: true })
                 .catch(() => null);
             if (intent.current !== token) return { outcome: "cancelled" };
             if (result?.ok) {
+                if (reached()) return { outcome: "reached" };
                 // R4-2: the page just read was the last (no section has an older page): the start, even on the last page allowed.
                 const sections = controller.getState().ui.workflowViews?.[sessionId]?.olderHistory?.sections;
                 if (sections && typeof sections === "object" && Object.values(sections).every(section => !section?.nextCursor)) return { outcome: "start" };
@@ -1291,16 +1295,16 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         if (stepBackFrom === null) return;
         if (stepBackFrom.token !== intent.current) { setStepBackFrom(null); return; }
         const at = frames.findIndex(item => item.nodeExecutionId === stepBackFrom.id);
-        if (at > 0) { setStepBackFrom(null); goTo(at - 1); } else if (at < 0 || !onOlder) setStepBackFrom(null);
+        if (at > 0) { setStepBackFrom(null); goTo(at - 1); } else if (at < 0 || !onOlder || stepBackFrom.done) setStepBackFrom(null);
     }, [stepBackFrom, frames]);
     // UXP-TL-04: the slider places each visit by when it began, between the run's start (its session's creation; the oldest
     // visit seen when that is later or not known) and the newest visit, so a visit keeps its place while older visits load.
     const createdMs = typeof session?.createdAt === "number" ? session.createdAt : Date.parse(session?.createdAt ?? "");
     const startMs = frames.length ? (Number.isFinite(createdMs) ? Math.min(createdMs, frames[0].atMs) : frames[0].atMs) : null;
     // UX test 2026-11-30 (a tap at the track's middle showed the first step): a place on the track before the oldest visit
-    // loaded, while older ones exist, is a moment whose visit is not read yet: the oldest loaded shows at once, the older
-    // pages load (as a Step back's), and the visit begun by then shows once it is loaded.
-    const [seekTo, setSeekTo] = React.useState(null);
+    // loaded, while older ones exist, is a moment whose visit is not read yet. Review ux-tester-fixes 1: the view stays as
+    // it was and the thumb waits at that place while the older pages load (loadOlder, under the seek's intent); then the
+    // visit begun by then shows. A newer navigation (another place, Full forward, Live) ends it; the latest wins.
     React.useEffect(() => {
         if (seekTo === null) return;
         if (seekTo.token !== intent.current) { setSeekTo(null); return; }
@@ -1308,6 +1312,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         setSeekTo(null);
         goTo(timelineIndexAt(frames, seekTo.value));
     }, [seekTo, frames]);
+    const settle = (setter, token) => setter(current => (current?.token === token ? { ...current, done: true } : current));
     const replay = timeline ? {
         frames, index: frame ? replayIndex : null, playing, ended, startMs,
         onGo: index => {
@@ -1316,8 +1321,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             const token = navigate();
             if (index < 0) {
                 if (onOlder && frames.length) {
-                    setStepBackFrom({ id: frames[0].nodeExecutionId, token });
-                    loadBefore(frames[0].atMs, Boolean(projection?.historyStale));
+                    setStepBackFrom({ id: frames[0].nodeExecutionId, token, done: false });
+                    loadOlder(token, Boolean(projection?.historyStale), frames[0].atMs - 1).catch(() => {}).finally(() => settle(setStepBackFrom, token));
                 }
                 return;
             }
@@ -1327,12 +1332,11 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             setPlaying(false);
             setStepBackFrom(null);
             const token = navigate();
-            goTo(0);
-            if (!onOlder || !frames.length) return;
+            if (!onOlder || !frames.length) { goTo(timelineIndexAt(frames, value)); return; }
             setSeekTo({ value, token, done: false });
-            Promise.resolve(loadBefore(value, Boolean(projection?.historyStale))).catch(() => {})
-                .finally(() => setSeekTo(current => (current?.token === token ? { ...current, done: true } : current)));
+            loadOlder(token, Boolean(projection?.historyStale), value).catch(() => {}).finally(() => settle(setSeekTo, token));
         },
+        seeking: seekTo !== null && seekTo.token === intent.current ? seekTo.value : null,
         onPlay: () => { navigate(); if (frame !== null) setPlaying(true); },
         onPause: () => { navigate(); setPlaying(false); },
         canOlder: Boolean(onOlder),
@@ -1349,7 +1353,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             const promise = (async () => {
                 if (prior) await prior;
                 if (intent.current !== token) return;
-                const result = onOlder ? await loadAll(token, stale) : { outcome: "start" };
+                const result = onOlder ? await loadOlder(token, stale) : { outcome: "start" };
                 if (intent.current === token && result.outcome !== "cancelled") setRewind({ token, ...result });
             })().catch(() => {}).finally(() => {
                 if (rewinding.current?.token === token) rewinding.current = null;
@@ -1621,6 +1625,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         h("div", { className: "ps-wf-main" },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: sessionId, viewport: view.graphView ?? null, onViewport: onGraphView,
                 places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)), lit,
+                // Review ux-tester-fixes 3: what a phone keeps in view when its panes open or close: the node the person
+                // chose, else the visit shown in a replay (else the latest step, the graph's lit current).
+                anchor: explicitId ?? frame?.stateId ?? null, panes: compact && Boolean(panel),
                 status: graphStatus ? { ...graphStatus, announce: announced } : null })
                 : projection ? h(WorkflowNoGraph, { projection })
                 : h("p", { className: "ps-wf-muted" }, view.error || "Loading the Workflow…")),
@@ -1713,7 +1720,7 @@ export function timelineVisitAt(frames, index) {
  * that cannot act is off, never gone: Full rewind at the start, Step forward and Full forward at the newest. Play steps
  * on every REPLAY_STEP_MS in history and rejoins Live at the right end. With no visit yet every control is off.
  */
-export function ReplayBar({ frames, index, playing, ended = false, startMs = null, onGo, onSeek = null, onPlay, onPause, onFirst = null, canOlder = false, rerun = null,
+export function ReplayBar({ frames, index, playing, ended = false, startMs = null, onGo, onSeek = null, seeking = null, onPlay, onPause, onFirst = null, canOlder = false, rerun = null,
     rewinding = false, short = null }) {
     const id = `wf-replay-${React.useId().replace(/:/g, "")}`;
     const count = frames.length;
@@ -1734,7 +1741,9 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
     const liveWord = ended ? "Latest" : "Live";
     const words = workflowReplayStatus(frames, index, ended, short).title;
     const range = h("input", { id, type: "range", className: "ps-wf-replay-range", min: scale.min, max: scale.max, step: "any",
-        value: count ? frames[position].atMs : scale.min, disabled: count === 0, "aria-valuetext": words,
+        // Review ux-tester-fixes 1: while a place sought loads its visits, the thumb waits there (the scale does not change).
+        value: seeking !== null ? seeking : count ? frames[position].atMs : scale.min, disabled: count === 0, "aria-valuetext": words,
+        "aria-busy": seeking !== null ? "true" : undefined,
         title: count ? workflowTimeTitle(frames[position].atMs) ?? undefined : undefined,
         onChange: event => slide(Number(event.target.value)), onKeyDown: keys });
     // Phase 3 I7 (design §7.2): a re-run's reused and supplied visits as a hatched band to where the re-run starts, the
@@ -1848,7 +1857,7 @@ export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, o
     // OF-S2-8 (owner, 2026-11-07T23:19Z): the picker says what it picks, "Workflow", in words beside it.
     // The phone's compact header (owner, 2026-11-29): "#2/2"; the word "Workflow" stays its name and is in its tooltip.
     const face = shown ? workflowPickerFace(shown.number, count) : "—";
-    return h(FacedPicker, { id, label: "Workflow", kind: "is-number", face: compact && shown ? `#${shown.number}/${count}` : face,
+    return h(FacedPicker, { id, label: "Workflow", kind: "is-number", group: "is-number", face: compact && shown ? `#${shown.number}/${count}` : face,
         faceTitle: compact ? `Workflow ${face}` : null, value: chosen,
         // Review header-two-rows F4: "All Workflows" is the Workflows icon's move (the Workflow shown stays remembered).
         onChange: event => (event.target.value !== "__all__" ? onOpen(event.target.value) : onAll ? onAll() : onOpen(null)) },

@@ -258,7 +258,7 @@ function StatusAnnouncer({ announce }) {
  * the phone query (PHONE_MEDIA_QUERY, as the tab's own) the flow is fitted clear of its controls (UXP-TL-02).
  */
 export function WorkflowGraph({ definition, nodes, selected, select, scope = null, viewport = null, onViewport = null, places = null, onPlaces = null,
-    mode = "normal", lit = null, mobile = false, status = null }) {
+    mode = "normal", lit = null, mobile = false, status = null, anchor = undefined, panes = false }) {
     const key = workflowGraphKey(definition);
     const phone = useMediaQuery(PHONE_MEDIA_QUERY) && mobile;
     // The key holds everything of the definition the layout reads.
@@ -290,7 +290,7 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
                 h("div", { className: "ps-workflow-notes" }, definition.notes)) : null)
             : definition.notes ? h("details", { className: "ps-workflow-definition-notes" },
                 h("summary", null, "Definition notes"), h("div", { className: "ps-workflow-notes" }, definition.notes)) : null,
-        Flow ? h(Flow, { key: `${scope ?? ""}\u0000${key}`, layout, nodes, selected, select, viewport: remembered, onViewport: report, places, onPlaces, mode, lit,
+        Flow ? h(Flow, { key: `${scope ?? ""}\u0000${key}`, layout, nodes, selected, select, viewport: remembered, onViewport: report, places, onPlaces, mode, lit, anchor, panes,
             phone, notes: notesByButton ? { open: notesOpen, id: notesId, onToggle: () => setNotesOpen(open => !open) } : null })
             : h(WorkflowGraphStatic, { layout, nodes, selected, select, lit }));
 }

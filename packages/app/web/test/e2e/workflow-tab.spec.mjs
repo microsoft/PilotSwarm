@@ -4515,9 +4515,13 @@ test("focus marker: focus and selection look different on a node, an end and the
     // UX test 2026-11-30: the focus comes by the Tab key (the card itself is the focused element, not React Flow's wrapper).
     const isFocused = (locator) => locator.evaluate((element) => element === document.activeElement && element.matches(":focus-visible"));
     const byKeyboard = async (locator) => {
-        await locator.focus();
-        await page.keyboard.press("Shift+Tab");
-        await page.keyboard.press("Tab");
+        // Away by one key and back by the other (WebKit can step further than one control: on until it is the element).
+        for (const [away, back] of [["Shift+Tab", "Tab"], ["Tab", "Shift+Tab"]]) {
+            await locator.focus();
+            await page.keyboard.press(away);
+            for (let presses = 0; presses < 6 && !(await isFocused(locator)); presses += 1) await page.keyboard.press(back);
+            if (await isFocused(locator)) break;
+        }
         await expect.poll(() => isFocused(locator)).toBe(true);
     };
     // A node: focused, not selected: the dashed marker, no ring. Reached from the graph's start by the Tab key alone.
@@ -4584,10 +4588,14 @@ test("focus marker: a lit card reached by the Tab key shows the marker inside th
     await flowReady(graph);
     const card = graph.locator('.ps-workflow-node[data-lit]:not(.is-selected):not(.is-terminal)').first();
     await expect(card).toBeVisible();
-    await graph.locator(".react-flow__pane").first().click({ position: { x: 4, y: 4 } });
+    // Review ux-tester-fixes 4, the desktop tester's path: select a node never visited (a click), then the Tab key alone.
+    await graph.locator('.ps-workflow-node[data-node-id="failed"]').click();
     const isFocused = () => card.evaluate((element) => element === document.activeElement && element.matches(":focus-visible"));
-    for (let presses = 0; presses < 40 && !(await isFocused()); presses += 1) await page.keyboard.press("Tab");
-    expect(await isFocused(), "the Tab key reaches the lit card").toBe(true);
+    for (let presses = 0; presses < 10 && !(await isFocused()); presses += 1) await page.keyboard.press("Shift+Tab");
+    expect(await isFocused(), "Shift+Tab from the selected node reaches the lit card").toBe(true);
+    // The card itself has the focus, never React Flow's wrapper (it is not focusable).
+    expect(await page.evaluate(() => [document.activeElement.className.split(" ")[0], document.querySelectorAll(".react-flow__node[tabindex]").length]))
+        .toEqual(["ps-workflow-node", 0]);
     const look = await card.evaluate((element) => {
         const after = getComputedStyle(element, "::after"), style = getComputedStyle(element);
         return { marker: after.content !== "none" ? after.borderTopStyle : "none", trail: style.outlineStyle };
@@ -4639,6 +4647,58 @@ test("timeline: a click on the track where the visits are not loaded yet loads t
     const shown = Number(await slider.inputValue());
     expect(shown, `shown ${shown}, clicked about ${target}`).toBeGreaterThan(target - 4_000);
     expect(state.reads, "older pages were read").toBeGreaterThan(0);
+    expect(errors).toEqual([]);
+});
+
+// Review ux-tester-fixes 1: places sought on the track load older visits under the timeline's one loader and the latest
+// intent: while a page is held, the view stays where it was and the thumb waits at the place sought (its range unchanged);
+// a second place sought meanwhile wins; Full forward during a seek ends it (Live stays).
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "places sought" (from packages/app/web, after build).
+test("timeline: places sought while a page loads: the thumb waits, the latest place wins, Full forward ends a seek", async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 40);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const { bar, slider, words, button } = timelineOf(workflowTab(page));
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    const range = () => slider.evaluate((input) => [Number(input.min), Number(input.max)]);
+    const [min, max] = await range();
+    const box = await slider.boundingBox();
+    const at = (share) => ({ x: box.x + box.width * share, y: box.y + box.height / 2, value: min + (max - min) * share });
+    const near = (value, target, slack = (max - min) * 0.04) => Math.abs(value - target) <= slack;
+    // 1. A held page: the view stays (Live), the thumb waits at the place, the range is the same.
+    state.hold(1);
+    const half = at(0.5);
+    await page.mouse.click(half.x, half.y);
+    await expect.poll(async () => near(Number(await slider.inputValue()), half.value)).toBe(true);
+    await expect(slider).toHaveAttribute("aria-busy", "true");
+    expect(await range()).toEqual([min, max]);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    // 2. A second, earlier place while the first page is still held: it wins once the pages come.
+    const early = at(0.15);
+    await page.mouse.click(early.x, early.y);
+    await expect.poll(async () => near(Number(await slider.inputValue()), early.value)).toBe(true);
+    state.release();
+    await expect.poll(async () => Number(await slider.inputValue()), { timeout: 15_000 }).toBeLessThanOrEqual(early.value + 1_000);
+    const shown = Number(await slider.inputValue());
+    expect(shown, `shown ${shown}, sought about ${early.value}`).toBeGreaterThan(early.value - 4_000);
+    await expect(bar).toHaveAttribute("data-mode", "history");
+    await expect(slider).not.toHaveAttribute("aria-busy", "true");
+    // 3. From there, Full forward while a seek's page is held: Live, and the page arriving later does not move it.
+    const reads = state.reads;
+    state.hold(reads + 1);
+    const third = at(0.05);
+    await page.mouse.click(third.x, third.y);
+    await expect.poll(() => state.reads).toBeGreaterThan(reads);
+    await button("Full forward").click();
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    state.release();
+    await page.waitForTimeout(800);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    expect(Number(await slider.inputValue())).toBe((await range())[1]);
+    expect(await words.textContent()).toMatch(/Live/);
     expect(errors).toEqual([]);
 });
 
@@ -4700,6 +4760,14 @@ test("panel tabs: Enter keeps the focus on the tab; the arrow keys, Home and End
     await page.keyboard.press(" ");
     await expect(tab(names[0])).toHaveAttribute("aria-selected", "true");
     await expect.poll(focused, "Space").toBe(names[0]);
+    // Review ux-tester-fixes 7: an arrow to a tab not shown, then Tab out and Shift+Tab back: the shown tab is the stop.
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(focused).toBe(names[1]);
+    await page.keyboard.press("Tab");
+    await expect.poll(focused).not.toBe(names[1]);
+    expect(await stops(), "the shown tab is the Tab stop again").toEqual([names[0]]);
+    await page.keyboard.press("Shift+Tab");
+    await expect.poll(focused, "re-entry").toBe(names[0]);
     expect(errors).toEqual([]);
 });
 
@@ -5110,12 +5178,19 @@ test("UI-D3: the Workflow shown under its parent, the tab's definition and view 
     await viewSwitch(main, "Definition").click();
     await expect(viewSwitch(main, "Definition")).toHaveAttribute("aria-pressed", "true");
     // Back: report-flow's Workflows list (choosing report-flow left #2 for that list; a place of its own, UX test
-    // 2026-11-30), then the parent showing #2; Forward twice: report-flow's definition and view come back, not #2.
+    // 2026-11-30), the parent showing #2, then #2's own row view (its row highlighted); Forward three times: report-flow's
+    // definition and view come back, not #2.
+    const failedRowButton = page.locator(`.ps-session-list-button[data-session-id="${OWNED.failed}"]`).first();
     await back.click();
     await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "true");
     await expect(picker).toHaveValue("report-flow");
     await back.click();
     await expect(shown).toHaveValue(OWNED.failed);
+    await expect(failedRowButton).not.toHaveClass(/is-selected/);
+    await back.click();
+    await expect(shown).toHaveValue(OWNED.failed);
+    await expect(failedRowButton).toHaveClass(/is-selected/);
+    await forward.click();
     await forward.click();
     await forward.click();
     await expect(picker).toHaveValue("report-flow");
@@ -5185,6 +5260,9 @@ test("Back and Forward: Run, the Workflows list and the Definition view are thre
     await expect.poll(pressed).toBe("Workflows");
     await viewSwitch(main, "Definition").click();
     await expect.poll(pressed).toBe("Definition");
+    // Review ux-tester-fixes 2: the icon of the screen shown adds no place.
+    await viewSwitch(main, "Definition").click();
+    await expect.poll(pressed).toBe("Definition");
     await back.click();
     await expect.poll(pressed).toBe("Workflows");
     await back.click();
@@ -5197,6 +5275,44 @@ test("Back and Forward: Run, the Workflows list and the Definition view are thre
     await expect(forward).toBeDisabled();
     expect(errors).toEqual([]);
 });
+
+// Review ux-tester-fixes 5: the first stage's renderer (its Definition picker is a .ps-wf-picker, not a group): on a phone the
+// Definition picker keeps one width in Run, the Workflows list and the Definition view, also beside a wide number.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "first stage's Definition picker" (from packages/app/web, after build).
+for (const [name, size] of [["390 x 844", { width: 390, height: 844 }], ["320 x 640", { width: 320, height: 640 }]]) {
+    test(`phone (${name}): the first stage's Definition picker keeps one width in every view`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: size, hasTouch: true, isMobile: true });
+        const page = await context.newPage();
+        await routeOwned(page);
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+        const main = workflowTab(page);
+        await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
+        await expect(main).toHaveClass(/\bis-compact\b/);
+        await expect(main).not.toHaveAttribute("data-session-definitions", "true");
+        await main.getByRole("combobox", { name: "Workflow definition", exact: true }).selectOption("watch-flow");
+        await viewSwitch(main, "Workflows").click();
+        await main.getByRole("table", { name: "Workflows of watch-flow" }).getByRole("button", { name: "Open watch-flow #2", exact: true }).click();
+        await expect(main.getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue(OWNED.failed);
+        const head = main.locator(".ps-wf-tab-head.is-compact");
+        const width = () => head.evaluate((row) => Math.round(row.firstElementChild.getBoundingClientRect().width));
+        await expect(head.locator(":scope > .ps-wf-picker").first()).toBeVisible();
+        await page.waitForTimeout(200);
+        const inRun = await width();
+        const face = head.locator(".ps-wf-picker.is-number .ps-wf-picker-face-text");
+        const was = await face.textContent();
+        await face.evaluate((element) => { element.textContent = "#12/12"; });
+        await page.waitForTimeout(50);
+        expect(await width(), `${name}: beside "#12/12"`).toBe(inRun);
+        await face.evaluate((element, text) => { element.textContent = text; }, was);
+        await viewSwitch(main, "Workflows").click();
+        await page.waitForTimeout(200);
+        expect(await width(), `${name}: in the list`).toBe(inRun);
+        await viewSwitch(main, "Definition").click();
+        await page.waitForTimeout(200);
+        expect(await width(), `${name}: in the Definition view`).toBe(inRun);
+        await context.close();
+    });
+}
 
 // ------------------------------------------------------------------------------------------------------------
 // Review UI-F2: the reload's saved view is kept until the initial session is selected. The parent's URL is reloaded with
