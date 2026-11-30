@@ -303,6 +303,9 @@ async function routeRerun(page, { rerunDone = false, decision = false, rerunActi
         if (pathname.endsWith(`/sessions/${AGENT_ID}`)) return answer({ ...SESSION, events: [], messages: [] });
         for (const item of state.rows) {
             if (pathname.endsWith(`/sessions/${item.sessionId}/workflow`) && req.method() === "GET") {
+                // A test's older pages (`state.olderPage`) and read model changes (`state.shape`).
+                const cursor = url.searchParams.get("cursor");
+                if (cursor !== null && state.olderPage) return state.olderPage(item.sessionId, JSON.parse(cursor), answer);
                 const rerunPlan = url.searchParams.get("rerunPlan");
                 if (rerunPlan !== null) {
                     const query = JSON.parse(rerunPlan);
@@ -312,7 +315,7 @@ async function routeRerun(page, { rerunDone = false, decision = false, rerunActi
                     if (fault?.fail) return refuse(502, "UPSTREAM_UNAVAILABLE", PLAN_FAILED);
                     return answer({ ...models[item.sessionId](), rerunPlan: planFor(query, decision) });
                 }
-                return answer(models[item.sessionId]());
+                return answer(state.shape ? state.shape(item.sessionId, models[item.sessionId]()) : models[item.sessionId]());
             }
             if (pathname.includes(`/sessions/${item.sessionId}/events`)) return answer(events[item.sessionId]?.() ?? []);
             if (pathname.endsWith(`/sessions/${item.sessionId}`)) return answer({ ...item, events: [], messages: [] });
@@ -590,6 +593,85 @@ for (const [name, size, touch] of [["1440", { width: 1440, height: 900 }, false]
         await context.close();
     });
 }
+
+/**
+ * Review header-two-rows R4-1: #2's run has older visits without end (each older page one validate visit, a second earlier,
+ * with an older cursor), and its pages can be held: `older.hold(n)` holds the n-th older read until `older.release()`.
+ * `older.reads` counts the older reads by Workflow.
+ */
+function olderPagesOf(state) {
+    const older = { reads: { [W1]: 0, [W2]: 0, [W3]: 0 }, total: 0, holdAt: null, held: null,
+        hold(n) { this.holdAt = n; }, release() { const go = this.held; this.held = null; go?.(); } };
+    state.shape = (id, model) => {
+        if (id !== W2) return model;
+        const first = model.run.nodeExecutions[0];
+        return { ...model, run: { ...model.run, pages: { executions: { order: "newest_first", limit: 3, openComplete: true,
+            nextCursor: { runId: model.run.runId, section: "executions", before: first.nodeExecutionId } } } } };
+    };
+    state.olderPage = async (id, cursor, answer) => {
+        older.reads[id] += 1;
+        older.total += 1;
+        if (older.holdAt === older.total) await new Promise((resolve) => { older.held = resolve; });
+        const n = older.total;
+        const at = new Date(Date.parse("2026-01-01T00:00:00.000Z") - n * 1_000).toISOString();
+        return answer({ runId: cursor.runId, section: "executions", items: [{ nodeExecutionId: `nx-old-${n}`, stateId: "validate", ordinal: 1, state: "completed",
+            outcome: "ok", resultKind: "business", winner: "controller", attempts: 0, kvRevision: 1, enteredAt: at, endedAt: at }],
+            nextCursor: { runId: cursor.runId, section: "executions", before: `nx-old-${n}` } });
+    };
+    return older;
+}
+
+// Review header-two-rows R4-1: a Full rewind belongs to the run shown. Switching to another Workflow, or leaving the view,
+// while its page is held (or while it waits behind a Step back's read): the held page may still arrive, but no further
+// page is asked for the old run.
+// Selector: npx playwright test test/e2e/workflow-rerun.spec.mjs -g "R4-1" (from packages/app/web, after build).
+for (const leave of ["switching to Workflow #1", "leaving for the Workflows list"]) {
+    test(`R4-1: ${leave} during a Full rewind asks for no further page of the old run`, async ({ page }) => {
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const errors = watchErrors(page);
+        const state = await routeRerun(page);
+        const older = olderPagesOf(state);
+        older.hold(1);
+        const main = await openWorkflow(page, 2);
+        const timeline = main.getByRole("group", { name: "Timeline" });
+        await timeline.getByRole("button", { name: "Full rewind", exact: true }).click();
+        await expect.poll(() => older.held !== null).toBe(true);
+        if (leave.startsWith("switching")) {
+            await main.getByRole("combobox", { name: "Workflow", exact: true }).selectOption(W1);
+            await expect(main.locator(`.ps-wf-body[data-session-id="${W1}"]`)).toBeVisible();
+        } else {
+            await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Workflows", exact: true }).click();
+            await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+        }
+        older.release();
+        await page.waitForTimeout(1_500);
+        expect(older.reads[W2], "only the page already asked for").toBe(1);
+        expect(errors).toEqual([]);
+    });
+}
+
+test("R4-1: leaving the view while a Full rewind waits behind a Step back's read asks for no further page of the old run", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = watchErrors(page);
+    const state = await routeRerun(page);
+    const older = olderPagesOf(state);
+    older.hold(1);
+    const main = await openWorkflow(page, 2);
+    const timeline = main.getByRole("group", { name: "Timeline" });
+    const back = timeline.getByRole("button", { name: "Step back", exact: true });
+    // Latest, plan, validate (the oldest loaded), then a Step back reads the older page (held).
+    for (let press = 0; press < 3; press += 1) await back.click();
+    await expect.poll(() => older.held !== null).toBe(true);
+    // Full rewind now waits for that read (the controller reads one page at a time).
+    await timeline.getByRole("button", { name: "Full rewind", exact: true }).click();
+    await page.waitForTimeout(400);
+    await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Workflows", exact: true }).click();
+    await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+    older.release();
+    await page.waitForTimeout(1_500);
+    expect(older.reads[W2], "only the page already asked for").toBe(1);
+    expect(errors).toEqual([]);
+});
 
 // Owner 2026-11-28: the mobile layout (920 px or less), not only a phone, re-runs from the header. Owner 2026-11-30T04:30Z:
 // its Step re-run offers the visit the timeline shows.
