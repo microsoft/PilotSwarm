@@ -2,15 +2,15 @@ import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, TURN_CONTROL_A
 import { agentSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
 import { sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
-import { createCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import { createCopilotClient, sendCopilotPrompt, stopCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
 import { isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
 import { assertControlBridgeOpen } from "./control-bridge-fence.js";
 import {
     BoundAgentPackageUnavailableError,
+    cancelBackgroundTasksWithin,
     isSessionLockAcquireTimeoutError,
     PackageToolBindingError,
     STOP_TASK_CANCEL_DEADLINE_MS,
-    withWorkspaceDeadline,
     type SessionManager,
 } from "./session-manager.js";
 import { findCanvasApp } from "./canvas-app-catalog.js";
@@ -111,6 +111,9 @@ import { admitWorkflowIntake, WorkflowIntakeAdmissionError } from "./workflow/in
 import type { SpawnWorkflowToolArgs } from "./workflow/tool-spec.js";
 
 const SYSTEM_AGENT_IDS = new Set(["pilotswarm", "sweeper", "resourcemgr", "facts-manager"]);
+
+/** How long summarizeSession's one-shot (runtime start, session create and title prompt together) may take before it uses the fallback title. */
+export const SUMMARIZE_SESSION_TIMEOUT_MS = 60_000;
 
 const TURN_EVENT_BATCH_WINDOW_MS = 12;
 const TURN_EVENT_BATCH_MAX_SIZE = 32;
@@ -2396,9 +2399,8 @@ export function registerActivities(
             const active = managed.getActiveTurn();
             const cancelTurnTasks = (when: string): void => {
                 if (!active || managed.getActiveTurn() !== active) return;
-                void withWorkspaceDeadline(
-                    managed.cancelBackgroundTasks({ rounds: 3, pauseMs: 100, startedWithin: { since: active.startedAt, until: Date.now() } }),
-                    "the report's task cancel", STOP_TASK_CANCEL_DEADLINE_MS,
+                void cancelBackgroundTasksWithin(managed, "the report's task cancel", STOP_TASK_CANCEL_DEADLINE_MS,
+                    { rounds: 3, pauseMs: 100, startedWithin: { since: active.startedAt, until: Date.now() } },
                 ).then((cancelled) => { if (cancelled > 0) activityCtx.traceInfo(`[runTurn] session=${input.sessionId}: ${when} ended ${cancelled} background task(s) of its turn`); })
                     .catch((err: any) => traceWarn(`[runTurn] session=${input.sessionId}: ${when} could not end its turn's background tasks: ${err?.message ?? err}`));
             };
@@ -6744,8 +6746,22 @@ export function registerActivities(
             const sdk = createCopilotClient({ ...(githubToken ? { gitHubToken: githubToken } : {}) }, defaultProvider?.sdkProvider, defaultProvider?.toolCatalog);
             let title = "";
             let source: "llm" | "fallback" = "llm";
+            // One budget for the whole one-shot: a runtime that stays alive but
+            // stops answering must not hold the start, the create or the prompt.
+            const deadlineAt = Date.now() + SUMMARIZE_SESSION_TIMEOUT_MS;
+            const remainingMs = () => Math.max(0, deadlineAt - Date.now());
+            const withinBudget = <T>(work: Promise<T>, what: string): Promise<T> => {
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                work.catch(() => {});
+                return Promise.race([
+                    work,
+                    new Promise<never>((_, reject) => {
+                        timer = setTimeout(() => reject(new Error(`the title ${what} timed out`)), remainingMs());
+                    }),
+                ]).finally(() => { if (timer) clearTimeout(timer); });
+            };
             try {
-                await sdk.start();
+                await withinBudget(sdk.start(), "runtime start");
                 // Resolve the default model + provider from the registry
                 const sessionOpts: any = {
                     ...textOnlyCopilotSessionOptions(),
@@ -6758,24 +6774,24 @@ export function registerActivities(
                     sessionOpts.model = "gpt-4o-mini";
                 } else {
                     activityCtx.traceInfo("[summarizeSession] no provider and no GitHub token — skipping");
-                    await sdk.stop();
                     return "";
                 }
-                const tempSession = await sdk.createSession(sessionOpts);
-                await new Promise<void>((resolve, reject) => {
-                    tempSession.on("assistant.message", (event: any) => {
-                        title = (event.data?.content || "").trim();
-                    });
-                    tempSession.on("session.idle", () => resolve());
-                    tempSession.on("session.error", (event: any) => reject(new Error(event.data?.message || "session error")));
-                    tempSession.send({ prompt: summaryPrompt });
-                });
-                await sdk.stop();
+                const tempSession = await withinBudget(sdk.createSession(sessionOpts), "session create");
+                title = await sendCopilotPrompt(tempSession, summaryPrompt, remainingMs());
             } catch (err: any) {
                 activityCtx.traceInfo(`[summarizeSession] failed: ${err.message}`);
-                try { await sdk.stop(); } catch {}
                 title = buildFallbackSummaryTitle();
                 source = "fallback";
+            } finally {
+                // The one-shot runtime must not outlive the activity, whatever happened above.
+                // A spent budget means the runtime stopped answering: force it instead of
+                // waiting up to another stop timeout for a graceful stop.
+                if (remainingMs() === 0) {
+                    try { await sdk.forceStop(); }
+                    catch (err: any) { activityCtx.traceInfo(`[summarizeSession] force-stop failed: ${err?.message ?? err}`); }
+                } else {
+                    await stopCopilotClient(sdk);
+                }
             }
             // Storage failures must fail the activity, not trigger an unguarded
             // fallback or turn a failed write into a successful summary.
