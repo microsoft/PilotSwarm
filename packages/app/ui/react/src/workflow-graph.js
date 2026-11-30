@@ -230,6 +230,21 @@ function loadFlow() {
     return flowLoading;
 }
 
+/** Review R4-4: how long an announcement stays in the status line before it is emptied (it was read; it would go stale). */
+const ANNOUNCE_CLEAR_MS = 3_000;
+
+/** The graph status's live line: each announcement (a new `seq`) is put in, then emptied after ANNOUNCE_CLEAR_MS. */
+function StatusAnnouncer({ announce }) {
+    const [text, setText] = React.useState("");
+    React.useEffect(() => {
+        if (!announce?.text) return undefined;
+        setText(announce.text);
+        const timer = setTimeout(() => setText(""), ANNOUNCE_CLEAR_MS);
+        return () => clearTimeout(timer);
+    }, [announce?.seq]);
+    return h("p", { className: "ps-sr-only", role: "status", "data-field": "graph-status-announce" }, text);
+}
+
 /**
  * The graph area's content: React Flow once it is loaded, the plain picture until then. The flow is keyed by `scope` (the
  * workflow's session) and the graph, so another workflow or a new definition or revision starts a new view while a run's
@@ -265,10 +280,11 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
         // Owner 2026-11-30T04:30Z: the run's status on the graph's top-left, words (a status, not a button): "● Live",
         // "Latest", or "Replay · 19:11:51 · pr_ready visit 1".
         // Review R3-7: what it says is read aloud from its own status line, which changes only on a change of mode or a step
-        // the person moved to (`status.announce`), not on each step Play shows or each new live visit.
+        // the person moved to (`status.announce`: { text, seq }), not on each step Play shows or each new live visit. R4-4:
+        // the badge is the one current status a screen reader finds while browsing; the status line empties once it spoke.
         status ? h("p", { className: "ps-wf-graph-status", "data-mode": status.mode, title: status.title ?? undefined },
             status.text, status.more ? h("span", { className: "ps-sr-only" }, status.more) : null) : null,
-        status ? h("p", { className: "ps-sr-only", role: "status", "data-field": "graph-status-announce" }, status.announce ?? "") : null,
+        status ? h(StatusAnnouncer, { announce: status.announce ?? null }) : null,
         notesByButton
             ? (notesOpen ? h("div", { id: notesId, className: "ps-workflow-definition-notes is-popover", role: "region", "aria-label": "Definition notes" },
                 h("div", { className: "ps-workflow-notes" }, definition.notes)) : null)

@@ -398,7 +398,12 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
  * Review header-two-rows R3-4: a phone's Package icon, for a package's locked definition with a newer version: it opens a
  * small group under the row with Make a copy and Use it for the next Workflow (`items`: { action, label, glyph, title,
  * disabled, onClick }), each two taps away. Escape, a tap outside or a choice closes it; Escape returns to the icon.
+ * Review R4-3: after a choice the focus is on Package again; when the choice changed the row so Package is gone (a copy
+ * shown, the newer version taken), on the package action left, else on the Rev picker.
  */
+/** Review R4-3: how many frames after a Package choice its focus is kept (about two seconds). */
+const PACKAGE_FOCUS_FRAMES = 120;
+
 function PackageMenu({ items }) {
     const [open, setOpen] = React.useState(false);
     const id = `wf-package-${React.useId().replace(/:/g, "")}`;
@@ -412,14 +417,36 @@ function PackageMenu({ items }) {
         return () => document.removeEventListener("pointerdown", dismiss, true);
     }, [open]);
     const close = () => { setOpen(false); wrap.current?.querySelector("[data-action='package']")?.focus(); };
+    const choose = async item => {
+        const tab = wrap.current?.closest(".ps-wf-tab") ?? null;
+        close();
+        await item.onClick();
+        if (typeof window === "undefined" || !tab) return;
+        // The row may change a little later (the list read again, a copy shown): for a while after the choice, a focus lost
+        // with Package goes to the package action left, else to the Rev picker. It stops once the focus is elsewhere.
+        let frames = PACKAGE_FOCUS_FRAMES;
+        const keep = () => {
+            const active = document.activeElement;
+            const pack = wrap.current?.isConnected ? wrap.current.querySelector("[data-action='package']") : null;
+            if (active && active !== document.body && active !== pack && active.isConnected) return;
+            if (!pack || active !== pack) {
+                const scope = tab.isConnected ? tab : document;
+                const target = pack ?? scope.querySelector(".ps-wf-bar.is-def-actions :is([data-action='copy'], [data-action='use-newer']):not([hidden] *)")
+                    ?? scope.querySelector(".ps-wf-picker.is-revision select");
+                target?.focus();
+                if (!pack && target) return;
+            }
+            if ((frames -= 1) > 0) window.requestAnimationFrame(keep);
+        };
+        window.requestAnimationFrame(keep);
+    };
     return h("span", { ref: wrap, className: "ps-wf-package",
         onKeyDown: event => { if (open && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); } } },
         h(WorkflowToolButton, { label: "Package", glyph: "package", "data-action": "package", "aria-expanded": open, "aria-controls": id,
             title: items.map(item => item.label).join(" or "), onClick: () => setOpen(current => !current) }),
         h("div", { ref: pop, id, className: "ps-wf-state-pop ps-wf-package-pop", role: "group", "aria-label": "Package", hidden: !open || undefined },
             items.map(item => h("button", { key: item.action, type: "button", className: "ps-mini-button ps-wf-package-item", "data-action": item.action,
-                title: item.title ?? undefined, disabled: item.disabled || undefined,
-                onClick: () => { setOpen(false); item.onClick(); } }, item.label))));
+                title: item.title ?? undefined, disabled: item.disabled || undefined, onClick: () => choose(item) }, item.label))));
 }
 
 /**

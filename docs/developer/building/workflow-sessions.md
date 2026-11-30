@@ -596,7 +596,11 @@ lists them; a connection without them keeps the stage 1 grouping above):
     oldest loaded step — the start could not be loaded", with the reason in its
     tooltip; another press goes on. Each navigation (a timeline control, a node
     selected) takes a new intent: a rewind still loading then stops moving the
-    view, and presses while it loads are one rewind. The timeline never
+    view, and presses while it loads are one rewind. Leaving the run (another
+    Workflow, another view) ends every intent and the rewind's wait, so a page
+    already asked for may arrive but none is asked for after it. The status
+    line read aloud empties a few seconds after each announcement; the badge
+    is the current status while browsing. The timeline never
     selects a node: the Node panel and **Step re-run** use the node the person
     selected, and only without one the visit shown. At a visit the graph shows each step as it stood
     when that visit began (a visit that ended later is shown running, one that

@@ -3883,11 +3883,23 @@ test("R3-1: Full rewind reaches the start through several older pages; a failed 
     await expect(bar).toHaveAttribute("data-mode", "live");
     await expect(announce).toHaveAttribute("role", "status");
     await expect(words).not.toHaveAttribute("role", "status");
+    // Review R4-4: the badge is the one current status while browsing (not hidden); the status line holds each announcement
+    // only for a moment. Every text put in the status line is logged.
+    await expect(words).not.toHaveAttribute("aria-hidden", "true");
+    await announce.evaluate((element) => {
+        window.__announced = [];
+        new MutationObserver(() => { const text = element.textContent; if (text) window.__announced.push(text); })
+            .observe(element, { childList: true, characterData: true, subtree: true });
+    });
+    const announced = () => page.evaluate(() => window.__announced.slice());
     await button("Full rewind").click();
     await expect(words).toHaveText(/^Replay · oldest loaded step — the start could not be loaded · /);
     await expect(words).toHaveAttribute("title", /poll visit 5 · older steps could not be read: .*; press Full rewind to try again · 7 newer$/);
     expect(state.reads).toBe(2);
-    await expect(announce).toHaveText(/^Replay · oldest loaded step — the start could not be loaded/);
+    await expect.poll(async () => (await announced()).at(-1)).toMatch(/^Replay · oldest loaded step — the start could not be loaded/);
+    // R4-4: then the status line empties; the badge still says it.
+    await expect(announce).toHaveText("", { timeout: 6_000 });
+    await expect(words).toHaveText(/^Replay · oldest loaded step/);
     await expect(button("Full rewind")).toBeEnabled();
     // Another press goes on from there: two more pages (the last has no older cursor), then none is left: the start.
     await button("Full rewind").click();
@@ -3895,15 +3907,15 @@ test("R3-1: Full rewind reaches the start through several older pages; a failed 
     await expect(slider).toHaveAttribute("aria-valuetext", /poll visit 1 · 15 newer$/);
     expect(state.reads).toBe(4);
     await expect(button("Full rewind")).toBeDisabled();
-    await expect(announce).toHaveText(/poll visit 1 · 15 newer$/);
+    await expect.poll(async () => (await announced()).at(-1)).toMatch(/poll visit 1 · 15 newer$/);
     // R3-7: Play's steps change the badge, not what is read aloud; the change to Live is read.
-    const before = await announce.textContent();
+    const before = (await announced()).length;
     await button("Play").click();
     await expect(words).toHaveText(/pause visit 1 · 14 newer$/, { timeout: 3_000 });
     await expect(words).toHaveText(/poll visit 2 · 13 newer$/, { timeout: 3_000 });
-    await expect(announce).toHaveText(before);
+    expect((await announced()).length).toBe(before);
     await expect(bar).toHaveAttribute("data-mode", "live", { timeout: 20_000 });
-    await expect(announce).toHaveText(/^Live · /);
+    await expect.poll(async () => (await announced()).slice(before)).toEqual([expect.stringMatching(/^Live · /)]);
     expect(errors).toEqual([]);
 });
 
@@ -3925,6 +3937,26 @@ test("R3-1 cap: Full rewind stops after 25 pages at the oldest visit loaded, say
     await button("Full rewind").click();
     await expect(words).toHaveText(/^Replay · [^·]+ · poll visit 1 · 127 newer$/, { timeout: 30_000 });
     expect(state.reads).toBe(31);
+    expect(errors).toEqual([]);
+});
+
+// Review header-two-rows R4-2: a run whose last older page is exactly the 25th: Full rewind reaches the start (its last page
+// has no older cursor), not the cap.
+test("R4-2: Full rewind whose last older page is the 25th reaches the start, not the cap", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 4 + 25 * 4);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const main = workflowTab(page);
+    const { bar, words, button } = timelineOf(main);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await button("Full rewind").click();
+    await expect(words).toHaveText(/^Replay · [^·]+ · poll visit 1 · 103 newer$/, { timeout: 30_000 });
+    await expect(words).not.toHaveAttribute("title", /could not be loaded/);
+    expect(state.reads).toBe(25);
+    await expect(button("Full rewind")).toBeDisabled();
     expect(errors).toEqual([]);
 });
 
