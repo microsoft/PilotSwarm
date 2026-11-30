@@ -264,8 +264,11 @@ export function WorkflowGraph({ definition, nodes, selected, select, scope = nul
     return h("div", { className: `ps-workflow-graph${status ? " has-status" : ""}`, role: "group", "aria-label": "Workflow graph", "data-renderer": Flow ? "flow" : "static" },
         // Owner 2026-11-30T04:30Z: the run's status on the graph's top-left, words (a status, not a button): "● Live",
         // "Latest", or "Replay · 19:11:51 · pr_ready visit 1".
-        status ? h("p", { className: "ps-wf-graph-status", role: "status", "data-mode": status.mode, title: status.title ?? undefined },
+        // Review R3-7: what it says is read aloud from its own status line, which changes only on a change of mode or a step
+        // the person moved to (`status.announce`), not on each step Play shows or each new live visit.
+        status ? h("p", { className: "ps-wf-graph-status", "data-mode": status.mode, title: status.title ?? undefined },
             status.text, status.more ? h("span", { className: "ps-sr-only" }, status.more) : null) : null,
+        status ? h("p", { className: "ps-sr-only", role: "status", "data-field": "graph-status-announce" }, status.announce ?? "") : null,
         notesByButton
             ? (notesOpen ? h("div", { id: notesId, className: "ps-workflow-definition-notes is-popover", role: "region", "aria-label": "Definition notes" },
                 h("div", { className: "ps-workflow-notes" }, definition.notes)) : null)

@@ -172,20 +172,22 @@ test("the Workflows view: Definition with its label and the view icons; no Rev, 
 });
 
 // Owner 2026-11-29: a phone's compact header replaces the two wrapped lines: row one has the pickers, the icons and full
-// screen; row two (the Definition view's own bar) has YAML, Compare, Start… and Panes.
-test("a phone: the Definition view's compact header: Definition, the icons and full screen; then Rev, YAML, Compare, Start…, Delete… and Panes", () => {
+// screen; row two (the Definition view's own bar) has YAML, Compare, Start… and Panes. Review header-two-rows R3-4: Rev is
+// in row one, after the Definition picker (as a Workflow's "#2/2").
+test("a phone: the Definition view's compact header: Definition, Rev, the icons and full screen; then YAML, Compare, Start…, Delete… and Panes", () => {
     const html = render({ view: "definition", sessionDefinitionId: "def-hn" }, undefined, { phone: true });
     const head = header(html);
     assert.match(head, /^<header class="ps-wf-tab-head is-pickers is-compact">/);
-    const order = ["Definition</label>", 'class="ps-wf-head-rest"', 'aria-label="Definition, Workflows or Run"', 'aria-label="Maximize canvas"']
+    const order = ["Definition</label>", "Rev</label>", 'class="ps-wf-head-rest"', 'aria-label="Definition, Workflows or Run"', 'aria-label="Maximize canvas"']
         .map(needle => head.indexOf(needle));
     assert.ok(order.every(index => index > 0), JSON.stringify(order));
     assert.deepEqual([...order].sort((a, b) => a - b), order);
-    for (const needle of ["Rev</label>", 'aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"']) assert.ok(!head.includes(needle), needle);
+    for (const needle of ['aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"']) assert.ok(!head.includes(needle), needle);
     const after = html.slice(html.indexOf("</header>"));
     const bar = after.slice(after.indexOf('<div class="ps-wf-bar is-def-actions">'));
     assert.ok(bar.startsWith('<div class="ps-wf-bar is-def-actions">'));
-    const actions = ["Rev</label>", 'aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"', 'aria-label="Panes"'].map(needle => bar.indexOf(needle));
+    assert.ok(!bar.includes("Rev</label>"));
+    const actions = ['aria-label="YAML"', 'aria-label="Compare"', 'data-action="start"', 'aria-label="Panes"'].map(needle => bar.indexOf(needle));
     assert.ok(actions.every(index => index > 0), JSON.stringify(actions));
     assert.deepEqual([...actions].sort((a, b) => a - b), actions);
     // The Workflows view: Definition, the icons, full screen, one row.

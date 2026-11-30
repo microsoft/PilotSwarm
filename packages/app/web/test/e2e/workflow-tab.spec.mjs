@@ -3646,6 +3646,51 @@ for (const [name, size, touch] of [["a phone (390 x 844, touch)", { width: 390, 
     });
 }
 
+// Review header-two-rows R3-5: Fit keeps clear of both overlays, the status (a wide Replay badge) at the top and the zoom
+// controls at the bottom, in a short graph too: a phone held sideways, and a desktop pane crowded by the open panel. No step
+// overlaps the badge or the controls, and the badge does not overlap the controls.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "R3-5" (from packages/app/web, after build).
+for (const [name, size, touch, panel] of [["a phone held sideways (844 x 390, touch)", { width: 844, height: 390 }, true, false],
+    ["a crowded desktop pane (1440 x 640, the Node panel open)", { width: 1440, height: 640 }, false, true]]) {
+    test.describe(`R3-5: ${name}`, () => {
+        if (touch) test.use({ hasTouch: true, isMobile: true });
+        test(`R3-5: on ${name} Fit keeps every step clear of the Replay badge and the zoom controls`, async ({ page }) => {
+            await page.setViewportSize(size);
+            const errors = [];
+            page.on("pageerror", collectPageErrors(errors));
+            const { events, model } = chainFixture();
+            await routeApi(page, { workflowEvents: events, workflowState: { title: "Workflow: chain-flow", status: "running" },
+                onReadWorkflow: (route) => route.fulfill({ json: { ok: true, result: model } }) });
+            await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+            const main = workflowTab(page);
+            await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => showWorkflowPane(page));
+            const graph = main.getByRole("group", { name: "Workflow graph" });
+            await expect(graph).toHaveAttribute("data-renderer", "flow");
+            if (panel) await openPanelTab(main, "Node");
+            const { bar, words, button } = timelineOf(main);
+            for (let press = 0; press < 3; press += 1) await button("Step back").click();
+            await expect(bar).toHaveAttribute("data-mode", "history");
+            await expect(words).toHaveText(/^Replay · /);
+            await main.getByRole("button", { name: "Fit to screen", exact: true }).click();
+            const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
+            const measure = async () => {
+                const [badge, controls, area] = [await words.boundingBox(), await main.locator(".ps-workflow-graph-controls").boundingBox(), await graph.boundingBox()];
+                const cards = await graph.locator(".react-flow__node").evaluateAll((list) => list.map((node) => {
+                    const box = node.getBoundingClientRect();
+                    return { id: node.getAttribute("data-id"), x: box.x, y: box.y, width: box.width, height: box.height };
+                }));
+                const bad = cards.filter((card) => !apart(card, badge) || !apart(card, controls)
+                    || card.y < area.y - 0.5 || card.y + card.height > area.y + area.height + 0.5).map((card) => card.id);
+                return { bad, badgeClear: apart(badge, controls), count: cards.length, height: Math.round(area.height) };
+            };
+            await expect.poll(async () => { const m = await measure(); return m.count > 0 && m.bad.length === 0 && m.badgeClear; }, { timeout: 5_000 }).toBe(true);
+            console.log("R3-5", name, JSON.stringify(await measure()));
+            await shot(page, `r3-5-fit-${size.width}x${size.height}`);
+            expect(errors).toEqual([]);
+        });
+    });
+}
+
 // UXP-TL-04 (owner, TEST at 09d98247, a long running run): "when I hit back back back.. the slider moves back a bit forward
 // then back etc. the node highlights are correct though". A running run of many visits whose older visits are behind a
 // cursor and whose events are dense (only the newest few visits' lines are loaded), a new visit every second, the Log open:
@@ -3769,6 +3814,163 @@ test("UXP-TL-04: Step back on a long running run moves the thumb left every time
     } finally {
         clearInterval(ticker);
     }
+    expect(errors).toEqual([]);
+});
+
+/**
+ * Review header-two-rows R3-1, R3-2: a running run of `total` visits (poll and pause in turn, 2 s apart) whose read model
+ * holds the newest 4 and pages older ones 4 at a time behind a cursor. `state.fail(n)` makes the n-th cursor read fail;
+ * `state.hold(n)` holds the n-th cursor read until `state.release()`. `state.reads` counts the cursor reads.
+ */
+async function rewindFixture(page, total) {
+    const BASE = Date.parse("2026-11-09T05:00:00.000Z");
+    const at = ms => new Date(BASE + ms).toISOString();
+    const visits = Array.from({ length: total }, (_, i) => ({ id: `nx-${i % 2 ? "pause" : "poll"}-${Math.floor(i / 2) + 1}`,
+        stateId: i % 2 ? "pause" : "poll", ordinal: Math.floor(i / 2) + 1, ms: 1_000 + i * 2_000 }));
+    let seqs = 0;
+    const event = (eventType, data, ms) => ({ sessionId: WORKFLOW_ID, seq: ++seqs, eventType, createdAt: at(ms), data: { runId: "run-1", ...data } });
+    const events = [event("workflow.started", { ...FIXTURE_EVENTS[0].data }, 0)];
+    for (const visit of visits.slice(-4)) {
+        events.push(event("workflow.state_started", { nodeExecutionId: visit.id, stateId: visit.stateId, scopeId: "root", ordinal: visit.ordinal,
+            type: visit.stateId === "pause" ? "wait" : "script", step: visit.ordinal, kvRevision: 1 }, visit.ms));
+    }
+    const row = visit => ({ nodeExecutionId: visit.id, stateId: visit.stateId, ordinal: visit.ordinal, state: "completed",
+        outcome: visit.stateId === "pause" ? "elapsed" : "unchanged", resultKind: "business", winner: "controller", attempts: 0, kvRevision: 1,
+        enteredAt: at(visit.ms), endedAt: at(visit.ms + 1_500) });
+    const model = { ...FIXTURE_READ_MODEL,
+        runs: [{ runId: "run-1", mode: "live", status: "running", revision: 1, outcome: null }],
+        run: { ...FIXTURE_READ_MODEL.run, status: "running", nodeExecutions: visits.slice(-4).reverse().map(row),
+            pages: { executions: { order: "newest_first", limit: 4, nextCursor: { runId: "run-1", section: "executions", before: visits.at(-4).id },
+                openComplete: true } } } };
+    const state = { reads: 0, failAt: new Set(), holdAt: null, held: null, fail(n) { this.failAt.add(n); }, hold(n) { this.holdAt = n; },
+        release() { const go = this.held; this.held = null; go?.(); } };
+    await routeApi(page, {
+        workflowEvents: events,
+        workflowState: { title: "Workflow: watch-flow", status: "running", createdAt: BASE },
+        onReadWorkflow: async (route) => {
+            const cursor = new URL(route.request().url()).searchParams.get("cursor");
+            if (!cursor) return route.fulfill({ json: { ok: true, result: model } });
+            state.reads += 1;
+            const n = state.reads;
+            if (state.holdAt === n) await new Promise(resolve => { state.held = resolve; });
+            if (state.failAt.has(n)) return route.fulfill({ status: 500, json: { ok: false, error: { message: "page store unavailable" } } });
+            const before = visits.findIndex(visit => visit.id === JSON.parse(cursor).before);
+            const older = visits.slice(Math.max(0, before - 4), before);
+            return route.fulfill({ json: { ok: true, result: { runId: "run-1", section: "executions", items: older.slice().reverse().map(row),
+                nextCursor: before - 4 > 0 ? { runId: "run-1", section: "executions", before: older[0].id } : null } } });
+        },
+    });
+    return { state, visits, first: visits[0] };
+}
+
+// Review header-two-rows R3-1: Full rewind reports its outcome. It reaches the run's start only when every older page is read
+// (here three, then the server's "none"); a failed page or the 25-page cap leaves it at the oldest visit loaded, with the
+// badge and its tooltip saying the start could not be loaded; another press goes on. R3-7: the status read aloud changes on
+// the rewind (a deliberate step) and on the change to Live, not on each of Play's steps.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "R3-1" (from packages/app/web, after build).
+test("R3-1: Full rewind reaches the start through several older pages; a failed page stops at the oldest loaded and says so; Play is not read aloud per step", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 16);
+    // The second older page fails the first time.
+    state.fail(2);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const main = workflowTab(page);
+    const { bar, slider, words, button } = timelineOf(main);
+    const announce = main.locator('[data-field="graph-status-announce"]');
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await expect(announce).toHaveAttribute("role", "status");
+    await expect(words).not.toHaveAttribute("role", "status");
+    await button("Full rewind").click();
+    await expect(words).toHaveText(/^Replay · oldest loaded step — the start could not be loaded · /);
+    await expect(words).toHaveAttribute("title", /poll visit 5 · older steps could not be read: .*; press Full rewind to try again · 7 newer$/);
+    expect(state.reads).toBe(2);
+    await expect(announce).toHaveText(/^Replay · oldest loaded step — the start could not be loaded/);
+    await expect(button("Full rewind")).toBeEnabled();
+    // Another press goes on from there: two more pages (the last has no older cursor), then none is left: the start.
+    await button("Full rewind").click();
+    await expect(words).toHaveText(/^Replay · [^·]+ · poll visit 1 · 15 newer$/);
+    await expect(slider).toHaveAttribute("aria-valuetext", /poll visit 1 · 15 newer$/);
+    expect(state.reads).toBe(4);
+    await expect(button("Full rewind")).toBeDisabled();
+    await expect(announce).toHaveText(/poll visit 1 · 15 newer$/);
+    // R3-7: Play's steps change the badge, not what is read aloud; the change to Live is read.
+    const before = await announce.textContent();
+    await button("Play").click();
+    await expect(words).toHaveText(/pause visit 1 · 14 newer$/, { timeout: 3_000 });
+    await expect(words).toHaveText(/poll visit 2 · 13 newer$/, { timeout: 3_000 });
+    await expect(announce).toHaveText(before);
+    await expect(bar).toHaveAttribute("data-mode", "live", { timeout: 20_000 });
+    await expect(announce).toHaveText(/^Live · /);
+    expect(errors).toEqual([]);
+});
+
+test("R3-1 cap: Full rewind stops after 25 pages at the oldest visit loaded, says so, and the next press reaches the start", async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    // 4 in the read model, 25 pages of 4 on the first press, and 6 more pages on the second.
+    const { state } = await rewindFixture(page, 4 + 25 * 4 + 6 * 4);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const main = workflowTab(page);
+    const { bar, words, button } = timelineOf(main);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await button("Full rewind").click();
+    await expect(words).toHaveText(/^Replay · oldest loaded step — the start could not be loaded · /, { timeout: 30_000 });
+    await expect(words).toHaveAttribute("title", /it read 25 pages of older steps; press Full rewind to read more/);
+    expect(state.reads).toBe(25);
+    await button("Full rewind").click();
+    await expect(words).toHaveText(/^Replay · [^·]+ · poll visit 1 · 127 newer$/, { timeout: 30_000 });
+    expect(state.reads).toBe(31);
+    expect(errors).toEqual([]);
+});
+
+// Review header-two-rows R3-2: a newer control cancels a slower Full rewind. Presses while it loads are one rewind; Full
+// forward while its page is held leaves Live, and the page arriving later loads but never moves the view.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "R3-2" (from packages/app/web, after build).
+test("R3-2: Full forward while a Full rewind loads keeps Live when the late page arrives; presses while it loads are one rewind", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 16);
+    state.hold(1);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const main = workflowTab(page);
+    const { bar, words, button } = timelineOf(main);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    // Into history first, so Full forward is on.
+    await button("Step back").click();
+    await expect(bar).toHaveAttribute("data-mode", "history");
+    const shown = await words.textContent();
+    await button("Full rewind").click();
+    await expect.poll(() => state.held !== null).toBe(true);
+    await expect(button("Full rewind")).toHaveAttribute("data-pending", "true");
+    // A second press is the same rewind: no second read.
+    await button("Full rewind").dispatchEvent("click");
+    await page.waitForTimeout(300);
+    expect(state.reads).toBe(1);
+    await expect(words).toHaveText(shown);
+    await button("Full forward").click();
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await expect(button("Full rewind")).not.toHaveAttribute("data-pending", "true");
+    // The held page arrives: it loads (the rewind stops there), the view stays Live.
+    state.release();
+    await page.waitForTimeout(1_000);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await expect(words).toHaveText(/^Live · /);
+    expect(state.reads).toBe(1);
+    // A node selected also cancels a rewind still loading.
+    state.hold(2);
+    await button("Full rewind").click();
+    await expect.poll(() => state.held !== null).toBe(true);
+    await main.getByRole("group", { name: "Workflow graph" }).getByRole("button", { name: "Inspect poll", exact: true }).click();
+    state.release();
+    await page.waitForTimeout(1_000);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    expect(state.reads).toBe(2);
     expect(errors).toEqual([]);
 });
 
@@ -4037,9 +4239,11 @@ test("visit input and output: the Node panel shows each visit's Input and Output
     const main = workflowTab(page);
     const { bar, words, button } = timelineOf(main);
     await expect(bar).toHaveAttribute("data-mode", "live");
-    await stepOf(main, "poll").click();
+    // Review header-two-rows R3-3: with no node selected, the Node panel shows the initial node in Live and follows the
+    // replay; once the person selects a node, it shows that node.
     await openWorkflowPanel(main, "Node");
     const node = bottomPanel(main, "node");
+    await expect(node.locator(NODE_NAME)).toHaveText("poll");
     const head = node.locator('[data-field="visit-head"]');
     const input = node.locator('[data-field="visit-input"] pre');
     const output = node.locator('[data-field="visit-output"]');
@@ -4065,7 +4269,7 @@ test("visit input and output: the Node panel shows each visit's Input and Output
     await expect(node.locator('[data-fact="result"]')).toHaveCount(1);
     await shot(page, "visit-io-replay-own-frame");
 
-    // Step back: pause's visit (the replayed node is selected), its own input and output.
+    // Step back: pause's visit (no node selected: the panel follows the replay), its own input and output.
     await button("Step back").click();
     await expect(words).toContainText("pause visit 1 · 2 newer");
     await expect(node.locator(NODE_NAME)).toHaveText("pause");
