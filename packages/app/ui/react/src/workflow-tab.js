@@ -1428,18 +1428,19 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             data: { "data-field": "spawned-by", "data-session": child.spawnedBy.workflowId },
             onOpen: () => controller.loadSession(child.spawnedBy.workflowId).catch(() => {}) } : null,
     ].filter(Boolean) : [];
-    // Review panes-split F3: on a compact phone a long failure's open details scroll in a box whose height is measured from
-    // the room this view really has (restored or maximized, panes open or not): what is left after its other lines, the
-    // graph's floor (its laid-out min-height), the timeline and, under the graph, the panes' least height.
+    // Review panes-split F3, ux-final-rebase F3: on a compact phone a long failure's open details scroll in a box whose height
+    // is measured from the room this view really has (restored or maximized, panes open or not): what is left after its other
+    // lines, the graph's fixed floor (PANES_GRAPH_MIN, never less), the timeline and, under the graph, the panes' least
+    // height. Nothing it sets changes what it measures, so it settles at once.
     const bodyRef = React.useRef(null);
     const failureRef = React.useRef(null);
     const [failureMax, setFailureMax] = React.useState(null);
-    // A tab too short for the graph's floor as well (a phone held sideways, restored): the failure keeps its one line and the
-    // graph alone gives way (`cramped`), so the timeline stays in view.
-    const [cramped, setCramped] = React.useState(false);
+    // A tab too short for the graph's floor as well (a phone held sideways, restored): the failure keeps its one line, the
+    // graph keeps its floor and the timeline its row, and the view scrolls (`cramped`: the stage's own height, in px).
+    const [cramped, setCramped] = React.useState(null);
     React.useLayoutEffect(() => {
         const body = bodyRef.current;
-        if (!compact || !failure || !body || typeof ResizeObserver === "undefined") { setFailureMax(null); setCramped(false); return undefined; }
+        if (!compact || !failure || !body || typeof ResizeObserver === "undefined") { setFailureMax(null); setCramped(null); return undefined; }
         const measure = () => {
             const own = failureRef.current;
             if (!own) return;
@@ -1447,15 +1448,14 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             let used = 0;
             for (const child of body.children) if (child !== own && child !== stage) used += child.getBoundingClientRect().height;
             const timeline = stage?.querySelector(".ps-wf-replay")?.getBoundingClientRect().height ?? 0;
-            // The graph's own floor as laid out (120 px beside open panes, more without them).
-            const main = stage?.querySelector(".ps-wf-main:not([hidden])");
-            const floor = Math.max(PANES_GRAPH_MIN, main ? parseFloat(getComputedStyle(main).minHeight) || 0 : 0);
             const panes = stage?.querySelector(":scope > .ps-wf-panel.is-panes");
             const under = panes && getComputedStyle(stage).flexDirection !== "row" ? PANES_MIN_HEIGHT : 0;
-            const room = Math.floor(body.clientHeight - used - floor - timeline - under);
+            const stageFloor = Math.ceil(PANES_GRAPH_MIN + timeline + under);
+            const room = Math.floor(body.clientHeight - used - stageFloor);
             const next = Math.max(FAILURE_LINE_MIN, room);
             setFailureMax(current => (current === next ? current : next));
-            setCramped(room < FAILURE_LINE_MIN);
+            const short = room < FAILURE_LINE_MIN ? stageFloor : null;
+            setCramped(current => (current === short ? current : short));
         };
         measure();
         const observer = new ResizeObserver(measure);
@@ -1463,7 +1463,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         for (const child of body.children) observer.observe(child);
         return () => observer.disconnect();
     }, [compact, Boolean(failure), Boolean(panel)]);
-    return h("div", { ref: bodyRef, className: `ps-wf-body${cramped ? " is-cramped" : ""}`, "data-session-id": sessionId },
+    return h("div", { ref: bodyRef, className: `ps-wf-body${cramped !== null ? " is-cramped" : ""}`, "data-session-id": sessionId,
+        style: cramped !== null ? { "--wf-stage-floor": `${cramped}px` } : undefined },
         h("div", { className: `ps-wf-bar is-run${compact ? " is-compact" : ""}` },
             compact ? null : h(WorkflowNumberPicker, { controller, definition, chosen: sessionId, onOpen, onAll: onList, phone }),
             // A phone's second header row: the time taken joins the state ("Running · 2:45"); its start and revision move to

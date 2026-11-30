@@ -4527,6 +4527,21 @@ test("focus marker: focus and selection look different on a node, an end and the
     shown = await look(card);
     expect(shown, JSON.stringify(shown)).toMatchObject({ focus: true, selected: true, marker: "dashed" });
     expect(shown.shadow).toMatch(/2\.5px inset/);
+    // Review ux-final-rebase F8: the marker really paints (inside the card, which clips what is outside it): the selected
+    // card's pixels differ with the focus and without it, and the change lies inside its box, past the selection's ring.
+    await expect(card).not.toHaveClass(/\bis-initial\b/);
+    const focusedShot = await card.screenshot();
+    const inner = await card.evaluate((element) => {
+        const after = getComputedStyle(element, "::after");
+        return { top: parseFloat(after.top), left: parseFloat(after.left) };
+    });
+    expect(inner.top, "inside the card, past the ring").toBeGreaterThanOrEqual(2.5);
+    expect(inner.left).toBeGreaterThanOrEqual(2.5);
+    await page.evaluate(() => document.activeElement?.blur());
+    await expect.poll(() => card.evaluate((element) => element.matches(":focus-visible"))).toBe(false);
+    const plainShot = await card.screenshot();
+    expect(focusedShot.equals(plainShot), "the focus marker paints on a selected card").toBe(false);
+    await byKeyboard(card);
     // An end: the marker around its ring (none on the card's box).
     const end = graph.locator(".ps-workflow-node.is-terminal").first();
     await byKeyboard(end);

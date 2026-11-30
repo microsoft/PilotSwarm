@@ -1705,26 +1705,43 @@ test("panes (844 x 390): a long failure's open details never push the timeline o
     await expect(main.locator(".ps-wf-failure-details")).toHaveAttribute("open", "");
     const timeline = main.getByRole("group", { name: "Timeline" });
     const panes = main.getByRole("button", { name: /^Panes — / });
-    // Review panes-split F3: maximized (this layout's first look) and restored (a shorter tab), panes closed and open: the
-    // cap is measured from the room the tab has, so the timeline stays inside the tab and the graph keeps 120 px.
+    // Review panes-split F3, ux-final-rebase F3: maximized (this layout's first look), after a resize, and restored (a
+    // shorter tab), panes closed and open: the cap is measured from the room the tab has and settles (the same over many
+    // frames); the graph keeps 120 px; the timeline and the zoom strip are in the tab (or, in a tab too short for them, the
+    // view scrolls to them) and take a tap.
     const modes = main.locator(".ps-wf-tab-head .ps-wf-tab-modes");
-    for (const view of ["first", "toggled"]) {
+    const hits = async (locator) => {
+        await locator.scrollIntoViewIfNeeded();
+        const box = await locator.boundingBox();
+        return page.evaluate(({ x, y, selector }) => Boolean(document.elementFromPoint(x, y)?.closest(selector)),
+            { x: box.x + box.width / 2, y: box.y + box.height / 2, selector: await locator.evaluate((element) => element.getAttribute("data-action") ? `[data-action="${element.getAttribute("data-action")}"]` : `[aria-label="${element.getAttribute("aria-label")}"]`) });
+    };
+    for (const view of ["first", "resized", "toggled"]) {
+        if (view === "resized") {
+            await page.setViewportSize({ width: 844, height: 340 });
+            await page.waitForTimeout(200);
+            await page.setViewportSize(size);
+        }
         if (view === "toggled") {
-            const toggle = modes.getByRole("button", { name: /^(Restore canvas|Exit full screen|Maximize canvas|Full screen canvas)$/ }).first();
-            await toggle.click();
-            await page.waitForTimeout(300);
+            await modes.getByRole("button", { name: /^(Restore canvas|Exit full screen|Maximize canvas|Full screen canvas)$/ }).first().click();
         }
         for (const open of [false, true]) {
             if (open !== ((await panes.getAttribute("aria-expanded")) === "true")) await panes.click();
-            await page.waitForTimeout(200);
-            const [t, g, tab] = [await timeline.boundingBox(), await main.locator(".ps-wf-main").boundingBox(), await main.boundingBox()];
+            await page.waitForTimeout(250);
             const where = `${view}, ${open ? "panes open" : "panes closed"}`;
-            expect(t.y + t.height, `${where}: the timeline in view`).toBeLessThanOrEqual(Math.min(size.height, tab.y + tab.height) + 1);
-            // The graph keeps 120 px, unless the tab itself is too short for it (restored, sideways: "cramped"), where it
-            // alone gives way and keeps 40 px.
-            const crampedNow = await main.locator(".ps-wf-body.is-cramped").count();
-            expect(g.height, `${where}: the graph's floor`).toBeGreaterThanOrEqual((crampedNow ? 40 : 120) - 0.5);
+            const caps = await main.locator(".ps-wf-failure").evaluate((element) => new Promise((resolve) => {
+                const seen = [];
+                const step = () => { seen.push(element.style.maxHeight); if (seen.length < 12) requestAnimationFrame(step); else resolve(seen); };
+                requestAnimationFrame(step);
+            }));
+            expect(new Set(caps).size, `${where}: the cap settles (${caps.join(", ")})`).toBe(1);
+            const g = await main.locator(".ps-wf-main").boundingBox();
+            expect(g.height, `${where}: the graph keeps 120 px`).toBeGreaterThanOrEqual(120 - 0.5);
             expect(await main.locator(".ps-wf-failure").evaluate((element) => element.scrollHeight > element.clientHeight), `${where}: the details scroll`).toBe(true);
+            expect(await hits(timeline.getByRole("button", { name: "Step back", exact: true })), `${where}: Step back takes a tap`).toBe(true);
+            const [t, tab] = [await timeline.boundingBox(), await main.boundingBox()];
+            expect(t.y + t.height, `${where}: the timeline inside the tab`).toBeLessThanOrEqual(tab.y + tab.height + 1);
+            expect(await hits(graphOf(main).getByRole("button", { name: "Fit to screen", exact: true })), `${where}: Fit takes a tap`).toBe(true);
         }
     }
     expect(errors).toEqual([]);

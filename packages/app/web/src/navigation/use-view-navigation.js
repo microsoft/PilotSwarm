@@ -271,11 +271,13 @@ export function useViewNavigation(controller, moa) {
         document.addEventListener("click", begin, true);
         window.addEventListener("keydown", begin, true);
         // Review header-two-rows F5: a picker's choice (a select's change, which a click may not bring) is kept in the
-        // current view at once, so a reload right after it shows it.
-        document.addEventListener("change", begin, true);
+        // current view at once, so a reload right after it shows it. Only a select's: a text box's change (it fires when the
+        // box loses the focus after typing) is not a navigation.
+        const picked = event => { if (event.target?.tagName === "SELECT") begin(event); };
+        document.addEventListener("change", picked, true);
         return () => {
             clearTimeout(timer); gesture.current = null;
-            document.removeEventListener("click", begin, true); window.removeEventListener("keydown", begin, true); document.removeEventListener("change", begin, true);
+            document.removeEventListener("click", begin, true); window.removeEventListener("keydown", begin, true); document.removeEventListener("change", picked, true);
         };
     }, [controller, move, publish]);
 
