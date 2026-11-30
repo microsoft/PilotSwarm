@@ -106,7 +106,7 @@ function planFor(query, decision = false) {
  * `rerunDone`: #3 is there from the start. `holdStart`: a promise each Start's answer waits for. `planFault`: a function of a
  * plan read's query giving what its answer waits for (`wait`, a promise) and whether it then fails with 502 (`fail`).
  */
-async function routeRerun(page, { rerunDone = false, decision = false, rerunActive = false, rerunFailed = null } = {}) {
+async function routeRerun(page, { rerunDone = false, decision = false, rerunActive = false, rerunFailed = null, tallStart = false } = {}) {
     const revision = (number, actor) => ({ definitionId: "def-pc", revision: number, valid: true, semver: `1.${number - 1}.0`, yamlSha256: `y${number}`,
         irSha256: `ir${number}`, basedOn: number > 1 ? number - 1 : null, actor, imported: false, createdAt: iso(-800_000 + number * 60_000), errorCount: 0 });
     const state = {
@@ -139,6 +139,15 @@ async function routeRerun(page, { rerunDone = false, decision = false, rerunActi
         ? { id: state.id, type: "decision", question: { type: "choice", instructions: "Who owns this?", criteria: { engineering: "Engineering" } },
             next: { engineering: "configure", uncertain: "failed" } }
         : state) : STATES };
+    // `tallStart`: a definition whose Start dialog is taller than a phone: twelve inputs and four agent nodes (each a Workflow
+    // model row), as the owner's "feature-delivery-feedback-loop" (2026-11-29).
+    if (tallStart) {
+        const names = Array.from({ length: 12 }, (_, index) => `input${index + 1}`);
+        graph.inputsSchema = { type: "object", required: names.slice(0, 4), properties: Object.fromEntries(names.map((name) => [name,
+            { type: "string", description: `The ${name} the feedback loop reads, in a sentence long enough to wrap on a phone.` }])) };
+        graph.states = [...graph.states, ...Array.from({ length: 4 }, (_, index) => ({ id: `review-${index + 1}`, type: "agent", prompt: "Review the change.",
+            timeoutSeconds: 600, outcomes: ["ok"], next: { ok: "done" } }))];
+    }
     const base = (id) => ({
         workflowId: id,
         definition: { state: "published", semver: "1.2.0", currentRevision: 1, publishedRevision: 1, publishedDefinitionHash: `h-${id}` },
@@ -1318,7 +1327,7 @@ for (const size of [{ width: 320, height: 640 }, PHONE]) {
     test(`phone compact header (${size.width} px): the Re-run slot keeps its element and rectangle when a slow run read arrives`, async ({ page }) => {
         await page.setViewportSize(size);
         const errors = watchErrors(page);
-        await routeRerun(page);
+        const state = await routeRerun(page);
         let release;
         const gate = new Promise((resolve) => { release = resolve; });
         await page.route(`**/api/v1/**/sessions/${W2}/workflow**`, async (route) => {
@@ -1335,18 +1344,37 @@ for (const size of [{ width: 320, height: 640 }, PHONE]) {
         await expect(bar).toBeVisible();
         await expect(main.locator('[data-action="rerun-from-failure"]')).toHaveCount(0);
         const slots = size.width < 340 ? ["run-again-menu"] : ["run-again-dialog", "run-again-menu"];
-        const measure = () => Promise.all(slots.map((action) => bar.locator(`[data-action="${action}"]`).evaluate((element) => {
-            element.dataset.probeBefore ??= "1";
+        // Each slot's element is marked once, before the read; after it, the same (marked) elements must be there.
+        const measure = (mark) => Promise.all(slots.map((action) => bar.locator(`[data-action="${action}"]`).evaluate((element, set) => {
+            if (set) element.dataset.probeBefore = "1";
             const box = element.getBoundingClientRect();
-            return { marked: element.dataset.probeBefore, box: [box.x, box.y, box.width, box.height].map((value) => Math.round(value * 10) / 10) };
-        })));
+            return { marked: element.dataset.probeBefore ?? null, box: [box.x, box.y, box.width, box.height].map((value) => Math.round(value * 10) / 10) };
+        }, mark)));
         for (const action of slots) await expect(bar.locator(`[data-action="${action}"]`)).toBeVisible();
-        const before = await measure();
+        // Review D5: the pending menu item is off, says why, and starts nothing.
+        await bar.locator('[data-action="run-again-menu"]').click();
+        const pending = bar.getByRole("menuitem", { name: /^Re-run from/ });
+        await expect(pending).toHaveAttribute("aria-disabled", "true");
+        await expect(pending).toHaveAttribute("title", "Reading this Workflow…");
+        const plans = state.plans.length;
+        await pending.dispatchEvent("click");
+        await expect(sheetOf(page)).toHaveCount(0);
+        expect(state.plans.length).toBe(plans);
+        await page.keyboard.press("Escape");
+        await expect(bar.getByRole("menu")).toHaveCount(0);
+        // The header has settled (no first-paint movement) before it is measured.
+        await expect.poll(async () => {
+            const first = JSON.stringify(await measure(false));
+            await page.waitForTimeout(150);
+            return first === JSON.stringify(await measure(false));
+        }).toBe(true);
+        const before = await measure(true);
+        expect(before.every((slot) => slot.marked === "1")).toBe(true);
         release();
         await expect(main.locator('[data-action="rerun-from-failure"]')).toBeVisible();
         await page.waitForTimeout(300);
         // The same elements (still marked) in the same rectangles.
-        expect(await measure()).toEqual(before);
+        expect(await measure(false)).toEqual(before);
         expect(errors).toEqual([]);
     });
 }
@@ -1371,8 +1399,10 @@ for (const size of [{ width: 320, height: 640 }, PHONE]) {
             const box = await tab.boundingBox();
             expect(Math.min(box.width, box.height), `${await tab.textContent()}: 44 px both ways`).toBeGreaterThanOrEqual(44 - 0.01);
         }
-        const covered = main.locator(".ps-wf-body > .ps-wf-main, .ps-wf-body > .ps-wf-replay");
-        expect(await covered.evaluateAll((elements) => elements.map((element) => element.inert))).toEqual([true, true]);
+        // One stable wrapper carries `inert` (review F5): the graph and the timeline are both inside it.
+        const stage = main.locator(".ps-wf-body > .ps-wf-stage");
+        await expect(stage).toHaveAttribute("inert", "");
+        for (const part of [".ps-wf-main", ".ps-wf-replay"]) expect(await stage.locator(part).count(), part).toBeGreaterThan(0);
         await expect(tabs.first()).toBeFocused();
         for (let press = 0; press < 8; press += 1) {
             await page.keyboard.press("Shift+Tab");
@@ -1384,7 +1414,7 @@ for (const size of [{ width: 320, height: 640 }, PHONE]) {
         }
         await sheet.getByRole("button", { name: "← Graph", exact: true }).click();
         await expect(sheet).toHaveCount(0);
-        expect(await covered.evaluateAll((elements) => elements.map((element) => element.inert))).toEqual([false, false]);
+        await expect(stage).not.toHaveAttribute("inert", /.*/);
         await expect(panes).not.toHaveAttribute("aria-controls", /.*/);
         expect(errors).toEqual([]);
     });
@@ -1423,3 +1453,243 @@ for (const size of [{ width: 844, height: 390 }, { width: 320, height: 640 }]) {
         await context.close();
     });
 }
+
+// Review F5 (late mounts) and D3: the covered region is one wrapper whose `inert` reaches parts that mount after the sheet
+// opened (the timeline after a slow run read; the YAML editor after Compare); a tablet's panel (800 px) makes nothing inert.
+test("phone sheet: a timeline that mounts after a slow run read, and the YAML editor opened under Compare, are inert", async ({ page }) => {
+    await page.setViewportSize(PHONE);
+    const errors = watchErrors(page);
+    await routeRerun(page);
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    // Every read of the Workflow (its events and its run) waits, so its timeline mounts only after the sheet is open.
+    await page.route(`**/sessions/${W2}/**`, async (route) => { await gate; return route.fallback(); });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+    const main = workflowTab(page);
+    await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
+    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
+    await main.getByRole("button", { name: "Open provision-cluster #2", exact: true }).click();
+    const timeline = main.getByRole("group", { name: "Timeline" });
+    await expect(timeline).toHaveCount(0);
+    await main.getByRole("button", { name: "Panes", exact: true }).click();
+    await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
+    release();
+    await expect(timeline).toHaveCount(1);
+    expect(await timeline.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(true);
+    await main.locator(".ps-wf-panel.is-sheet").getByRole("button", { name: "← Graph", exact: true }).click();
+    expect(await timeline.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(false);
+    // The Definition view: Compare opens the sheet; YAML then mounts the editor under it, inert.
+    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Definition", exact: true }).click();
+    const actions = main.locator(".ps-wf-bar.is-def-actions");
+    await actions.getByRole("button", { name: "Compare", exact: true }).click();
+    await expect(main.locator('.ps-wf-panel.is-sheet[data-panel="revisions"]')).toBeVisible();
+    await actions.getByRole("button", { name: "YAML", exact: true }).click();
+    const yaml = main.locator(".ps-wf-main.ps-wf-yaml");
+    await expect(yaml).toHaveCount(1);
+    expect(await yaml.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(true);
+    await main.locator(".ps-wf-panel.is-sheet").getByRole("button", { name: "← Graph", exact: true }).click();
+    expect(await yaml.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(false);
+    expect(errors).toEqual([]);
+});
+
+test("a tablet (800 x 1000): an open panel leaves the graph and its controls working; nothing is inert", async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 1000 });
+    const errors = watchErrors(page);
+    await routeRerun(page);
+    const main = await openWorkflow(page, 2);
+    await panelTab(main, "Log").click();
+    await expect(main.locator('.ps-wf-panel[data-panel="log"]')).toBeVisible();
+    await expect(main.locator("[inert]")).toHaveCount(0);
+    // The graph still takes a tap (its node opens in the panel); its view controls and the timeline are not inert.
+    for (const control of [graphOf(main).getByRole("group", { name: "Graph view" }), main.getByRole("group", { name: "Timeline" })]) {
+        expect(await control.evaluate((element) => Boolean(element.closest("[inert]")))).toBe(false);
+    }
+    // A trial click runs every check a real one does (visible, enabled, receives the pointer) without changing the view.
+    await graphOf(main).getByRole("button", { name: "Inspect validate", exact: true }).click({ trial: true, timeout: 5_000 });
+    expect(errors).toEqual([]);
+});
+
+// Review D4: a run read that fails leaves the pending Re-run item off, saying so.
+test("phone compact header: a failed run read says so on the Re-run item, not Reading", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    await routeRerun(page);
+    await page.route(`**/api/v1/**/sessions/${W2}/workflow**`, (route) => (new URL(route.request().url()).searchParams.get("rerunPlan") === null
+        ? route.fulfill({ status: 502, json: { ok: false, error: { code: "UPSTREAM_UNAVAILABLE", message: "The Workflow store did not answer." } } })
+        : route.fallback()));
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+    const main = workflowTab(page);
+    await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
+    await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Workflows", exact: true }).click();
+    await main.getByRole("button", { name: "Open provision-cluster #2", exact: true }).click();
+    await expect(main.getByRole("alert").filter({ hasText: "This Workflow could not be read" })).toBeVisible();
+    const bar = main.locator(".ps-wf-bar.is-run");
+    await bar.locator('[data-action="run-again-menu"]').click();
+    const item = bar.getByRole("menuitem", { name: /^Re-run from/ });
+    await expect(item).toHaveAttribute("aria-disabled", "true");
+    await expect(item).toHaveAttribute("title", /^This Workflow could not be read: /);
+    expect(errors).toEqual([]);
+});
+
+// Owner, 2026-11-29 23:49Z: "I can't scroll this dialog up or down to see the start button ... the same issue with a few
+// other dialog boxes on the mobile screen ... make the font on these 1px smaller." Every dialog's body scrolls inside its
+// pinned frame, so its main action stays reachable; on a phone the title and ✕ share one row.
+// PS_DIALOG_AUDIT=<file>: record each dialog's numbers (an audit, also of the code before the fix) instead of asserting.
+const AUDIT = process.env.PS_DIALOG_AUDIT || null;
+const audit = [];
+test.afterAll(() => { if (AUDIT && audit.length) fs.appendFileSync(AUDIT, `${audit.map((row) => JSON.stringify(row)).join("\n")}\n`); });
+const DIALOG_SIZES = [["320x640", { width: 320, height: 640 }, true], ["390x844", PHONE, true], ["844x390", { width: 844, height: 390 }, true],
+    ["1440x900", { width: 1440, height: 900 }, false]];
+
+/** The open dialog, scrolled to its end: { scrolls, reachable, oneRow, sideways, ... }. */
+async function dialogReach(page, dialog) {
+    return dialog.evaluate((frame) => {
+        const region = [...frame.querySelectorAll(".ps-wf-dialog-body, .ps-modal-body, .ps-filter-grid, .ps-modal-list, .ps-admin-add__body")]
+            .find((element) => element.scrollHeight > element.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(element).overflowY)) ?? null;
+        if (region) region.scrollTop = region.scrollHeight;
+        const buttons = [...frame.querySelectorAll(".ps-wf-dialog-foot button, .ps-modal-footer button")].filter((button) => button.getClientRects().length);
+        // The main action: the footer's button that is not a way out (Start, not Cancel); else its last.
+        const primary = buttons.find((button) => !/^(Cancel|Close|Back|Keep .*)$/.test(button.textContent.trim())) ?? buttons.at(-1) ?? null;
+        let reachable = false;
+        if (primary) {
+            const box = primary.getBoundingClientRect();
+            const x = box.x + box.width / 2, y = box.y + box.height / 2;
+            const hit = y >= 0 && y <= innerHeight && x >= 0 && x <= innerWidth ? document.elementFromPoint(x, y) : null;
+            reachable = Boolean(hit && (hit === primary || primary.contains(hit)));
+        }
+        const title = frame.querySelector(".ps-modal-header > .ps-modal-title")?.getBoundingClientRect();
+        const close = frame.querySelector(".ps-modal-header > .ps-modal-close")?.getBoundingClientRect();
+        const content = frame.scrollHeight > frame.clientHeight + 1 || Boolean(region);
+        return { tall: content, scrolls: Boolean(region), reachable, primary: primary?.textContent.trim() ?? null,
+            oneRow: Boolean(title && close && close.top < title.bottom && title.top < close.bottom),
+            sideways: frame.scrollWidth > frame.clientWidth + 1 || (region ? region.scrollWidth > region.clientWidth + 1 : false),
+            frameBottom: Math.round(frame.getBoundingClientRect().bottom), viewport: innerHeight };
+    });
+}
+
+/** The dialogs the harness can open, each by its opener; each returns the dialog's locator. */
+const DIALOGS = [
+    ["Start (12 inputs, 4 models)", { tallStart: true }, async (page) => {
+        const main = await openWorkflow(page, 2);
+        await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Definition", exact: true }).click();
+        await main.locator('[data-action="start"]').filter({ visible: true }).first().click();
+        return page.getByRole("dialog", { name: "Start provision-cluster", exact: true });
+    }],
+    ["Run again", { tallStart: true }, async (page) => {
+        const main = await openWorkflow(page, 2);
+        const direct = main.locator('[data-action="run-again-dialog"]').filter({ visible: true });
+        if (await direct.count()) await direct.first().click();
+        else {
+            await main.locator('[data-action="run-again-menu"]').click();
+            await main.getByRole("menuitem", { name: "Run again…", exact: true }).click();
+        }
+        return page.getByRole("dialog", { name: "Run provision-cluster again", exact: true });
+    }],
+    ["Stop", { rerunDone: true, rerunActive: true }, async (page) => {
+        const main = await openWorkflow(page, 3);
+        await main.getByRole("button", { name: "Stop…", exact: true }).click();
+        return page.getByRole("dialog", { name: /^Stop provision-cluster/ });
+    }],
+    ["Delete", {}, async (page) => {
+        const main = await openWorkflow(page, 2);
+        await main.getByRole("group", { name: "Definition or Workflows" }).getByRole("button", { name: "Definition", exact: true }).click();
+        await main.locator('[data-action="delete"]').filter({ visible: true }).first().click();
+        return page.getByRole("dialog", { name: "Delete provision-cluster", exact: true });
+    }],
+    ["Re-run from here (sheet)", {}, async (page) => {
+        const main = await openWorkflow(page, 2);
+        await main.locator('[data-action="rerun-from-failure"]').click();
+        return sheetOf(page);
+    }],
+    ["Session filter", {}, async (page) => {
+        await toolbarOf(page);
+        const direct = page.getByRole("button", { name: /^Filter sessions/ }).filter({ visible: true });
+        if (!(await direct.count())) await page.getByRole("button", { name: "Sessions", exact: true }).filter({ visible: true }).first().click();
+        await page.getByRole("button", { name: /^Filter sessions/ }).filter({ visible: true }).first().click();
+        return page.locator(".ps-modal").filter({ visible: true }).first();
+    }],
+    ["New session (list)", {}, async (page) => {
+        await toolbarOf(page);
+        await page.getByRole("button", { name: /^New session/ }).filter({ visible: true }).first().click();
+        return page.locator(".ps-modal").filter({ visible: true }).first();
+    }],
+    ["Theme picker (list)", {}, async (page) => {
+        await toolbarOf(page);
+        await page.getByRole("button", { name: "Theme", exact: true }).filter({ visible: true }).first().click();
+        return page.locator(".ps-modal").filter({ visible: true }).first();
+    }],
+];
+
+/** The portal with its toolbar in view (a phone held sideways opens the Workflow tab maximized over it). */
+async function toolbarOf(page) {
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+    await page.getByRole("button", { name: "Theme", exact: true }).first().waitFor({ state: "attached" });
+    await page.waitForTimeout(400);
+    const restore = page.getByRole("button", { name: "Restore canvas", exact: true }).filter({ visible: true });
+    if (await restore.count()) await restore.first().click();
+}
+
+for (const [label, fixture, open] of DIALOGS) {
+    for (const [sizeName, size, touch] of DIALOG_SIZES) {
+        test(`dialog ${label} at ${sizeName}: its body scrolls and its main action is reachable${touch ? "; title and ✕ on one row" : ""}`, async ({ browser }) => {
+            const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+            const page = await context.newPage();
+            await routeRerun(page, fixture);
+            const dialog = await open(page);
+            await expect(dialog).toBeVisible();
+            await page.waitForTimeout(300);
+            if (touch) await shot(page, `dialog-${label.replace(/\W+/g, "-")}-${sizeName}-top`);
+            const reach = await dialogReach(page, dialog);
+            if (touch) await shot(page, `dialog-${label.replace(/\W+/g, "-")}-${sizeName}-end`);
+            if (AUDIT) audit.push({ dialog: label, size: sizeName, ...reach });
+            else {
+                expect(reach.reachable, `${label}: ${reach.primary} reachable (${JSON.stringify(reach)})`).toBe(true);
+                expect(reach.sideways, "nothing runs sideways").toBe(false);
+                expect(reach.frameBottom).toBeLessThanOrEqual(reach.viewport);
+                if (touch) expect(reach.oneRow, "title and ✕ on one row").toBe(true);
+            }
+            await context.close();
+        });
+    }
+}
+
+test("the tall Start dialog: on a phone its body scrolls to Start, the title and ✕ share a row; text is 1 px smaller, inputs 16 px", async ({ browser }) => {
+    const sizes = {};
+    for (const [sizeName, size, touch] of DIALOG_SIZES) {
+        const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+        const page = await context.newPage();
+        await routeRerun(page, { tallStart: true });
+        const dialog = await DIALOGS[0][2](page);
+        const body = dialog.locator(".ps-wf-dialog-body");
+        const tall = await body.evaluate((element) => ({ sh: element.scrollHeight, ch: element.clientHeight, oy: getComputedStyle(element).overflowY }));
+        expect(tall.oy).toBe("auto");
+        expect(tall.sh, `${sizeName}: the body is taller than its room, so it scrolls`).toBeGreaterThan(tall.ch);
+        await body.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+        const start = dialog.locator('[data-action="start-revision"]');
+        await expect(start).toBeInViewport({ ratio: 1 });
+        await start.hover({ trial: true });
+        if (touch) await shot(page, `dialog-start-${sizeName}`);
+        sizes[sizeName] = await dialog.evaluate((frame) => {
+            const px = (selector) => { const element = frame.querySelector(selector); return element ? parseFloat(getComputedStyle(element).fontSize) : null; };
+            const root = getComputedStyle(document.documentElement);
+            return { title: px(".ps-modal-title"), text: px(".ps-wf-dialog-sub"), label: px(".ps-wf-label"), button: px(".ps-wf-dialog-foot .ps-mini-button"),
+                input: px("input.ps-workflow-input"), base: parseFloat(root.getPropertyValue("--ps-font-size-base")), rem: parseFloat(root.fontSize),
+                control: root.getPropertyValue("--ps-control-font-size").trim() };
+        });
+        await context.close();
+    }
+    for (const name of ["320x640", "390x844", "844x390"]) {
+        const s = sizes[name];
+        expect(s.text, name).toBeCloseTo(s.base - 1, 2);
+        expect(s.title, name).toBeCloseTo(1.25 * s.rem - 1, 2);
+        expect(s.label, name).toBeCloseTo(0.92 * s.base - 1, 2);
+        expect(s.button, name).toBeCloseTo((s.control.endsWith("rem") ? parseFloat(s.control) * s.rem : parseFloat(s.control)) - 1, 2);
+        expect(s.input, `${name}: inputs stay 16 px or more`).toBeGreaterThanOrEqual(16);
+    }
+    // The desktop keeps its sizes.
+    const desk = sizes["1440x900"];
+    expect(desk.text).toBeCloseTo(desk.base, 2);
+    expect(desk.title).toBeCloseTo(1.25 * desk.rem, 2);
+    expect(desk.label).toBeCloseTo(0.92 * desk.base, 2);
+});
