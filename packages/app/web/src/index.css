@@ -5839,10 +5839,6 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
     padding: 12px;
   }
 
-  .ps-link-modal {
-    max-height: min(82svh, 100%);
-    padding: 12px;
-  }
 }
 
 .ps-share-modal-head {
@@ -5877,6 +5873,14 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
   box-shadow: 0 28px 80px rgba(0, 0, 0, 0.4);
   padding: 18px;
   color: var(--ps-foreground);
+}
+
+/* Phones: the same cap and padding as Manage session (review D11: this must follow the base rule above to apply). */
+@media (max-width: 920px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .ps-link-modal {
+    max-height: min(82svh, 100%);
+    padding: 12px;
+  }
 }
 
 .ps-link-row {
@@ -13882,6 +13886,49 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-modal .ps-wf-field > label { font-size: calc((1em + 1px) * 0.92 - 1px); }
   .ps-modal .ps-modal-field-label { font-size: 11px; }
 }
+/* Ruling 2026-11-30 01:07Z: the other dialog shells (Link copied, Manage session, Share canvas, the budget sheets; MoA's in
+   moa.css) are 1 px smaller on phones too. One token, --ps-dialog-shrink (1 px on a phone, absent elsewhere), takes the
+   pixel off every size set inside them, so a size written there is "calc(<its size> - var(--ps-dialog-shrink, 0px))".
+   Fields keep the 16 px floor (pointer: coarse). The desktop is untouched: these rules are phone-only. */
+@media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
+  .ps-link-modal,
+  .ps-share-modal,
+  .ps-canvas-share-dialog,
+  .ps-budget-sheet {
+    --ps-dialog-shrink: 1px;
+    font-size: calc(var(--ps-font-size-base) - var(--ps-dialog-shrink));
+  }
+  :is(.ps-link-modal, .ps-share-modal, .ps-canvas-share-dialog, .ps-budget-sheet) :is(.ps-mini-button, .ps-modal-close) {
+    font-size: calc(var(--ps-control-font-size, 0.92rem) - var(--ps-dialog-shrink));
+  }
+  /* Link copied and Manage session (rem sizes). */
+  :is(.ps-link-modal, .ps-share-modal) .ps-share-modal-head { font-size: calc(1.25rem - var(--ps-dialog-shrink)); }
+  :is(.ps-link-modal, .ps-share-modal) .ps-link-warn { font-size: calc(0.96rem - var(--ps-dialog-shrink)); }
+  :is(.ps-link-modal, .ps-share-modal) :is(.ps-share-section-sub, .ps-share-section-label, .ps-share-radio-hint, .ps-share-grant-access, .ps-share-foot-hint) {
+    font-size: calc(0.89rem - var(--ps-dialog-shrink));
+  }
+  :is(.ps-link-modal, .ps-share-modal) .ps-link-origin-label { font-size: calc(0.82rem - var(--ps-dialog-shrink)); }
+  :is(.ps-share-modal, .ps-canvas-share-dialog) .ps-manage-tab,
+  .ps-share-modal :is(.ps-manage-model-current, .ps-share-grant-name, .ps-share-radio) { font-size: calc(1.04rem - var(--ps-dialog-shrink)); }
+  .ps-share-modal :is(.ps-share-empty, .ps-share-error) { font-size: calc(0.96rem - var(--ps-dialog-shrink)); }
+  /* Share canvas (its own scale). */
+  .ps-canvas-share-dialog :is(.ps-canvas-share-sub, .ps-canvas-share-check, .ps-canvas-share-error) { font-size: calc(0.84rem - var(--ps-dialog-shrink)); }
+  .ps-canvas-share-dialog .ps-canvas-share-head { font-size: calc(0.92rem - var(--ps-dialog-shrink)); }
+  .ps-canvas-share-dialog .ps-canvas-share-url { font-size: calc(0.78rem - var(--ps-dialog-shrink)); }
+  /* The budget sheets (px sizes). */
+  .ps-budget-sheet .ps-budget-seg-btn,
+  .ps-budget-sheet .ps-budget-sheet-error { font-size: calc(12px - var(--ps-dialog-shrink)); }
+  .ps-budget-sheet.is-phone-fullscreen .ps-budget-seg-btn { font-size: calc(16px - var(--ps-dialog-shrink)); }
+  .ps-budget-sheet .ps-budget-consequences { font-size: calc(12.5px - var(--ps-dialog-shrink)); }
+  .ps-budget-sheet .ps-budget-note { font-size: calc(11.5px - var(--ps-dialog-shrink)); }
+  .ps-budget-sheet :is(.ps-budget-sheet-sub, .ps-budget-sub, .ps-budget-field-hint, .ps-budget-sheet-note) { font-size: calc(11px - var(--ps-dialog-shrink)); }
+  .ps-budget-sheet .ps-budget-label { font-size: calc(10.5px - var(--ps-dialog-shrink)); }
+  /* A field keeps 16 px, so iOS does not zoom (review D8: Share canvas's 0.82rem policy select and the budget sheet's
+     13 px inputs sat under it). */
+  :is(.ps-link-modal, .ps-share-modal, .ps-canvas-share-dialog, .ps-budget-sheet) :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+    font-size: max(16px, 1em);
+  }
+}
 .ps-wf-dialog-foot .ps-wf-muted { padding: 0; margin-left: auto; }
 .ps-wf-field { display: grid; gap: 4px; }
 .ps-wf-field > label,
@@ -14573,7 +14620,8 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-rerun-toggle .ps-link-button[aria-pressed="true"] { color: var(--ps-foreground); font-weight: 600; text-decoration: none; }
 .ps-wf-rerun-schema > summary,
 .ps-wf-rerun-reused > summary { color: var(--ps-muted); cursor: pointer; }
-.ps-wf-rerun-schema > pre { max-height: 12em; margin: 6px 0 0; overflow: auto; font-size: 0.9em; }
+/* Review D10: the dialog's body scrolls the schema hint with the rest (no second scroll region); long lines wrap. */
+.ps-wf-rerun-schema > pre { margin: 6px 0 0; font-size: 0.9em; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ps-wf-rerun-reused ul,
 .ps-wf-rerun-warnings,
 .ps-wf-rerun-problems { display: grid; gap: 2px; margin: 0; padding-left: 1.2em; overflow-wrap: anywhere; }
