@@ -147,23 +147,24 @@ its explicit version-pin option is the Workflow policy described here.
 
 ### Changing the portal
 
-The portal is a shared stack across:
+The portal is a layered stack across:
 
 - `packages/app/ui/core/` — controller, reducer, selectors, shared formatting
-- `packages/app/ui/react/` — shared React component tree
-- `packages/app/host/` — terminal host, input handling, platform adapter, boot flow
+- `packages/app/ui/react/` — browser React component tree
+- `packages/app/host/` — Node runtime host, SDK transport, plugin/config resolution
+- `packages/app/web/` — portal HTTP/WebSocket server and Vite bundle
 
 Start with:
 
-- [portal Architecture](../../architecture/system.md)
-- [portal Design And Implementor Guide](./working-on-pilotswarm.md)
+- [Architecture](../../architecture/system.md)
+- [Browser Portal User Guide](../../user-guide/portal.md)
 
 Before changing rendering behavior:
 
-- identify whether the issue lives in shared state/view models vs terminal-host rendering
+- identify whether the issue lives in `ui/core` state/selectors vs React view components or `web` server routes
 - check session-switch paths and observer lifecycle
-- check whether the change also affects portal/shared rendering helpers
-- keep keybinding docs and portal maintenance notes in sync
+- verify desktop and mobile layouts in both Chromium and WebKit
+- keep the portal user guide and contributor notes in sync
 
 ### Changing prompts, tool contracts, or agent behavior
 

@@ -320,7 +320,7 @@ Portal `?session=<id>` deep links are explicit navigation. The linked session mu
 
 The portal diagnostics column's vertical Inspector/Activity divider must allow either pane to reach zero height so the other fully covers the column, while leaving the divider visible for restoration.
 
-System sessions render with the machinery marker `⚙` in yellow. Leave one text space after the marker in title-bearing rows/headers; the terminal renderer already gives this symbol enough visual width.
+System sessions render with the machinery marker `⚙` in yellow. Leave one text space after the marker in title-bearing rows/headers.
 
 System session actions are restart actions. Done prompts for `Complete & Restart`, Cancel prompts for `Terminate & Restart`, and Delete prompts for `Hard Delete & Restart`; all route through `restartSystemSession`. In the portal Sessions pane, the ordinary `Terminate` button becomes `Restart` for system sessions and opens a disposition picker with those three restart choices. If the hard-delete restart fails with `NOT_FOUND` (no agent to restart), the controller offers `Remove Orphaned System Session`, which calls `restartSystemSession(sessionId, { disposition: "hard_delete", startReplacement: false })`.
 

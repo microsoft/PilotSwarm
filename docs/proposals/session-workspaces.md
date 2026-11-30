@@ -912,8 +912,8 @@ or pick another folder. Stop, cancel, complete and delete work as usual.
 ### 4.8 APIs, events, errors
 
 Add each operation in every one of these places: the management client, the
-Web API (the `OPERATIONS` table), `HttpApiTransport`, MCP, then the portal
-and portal. A method missing from `HttpApiTransport` shows in the portal as
+Web API (the `OPERATIONS` table), `HttpApiTransport`, MCP, and the portal.
+A method missing from `HttpApiTransport` shows in the portal as
 "not available on this transport".
 
 | Operation | Client, Web API, MCP | Agent tool |

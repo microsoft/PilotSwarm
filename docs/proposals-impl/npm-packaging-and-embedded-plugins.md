@@ -108,9 +108,9 @@ If we keep the current `plugins/` folder name instead of introducing `embedded/`
 ```text
 pilotswarm-cli
 ├── bin/
-│   └── palette.js
-├── cli/
-│   └── palette.js
+│   └── cli.js
+├── src/
+│   └── index.js
 └── README.md
 ```
 
@@ -280,7 +280,7 @@ Publish the CLI entrypoints plus any CLI-only assets.
 {
   "name": "pilotswarm-cli",
   "bin": {
-    "pilotswarm": "./bin/palette.js"
+    "pilotswarm": "./bin/cli.js"
   },
   "files": [
     "bin/**/*",

@@ -667,8 +667,8 @@ build.
   exact revision and of the interface's digest; a pin made before
   revisions shows `by version`, a deployment agent is pinned `by name`, and
   a state that names an interface whose pin has no digest shows
-  `Not pinned`. A malformed pin shows only what it holds. The portal and
-  the portal use the same rows (`workflowAgentBindingRows`).
+  `Not pinned`. A malformed pin shows only what it holds. Shared UI views use
+  the same rows (`workflowAgentBindingRows`).
 - **Compatibility.** A publication without an interface, its pins and its
   runs are as before (a pin's extra `interface` field is ignored by the
   binding). A package without a `workflowInterface`, at schemaVersion 1 to
@@ -1415,9 +1415,9 @@ are the same); the portal's details show the same for the visit they show, and
 changed (by sha256) with its values before and after, as read, and counts
 the unchanged ones, for exactly the shown run.
 
-The portal and the portal join older pages a person loads to the shown run's
+The portal joins older pages a person loads to the shown run's
 own read model: the portal's History tab and test effects table have Load
-older history, the portal `o`; a newer read whose page no longer joins the
+older history; a newer read whose page no longer joins the
 loaded rows hides them, says so, and reads older history again from its own
 page, so no unread row is skipped; an older row that was open when it was
 read and is no longer open is left out and counted. Every loaded visit of
@@ -1706,7 +1706,7 @@ serves), no typed input into a running test, and no display of lineage, receipts
   or newer first version, and C closes it. The latest version is always the second side in the portal.
 - **"Reply waiting" (q15, mock M16).** A reply can reach a run before the run is ready for it: while the run is paused,
   before it started, or before it reaches the step that takes it. The reply waits in the run's inbox until that step
-  takes it or it expires. The workflow view now says so, in the portal and the portal alike, from the run's read: the run's
+  takes it or it expires. The workflow view now says so in the portal, from the run's read: the run's
   status gains "· 1 reply waiting" (for example "Paused · 1 reply waiting"), and a notice says why: "Reply waiting: 1
   reply arrived while the run is paused. The run uses it once it resumes." (before it started: "… when it reaches the
   step that takes it"; while it runs: "… waits for the step that takes it"). It counts the replies no step took that

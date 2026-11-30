@@ -136,7 +136,7 @@ Use the same `write_artifact` surface for both text and binary outputs.
 - Consumers use `read_artifact` with `toFile` for large/binary artifacts, `metaOnly: true` to verify provenance, or bounded inline content for text.
 - In the browser portal, non-text artifacts are download-only; they do not render inline as markdown previews.
 
-This keeps builder-facing artifact workflows consistent across SDK, portal, and portal hosts.
+This keeps builder-facing artifact workflows consistent across SDK, portal, and CLI/MCP hosts.
 
 ## Step 4: Optional skills
 

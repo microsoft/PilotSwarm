@@ -123,12 +123,12 @@ Do not guess these answers when the user has not provided them. Offer the standa
 
 ## Launcher Script Guidance
 
-- Generate a single `scripts/run.sh` that supports both local and remote modes:
-  - `./scripts/run.sh` or `./scripts/run.sh local` — local mode
-  - `./scripts/run.sh remote` — remote mode connecting to AKS workers
-- Wire `package.json` scripts to point at `run.sh`:
-  - `"start": "./scripts/run.sh"` for local
-  - `"start:remote": "./scripts/run.sh remote"` for remote
+- Generate a single `scripts/start.sh` that supports both local and remote modes:
+  - `./scripts/start.sh` or `./scripts/start.sh local` — local mode
+  - `./scripts/start.sh remote` — remote mode connecting to AKS workers
+- Wire `package.json` scripts to point at `start.sh`:
+  - `"start": "./scripts/start.sh"` for local
+  - `"start:remote": "./scripts/start.sh remote"` for remote
 - Use `.env` for local mode and `.env.remote` for remote mode. The script selects the right file based on the mode argument.
 - Include preflight checks (env file exists, plugin dir exists).
 - Make the script executable and verify the executable bit after creation.

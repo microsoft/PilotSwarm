@@ -496,7 +496,7 @@ Do not show every attempt, hashes, request IDs, or a parallel detail subsystem. 
 11. Add the small `provider_inference_operations` table and idempotent token settlement.
 12. Add one inference call counter, existing token usage, and traces.
 13. Add a new controller version and freeze 1.1.0. No Decision feature flag is needed because old IR cannot name the node.
-14. Reuse existing Start, Node output, fixture, Portal, and portal helpers.
+14. Reuse existing Start, Node output, fixture, and Portal helpers.
 
 ## Formal review
 
