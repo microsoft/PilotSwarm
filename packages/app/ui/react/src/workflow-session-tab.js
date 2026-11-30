@@ -320,6 +320,34 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
         if (result?.ok) setTab({ sessionRevision: "newest" });
         else setPackageNotice(sessionRefusal("Update refused", result, "the newer version was not taken."));
     };
+    // Review R4-3, R5-1: this row owns the focus after a Package choice. Once the action settles, and only while this row is
+    // shown for the same definition and revision, a focus lost from the row goes to Package, else the package action left,
+    // else the Rev picker, each searched in this row only. Leaving the definition or revision cancels it.
+    const rowRef = React.useRef(null);
+    const handoff = React.useRef(null);
+    React.useEffect(() => () => {
+        const pending = handoff.current;
+        handoff.current = null;
+        if (pending?.frame && typeof window !== "undefined") window.cancelAnimationFrame(pending.frame);
+    }, [definition.definitionId, revision]);
+    const runPackageAction = async action => {
+        const ticket = { frame: 0 };
+        handoff.current = ticket;
+        await action();
+        if (handoff.current !== ticket || typeof window === "undefined") return;
+        ticket.frame = window.requestAnimationFrame(() => {
+            if (handoff.current !== ticket) return;
+            handoff.current = null;
+            const row = rowRef.current;
+            if (!row?.isConnected) return;
+            const active = document.activeElement;
+            if (active && active !== document.body && !row.contains(active)) return;
+            const target = row.querySelector("[data-action='package']")
+                ?? row.querySelector(":is([data-action='copy'], [data-action='use-newer']):not([hidden] *)")
+                ?? row.querySelector(".ps-wf-picker.is-revision select");
+            target?.focus();
+        });
+    };
     const packageActions = [
         packageWords && mayChange ? { action: "copy", label: "Make a copy", glyph: "copy", disabled: packageBusy !== null, onClick: copy,
             title: packageBusy === "copy" ? "Making a copy…" : `make an editable copy of ${definition.name} in this session, at revision 1` } : null,
@@ -334,7 +362,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
         // place of Delete… on the lines below and of the panel's tab row.
         // Owner, 2026-11-30T03:17Z: every layout's second row: the Rev picker, YAML, Compare, Start… and Delete….
         // Stage 2.3: a package's locked definition marks its row (its words, Make a copy, Use it for the next Workflow).
-        h("div", { className: "ps-wf-bar is-def-actions", "data-session-definition": packageWords ? "locked" : undefined },
+        h("div", { ref: rowRef, className: "ps-wf-bar is-def-actions", "data-session-definition": packageWords ? "locked" : undefined },
             // Review R3-4: a phone has it in row one.
             compact ? null : h(SessionRevisionPicker, { definition, revision,
                 onChoose: number => setTab({ sessionRevision: number === definition.currentRevision ? "newest" : number }) }),
@@ -342,7 +370,7 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
             // package's locked definition) and Use it for the next Workflow (its newer version). Review R3-4: a phone with
             // both has one Package icon that opens them (seven 44 px targets do not fit a 320 px phone's row).
             h(DefinitionActions, { definition, revision, read, decisionBlocked, tab, setTab },
-                compact && packageActions.length > 1 ? h(PackageMenu, { items: packageActions })
+                compact && packageActions.length > 1 ? h(PackageMenu, { items: packageActions, onChoose: runPackageAction })
                     : packageActions.map(item => h(WorkflowToolButton, { key: item.action, label: item.label, glyph: item.glyph, "data-action": item.action,
                         disabled: item.disabled, title: item.title, onClick: item.onClick })),
                 removeButton),
@@ -398,13 +426,10 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
  * Review header-two-rows R3-4: a phone's Package icon, for a package's locked definition with a newer version: it opens a
  * small group under the row with Make a copy and Use it for the next Workflow (`items`: { action, label, glyph, title,
  * disabled, onClick }), each two taps away. Escape, a tap outside or a choice closes it; Escape returns to the icon.
- * Review R4-3: after a choice the focus is on Package again; when the choice changed the row so Package is gone (a copy
- * shown, the newer version taken), on the package action left, else on the Rev picker.
+ * Review R4-3, R5-1: a choice returns the focus to Package at once; the Definition view hands it on once the action settles
+ * (`onChoose(run)`, its runPackageAction).
  */
-/** Review R4-3: how many frames after a Package choice its focus is kept (about two seconds). */
-const PACKAGE_FOCUS_FRAMES = 120;
-
-function PackageMenu({ items }) {
+function PackageMenu({ items, onChoose }) {
     const [open, setOpen] = React.useState(false);
     const id = `wf-package-${React.useId().replace(/:/g, "")}`;
     const wrap = React.useRef(null);
@@ -417,29 +442,7 @@ function PackageMenu({ items }) {
         return () => document.removeEventListener("pointerdown", dismiss, true);
     }, [open]);
     const close = () => { setOpen(false); wrap.current?.querySelector("[data-action='package']")?.focus(); };
-    const choose = async item => {
-        const tab = wrap.current?.closest(".ps-wf-tab") ?? null;
-        close();
-        await item.onClick();
-        if (typeof window === "undefined" || !tab) return;
-        // The row may change a little later (the list read again, a copy shown): for a while after the choice, a focus lost
-        // with Package goes to the package action left, else to the Rev picker. It stops once the focus is elsewhere.
-        let frames = PACKAGE_FOCUS_FRAMES;
-        const keep = () => {
-            const active = document.activeElement;
-            const pack = wrap.current?.isConnected ? wrap.current.querySelector("[data-action='package']") : null;
-            if (active && active !== document.body && active !== pack && active.isConnected) return;
-            if (!pack || active !== pack) {
-                const scope = tab.isConnected ? tab : document;
-                const target = pack ?? scope.querySelector(".ps-wf-bar.is-def-actions :is([data-action='copy'], [data-action='use-newer']):not([hidden] *)")
-                    ?? scope.querySelector(".ps-wf-picker.is-revision select");
-                target?.focus();
-                if (!pack && target) return;
-            }
-            if ((frames -= 1) > 0) window.requestAnimationFrame(keep);
-        };
-        window.requestAnimationFrame(keep);
-    };
+    const choose = item => { close(); onChoose(item.onClick); };
     return h("span", { ref: wrap, className: "ps-wf-package",
         onKeyDown: event => { if (open && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); } } },
         h(WorkflowToolButton, { label: "Package", glyph: "package", "data-action": "package", "aria-expanded": open, "aria-controls": id,
