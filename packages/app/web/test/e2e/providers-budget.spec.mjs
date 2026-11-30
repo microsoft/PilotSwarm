@@ -27,7 +27,7 @@
 // dist means every assertion here passes against code that is not there.
 import { test, expect } from "@playwright/test";
 import fs from "node:fs";
-import { DIALOG_SIZES, dialogReach, expectDialogContract } from "./dialog-reach.mjs";
+import { DIALOG_SIZES, dialogFontShift, dialogReach, expectDialogContract, expectPhoneFontShift } from "./dialog-reach.mjs";
 import {
     startProviderBudgetStub, gridFixture, timedHoldRow,
     oneCausePausedFixture, noProviderPausedFixture,
@@ -1028,9 +1028,35 @@ for (const [sizeName, size, touch] of DIALOG_SIZES) {
             await actions(page).getByRole("button", { name: "Edit usage policy" }).click();
             const s = sheet(page);
             await expect(s.locator(".ps-budget-sheet-title")).toHaveText("Limits");
-            const reach = await dialogReach(s);
+            // Its named parts (review D9): no ✕, so its Cancel stands for the way out.
+            const reach = await dialogReach(s, { head: ":scope > .ps-budget-sheet-top", title: ".ps-budget-sheet-title",
+                close: ":scope > .ps-budget-sheet-foot .ps-mini-button:not(.is-primary):not(.is-danger)", body: ":scope > .ps-budget-sheet-body",
+                foot: ":scope > .ps-budget-sheet-foot", action: ":scope > .ps-budget-sheet-foot :is(.is-primary, .is-danger)" });
+            // PS_DIALOG_AUDIT records the numbers too; it never stands in for the assertions.
             if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ dialog: "BudgetSheet (Edit usage policy)", size: sizeName, ...reach })}\n`);
-            else expectDialogContract(expect, "BudgetSheet", reach, { touch: false });
+            expectDialogContract(expect, "BudgetSheet", reach, { oneRow: false });
+            await context.close();
+        });
+    });
+}
+
+// Ruling 2026-11-30 01:07Z: a budget sheet's text is 1 px smaller on a phone, like every dialog; fields keep 16 px.
+for (const [sizeName, size, touch] of DIALOG_SIZES.filter(([name]) => name !== "320x640")) {
+    test(`dialog shell BudgetSheet at ${sizeName}: ${touch ? "each text 1 px smaller, fields 16 px" : "sizes as before"}`, async ({ browser }) => {
+        await withStub({}, async (stub) => {
+            const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+            const page = await context.newPage();
+            await openBudget(page, stub);
+            await row(page, "azure-prod").locator(".ps-budget-grid-pick").click();
+            await actions(page).getByRole("button", { name: "Edit usage policy" }).click();
+            const s = sheet(page);
+            await expect(s.locator(".ps-budget-sheet-title")).toHaveText("Limits");
+            for (const what of ["Limits", "Allowance", "Hold"]) {
+                await s.locator(".ps-budget-seg[aria-label='What to change']").getByRole("button", { name: what, exact: true }).click();
+                const parts = await dialogFontShift(s);
+                if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ font: `BudgetSheet · ${what}`, size: sizeName, parts })}\n`);
+                expectPhoneFontShift(expect, `BudgetSheet · ${what} at ${sizeName}`, parts, { phone: touch });
+            }
             await context.close();
         });
     });

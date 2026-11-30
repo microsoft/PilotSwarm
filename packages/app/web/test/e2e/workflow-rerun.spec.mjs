@@ -18,7 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { startStubServer } from "./stub-server.mjs";
 import { collectPageErrors } from "./page-errors.mjs";
-import { DIALOG_SIZES, dialogReach, expectDialogContract } from "./dialog-reach.mjs";
+import { DIALOG_SIZES, SHELLS, dialogFontShift, dialogReach, expectDialogContract, expectPhoneFontShift } from "./dialog-reach.mjs";
 
 const AGENT_ID = "11111110-2222-3333-4444-555555555557";
 const W1 = "d1111111-2222-3333-4444-555555555555";
@@ -636,6 +636,14 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
         const json = supply.locator('textarea[data-field="rerun-output-json"]');
         expect(JSON.parse(await json.inputValue())).toEqual({ resourceId: BAD_ID, objectId: OBJECT_ID });
         await expect(supply.locator('[data-field="rerun-schema"] > summary')).toHaveText("Schema hint");
+        // Review D10: opened, the hint is part of the dialog's one scrolling body, not a scroll region of its own.
+        await supply.locator('[data-field="rerun-schema"] > summary').click();
+        const hint = await supply.locator('[data-field="rerun-schema"] > pre').evaluate((element) => {
+            const style = getComputedStyle(element);
+            return { overflowY: style.overflowY, maxHeight: style.maxHeight, inBody: Boolean(element.closest(".ps-wf-dialog-body")) };
+        });
+        expect(hint).toEqual({ overflowY: "visible", maxHeight: "none", inBody: true });
+        await supply.locator('[data-field="rerun-schema"] > summary').click();
         await supply.locator('[data-action="rerun-output-fields"]').click();
         await expect(field("resourceId")).toHaveValue(BAD_ID);
         await expect(field("objectId")).toHaveValue(OBJECT_ID);
@@ -1621,6 +1629,8 @@ async function asAdmin(page) {
         json.result = { ...json.result, auth: { principal: { provider: "none", subject: "test", email: "test@example.com" }, authorization: { role: "admin", allowed: true } } };
         return route.fulfill({ response, json });
     });
+    await page.route("**/api/v1/sessions/*/access", (route) => route.fulfill({ json: { ok: true, result: {
+        canRead: true, canWrite: true, canManage: true, relation: "owner", owner: { provider: "none", subject: "test" } } } }));
 }
 
 /** Press one of the active session's actions; on a phone they are in the Sessions slide-over. */
@@ -1640,6 +1650,26 @@ async function toolbarOf(page) {
     if (await restore.count()) await restore.first().click();
 }
 
+/**
+ * Each dialog's named parts (review D9): its body and the action that must be reachable, on its shell's head, title, ✕
+ * and foot. A dialog whose foot only closes it (Session Lifecycle) names its first option. `mustScroll`: the fixture is
+ * made to overflow the body, so the body must move and the frame, head and foot stay put.
+ */
+const PARTS = {
+    "Start (12 inputs, 4 models)": [{ ...SHELLS.workflow, action: '[data-action="start-revision"]' }, { mustScroll: true }],
+    "Run again": [{ ...SHELLS.workflow, action: '[data-action="run-again"]' }, { mustScroll: true }],
+    Stop: [{ ...SHELLS.workflow, action: ".ps-wf-dialog-foot .is-danger" }],
+    Delete: [{ ...SHELLS.workflow, action: '[data-action="confirm-delete"]' }],
+    "Re-run from here (sheet)": [{ ...SHELLS.workflow, action: '[data-action="rerun-start"]' }],
+    "Session filter (list)": [SHELLS.list, { list: true }],
+    "New session (list)": [SHELLS.list, { list: true }],
+    "Theme picker (list)": [SHELLS.list, { list: true }],
+    "Session Lifecycle": [{ ...SHELLS.modal, body: ":scope > .ps-modal-body", action: ":scope > .ps-modal-body button" }],
+    "Regenerate Context": [{ ...SHELLS.modal, body: ":scope > .ps-modal-body", action: ":scope > .ps-modal-footer .is-primary" }],
+    "Link copied": [{ ...SHELLS.share, body: ":scope > .ps-link-modal-body", action: ".ps-link-modal-body button" }],
+    "Manage session": [{ ...SHELLS.share, body: ":scope > .ps-share-modal-body", action: ".ps-manage-regenerate" }],
+};
+
 for (const [label, fixture, open] of DIALOGS) {
     for (const [sizeName, size, touch] of DIALOG_SIZES) {
         test(`dialog ${label} at ${sizeName}: its body scrolls and its main action is reachable${touch ? "; title and ✕ on one row" : ""}`, async ({ browser }) => {
@@ -1650,10 +1680,12 @@ for (const [label, fixture, open] of DIALOGS) {
             await expect(dialog).toBeVisible();
             await page.waitForTimeout(300);
             if (touch) await shot(page, `dialog-${label.replace(/\W+/g, "-")}-${sizeName}-top`);
-            const reach = await dialogReach(dialog);
+            const [parts, options = {}] = PARTS[label];
+            const reach = await dialogReach(dialog, parts);
             if (touch) await shot(page, `dialog-${label.replace(/\W+/g, "-")}-${sizeName}-end`);
+            // PS_DIALOG_AUDIT records the numbers too; it never stands in for the assertions.
             if (AUDIT) audit.push({ dialog: label, size: sizeName, ...reach });
-            else expectDialogContract(expect, label, reach, { list: label.endsWith("(list)"), touch });
+            expectDialogContract(expect, label, reach, { ...options, touch });
             await context.close();
         });
     }
@@ -1761,3 +1793,34 @@ test("phone compact header: a Workflow the server does not find says so on the R
     }).toBe("This Workflow was not found, so it cannot be re-run.");
     expect(errors).toEqual([]);
 });
+
+// Ruling 2026-11-30 01:07Z: the phone's 1 px smaller dialog text holds in every dialog shell, not only .ps-modal ones;
+// fields keep 16 px, and the desktop keeps its sizes.
+const FONT_SIZES = DIALOG_SIZES.filter(([name]) => name !== "320x640");
+for (const label of ["Link copied", "Manage session"]) {
+    for (const [sizeName, size, touch] of FONT_SIZES) {
+        test(`dialog shell ${label} at ${sizeName}: ${touch ? "each text 1 px smaller, fields 16 px" : "sizes as before"}`, async ({ browser }) => {
+            const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+            const page = await context.newPage();
+            await routeRerun(page);
+            const dialog = await DIALOGS.find(([name]) => name === label)[2](page);
+            await expect(dialog).toBeVisible();
+            if (label === "Link copied") {
+                // Review D11: the phone cap and padding apply (they follow the base rule); the desktop keeps its own.
+                const frame = await dialog.evaluate((element) => ({ cap: parseFloat(/min\(([\d.]+)px/.exec(getComputedStyle(element).maxHeight)?.[1] ?? "NaN") / innerHeight,
+                    padding: getComputedStyle(element).paddingTop }));
+                expect(frame.cap, "the cap: 82% of the screen's height on a phone, 80% on a desktop").toBeCloseTo(touch ? 0.82 : 0.8, 2);
+                expect(frame.padding).toBe(touch ? "12px" : "18px");
+            }
+            const tabs = label === "Manage session" ? ["General", "Access"] : [null];
+            for (const tab of tabs) {
+                if (tab) await dialog.getByRole("tab", { name: tab, exact: true }).click();
+                if (tab) await expect(dialog.getByRole("tab", { name: tab, exact: true })).toHaveAttribute("aria-selected", "true");
+                const parts = await dialogFontShift(dialog);
+                if (AUDIT) audit.push({ font: `${label}${tab ? ` · ${tab}` : ""}`, size: sizeName, parts });
+                expectPhoneFontShift(expect, `${label}${tab ? ` · ${tab}` : ""} at ${sizeName}`, parts, { phone: touch });
+            }
+            await context.close();
+        });
+    }
+}

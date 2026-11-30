@@ -6,58 +6,107 @@
 export const DIALOG_SIZES = [["320x640", { width: 320, height: 640 }, true], ["390x844", { width: 390, height: 844 }, true],
     ["844x390", { width: 844, height: 390 }, true], ["1440x900", { width: 1440, height: 900 }, false]];
 
+/** The selectors of a dialog's parts, by its shell (each dialog names its own body and action on top of these). */
+export const SHELLS = {
+    workflow: { head: ":scope > .ps-modal-header", title: ".ps-modal-title", close: ".ps-modal-close", body: ":scope > .ps-wf-dialog-body", foot: ":scope > .ps-wf-dialog-foot" },
+    modal: { head: ":scope > .ps-modal-header", title: ".ps-modal-title", close: ".ps-modal-close", foot: ":scope > .ps-modal-footer" },
+    list: { head: ":scope > .ps-modal-header", title: ".ps-modal-title", close: ".ps-modal-close", body: ".ps-modal-grid .ps-modal-list", foot: ":scope > .ps-modal-footer",
+        action: ":scope > .ps-modal-footer .is-primary", list: true },
+    share: { head: ":scope > .ps-share-modal-head", title: ":scope > .ps-share-modal-head > span", close: ":scope > .ps-share-modal-head > .ps-modal-close" },
+};
+
 /**
- * The open dialog's frame, scrolled to its end: { scrolls, regions, frameScrolls, reachable, oneRow, sideways, ... }.
- * `regions` counts every scroll container in the frame outside a list dialog's list/details grid (form fields aside);
- * `listRegions` counts those inside it.
+ * The open dialog, measured through its named parts ({ head, title, close, body, foot?, action, list? }, selectors
+ * within the frame): every part found, the scroll regions (every overflow-y auto/scroll container in the frame, form
+ * fields aside; a list dialog's list and details apart), whether its body really scrolls (scrollTop moves) while the
+ * frame, head and foot stay where they were, and whether its action can be pressed once the body brings it into view.
  */
-export async function dialogReach(dialog) {
-    return dialog.evaluate((frame) => {
+export async function dialogReach(dialog, parts) {
+    return dialog.evaluate((frame, sel) => {
+        const find = (selector) => (selector ? frame.querySelector(selector) : null);
+        const found = { head: find(sel.head), title: find(sel.title), close: find(sel.close), body: find(sel.body), action: find(sel.action),
+            ...(sel.foot ? { foot: find(sel.foot) } : {}) };
+        const missing = Object.entries(found).filter(([, element]) => !element || !element.getClientRects().length).map(([name]) => name);
+        if (missing.length) return { missing };
+        const { head, title, close, body, action, foot = null } = found;
         const scrollsY = (element) => /auto|scroll/.test(getComputedStyle(element).overflowY);
         const all = [frame, ...frame.querySelectorAll("*")].filter((element) => !element.matches("textarea, select, input")
             && element.getClientRects().length && scrollsY(element));
         const inGrid = (element) => Boolean(element.parentElement?.closest(".ps-modal-grid"));
         const regions = all.filter((element) => !inGrid(element));
-        const listRegions = all.filter(inGrid);
-        const region = regions.find((element) => element !== frame) ?? null;
-        for (const element of all) element.scrollTop = element.scrollHeight;
-        const foot = [...frame.querySelectorAll(".ps-wf-dialog-foot button, .ps-modal-footer button, .ps-budget-sheet-foot button")]
-            .filter((button) => button.getClientRects().length);
-        const closeLike = (button) => button.matches(".ps-modal-close") || /^(Close|Close dialog)$/.test(button.getAttribute("aria-label") ?? "");
-        const buttons = foot.length ? foot : [...frame.querySelectorAll("button")].filter((button) => button.getClientRects().length && !closeLike(button)
-            && getComputedStyle(button).visibility !== "hidden" && !button.closest("[aria-hidden='true'], [role='tablist']"));
-        // The main action: the footer's button that is not a way out (Start, not Cancel); a dialog with no footer (its
-        // actions are in its body): the last one, at the end of the body.
-        const primary = (foot.length ? buttons.find((button) => !/^(Cancel|Close|Back|Keep .*)$/.test(button.textContent.trim())) : null)
-            ?? buttons.at(-1) ?? null;
-        let reachable = false;
-        if (primary) {
-            const box = primary.getBoundingClientRect();
-            const x = box.x + box.width / 2, y = box.y + box.height / 2;
-            const hit = y >= 0 && y <= innerHeight && x >= 0 && x <= innerWidth ? document.elementFromPoint(x, y) : null;
-            reachable = Boolean(hit && (hit === primary || primary.contains(hit)));
-        }
-        const head = frame.querySelector(":scope > .ps-modal-header, :scope > .ps-share-modal-head, :scope > .ps-canvas-share-title, :scope > .ps-budget-sheet-top");
-        const title = head?.firstElementChild?.getBoundingClientRect();
-        const closeButton = head?.querySelector("button")?.getBoundingClientRect();
-        const box = frame.getBoundingClientRect();
-        return { scrolls: Boolean(region && region.scrollHeight > region.clientHeight + 1), regions: regions.length, listRegions: listRegions.length,
-            frameScrolls: regions.includes(frame), reachable, primary: primary?.textContent.trim() ?? null,
-            oneRow: !closeButton || Boolean(title && closeButton.top < title.bottom && title.top < closeButton.bottom),
+        const rect = (element) => { const box = element.getBoundingClientRect(); return [box.x, box.y, box.width, box.height].map((value) => Math.round(value * 10) / 10); };
+        const still = () => JSON.stringify([rect(frame), rect(head), foot ? rect(foot) : null]);
+        const tall = body.scrollHeight > body.clientHeight + 1;
+        body.scrollTop = 0;
+        const before = still();
+        body.scrollTop = body.scrollHeight;
+        const moved = body.scrollTop > 0;
+        const pinned = still() === before;
+        // The action: in the body, scrolled to the body's top edge; in the foot, where it is.
+        if (body.contains(action)) body.scrollTop += action.getBoundingClientRect().top - body.getBoundingClientRect().top - 4;
+        const box = action.getBoundingClientRect();
+        const x = box.x + box.width / 2, y = box.y + box.height / 2;
+        const hit = y >= 0 && y <= innerHeight && x >= 0 && x <= innerWidth ? document.elementFromPoint(x, y) : null;
+        const titleBox = title.getBoundingClientRect(), closeBox = close.getBoundingClientRect();
+        const frameBox = frame.getBoundingClientRect();
+        return { missing: [], tall, moved, pinned, regions: regions.length, listRegions: all.length - regions.length,
+            bodyIsRegion: sel.list ? all.includes(body) && inGrid(body) : regions.length === 1 && regions[0] === body,
+            frameScrolls: regions.includes(frame), reachable: Boolean(hit && (hit === action || action.contains(hit))), action: action.textContent.trim().slice(0, 32),
+            oneRow: closeBox.top < titleBox.bottom && titleBox.top < closeBox.bottom,
             sideways: all.some((element) => element.scrollWidth > element.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(element).overflowX)),
-            frameTop: Math.round(box.top), frameBottom: Math.round(box.bottom), viewport: innerHeight };
-    });
+            frameTop: Math.round(frameBox.top), frameBottom: Math.round(frameBox.bottom), viewport: innerHeight };
+    }, parts);
 }
 
-/** The contract, asserted: one body region (or a list dialog's own regions), a pinned frame on screen, the action in reach. */
-export function expectDialogContract(expect, label, reach, { list = false, touch = false } = {}) {
+/**
+ * The contract, asserted: every named part is there; the frame never scrolls; the body is the one scrolling region (a
+ * list dialog: its list, and nothing outside the list and details); a body taller than its room scrolls while the frame,
+ * head and foot stay still (`mustScroll`: a fixture made to overflow); the action is in reach; the frame is on screen.
+ */
+export function expectDialogContract(expect, label, reach, { list = false, touch = false, mustScroll = false, oneRow = touch } = {}) {
     const detail = `${label}: ${JSON.stringify(reach)}`;
+    expect(reach.missing, `${detail} — every named part is there`).toEqual([]);
     expect(reach.frameScrolls, `${detail} — the frame never scrolls`).toBe(false);
-    expect(reach.regions, `${detail} — ${list ? "no region outside the list and details" : "exactly one scrolling body"}`).toBe(list ? 0 : 1);
-    if (list) expect(reach.listRegions, detail).toBeGreaterThan(0);
-    expect(reach.reachable, `${detail} — the main action is reachable`).toBe(true);
+    expect(reach.regions, `${detail} — ${list ? "no region outside the list and details" : "exactly one scrolling region"}`).toBe(list ? 0 : 1);
+    expect(reach.bodyIsRegion, `${detail} — the named body is the scrolling region`).toBe(true);
+    if (mustScroll) expect(reach.tall, `${detail} — the fixture overflows its body`).toBe(true);
+    if (reach.tall) {
+        expect(reach.moved, `${detail} — scrolling moves the body`).toBe(true);
+        expect(reach.pinned, `${detail} — the frame, head and foot stay still`).toBe(true);
+    }
+    expect(reach.reachable, `${detail} — the action is reachable`).toBe(true);
     expect(reach.sideways, `${detail} — nothing runs sideways`).toBe(false);
     expect(reach.frameTop, detail).toBeGreaterThanOrEqual(0);
     expect(reach.frameBottom, detail).toBeLessThanOrEqual(reach.viewport);
-    if (touch) expect(reach.oneRow, `${detail} — title and ✕ on one row`).toBe(true);
+    if (oneRow) expect(reach.oneRow, `${detail} — title and ✕ on one row`).toBe(true);
+}
+
+/**
+ * Every visible text element and form field of a dialog shell, at its size now and with the phone's dialog shrink
+ * (`--ps-dialog-shrink`, 1 px on phones) taken off: [{ what, on, off, field }]. On a phone each text is 1 px smaller
+ * (on = off - 1) and a field keeps the 16 px floor; on a desktop the two are the same.
+ */
+export async function dialogFontShift(dialog) {
+    return dialog.evaluate((frame) => {
+        const parts = [frame, ...frame.querySelectorAll("*")].filter((element) => element.getClientRects().length
+            && getComputedStyle(element).visibility !== "hidden" && !element.closest("[aria-hidden='true'], svg")
+            && (element.matches("input:not([type=checkbox]):not([type=radio]), select, textarea")
+                || [...element.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim())));
+        const sizes = () => parts.map((element) => parseFloat(getComputedStyle(element).fontSize));
+        const on = sizes();
+        frame.style.setProperty("--ps-dialog-shrink", "0px");
+        const off = sizes();
+        frame.style.removeProperty("--ps-dialog-shrink");
+        return parts.map((element, index) => ({ what: `${element.tagName.toLowerCase()}.${[...element.classList].join(".")} "${(element.textContent || element.value || "").trim().slice(0, 24)}"`,
+            on: on[index], off: off[index], field: element.matches("input, select, textarea") }));
+    });
+}
+
+/** The phone rule, asserted over a shell's parts: text exactly 1 px smaller, fields 16 px or more. */
+export function expectPhoneFontShift(expect, label, parts, { phone }) {
+    expect(parts.length, `${label}: it has text`).toBeGreaterThan(0);
+    const wrong = parts.filter(({ on, off, field }) => phone
+        ? (field ? !(on >= 16 && on <= off && on >= off - 1) : Math.abs(off - on - 1) > 0.02)
+        : on !== off);
+    expect(wrong, `${label}: ${phone ? "each text 1 px smaller, fields 16 px or more" : "the desktop keeps its sizes"}`).toEqual([]);
 }
