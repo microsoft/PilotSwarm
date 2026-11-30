@@ -48,7 +48,9 @@ import {
     workflowRerunTimeline,
 } from "../../core/src/workflow-rerun.js";
 import { WORKFLOW_TOOL_GLYPHS, WorkflowToolButton } from "./workflow-tool-button.js";
-import { SEEK_START, timelineFullForwardOn, timelineSeekStep, timelineSeekWantsPage } from "./workflow-timeline-seek.js";
+import { SEEK_START, TIMELINE_OLDER_PAGES_MAX, timelineFullForwardOn, timelineIndexAt, timelineSeekInitial, timelineSeekReduce } from "./workflow-timeline-seek.js";
+
+export { TIMELINE_OLDER_PAGES_MAX, timelineIndexAt };
 import { workflowRecordedVisit } from "../../core/src/workflow-visit-io.js";
 import { DecisionQuestionSection, NodeCodeSections } from "./workflow-code.js";
 import { workflowDecisionDefinition } from "../../core/src/workflow-decision.js";
@@ -254,12 +256,15 @@ export function WorkflowTab(props) {
     return h(StageOneWorkflowTab, props);
 }
 
-/** Round 3 (B): tell the store what this Workflow tab renders (ui/workflowTabShown), for the portal's Back and Forward. */
+/**
+ * Round 3 (B): tell the store what this Workflow tab renders (ui/workflowTabShown), for the portal's Back and Forward. Round
+ * 4 (B): with the definition and revision it resolved, and `field`, the tab field its definition is kept in.
+ */
 export function useWorkflowTabShown(controller, ownerId, shown) {
-    const { screen, runId, definitionId, revision } = shown;
+    const { screen, runId, definitionId, revision, field } = shown;
     React.useLayoutEffect(() => {
-        if (ownerId) controller.dispatch({ type: "ui/workflowTabShown", ownerId, shown: { screen, runId, definitionId, revision } });
-    }, [controller, ownerId, screen, runId, definitionId, revision]);
+        if (ownerId) controller.dispatch({ type: "ui/workflowTabShown", ownerId, shown: { screen, runId, definitionId, revision, field } });
+    }, [controller, ownerId, screen, runId, definitionId, revision, field]);
 }
 
 /** The stage 1 Workflow tab: a session's Workflows grouped by definition name, each version its own child. */
@@ -314,7 +319,8 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     // Workflow shown (or last shown) itself, never a sibling of the same version; else the definition's newest child.
     const versions = React.useMemo(() => (definition ? workflowDefinitionVersions(byId, definition, views) : []), [definition, byId, views]);
     const runShown = shownScreen.screen === "run";
-    useWorkflowTabShown(controller, key, { screen: shownScreen.screen, runId: shownScreen.runId, definitionId: definition?.name ?? null, revision: null });
+    useWorkflowTabShown(controller, key, { screen: shownScreen.screen, runId: shownScreen.runId, definitionId: definition?.name ?? null, revision: null,
+        field: "definition" });
     // Review UI4-F2: while a Workflow is shown, the picker and the Definition view describe it, never a child shown before.
     const chosenChild = !runShown && definition && typeof tab.definitionChild === "string" && definition.children.includes(tab.definitionChild)
         ? tab.definitionChild : null;
@@ -1212,21 +1218,26 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     // R3-1: why the last seek of older visits stopped short of its target (a read failed, the page cap); shown until the next
     // navigation.
     const [rewindShort, setRewindShort] = React.useState(null);
-    // Review ux-tester-fixes round 3 (A): the moment sought whose visit is not loaded yet (workflow-timeline-seek.js): a tap
-    // on the track before the oldest visit loaded, Full rewind, a Step back from the oldest visit loaded. `seekRef` is the
-    // same state for the loader, which reads it after each page.
+    // Review ux-tester-fixes rounds 3 and 4 (A): the moment sought whose visit is not loaded yet, and the one loader of older
+    // visits (workflow-timeline-seek.js): a tap on the track before the oldest visit loaded, Full rewind, a Step back from
+    // the oldest visit loaded. `seekModel` is the model's whole state; `seek` the part the bar shows; `pages` counts the
+    // reads answered, so the coverage effect below runs after each (a page may change nothing shown).
+    const seekModel = React.useRef(timelineSeekInitial());
     const [seek, setSeek] = React.useState(null);
-    const seekRef = React.useRef(null);
+    const [pages, setPages] = React.useState(0);
     const stepSeek = event => {
-        const step = timelineSeekStep(seekRef.current, event);
-        seekRef.current = step.seek;
-        setSeek(step.seek);
-        if (step.short) {
-            setRewindShort({ why: workflowRewindShort(step.short.reason, step.short.error) });
-            // R3-7: the outcome of a step the person asked for is read aloud.
-            setDeliberate(count => count + 1);
+        const { state, effects } = timelineSeekReduce(seekModel.current, event);
+        seekModel.current = state;
+        setSeek(state.seek);
+        for (const effect of effects) {
+            if (effect.type === "read") readOlder(effect.generation, effect.first);
+            else if (effect.type === "go") goTo(effect.index);
+            else if (effect.type === "short") {
+                setRewindShort({ why: workflowRewindShort(effect.reason, effect.error) });
+                // R3-7: the outcome of a step the person asked for is read aloud.
+                setDeliberate(count => count + 1);
+            }
         }
-        return step;
     };
     const navigate = () => { intent.current += 1; setRewindShort(null); stepSeek({ type: "cancel" }); return intent.current; };
     /** Show the visit at `index` (history), or Live for null and for the right end (timelineVisitAt). */
@@ -1254,69 +1265,46 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     // for may still arrive; it only loads).
     const runKey = projection?.runId ?? null;
     const life = React.useRef(0);
+    // Round 4 (A): the run switch resets the model too, so a new seek in this view owns a new read at once (the old read's
+    // answer is for an older generation and only loads).
     React.useEffect(() => () => {
         life.current += 1;
         intent.current += 1;
-        seekRef.current = null;
-        setSeek(null);
+        stepSeek({ type: "reset" });
     }, [sessionId, runKey]);
-    // What is loaded now, as the loader and the seek see it: the oldest visit's start and whether an older page is left
-    // (the older pages' cursors once one was read; before that, whether the read model says its history is whole).
+    // Whether an older page is left: the older pages' cursors once one was read; before that, whether the read model says
+    // its history is whole.
     const olderSections = view.olderHistory?.runId === runKey ? view.olderHistory?.sections : null;
     const olderMore = olderSections && typeof olderSections === "object"
         ? Object.values(olderSections).some(section => section?.nextCursor) : Boolean(onOlder);
-    const framesRef = React.useRef(frames);
-    framesRef.current = frames;
-    const loadedNow = () => {
-        const older = controller.getState().ui.workflowViews?.[sessionId]?.olderHistory;
-        const sections = older?.runId === runKey ? older.sections : null;
-        const starts = (sections?.executions?.items ?? []).map(row => Date.parse(row?.enteredAt ?? "")).filter(Number.isFinite);
-        const oldest = Math.min(framesRef.current[0]?.atMs ?? Infinity, ...starts);
-        return { oldestMs: Number.isFinite(oldest) ? oldest : null,
-            more: sections && typeof sections === "object" ? Object.values(sections).some(section => section?.nextCursor) : Boolean(onOlder) };
-    };
-    // The one loader of older visits (round 3 A): while a seek wants a page, it reads the next older page, joining a read of
-    // this run already under way (the controller's), then looks again at the latest seek. A read that fails, or the page
-    // cap (TIMELINE_OLDER_PAGES_MAX per run of the loader), ends the seek where the view is. No timer, no polling.
-    const loader = React.useRef(null);
-    const runLoader = () => {
-        if (loader.current || typeof controller.loadOlderWorkflowHistory !== "function") return;
+    const evicted = seen.current?.evicted === true;
+    const staleRef = React.useRef(false);
+    staleRef.current = Boolean(projection?.historyStale);
+    // The model's read (one at a time): the next older page, joining a read of this run already under way (the
+    // controller's). Its answer goes to the model with its generation, and `pages` makes the coverage effect look again
+    // at what the timeline keeps then. No timer, no polling.
+    const readOlder = (generation, first) => {
         const at = life.current;
-        let restart = Boolean(projection?.historyStale);
-        loader.current = (async () => {
-            for (let page = 0; ; page += 1) {
-                if (life.current !== at || !timelineSeekWantsPage(seekRef.current, loadedNow())) return;
-                if (page >= TIMELINE_OLDER_PAGES_MAX) { stepSeek({ type: "failed", reason: "cap" }); return; }
-                const result = await controller.loadOlderWorkflowHistory(sessionId, restart ? { restart: true } : { continueOlder: true })
-                    .catch(failure => ({ ok: false, reason: "failed", error: String(failure?.message ?? failure) }));
-                restart = false;
+        Promise.resolve(typeof controller.loadOlderWorkflowHistory === "function"
+            ? controller.loadOlderWorkflowHistory(sessionId, first && staleRef.current ? { restart: true } : { continueOlder: true })
+            : { ok: false, reason: "failed" })
+            .catch(failure => ({ ok: false, reason: "failed", error: String(failure?.message ?? failure) }))
+            .then(answer => {
                 if (life.current !== at) return;
-                if (result?.ok || result?.reason === "none" || result?.reason === "discarded") continue;
-                if (seekRef.current) stepSeek({ type: "failed", reason: result?.reason ?? "failed", error: result?.error ?? null });
-                return;
-            }
-        })().finally(() => {
-            loader.current = null;
-            // A seek set while the last page was answered: look again.
-            if (life.current === at && timelineSeekWantsPage(seekRef.current, loadedNow())) runLoader();
-        });
+                const ok = Boolean(answer?.ok) || answer?.reason === "none" || answer?.reason === "discarded";
+                stepSeek({ type: "settled", generation, ok, reason: answer?.reason ?? "failed", error: answer?.error ?? null });
+                setPages(count => count + 1);
+            });
     };
-    // Each render with a seek: covered now (the loaded visits reach its target, or none older is left), go where it says;
-    // else keep the loader going. Only the latest seek ever moves the view.
+    // After each render with a seek, and after each read answered: what the timeline keeps (its retained visits, the one
+    // coverage source) says where the seek lands, or the model asks for the next page.
     React.useEffect(() => {
-        if (!seekRef.current) return;
-        const step = stepSeek({ type: "loaded", oldestMs: frames[0]?.atMs ?? null, more: olderMore });
-        if (!step.go) { runLoader(); return; }
-        if (step.go.kind === "rewind") {
-            goTo(0);
-            // R3-1: the start, unless the timeline keeps only the newest visits.
-            if (seen.current?.evicted && frames.length > 1) setRewindShort({ why: workflowRewindShort("evicted") });
-        } else goTo(timelineIndexAt(frames, step.go.target));
-    }, [seek, frames, olderMore]);
-    const startSeek = (target, kind) => {
+        if (seekModel.current.seek) stepSeek({ type: "coverage", frames, evicted, more: olderMore });
+    }, [seek, frames, evicted, olderMore, pages]);
+    const startSeek = (target, kind, anchorId = null) => {
         setPlaying(false);
         const token = navigate();
-        stepSeek({ type: "seek", target, token, kind });
+        stepSeek({ type: "seek", target, token, kind, anchorId });
     };
     // UXP-TL-04: the slider places each visit by when it began, between the run's start (its session's creation; the oldest
     // visit seen when that is later or not known) and the newest visit, so a visit keeps its place while older visits load.
@@ -1326,9 +1314,10 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         frames, index: frame ? replayIndex : null, playing, ended, startMs,
         onGo: index => {
             setPlaying(false);
-            // UXP-TL-04: a Step back from the oldest visit loaded, while older ones exist, seeks the moment before it.
+            // UXP-TL-04: a Step back from the oldest visit loaded, while older ones exist, seeks the visit sorted just before
+            // it (round 4 A: by its id, so one begun in the same millisecond is not skipped; the thumb waits at it).
             if (index < 0) {
-                if (onOlder && frames.length) startSeek(frames[0].atMs - 1, "step");
+                if (onOlder && frames.length) startSeek(frames[0].atMs, "step", frames[0].nodeExecutionId);
                 return;
             }
             navigate();
@@ -1634,9 +1623,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
 /**
  * UXP-TL-04: every visit of the shown run the timeline has seen, by id (the newest copy of each), as `seen` (from the last
  * call; a new run starts afresh) with `list`. The loaded visits change at both ends while a run runs; these do not lose one.
- * At most WORKFLOW_TIMELINE_VISITS_KEPT are kept (the oldest beginnings first to go). Pure but for reusing `seen`'s map.
+ * At most `keep` (WORKFLOW_TIMELINE_VISITS_KEPT) are kept (the oldest first to go). Pure but for reusing `seen`'s map.
  */
-export function workflowTimelineVisits(seen, runId, executions) {
+export function workflowTimelineVisits(seen, runId, executions, keep = WORKFLOW_TIMELINE_VISITS_KEPT) {
     const kept = seen && seen.runId === runId ? seen : { runId, byId: new Map(), list: [] };
     let changed = kept !== seen;
     for (const item of Array.isArray(executions) ? executions : []) {
@@ -1644,19 +1633,18 @@ export function workflowTimelineVisits(seen, runId, executions) {
         if (kept.byId.get(item.id) !== item) { kept.byId.set(item.id, item); changed = true; }
     }
     let evicted = kept.evicted === true;
-    if (kept.byId.size > WORKFLOW_TIMELINE_VISITS_KEPT) {
+    if (kept.byId.size > keep) {
         const ms = item => { const at = Date.parse(item?.enteredAt ?? ""); return Number.isFinite(at) ? at : -Infinity; };
-        const order = [...kept.byId.values()].sort((a, b) => ms(a) - ms(b));
-        for (const item of order.slice(0, kept.byId.size - WORKFLOW_TIMELINE_VISITS_KEPT)) kept.byId.delete(item.id);
+        const ordinal = item => (Number.isSafeInteger(item?.ordinal) ? item.ordinal : 0);
+        // Round 4 (A): the replay frames' order (time, visit number, id), so every visit let go sorts before every one kept.
+        const order = [...kept.byId.values()].sort((a, b) => ms(a) - ms(b) || ordinal(a) - ordinal(b) || a.id.localeCompare(b.id));
+        for (const item of order.slice(0, kept.byId.size - keep)) kept.byId.delete(item.id);
         changed = true;
         evicted = true;
     }
     // Review R3-1: `evicted` once a visit was let go, so the oldest kept may not be the run's first.
     return changed ? { runId, byId: kept.byId, list: [...kept.byId.values()], evicted } : kept;
 }
-
-/** UXP-TL-04: the most older pages one Step back (or one Full rewind) reads to find the visit before the oldest loaded. */
-export const TIMELINE_OLDER_PAGES_MAX = 25;
 
 /** UXP-TL-04: the most visits the timeline keeps of one run. */
 export const WORKFLOW_TIMELINE_VISITS_KEPT = 20_000;
@@ -1672,18 +1660,6 @@ export function timelineScale(frames, startMs = null) {
     const min = Number.isFinite(startMs) ? Math.min(startMs, first) : first;
     const max = list.at(-1).atMs;
     return { min, max: max > min ? max : min + 1 };
-}
-
-/**
- * UXP-TL-04: the visit a slider value (epoch milliseconds) shows: the last visit that began at or before it (the first
- * when it is before every one); the right end (the newest visit, or past it) is Live, as timelineVisitAt reads it. Pure.
- */
-export function timelineIndexAt(frames, value) {
-    const list = Array.isArray(frames) ? frames : [];
-    if (!list.length || !Number.isFinite(value)) return list.length - 1;
-    let at = 0;
-    for (let index = 0; index < list.length; index += 1) if (list[index].atMs <= value) at = index;
-    return at;
 }
 
 /**

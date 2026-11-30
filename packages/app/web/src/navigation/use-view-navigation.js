@@ -5,7 +5,8 @@ import {
     workflowHighlightedSessionId, workflowRowTitle, workflowTabScreenOf,
 } from "pilotswarm/ui-core";
 import {
-    cleanView, createViewHistory, navigationShortcut, reloadReadySessionId, staleViewEntry, viewKey, workflowTabOnReload, workflowTabPatch,
+    cleanView, createViewHistory, navigationShortcut, reloadReadySessionId, settleViewHistory, viewKey, workflowTabOnReload, workflowTabPatch,
+    workflowTabSnapshot,
 } from "./view-history.js";
 
 function capture(controller, moa) {
@@ -45,8 +46,8 @@ function workflowTabOf(state) {
     const gone = state.sessions.goneIds ?? [];
     const contextRun = context.workflowId && !gone.includes(context.workflowId) ? context.workflowId : null;
     const shown = state.ui.workflowTabsShown?.[ownerId] ?? workflowTabScreenOf({ tabView: tab?.view ?? null, runId: contextRun });
-    return { ownerId, workflowId: tab?.workflowId ?? null, definition: tab?.definition ?? null, sessionDefinitionId: tab?.sessionDefinitionId ?? null,
-        view: tab?.view ?? null, sessionRevision: tab?.sessionRevision ?? null, screen: shown.screen ?? null, runId: shown.runId ?? null };
+    // Round 4 (B): with the definition and revision the tab resolved and displayed.
+    return workflowTabSnapshot({ ownerId, tab, shown });
 }
 /** The Workflow row selected under the active session, or null. */
 function workflowRowOf(state) {
@@ -189,7 +190,10 @@ export function useViewNavigation(controller, moa) {
         controller.dispatch({ type: "files/pane", open: false });
         controller.dispatch({ type: "files/fullscreen", fullscreen: false });
         // Review UI-8: a Workflow view selects that Workflow (its session in the middle, the Workflow in the right block).
-        const target = view.workflowRowId && controller.getState().sessions.byId[view.workflowRowId] ? view.workflowRowId : view.sessionId;
+        // Round 4 (B): a Workflow known gone is never selected again; its place shows under its owner.
+        const known = controller.getState().sessions;
+        const target = view.workflowRowId && known.byId[view.workflowRowId] && !known.goneIds?.includes?.(view.workflowRowId)
+            ? view.workflowRowId : view.sessionId;
         if (target) {
             controller.loadSession(target).catch(unavailable);
             controller.dispatch({ type: "sessions/navigationIntent", sessionId: target });
@@ -248,15 +252,12 @@ export function useViewNavigation(controller, moa) {
     // that can no longer be shown are dropped, and places next to each other that are now the same are merged (the newest
     // snapshot kept, the current place on the merged one).
     const settle = React.useCallback((history, state, whole) => {
-        let changed = false;
-        if (whole) changed = history.replace(capture(controller, latest.current));
-        else if (history.current?.mode === "workspace" && history.current.sessionId === state.sessions.activeSessionId) {
-            // Only a change of screen is reconciled here: the same screen keeps its place as saved (a reload's fresh tab state
-            // says less than the place it restores). A gesture or a move refreshes the snapshot itself.
-            const shown = { ...history.current, workflowTab: workflowTabOf(state), workflowRowId: workflowRowOf(state) };
-            if (viewKey(shown) !== viewKey(history.current)) changed = history.replace(shown);
-        }
-        return history.prune(entry => staleViewEntry(entry, state.sessions.goneIds)) || changed;
+        // Before a move, the whole current view; else the Workflow tab's place in the current view, when it is the active
+        // session's (settleViewHistory reconciles only a change of screen then).
+        const shown = whole ? capture(controller, latest.current)
+            : history.current?.mode === "workspace" && history.current.sessionId === state.sessions.activeSessionId
+                ? { ...history.current, workflowTab: workflowTabOf(state), workflowRowId: workflowRowOf(state) } : null;
+        return settleViewHistory(history, shown, state.sessions.goneIds, { whole });
     }, [controller]);
     const move = React.useCallback(delta => {
         const history = data.current?.history;

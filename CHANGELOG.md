@@ -28,8 +28,11 @@
 - Portal: Back and Forward keep one place per screen shown (Definition, the
   Workflows list or Run, keyed on what the Workflow tab rendered, a Run
   opened from the session list too). The current place is reconciled to what
-  is shown; places of a deleted Workflow are dropped; places next to each
-  other that become the same are merged, keeping the newest.
+  is shown; a deleted Workflow's Runs are dropped, while a Definition or list
+  reached from it stays (under its owner); places next to each other that
+  become the same are merged, keeping the newest, also after a reload. A
+  place keeps the definition and revision it displayed, so Back shows it even
+  if another definition has become the default since.
 - Portal (phones): opening or closing the panes keeps the graph's zoom (it
   had fitted the whole graph into the room left, 10 x 3 px nodes on a 320 px
   phone) and moves the selected step, else the replay's or the latest one,
@@ -72,8 +75,11 @@
   they load (Full forward, on also from Live, ends it), a newer seek replaces
   the moment sought, and only the latest moves the view. If a page fails or
   25 pages run out, the view stays and the status adds "the start could not
-  be loaded" (press again to go on). A node selected, another Workflow or
-  leaving the view also ends a seek; pages arriving after it only load.
+  be loaded" (press again to go on). A moment older than the 20,000 steps the
+  timeline keeps shows the oldest kept at once, with the same words. Step back
+  shows the step just before, also one begun in the same millisecond. A node
+  selected, another Workflow or leaving the view also ends a seek; pages
+  arriving after it only load.
 - Portal: a Workflow's Re-run split (⟳ ▾) is two icons at the end of its
   second header row, in the style of VS Code's debug toolbar: Step re-run
   ("Re-run from <node> (visit n)…") and Full re-run (Run again…, Restart in

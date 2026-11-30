@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-    createViewHistory, cleanView, navigationShortcut, reloadReadySessionId, viewKey, workflowScreen, workflowTabOnReload, workflowTabPatch,
+    createViewHistory, cleanView, navigationShortcut, reloadReadySessionId, reviseViewEntry, viewKey, workflowScreen, workflowTabOnReload,
+    workflowTabPatch,
 } from "../src/navigation/view-history.js";
 const view = id => cleanView({ mode: "workspace", sessionId: String(id) });
 
@@ -190,7 +191,8 @@ test("a view keeps the Workflow row, the right block's tab and the Workflow tab 
     assert.notEqual(viewKey(both), viewKey(cleanView({ ...both, workflowTab: { ownerId: "owner-1", workflowId: null, definition: "report-flow", view: "definition" } })),
         "the Definition view is a place of its own (UX test 2026-11-30)");
     const restored = createViewHistory(JSON.stringify({ version: 1, entries: [both], index: 0 }));
-    assert.deepEqual(restored.current, both);
+    // Round 4 (B): a place stored without a count is given its order.
+    assert.deepEqual(restored.current, { ...both, seq: 1 });
 });
 
 test("a saved view keeps canvas slots 1-10; anything else falls back to slot 1", () => {
@@ -220,9 +222,11 @@ test("ux-tester-fixes 2, 8: screen keys, the revision kept, stale places pruned"
     const history = createViewHistory(null);
     for (const view of [list, run, list, chosenDefinition, run, list]) history.visit(view);
     assert.equal(history.entries.length, 6);
-    const gone = (entry) => entry.workflowTab?.screen === "run" && entry.workflowTab.workflowId === "wf-3";
+    // Round 4 (B): only the Runs of the gone Workflow are dropped; the lists stay, without it.
+    const gone = (entry) => reviseViewEntry(entry, ["wf-3"]);
     assert.equal(history.prune(gone), true);
     assert.deepEqual(history.entries.map((entry) => entry.workflowTab.screen), ["list", "definition", "list"]);
+    assert.deepEqual(history.entries.map((entry) => entry.workflowTab.workflowId), [null, null, null]);
     assert.equal(history.index, 2);
     assert.equal(history.move(-1).workflowTab.screen, "definition");
     assert.equal(history.prune(gone), false);

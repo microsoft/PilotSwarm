@@ -2778,6 +2778,57 @@ test("header: a Run opened from the session list's row is skipped by Back once t
     for (let at = 1; at < seen.length; at += 1) expect(seen[at], JSON.stringify(seen)).not.toBe(seen[at - 1]);
 });
 
+// Review ux-tester-fixes round 4 (B): a deleted Workflow's Runs are dropped from Back and Forward, but the Definition reached
+// from its Run (its row still highlighted) stays a place, under its owner: List → Run #3 → Definition → Run #3, delete #3:
+// Back shows the Definition, then the list, never #3.
+// Selector: npx playwright test test/e2e/workflow-rerun.spec.mjs -g "Definition reached from" (from packages/app/web, after build).
+test("header: the Definition reached from a Run stays a Back stop once that Workflow is deleted", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const state = await routeRerun(page, { rerunDone: true });
+    await page.route("**/me/profile", (route) => route.fulfill({ json: { ok: true, result: { isAdmin: false, profileSettings: { sessionOwnerFilter: { all: true } } } } }));
+    await page.route("**/api/v1/bootstrap", (route) => route.fulfill({ json: { ok: true, result: {
+        auth: { principal: { provider: "none", subject: "test", email: "test@example.com", displayName: "Test User" },
+            authorization: { allowed: true, role: "user", reason: "test", matchedGroups: [] } },
+        workflows: { schema: 1, enabled: true, rerun: true } } } }));
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+    const main = workflowTab(page);
+    await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
+    const views = main.getByRole("group", { name: "Definition, Workflows or Run" });
+    const back = page.getByRole("button", { name: /^Back.*\((Alt|Option)\+/ });
+    const run3 = main.locator(`.ps-wf-body[data-session-id="${W3}"]`);
+    const screen = async () => {
+        for (const action of ["show-definition", "show-workflows", "show-run"]) {
+            if (await views.locator(`[data-action="${action}"]`).getAttribute("aria-pressed") === "true") return action;
+        }
+        return null;
+    };
+    await views.locator('[data-action="show-workflows"]').click();
+    await expect.poll(screen).toBe("show-workflows");
+    await main.getByRole("button", { name: "Open provision-cluster #3", exact: true }).click();
+    await expect(run3).toBeVisible();
+    await views.locator('[data-action="show-definition"]').click();
+    await expect.poll(screen).toBe("show-definition");
+    await views.locator('[data-action="show-run"]').click();
+    await expect(run3).toBeVisible();
+    state.definitionsFail = true;
+    await page.getByRole("button", { name: "Terminate — stop, cancel or delete this Workflow", exact: true }).click();
+    await page.locator('.ps-modal [data-action="delete"]').click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+    await page.waitForTimeout(300);
+    const seen = [await screen()];
+    for (let press = 0; press < 3 && await back.isEnabled(); press += 1) {
+        await back.click();
+        await page.waitForTimeout(300);
+        expect(await run3.count(), `Back ${press + 1}: not the deleted Workflow`).toBe(0);
+        seen.push(await screen());
+    }
+    expect(seen.slice(0, 3), JSON.stringify(seen)).toEqual(["show-workflows", "show-definition", "show-workflows"]);
+    expect(errors).toEqual([]);
+});
+
 // Review header-two-rows F2: Run never points at a Workflow that is gone: deleting the one shown leaves the list and Run off.
 test("header: deleting the Workflow shown turns Run off (\"Open a Workflow from the list\"); it never reopens a gone Workflow", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });

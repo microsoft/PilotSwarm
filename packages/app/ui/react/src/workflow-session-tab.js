@@ -82,7 +82,7 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
     const revision = definition ? sessionShownRevision(definition, tab.sessionRevision === "newest" ? definition.currentRevision
         : Number.isSafeInteger(tab.sessionRevision) ? tab.sessionRevision : found?.workflow?.revision ?? found?.draft?.revision ?? null) : null;
     useWorkflowTabShown(controller, key, { screen: shownScreen.screen, runId: shownScreen.runId, definitionId: definition?.definitionId ?? null,
-        revision: Number.isSafeInteger(revision) ? revision : null });
+        revision: Number.isSafeInteger(revision) ? revision : null, field: "sessionDefinitionId" });
     const openWorkflow = React.useCallback(id => {
         // Review header-two-rows F2: a Workflow known gone (deleted) is never stored, nor put over the one remembered.
         if (id && goneIds?.includes?.(id)) return;

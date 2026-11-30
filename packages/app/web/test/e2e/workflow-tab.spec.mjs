@@ -3860,13 +3860,14 @@ test("UXP-TL-04: Step back on a long running run moves the thumb left every time
 /**
  * Review header-two-rows R3-1, R3-2: a running run of `total` visits (poll and pause in turn, 2 s apart) whose read model
  * holds the newest 4 and pages older ones 4 at a time behind a cursor. `state.fail(n)` makes the n-th cursor read fail;
- * `state.hold(n)` holds the n-th cursor read until `state.release()`. `state.reads` counts the cursor reads.
+ * `state.hold(n)` holds the n-th cursor read until `state.release()`. `state.reads` counts the cursor reads. `msOf(i)`
+ * (optional) gives the i-th visit's start, in ms after the run's.
  */
-async function rewindFixture(page, total) {
+async function rewindFixture(page, total, { msOf = i => 1_000 + i * 2_000 } = {}) {
     const BASE = Date.parse("2026-11-09T05:00:00.000Z");
     const at = ms => new Date(BASE + ms).toISOString();
     const visits = Array.from({ length: total }, (_, i) => ({ id: `nx-${i % 2 ? "pause" : "poll"}-${Math.floor(i / 2) + 1}`,
-        stateId: i % 2 ? "pause" : "poll", ordinal: Math.floor(i / 2) + 1, ms: 1_000 + i * 2_000 }));
+        stateId: i % 2 ? "pause" : "poll", ordinal: Math.floor(i / 2) + 1, ms: msOf(i) }));
     let seqs = 0;
     const event = (eventType, data, ms) => ({ sessionId: WORKFLOW_ID, seq: ++seqs, eventType, createdAt: at(ms), data: { runId: "run-1", ...data } });
     const events = [event("workflow.started", { ...FIXTURE_EVENTS[0].data }, 0)];
@@ -4744,6 +4745,32 @@ test("timeline: Full forward from Live ends a seek still loading; a Step back fr
     await expect.poll(async () => Number(await slider.inputValue()), { timeout: 10_000 }).toBeLessThan(before);
     await expect(bar).toHaveAttribute("data-mode", "history");
     expect(Number(await slider.inputValue())).toBeGreaterThanOrEqual(min);
+    expect(errors).toEqual([]);
+});
+
+// Review ux-tester-fixes round 4 (A): a Step back from the oldest visit loaded shows the visit sorted just before it, by its id,
+// also when that one began in the same millisecond and waits on the next older page with earlier visits (40 visits; "pause
+// visit 18" begins with "poll visit 19", the oldest of the 4 loaded; its page also holds "poll visit 18", 2 s earlier).
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "same millisecond" (from packages/app/web, after build).
+test("timeline: a Step back from the oldest loaded shows the visit begun in the same millisecond, read from the next page", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 40, { msOf: i => 1_000 + (i === 35 ? 36 : i) * 2_000 });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const { bar, words, button } = timelineOf(workflowTab(page));
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    // From Live to the oldest loaded (poll visit 19): three steps, nothing read.
+    for (let press = 0; press < 3; press += 1) await button("Step back").click();
+    await expect(words).toContainText("poll visit 19");
+    expect(state.reads).toBe(0);
+    await button("Step back").click();
+    await expect.poll(() => state.reads).toBe(1);
+    await expect(words).toContainText("pause visit 18");
+    await expect(bar).toHaveAttribute("data-mode", "history");
+    // And on, one visit at a time: the one 2 s earlier.
+    await button("Step back").click();
+    await expect(words).toContainText("poll visit 18");
     expect(errors).toEqual([]);
 });
 

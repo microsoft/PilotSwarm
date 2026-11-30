@@ -594,17 +594,24 @@ lists them; a connection without them keeps the stage 1 grouping above):
     timeline still keeps the first visit (it keeps 20,000).
   - **Seeking older visits.** A tap on the track before the oldest visit
     loaded, **Full rewind** (the run's start) and **Step back** from the
-    oldest visit loaded (the moment before it) are one kind of step: a seek
-    (`workflow-timeline-seek.js`). While it loads, the view stays where it was
-    (Live, Latest or the visit shown), the thumb waits at the moment sought,
-    and **Full forward** is on (also from Live) to end it. One loader reads
-    the older pages, joining a read already under way (the controller answers
-    a second caller with the read in flight; there is no polling). A newer
-    seek replaces the moment sought and the loader goes on; only the latest
-    moves the view, once a loaded visit reaches it (or none older is left).
-    If a page fails or 25 pages run out, the seek ends where the view is and
-    the status adds "— the start could not be loaded", with the reason in its
-    tooltip; another press goes on. Full forward, Live, Play, a step or a node
+    oldest visit loaded (the visit sorted just before it, by its id: time,
+    then visit number, then id, so one begun in the same millisecond is not
+    skipped) are one kind of step: a seek (`workflow-timeline-seek.js`, one
+    pure reducer that also owns the loader: one read at a time, by
+    generation). While it loads, the view stays where it was (Live, Latest or
+    the visit shown), the thumb waits at the moment sought, and **Full
+    forward** is on (also from Live) to end it. Each read joins one already
+    under way (the controller answers a second caller with the read in
+    flight; there is no polling). A newer seek replaces the moment sought and
+    the read goes on; only the latest moves the view. Where a seek lands is
+    read from the visits the timeline KEEPS (at most 20,000), after each
+    render and each read answered: a moment is reached when a kept visit began
+    before it (every visit of a millisecond is then loaded) or none older is
+    left. A moment older than the oldest visit kept, once older ones were let
+    go, lands on the oldest kept at once, never reading on. If a page fails,
+    25 pages run out or the moment was let go, the seek ends and the status
+    adds "— the start could not be loaded", with the reason in its tooltip;
+    another press goes on. Full forward, Live, Play, a step or a node
     chosen ends a seek; so does leaving the run (another Workflow, another
     view). Pages that arrive afterwards only load. The guarantee: after that
     cleanup the UI starts no new paging batch. A
