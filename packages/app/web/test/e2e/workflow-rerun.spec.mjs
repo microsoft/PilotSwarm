@@ -19,6 +19,7 @@ import path from "node:path";
 import { startStubServer } from "./stub-server.mjs";
 import { collectPageErrors } from "./page-errors.mjs";
 import { DIALOG_SIZES, SHELLS, dialogFontShift, dialogReach, expectDialogContract, expectPhoneFontShift } from "./dialog-reach.mjs";
+import { openWorkflowPanel } from "./workflow-panel.mjs";
 
 const AGENT_ID = "11111110-2222-3333-4444-555555555557";
 const W1 = "d1111111-2222-3333-4444-555555555555";
@@ -343,18 +344,21 @@ async function openWorkflow(page, number) {
     return main;
 }
 
-/** A step's Node panel: a click on a desktop; on a phone a tap selects it and a second tap opens the panel as a sheet. */
+/**
+ * A step's Node panel. Owner 2026-11-30T04:30Z: a click or tap only selects the step; the panel opens from its Node tab (on
+ * a phone, from Panes, whose sheet then shows Node).
+ */
 async function inspect(main, id, phone) {
     const card = graphOf(main).getByRole("button", { name: `Inspect ${id}`, exact: true });
     await card.click();
+    await expect(card).toHaveAttribute("aria-pressed", "true");
+    const node = main.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab", { name: "Node", exact: true });
     if (phone) {
         const sheet = main.locator(".ps-wf-panel.is-sheet");
-        if (!(await sheet.waitFor({ state: "visible", timeout: 500 }).then(() => true, () => false))) {
-            await expect(card).toHaveAttribute("aria-pressed", "true");
-            await card.click();
-        }
+        if (!(await sheet.isVisible())) await main.getByRole("button", { name: "Panes", exact: true }).click();
         await expect(sheet).toBeVisible();
-    }
+        if ((await node.getAttribute("aria-selected")) !== "true") await node.click();
+    } else if ((await node.getAttribute("aria-selected")) !== "true") await node.click();
     const panel = main.locator(".ps-wf-node").filter({ visible: true });
     await expect(panel.locator(".ps-wf-node-head strong")).toHaveText(id);
     return panel;
@@ -447,12 +451,14 @@ test("entry points (desktop): the failure banner, the Node panel and the timelin
     await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(sheet).toHaveCount(0);
 
-    // The Node panel: a visit before the failure.
+    // Owner 2026-11-30T04:30Z: the Node panel has no Re-run from here…; the header's Step re-run re-runs the step selected.
     const panel = await inspect(main, "plan", false);
-    const fromNode = panel.locator('[data-action="rerun-from-node"]');
-    await expect(fromNode).toBeEnabled();
-    await expect(fromNode).toHaveAttribute("data-execution", "nx-plan-1");
-    await fromNode.click();
+    await expect(panel.locator('[data-action="rerun-from-node"]')).toHaveCount(0);
+    const stepRerun = main.locator('.ps-wf-bar.is-run [data-action="rerun-step"]');
+    await expect(stepRerun).not.toHaveAttribute("aria-disabled", "true");
+    await expect(stepRerun).toHaveAttribute("data-execution", "nx-plan-1");
+    await expect(stepRerun).toHaveAccessibleDescription("Re-run from plan (visit 1)…");
+    await stepRerun.click();
     await expect.poll(() => state.plans.at(-1).query).toEqual({ executionId: "nx-plan-1" });
     await expect(sheet.locator('[data-field="rerun-from"]')).toHaveText("plan · visit 1");
     await expect(sheet.getByRole("radio", { name: "Keep this step's result and go on", exact: true })).toBeChecked();
@@ -460,30 +466,30 @@ test("entry points (desktop): the failure banner, the Node panel and the timelin
     await sheet.getByRole("button", { name: "Close", exact: true }).click();
     await expect(sheet).toHaveCount(0);
 
-    // The timeline: Live offers nothing; a visit shown in history does.
+    // The timeline: no Re-run button, in Live or in history; Step re-run re-runs the visit the timeline shows.
     const timeline = main.getByRole("group", { name: "Timeline" });
     await expect(timeline.locator('[data-action="rerun-from-timeline"]')).toHaveCount(0);
     const back = timeline.locator('[data-action="replay-back"]');
     const latest = timeline.locator('[data-action="replay-live"]');
-    // Owner 2026-11-29: the timeline is one row in Live and in history, Latest at its right end, so it keeps one height
-    // and Step back stays under the pointer.
+    // Owner 2026-11-29: the timeline is one row in Live and in history, so it keeps one height and Step back stays under the
+    // pointer. Owner 2026-11-30T04:30Z: its icons never move (Full forward is off in Live, never gone).
     const middle = box => box.y + box.height / 2;
     const backLive = await back.boundingBox();
     const barLive = await timeline.boundingBox();
-    expect(Math.abs(middle(await latest.boundingBox()) - middle(backLive))).toBeLessThanOrEqual(1);
+    const latestLive = await latest.boundingBox();
+    expect(Math.abs(middle(latestLive) - middle(backLive))).toBeLessThanOrEqual(1);
+    await expect(latest).toHaveAttribute("aria-disabled", "true");
     await back.click();
     await expect(timeline).toHaveAttribute("data-mode", "history");
-    const fromTimeline = timeline.locator('[data-action="rerun-from-timeline"]');
-    await expect(fromTimeline).toBeEnabled();
+    await expect(timeline.locator('[data-action="rerun-from-timeline"]')).toHaveCount(0);
+    await expect(latest).not.toHaveAttribute("aria-disabled", "true");
     const backHistory = await back.boundingBox();
     expect(Math.abs(backHistory.x - backLive.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(backHistory.y - backLive.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs((await latest.boundingBox()).x - latestLive.x)).toBeLessThanOrEqual(1);
     expect(Math.abs((await timeline.boundingBox()).height - barLive.height)).toBeLessThanOrEqual(1);
-    const rerunBox = await fromTimeline.boundingBox();
-    const latestBox = await latest.boundingBox();
-    for (const box of [rerunBox, latestBox]) expect(Math.abs(middle(box) - middle(backHistory))).toBeLessThanOrEqual(1);
-    expect(rerunBox.x + rerunBox.width).toBeLessThanOrEqual(latestBox.x + 0.5);
-    await fromTimeline.click();
+    await expect(graphOf(main).locator(".ps-wf-graph-status")).toHaveText(/^Replay · /);
+    await stepRerun.click();
     const asked = state.plans.at(-1).query;
     expect(Object.keys(VISITS)).toContain(asked.executionId);
     await expect(sheet.locator('[data-field="rerun-from"]')).toHaveText(`${VISITS[asked.executionId]} · visit 1`);
@@ -514,15 +520,15 @@ test("entry points (phone): the failure banner and the Node panel open a bottom 
     await expect(sheet).toHaveCount(0);
 
     const panel = await inspect(main, "provision", true);
-    const fromNode = panel.locator('[data-action="rerun-from-node"]');
-    await expect(fromNode).toBeEnabled();
-    expect((await fromNode.boundingBox()).height).toBeGreaterThanOrEqual(44 - 0.01);
-    await fromNode.click();
+    await expect(panel.locator('[data-action="rerun-from-node"]')).toHaveCount(0);
+    await main.getByRole("button", { name: "← Graph", exact: true }).click();
+    const stepRerun = main.locator('.ps-wf-bar.is-run [data-action="rerun-step"]');
+    expect(Math.min(...Object.values(await stepRerun.boundingBox()).slice(2))).toBeGreaterThanOrEqual(44 - 0.01);
+    await stepRerun.click();
     await expect.poll(() => state.plans.at(-1).query).toEqual({ executionId: "nx-provision-1" });
     await expect(sheet).toHaveClass(/is-sheet/);
     await sheet.getByRole("button", { name: "Close", exact: true }).click();
     await expect(sheet).toHaveCount(0);
-    await main.getByRole("button", { name: "← Graph", exact: true }).click();
     const timeline = main.getByRole("group", { name: "Timeline" });
     await timeline.locator('[data-action="replay-back"]').click();
     await expect(timeline).toHaveAttribute("data-mode", "history");
@@ -530,8 +536,9 @@ test("entry points (phone): the failure banner and the Node panel open a bottom 
     expect(errors).toEqual([]);
 });
 
-// Owner 2026-11-28: the mobile layout (920 px or less), not only a phone, re-runs from the header's Re-run options.
-test("entry points (mobile layout, 800 px): the timeline offers no Re-run from here…; the header's Re-run options offer the visit shown", async ({ page }) => {
+// Owner 2026-11-28: the mobile layout (920 px or less), not only a phone, re-runs from the header. Owner 2026-11-30T04:30Z:
+// its Step re-run offers the visit the timeline shows.
+test("entry points (mobile layout, 800 px): the timeline offers no Re-run from here…; the header's Step re-run offers the visit shown", async ({ page }) => {
     await page.setViewportSize({ width: 800, height: 900 });
     const errors = watchErrors(page);
     const state = await routeRerun(page);
@@ -540,52 +547,56 @@ test("entry points (mobile layout, 800 px): the timeline offers no Re-run from h
     await timeline.locator('[data-action="replay-back"]').click();
     await expect(timeline).toHaveAttribute("data-mode", "history");
     await expect(main.locator('[data-action="rerun-from-timeline"]')).toHaveCount(0);
-    await main.getByRole("button", { name: "Re-run options", exact: true }).click();
-    const item = main.getByRole("menuitem", { name: "Re-run from plan · visit 1…", exact: true });
+    const item = main.getByRole("button", { name: "Step re-run", exact: true });
     await expect(item).toHaveAttribute("data-execution", "nx-plan-1");
-    await expect(item).toHaveAttribute("aria-disabled", "false");
+    await expect(item).not.toHaveAttribute("aria-disabled", "true");
+    await expect(item).toHaveAccessibleDescription("Re-run from plan (visit 1)…");
     await item.click();
     await expect.poll(() => state.plans.at(-1)?.query).toEqual({ executionId: "nx-plan-1" });
     expect(errors).toEqual([]);
 });
 
-test("the header caret opens the right plan for a failure or a selected node", async ({ page }) => {
+// Owner 2026-11-30T04:30Z: Step re-run (left of Full re-run, at the row's end) is off until a step is selected, and says so; then
+// it opens the plan for that step's visit; the keyboard reaches it in order; Full re-run (Run again…) still opens Start.
+test("Step re-run: off without a step, then the selected step's plan; Full re-run is Run again…, at the row's end", async ({ page }) => {
     await page.setViewportSize(DESKTOP);
     const errors = watchErrors(page);
     const state = await routeRerun(page);
     const main = await openWorkflow(page, 2);
-    const caret = main.getByRole("button", { name: "Re-run options", exact: true });
+    const bar = main.locator(".ps-wf-bar.is-run");
+    const step = bar.getByRole("button", { name: "Step re-run", exact: true });
+    const full = bar.getByRole("button", { name: "Run again…", exact: true });
     const sheet = sheetOf(page);
-    const menu = main.getByRole("menu", { name: "Re-run options", exact: true });
-    await main.locator('[data-action="run-again-dialog"]').click();
+    // The two icons are the row's last, Step re-run first.
+    const [stepBox, fullBox] = [await step.boundingBox(), await full.boundingBox()];
+    expect(stepBox.x + stepBox.width).toBeLessThanOrEqual(fullBox.x + 0.5);
+    expect(await bar.evaluate((row) => [...row.querySelectorAll("button")].filter((b) => b.getClientRects().length).at(-1)?.getAttribute("aria-label")))
+        .toBe("Run again…");
+    await expect(full).toHaveAttribute("data-tone", "success");
+    await expect(bar.locator('[data-action="run-again-menu"], [role="menu"]')).toHaveCount(0);
+    await full.click();
     const start = page.getByRole("dialog", { name: "Run provision-cluster again", exact: true });
     await expect(start).toBeVisible();
-    await expect(menu).toBeHidden();
     await page.keyboard.press("Escape");
     await expect(start).toBeHidden();
-    await caret.focus();
-    await caret.press("ArrowDown");
-    const failure = menu.getByRole("menuitem", { name: "Re-run from the failure…", exact: true });
-    await expect(failure).toBeFocused();
-    await failure.press("Escape");
-    await expect(menu).toBeHidden();
-    await expect(caret).toBeFocused();
-    await caret.press("Enter");
-    await failure.press("Enter");
-    await expect.poll(() => state.plans.at(-1)?.query).toEqual({});
+    await expect(step).toHaveAttribute("aria-disabled", "true");
+    await expect(step).toHaveAccessibleDescription("Select a step in the graph to re-run from it");
+    await step.dispatchEvent("click");
+    expect(state.plans).toEqual([]);
+    // Selecting the step does not open the panel; Step re-run then names it and opens its plan (keyboard too).
+    await graphOf(main).getByRole("button", { name: "Inspect provision", exact: true }).click();
+    await expect(main.locator(".ps-wf-node")).toHaveCount(0);
+    await expect(step).toHaveAccessibleDescription("Re-run from provision (visit 1)…");
+    await step.focus();
+    await step.press("Enter");
+    await expect.poll(() => state.plans.at(-1)?.query).toEqual({ executionId: "nx-provision-1" });
     await expect(sheet).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(sheet).toBeHidden();
-    await expect(caret).toBeFocused();
-
-    await inspect(main, "provision", false);
-    await caret.click();
-    await menu.getByRole("menuitem", { name: "Re-run from provision · visit 1…", exact: true }).click();
-    await expect.poll(() => state.plans.at(-1)?.query).toEqual({ executionId: "nx-provision-1" });
     expect(errors).toEqual([]);
 });
 
-test("on a phone the header caret opens the timeline visit in the re-run sheet", async ({ page }) => {
+test("on a phone, Step re-run opens the timeline visit shown in the re-run sheet", async ({ page }) => {
     await page.setViewportSize(PHONE);
     const errors = watchErrors(page);
     const state = await routeRerun(page);
@@ -593,15 +604,12 @@ test("on a phone the header caret opens the timeline visit in the re-run sheet",
     const timeline = main.getByRole("group", { name: "Timeline" });
     await timeline.locator('[data-action="replay-back"]').click();
     await expect(timeline).toHaveAttribute("data-mode", "history");
-    const caret = main.getByRole("button", { name: "Re-run options", exact: true });
-    expect((await caret.boundingBox()).width).toBeGreaterThanOrEqual(44);
-    await caret.click();
-    const item = main.getByRole("menuitem", { name: "Re-run from plan · visit 1…", exact: true });
-    const box = await item.boundingBox();
-    expect(box.height).toBeGreaterThanOrEqual(44);
-    expect(box.x).toBeGreaterThanOrEqual(0);
+    const step = main.getByRole("button", { name: "Step re-run", exact: true });
+    const box = await step.boundingBox();
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44 - 0.01);
     expect(box.x + box.width).toBeLessThanOrEqual(PHONE.width);
-    await item.click();
+    await expect(step).toHaveAttribute("data-execution", "nx-plan-1");
+    await step.click();
     await expect.poll(() => state.plans.at(-1)?.query).toEqual({ executionId: "nx-plan-1" });
     await expect(sheetOf(page)).toHaveClass(/is-sheet/);
     expect(errors).toEqual([]);
@@ -1096,7 +1104,7 @@ for (const maximized of [false, true]) {
         expect(barBox.height).toBeLessThanOrEqual(52);
         expect(Math.abs(barBox.y - (headBox.y + headBox.height))).toBeLessThan(1);
         await expect(bar.getByRole("button", { name: /^Failed/ })).toBeVisible();
-        await expect(bar.locator('[data-action="run-again-menu"]')).toBeVisible();
+        for (const name of ["Step re-run", "Run again…"]) await expect(bar.getByRole("button", { name, exact: true })).toBeVisible();
         // No row of panel tabs; Panes controls the sheet, opens it at Node with the focus on its tab, then at the pane shown last.
         await expect(main.getByRole("tablist", { name: "Workflow panel" })).toHaveCount(0);
         const panes = bar.getByRole("button", { name: "Panes", exact: true });
@@ -1130,12 +1138,14 @@ for (const maximized of [false, true]) {
         expect(controlsBox.width).toBeGreaterThan(controlsBox.height);
         for (const name of ["Zoom out", "Zoom in", "Fit to screen"]) await expect(controls.getByRole("button", { name, exact: true })).toBeVisible();
         await expect(graph.locator(".react-flow__attribution")).toHaveCount(0);
-        // The timeline: no words beside the slider in Live; the time and visit in history.
+        // The timeline: no words beside the slider; the graph's status says Latest, then Replay with the time and visit.
         const timeline = main.getByRole("group", { name: "Timeline" });
-        await expect(timeline.locator(".ps-wf-replay-label")).toBeHidden();
+        await expect(timeline.locator(".ps-wf-replay-label")).toHaveCount(0);
+        const status = graph.getByRole("status");
+        await expect(status).toHaveText(/^Latest · /);
         await timeline.locator('[data-action="replay-back"]').click();
         await expect(timeline).toHaveAttribute("data-mode", "history");
-        await expect(timeline.locator(".ps-wf-replay-label")).toBeVisible();
+        await expect(status).toHaveText(/^Replay · \d{2}:\d{2}:\d{2} · \w+ visit \d+ · \d+ newer$/);
         expect(await compactChrome(main)).toEqual(CLEAN);
         // Workflows (one tap) shows the list; Run (one tap) the same Workflow again.
         await head.locator('[data-action="show-workflows"]').click();
@@ -1167,7 +1177,7 @@ for (const size of [PHONE, { width: 320, height: 640 }]) {
         await expect(timeline).toHaveAttribute("data-mode", "history");
         expect(await rect(), "while the finger is down").toEqual(live);
         await page.mouse.up();
-        await expect(timeline.locator(".ps-wf-replay-label")).toBeVisible();
+        await expect(graphOf(main).locator(".ps-wf-graph-status")).toHaveText(/^Replay · /);
         expect(await rect(), "after the drag").toEqual(live);
         expect(errors).toEqual([]);
     });
@@ -1181,9 +1191,15 @@ for (const maximized of [false, true]) {
         const main = await openWorkflow(page, 3);
         if (maximized) await main.locator(".ps-wf-tab-head").getByRole("button", { name: "Maximize canvas", exact: true }).click();
         const bar = main.locator(".ps-wf-bar.is-run");
-        for (const name of ["Pause", "Stop…", "Re-run options", "Panes"]) await expect(bar.getByRole("button", { name, exact: true })).toBeVisible();
-        // The split's Run again… half gives way; the menu offers it.
-        await expect(bar.locator('[data-action="run-again-dialog"]')).toBeHidden();
+        // Owner 2026-11-30T04:30Z: every action at 320 px, each a 44 px target, the row inside the screen.
+        for (const name of ["Pause", "Stop…", "Step re-run", "Run again…", "Panes"]) {
+            const button = bar.getByRole("button", { name, exact: true });
+            await expect(button).toBeVisible();
+            const box = await button.boundingBox();
+            expect(Math.min(box.width, box.height), `${name}: 44 px`).toBeGreaterThanOrEqual(44 - 0.01);
+            expect(box.x + box.width, `${name}: inside the screen`).toBeLessThanOrEqual(320 + 0.5);
+        }
+        expect(await bar.evaluate((row) => row.scrollWidth <= row.clientWidth + 1), "no overflow").toBe(true);
         // The state: its shape and time are shown, the time whole; the word is its name.
         const state = bar.getByRole("button", { name: /^Running · 2:0\d:\d{2}$/ });
         await expect(state).toBeVisible();
@@ -1216,9 +1232,8 @@ for (const maximized of [false, true]) {
         await page.keyboard.press("Escape");
         await expect(details).toBeHidden();
         await expect(state).toBeFocused();
-        // Run again… from the Re-run menu.
-        await bar.getByRole("button", { name: "Re-run options", exact: true }).click();
-        await bar.getByRole("menuitem", { name: "Run again…", exact: true }).click();
+        // Run again… (Full re-run), one tap.
+        await bar.getByRole("button", { name: "Run again…", exact: true }).click();
         await expect(page.getByRole("dialog", { name: "Run provision-cluster again", exact: true })).toBeVisible();
         await page.keyboard.press("Escape");
         await state.click();
@@ -1372,7 +1387,7 @@ for (const size of [{ width: 320, height: 640 }, PHONE]) {
         // The read is pending: no failure line yet, and the split is already there.
         await expect(bar).toBeVisible();
         await expect(main.locator('[data-action="rerun-from-failure"]')).toHaveCount(0);
-        const slots = size.width < 340 ? ["run-again-menu"] : ["run-again-dialog", "run-again-menu"];
+        const slots = ["rerun-step", "run-again-dialog"];
         // Each slot's element is marked once, before the read; after it, the same (marked) elements must be there.
         const measure = (mark) => Promise.all(slots.map((action) => bar.locator(`[data-action="${action}"]`).evaluate((element, set) => {
             if (set) element.dataset.probeBefore = "1";
@@ -1380,17 +1395,14 @@ for (const size of [{ width: 320, height: 640 }, PHONE]) {
             return { marked: element.dataset.probeBefore ?? null, box: [box.x, box.y, box.width, box.height].map((value) => Math.round(value * 10) / 10) };
         }, mark)));
         for (const action of slots) await expect(bar.locator(`[data-action="${action}"]`)).toBeVisible();
-        // Review D5: the pending menu item is off, says why, and starts nothing.
-        await bar.locator('[data-action="run-again-menu"]').click();
-        const pending = bar.getByRole("menuitem", { name: /^Re-run from/ });
+        // Review D5: the pending Step re-run is off, says why, and starts nothing.
+        const pending = bar.locator('[data-action="rerun-step"]');
         await expect(pending).toHaveAttribute("aria-disabled", "true");
-        await expect(pending).toHaveAttribute("title", "Reading this Workflow…");
+        await expect(pending).toHaveAttribute("data-title", "Reading this Workflow…");
         const plans = state.plans.length;
         await pending.dispatchEvent("click");
         await expect(sheetOf(page)).toHaveCount(0);
         expect(state.plans.length).toBe(plans);
-        await page.keyboard.press("Escape");
-        await expect(bar.getByRole("menu")).toHaveCount(0);
         // The header has settled (no first-paint movement) before it is measured.
         await expect.poll(async () => {
             const first = JSON.stringify(await measure(false));
@@ -1423,10 +1435,12 @@ for (const size of [{ width: 320, height: 640 }, PHONE]) {
         await expect(sheet).toBeVisible();
         expect(await panes.getAttribute("aria-controls")).toBe(await sheet.getAttribute("id"));
         const tabs = sheet.getByRole("tab");
-        await expect(tabs).toHaveText(["Node", "Log", "Variables"]);
+        // Owner 2026-11-30T04:30Z: icon tabs, named by their words, with a hint in the description.
+        expect(await tabs.evaluateAll((list) => list.map((tab) => tab.getAttribute("aria-label")))).toEqual(["Node", "Log", "Variables"]);
+        await expect(tabs.first()).toHaveAccessibleDescription("the selected node's details");
         for (const tab of await tabs.all()) {
             const box = await tab.boundingBox();
-            expect(Math.min(box.width, box.height), `${await tab.textContent()}: 44 px both ways`).toBeGreaterThanOrEqual(44 - 0.01);
+            expect(Math.min(box.width, box.height), `${await tab.getAttribute("aria-label")}: 44 px both ways`).toBeGreaterThanOrEqual(44 - 0.01);
         }
         // One stable wrapper carries `inert` (review F5): the graph and the timeline are both inside it.
         const stage = main.locator(".ps-wf-body > .ps-wf-stage");
@@ -1554,10 +1568,9 @@ test("phone compact header: a failed run read says so on the Re-run item, not Re
     await main.getByRole("button", { name: "Open provision-cluster #2", exact: true }).click();
     await expect(main.getByRole("alert").filter({ hasText: "This Workflow could not be read" })).toBeVisible();
     const bar = main.locator(".ps-wf-bar.is-run");
-    await bar.locator('[data-action="run-again-menu"]').click();
-    const item = bar.getByRole("menuitem", { name: /^Re-run from/ });
+    const item = bar.locator('[data-action="rerun-step"]');
     await expect(item).toHaveAttribute("aria-disabled", "true");
-    await expect(item).toHaveAttribute("title", /^This Workflow could not be read: /);
+    await expect(item).toHaveAttribute("data-title", /^This Workflow could not be read: /);
     expect(errors).toEqual([]);
 });
 
@@ -1578,12 +1591,7 @@ const DIALOGS = [
     }],
     ["Run again", { tallStart: true }, async (page) => {
         const main = await openWorkflow(page, 2);
-        const direct = main.locator('[data-action="run-again-dialog"]').filter({ visible: true });
-        if (await direct.count()) await direct.first().click();
-        else {
-            await main.locator('[data-action="run-again-menu"]').click();
-            await main.getByRole("menuitem", { name: "Run again…", exact: true }).click();
-        }
+        await main.locator('[data-action="run-again-dialog"]').filter({ visible: true }).first().click();
         return page.getByRole("dialog", { name: "Run provision-cluster again", exact: true });
     }],
     ["Stop", { rerunDone: true, rerunActive: true }, async (page) => {
@@ -1806,13 +1814,9 @@ test("phone compact header: a Workflow the server does not find says so on the R
     await main.getByRole("group", { name: "Definition, Workflows or Run" }).getByRole("button", { name: "Workflows", exact: true }).click();
     await main.getByRole("button", { name: "Open provision-cluster #2", exact: true }).click();
     const bar = main.locator(".ps-wf-bar.is-run");
-    const item = bar.getByRole("menuitem", { name: /^Re-run from/ });
-    await expect.poll(async () => {
-        await bar.locator('[data-action="run-again-menu"]').click();
-        const title = await item.getAttribute("title");
-        await page.keyboard.press("Escape");
-        return title;
-    }).toBe("This Workflow was not found, so it cannot be re-run.");
+    const item = bar.locator('[data-action="rerun-step"]');
+    await expect(item).toHaveAttribute("data-title", "This Workflow was not found, so it cannot be re-run.");
+    await expect(item).toHaveAttribute("aria-disabled", "true");
     expect(errors).toEqual([]);
 });
 
@@ -1940,7 +1944,7 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
                 `${sizeName}: the Workflow picker's row`).toBe(compact);
             // Re-run is on the Workflow's row, not a line of its own.
             const bar = body.locator(":scope > .ps-wf-bar.is-run");
-            await expect(bar.locator('[data-action="run-again-menu"]')).toBeVisible();
+            for (const action of ["rerun-step", "run-again-dialog"]) await expect(bar.locator(`[data-action="${action}"]`)).toBeVisible();
             // "Rev 3" shows; its name keeps the words.
             if (compact) {
                 // Review F1: "Rev 3" follows the state while the row has the room; a 320 px phone keeps it in the details.
@@ -2035,12 +2039,12 @@ for (const [sizeName, size, touch] of HEADER_SIZES.filter(([name]) => ["1440x900
             await routeRerun(page, fixture);
             const main = await openWorkflow(page, 3);
             const bar = main.locator(`.ps-wf-body[data-session-id="${W3}"] > .ps-wf-bar.is-run`);
-            await expect(bar.locator('[data-action="run-again-menu"]')).toBeVisible();
+            await expect(bar.locator('[data-action="run-again-dialog"]')).toBeVisible();
             if (stateName !== "completed") await expect(bar.locator(`[data-operation="${stateName === "paused" ? "resume" : "pause"}"]`)).toBeVisible();
             await page.waitForTimeout(300);
             rects[stateName] = await bar.evaluate((row) => {
                 const box = (selector) => { const element = row.querySelector(selector); if (!element) return null; const r = element.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map((value) => Math.round(value)); };
-                return { rerun: box('[data-action="run-again-menu"]'), pauseOrResume: box('[data-operation="pause"], [data-operation="resume"]'), stop: box('[data-action="stop-dialog"]') };
+                return { rerun: box('[data-action="run-again-dialog"]'), step: box('[data-action="rerun-step"]'), pauseOrResume: box('[data-operation="pause"], [data-operation="resume"]'), stop: box('[data-action="stop-dialog"]') };
             });
             if (sizeName === "390x844" && stateName === "completed") {
                 // Review header-two-rows F1: an ended Workflow's row has room for "Rev 3" beside its state at 390 px.
@@ -2053,6 +2057,7 @@ for (const [sizeName, size, touch] of HEADER_SIZES.filter(([name]) => ["1440x900
             await context.close();
         }
         expect(rects.completed.rerun, "Re-run's place when the Workflow ends").toEqual(rects.running.rerun);
+        expect(rects.completed.step, "Step re-run's place when the Workflow ends").toEqual(rects.running.step);
         expect(rects.paused.pauseOrResume, "Resume where Pause was").toEqual(rects.running.pauseOrResume);
         expect(rects.paused.stop).toEqual(rects.running.stop);
         expect(rects.paused.rerun).toEqual(rects.running.rerun);
@@ -2187,3 +2192,85 @@ test("header: Run selects the Workflow's row and is a stop in Back/Forward; Back
     await expect(main.locator(`.ps-wf-body[data-session-id="${W3}"]`)).toBeVisible();
     await expect(views.locator('[data-action="show-run"]')).toHaveAttribute("aria-pressed", "true");
 });
+
+// Owner 2026-11-30T04:30Z: selecting a node (a click, a second click, a tap, Enter) never opens the panel, in the run graph
+// and the Definition graph; the panel opens from its icon tabs (Panes on a phone), and an open Node panel follows the
+// selection. The timeline: five icons that never move, off where they cannot act, and the graph's status (Live, Latest,
+// Replay) clear of the fitted graph. The Definition view: two rows, its words on the second.
+for (const [sizeName, size, touch] of [["1440x900", { width: 1440, height: 900 }, false], ["390x844", PHONE, true], ["320x640", { width: 320, height: 640 }, true]]) {
+    test(`batch 04:30Z (${sizeName}): selection never opens the panel; icon tabs; the timeline's icons and the graph's status`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+        const page = await context.newPage();
+        const errors = watchErrors(page);
+        await routeRerun(page, { rerunDone: true });
+        const main = await openWorkflow(page, 3);
+        const graph = graphOf(main);
+        const panel = main.locator(".ps-wf-panel[data-panel]");
+        const card = id => graph.getByRole("button", { name: `Inspect ${id}`, exact: true });
+        await card("plan").click();
+        await card("plan").click();
+        await card("validate").focus();
+        await page.keyboard.press("Enter");
+        await expect(card("validate")).toHaveAttribute("aria-pressed", "true");
+        await expect(panel).toHaveCount(0);
+        // The icon tabs: each named by its word, its hint the description, pressed when shown.
+        await openWorkflowPanel(main, "Node");
+        const tabs = main.getByRole("tablist", { name: "Workflow panel" });
+        const node = tabs.getByRole("tab", { name: "Node", exact: true });
+        await expect(node).toHaveAttribute("aria-selected", "true");
+        await expect(node).toHaveAccessibleDescription("the selected node's details");
+        await expect(tabs.getByRole("tab", { name: "Log", exact: true })).toHaveAccessibleDescription("what the Workflow did, line by line");
+        await expect(main.locator(".ps-wf-node-head strong")).toHaveText("validate");
+        if (!touch) {
+            // An open Node panel shows the node selected next.
+            await card("plan").click();
+            await expect(main.locator(".ps-wf-node-head strong")).toHaveText("plan");
+            await tabs.getByRole("tab", { name: "Node", exact: true }).click();
+        } else await main.getByRole("button", { name: "← Graph", exact: true }).click();
+        await expect(panel).toHaveCount(0);
+        // The timeline: Full rewind, Step back, Play, Step forward, Full forward, then the slider, in one row that never moves.
+        const timeline = main.getByRole("group", { name: "Timeline" });
+        const names = await timeline.getByRole("button").evaluateAll((list) => list.map((button) => button.getAttribute("aria-label")));
+        expect(names).toEqual(["Full rewind", "Step back", "Play", "Step forward", "Full forward"]);
+        const rects = async () => timeline.getByRole("button").evaluateAll((list) => list.map((button) => { const r = button.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y)]; }));
+        const atLatest = await rects();
+        for (const name of ["Step forward", "Full forward"]) await expect(timeline.getByRole("button", { name, exact: true })).toBeDisabled();
+        const status = graph.getByRole("status");
+        await expect(status).toHaveText(/^Latest · /);
+        const range = await timeline.locator('input[type="range"]').boundingBox();
+        expect(range.width, "the slider keeps 60 px or more").toBeGreaterThanOrEqual(60);
+        expect(await timeline.evaluate((row) => row.scrollWidth <= row.clientWidth + 1), "one row, nothing sideways").toBe(true);
+        if (touch) for (const button of await timeline.getByRole("button").all()) {
+            const box = await button.boundingBox();
+            expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44 - 0.01);
+        }
+        // Full rewind: the first step; Full rewind and Step back are off there, the others on, and nothing moved.
+        await timeline.getByRole("button", { name: "Full rewind", exact: true }).click();
+        await expect(timeline).toHaveAttribute("data-mode", "history");
+        await expect(status).toHaveText(/^Replay · \d{2}:\d{2}:\d{2} · validate visit 1 · \d+ newer$/);
+        await expect(status).toHaveAttribute("data-mode", "replay");
+        for (const name of ["Full rewind", "Step back"]) await expect(timeline.getByRole("button", { name, exact: true })).toBeDisabled();
+        for (const name of ["Play", "Step forward", "Full forward"]) await expect(timeline.getByRole("button", { name, exact: true })).toBeEnabled();
+        expect(await rects()).toEqual(atLatest);
+        // Fit keeps the graph below the status.
+        await graph.getByRole("button", { name: "Fit to screen", exact: true }).click();
+        await page.waitForTimeout(400);
+        const statusBox = await status.boundingBox();
+        const tops = await graph.locator(".ps-workflow-node").evaluateAll((list) => list.map((element) => element.getBoundingClientRect().top));
+        expect(Math.min(...tops), "no step under the status after Fit").toBeGreaterThanOrEqual(statusBox.y + statusBox.height - 0.5);
+        // Full forward: Latest again.
+        await timeline.getByRole("button", { name: "Full forward", exact: true }).click();
+        await expect(status).toHaveText(/^Latest · /);
+        // The Definition view: two rows; its words on the second, none on a line of their own.
+        await main.getByRole("group", { name: "Definition, Workflows or Run" }).locator('[data-action="show-definition"]').click();
+        const row = main.locator(".ps-wf-body > .ps-wf-bar.is-def-actions");
+        await expect(row.locator('[data-field="revision-info"]')).toHaveCount(1);
+        await expect(main.locator(".ps-wf-body > .ps-wf-line.ps-wf-info")).toHaveCount(0);
+        await expect(row.locator('[data-field="revision-info"]')).toHaveAttribute("title", /^by the session · .+ · version 1\.\d\.0 · (newest|older)$/);
+        await card("plan").click();
+        await expect(main.locator(".ps-wf-panel[data-panel]")).toHaveCount(0);
+        expect(await row.evaluate((element) => element.scrollWidth <= element.clientWidth + 1), "the second row: nothing sideways").toBe(true);
+        expect(errors).toEqual([]);
+        await context.close();
+    });
+}

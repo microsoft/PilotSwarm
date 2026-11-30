@@ -14,6 +14,7 @@
 // Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs (from packages/app/web, after build).
 // PS_E2E_SHOT_DIR, when set, receives screenshots of each state for review.
 import { test, expect } from "@playwright/test";
+import { clickNode, openWorkflowPanel } from "./workflow-panel.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { startStubServer } from "./stub-server.mjs";
@@ -980,8 +981,8 @@ test("OF-S2-8: at 1440 px Definition, the view icons and full screen are one lab
     expect(boxes.revisionFace.y, "Rev on the row under the header").toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
     // The revision's face is short.
     expect(boxes.revisionFace.width).toBeLessThan(80);
-    // The dimmed line: who, when (no seconds), version, newest, not valid.
-    await expect(parts.info).toHaveText(/^by the session · \d{1,2}:\d{2} · version 1\.2\.0 · newest · not valid/);
+    // The words on the row: not valid first (it never gives way), then who, when (no seconds), version, newest.
+    await expect(parts.info).toHaveText(/^not valid · by the session · \d{1,2}:\d{2} · version 1\.2\.0 · newest/);
     await expect(parts.info.locator('[data-field="not-valid"]')).toBeVisible();
     expect((await parts.info.boundingBox()).y).toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
     // Real labels: a click on one focuses its picker.
@@ -1046,12 +1047,12 @@ test("OF-S2-8: at 390 px the compact header: Definition, the icons and full scre
     // One row each.
     expect((await parts.head.boundingBox()).height).toBeLessThan(44 + 16);
     expect((await main.locator(".ps-wf-bar.is-def-actions").boundingBox()).height).toBeLessThan(44 + 16);
-    // "not valid" is on the line under the rows, wholly in view.
+    // Owner 2026-11-30T04:30Z: "not valid" leads the words at the end of the second row and never gives way: wholly in view.
     const notValid = parts.info.locator('[data-field="not-valid"]');
     await expect(notValid).toBeVisible();
     const box = await notValid.boundingBox();
     expect(box.x + box.width).toBeLessThanOrEqual(390);
-    await expect(parts.info).toHaveText(/^by the session · \d{1,2}:\d{2} · version 1\.2\.0 · newest · not valid/);
+    await expect(parts.info).toHaveText(/^not valid · by the session · \d{1,2}:\d{2} · version 1\.2\.0 · newest/);
     await shot(page, "of-s2-8-definition-rows-390");
     expect(errors).toEqual([]);
 });
@@ -1133,17 +1134,17 @@ test("OF-S2-8: a script node's Node panel shows its script and sample input and 
     state.workflowYaml = SCRIPT_YAML;
     const main = await openTab(page);
     await main.getByRole("combobox", { name: "Revision", exact: true }).selectOption("2");
-    await main.getByRole("button", { name: "Inspect poll", exact: true }).click();
+    await clickNode(main.getByRole("button", { name: "Inspect poll", exact: true }));
     const panel = main.locator('section[aria-label="Node"]');
     await checkNodeSections(page, panel);
     // A wait node has no script and no schema: no sections.
-    await main.getByRole("button", { name: "Inspect pause", exact: true }).click();
+    await clickNode(main.getByRole("button", { name: "Inspect pause", exact: true }));
     await expect(main.locator('section[aria-label="Node"] details[data-section]')).toHaveCount(0);
     await shot(page, "of-s2-8-node-sections-1440");
     // The same sections in a Workflow's Node panel (its own YAML, read once).
     await viewSwitch(main, "Workflows").click();
     await main.getByRole("button", { name: "Open hn-top-watch #2", exact: true }).click();
-    await main.getByRole("button", { name: "Inspect poll", exact: true }).click();
+    await clickNode(main.getByRole("button", { name: "Inspect poll", exact: true }));
     const runPanel = main.locator('section[aria-label="Node details"]');
     await checkNodeSections(page, runPanel);
     expect(state.workflowYamlReads).toBe(1);
@@ -1254,7 +1255,7 @@ const viewerContrast = (page) => page.evaluate(() => {
     };
     // Final review FUI-F2: the danger words (a failed last test, a failed Workflow's reason in the list, an error result, a
     // Log's error line and an agent Log's) and every code box's highlighted code (a result's, a whole value's, the variables').
-    const TEXT = [".ps-wf-picker-label", ".ps-wf-picker-face-text", '[data-field="revision-info"] > .ps-wf-info-text > span', ".ps-workflow-node-name",
+    const TEXT = [".ps-wf-picker-label", ".ps-wf-picker-face-text", '[data-field="revision-info"] > span', ".ps-workflow-node-name",
         ".ps-workflow-node-meta", ".ps-workflow-node-start > span", ".ps-wf-what", ".ps-wf-fact span", ".ps-wf-fact strong", ".ps-wf-more > summary",
         ".ps-wf-sample-note", ".ps-wf-code span[class^='ps-code-']", ".ps-workflow-yaml-paint span[class^='ps-code-']", ".ps-wf-panel-tabs button",
         ".ps-wf-line.is-error", ".ps-wf-bar-text", ".ps-wf-last-test.is-failed", ".ps-wf-list-reason", ".ps-wf-result.is-error pre",
@@ -1309,7 +1310,7 @@ for (const theme of listThemes()) {
         await expect(page.locator("html")).toHaveAttribute("data-ps-theme", theme.id);
         // The Definition view: revision 2's graph, the poll node's panel with its script and sample open.
         await main.getByRole("combobox", { name: "Revision", exact: true }).selectOption("2");
-        await main.getByRole("button", { name: "Inspect poll", exact: true }).click();
+        await clickNode(main.getByRole("button", { name: "Inspect poll", exact: true }));
         const panel = main.locator('section[aria-label="Node"]');
         await panel.locator('details[data-section="script"] > summary').click();
         await expect(panel.locator('[data-field="script-text"]')).toHaveAttribute("data-highlighted", "true");
@@ -1381,7 +1382,7 @@ for (const theme of listThemes()) {
         // #1: its failed step's error result, then its Log.
         await list.getByRole("button", { name: "Open hn-top-watch #1", exact: true }).click();
         await expect(main.locator(`.ps-wf-body[data-session-id="${W1}"]`)).toBeVisible();
-        await main.getByRole("group", { name: "Workflow graph" }).getByRole("button", { name: "Inspect poll", exact: true }).click();
+        await clickNode(main.getByRole("group", { name: "Workflow graph" }).getByRole("button", { name: "Inspect poll", exact: true }));
         await expect(main.locator(".ps-wf-result.is-error pre")).toBeVisible();
         await page.mouse.move(2, 400);
         const result = await viewerContrast(page);
@@ -1617,7 +1618,7 @@ test("stage 2.3: a package's definition is locked: where it comes from, read-onl
     // Review CO-1: while revision 2 is read, Make a copy and Delete… stay as the last read said (they do not go and come back).
     await expect(main.locator(".ps-wf-yaml").getByText("Reading revision 2…", { exact: true })).toBeVisible();
     await expect(banner.locator('[data-action="copy"]')).toBeVisible({ timeout: 300 });
-    await expect(main.locator('.ps-wf-info [data-action="delete"]')).toBeVisible({ timeout: 300 });
+    await expect(main.locator('.ps-wf-bar.is-def-actions [data-action="delete"]')).toBeVisible({ timeout: 300 });
     await expect(main.locator('[data-field="yaml-read-only"]')).toBeVisible();
     // Make a copy (by the keyboard): the session's own release-watch is shown, editable.
     await banner.locator('[data-action="copy"]').focus();

@@ -15,6 +15,7 @@
 //
 // PS_E2E_SHOT_DIR, when set, receives screenshots of each state for review.
 import { test, expect } from "@playwright/test";
+import { clickNode, openWorkflowPanel } from "./workflow-panel.mjs";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -162,7 +163,7 @@ test("the new-session dialog offers no workflow start: an agent starts workflows
 });
 
 test("a node's runtime error stays failed and its error is rendered as text", async ({ page }) => {
-    // A desktop's layout: one click opens a node's details (a phone's first tap only selects; its own test covers that).
+    // A desktop's layout: a click selects the node and its Node tab opens its details (owner 2026-11-30T04:30Z).
     await page.setViewportSize({ width: 1440, height: 900 });
     const events = [
         WORKFLOW_EVENTS[0],
@@ -178,7 +179,7 @@ test("a node's runtime error stays failed and its error is rendered as text", as
     await expect(page.locator(".ps-prompt-input").filter({ visible: true })).toBeVisible();
     const node = workflowTab(page).getByRole("button", { name: "Inspect collect", exact: true });
     await expect(node).toHaveClass(/is-failed/);
-    await node.click();
+    await clickNode(node);
     const details = nodeDetails(page);
     const result = details.locator('[data-fact="result"]');
     await expect(result).toContainText("<img src=x onerror=alert(1)>");
@@ -296,14 +297,15 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         await expect(main.getByRole("button", { name: "100%", exact: true })).toHaveCount(0);
         await expect(main.getByText("Full graph · scroll to explore")).toHaveCount(0);
         await shot(page, `quality-branches-fit-${viewport.width}`);
-        await graph.getByRole("button", { name: "Inspect blocked", exact: true }).click();
-        if (viewport.width < 920) {
-            // On a phone a tap only selects the node; a second tap opens its Node panel as a sheet (12).
-            await expect(graph).toBeVisible();
-            await expect.poll(() => detailsOnScreen(page)).toBe(0);
-            await graph.getByRole("button", { name: "Inspect blocked", exact: true }).click();
-            await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
-        }
+        // Owner 2026-11-30T04:30Z: a click or tap (a second one too) only selects the node; its panel opens from its tab
+        // (Panes on a phone, as a sheet: 12).
+        const blocked = graph.getByRole("button", { name: "Inspect blocked", exact: true });
+        await blocked.click();
+        await blocked.click();
+        await expect(blocked).toHaveAttribute("aria-pressed", "true");
+        await expect.poll(() => detailsOnScreen(page)).toBe(0);
+        await openWorkflowPanel(main, "Node");
+        if (viewport.width < 920) await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
         await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("blocked");
         await shot(page, `quality-branch-details-${viewport.width}`);
     });
@@ -391,13 +393,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         const details = nodeDetails(page);
         await step.click();
         await expect(step).toHaveAttribute("aria-pressed", "true");
-        if (viewport.width < 920) {
-            await expect(details).toHaveCount(0);
-            await expectEdgesDrawn(graph, QUALITY_EDGES);
-            await step.click();
-        } else {
-            await expectEdgesDrawn(graph, QUALITY_EDGES);
-        }
+        // Owner 2026-11-30T04:30Z: a click or tap only selects; the Node panel opens from its tab (Panes on a phone).
+        await expect(details).toHaveCount(0);
+        await expectEdgesDrawn(graph, QUALITY_EDGES);
+        await openWorkflowPanel(main, "Node");
         await expect(details.locator(NODE_NAME)).toHaveText("collect_metrics");
         await shot(page, `graph-edges-after-select-${viewport.width}`);
         expect(errors).toEqual([]);
@@ -518,8 +517,7 @@ test("mobile: the Workflow pane maximizes and restores as the canvas does, has n
     await log.getByRole("button", { name: "← Graph", exact: true }).click();
     await expect(main.locator(".ps-wf-panel.is-sheet")).toHaveCount(0);
     const details = nodeDetails(page);
-    await main.getByRole("button", { name: "Inspect evaluate_quality", exact: true }).click();
-    await main.getByRole("button", { name: "Inspect evaluate_quality", exact: true }).click();
+    await clickNode(main.getByRole("button", { name: "Inspect evaluate_quality", exact: true }));
     await expect(details.locator(NODE_NAME)).toHaveText("evaluate_quality");
     await expect(details.locator('[data-fact="result"]')).toContainText("ReferenceError: input is not defined");
     // The Workflow button takes the phone back to the session's chat.
@@ -553,14 +551,13 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
             await log.getByRole("button", { name: "← Graph", exact: true }).click();
             await expect(main.locator(".ps-wf-panel.is-sheet")).toHaveCount(0);
         }
-        await main.getByRole("button", { name: "Inspect collect", exact: true }).click();
-        if (phone) {
-            // On a phone a tap only selects the node and keeps the graph on screen, even for collect, the node the view
-            // selects by default; a second tap opens its details.
-            await expect(main.locator(".ps-workflow-graph")).toBeVisible();
-            await expect.poll(() => detailsOnScreen(page)).toBe(0);
-            await main.getByRole("button", { name: "Inspect collect", exact: true }).click();
-        }
+        // Owner 2026-11-30T04:30Z: a click or tap (a second one too) only selects; the Node panel opens from its tab.
+        const collect = main.getByRole("button", { name: "Inspect collect", exact: true });
+        await collect.click();
+        await collect.click();
+        await expect(main.locator(".ps-workflow-graph")).toBeVisible();
+        await expect.poll(() => detailsOnScreen(page)).toBe(0);
+        await openWorkflowPanel(main, "Node");
         const details = nodeDetails(page);
         await expect(details.locator(NODE_NAME)).toHaveText("collect");
         // One panel at a time: the Node panel took the Log's place. Its visit's output is its result, as formatted JSON
@@ -633,7 +630,7 @@ test("of-03: the Workflow tab's right block resizes by drag, keys and double-cli
     const profile = await routeProfile(page);
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
-    await main.getByRole("button", { name: "Inspect collect", exact: true }).click();
+    await clickNode(main.getByRole("button", { name: "Inspect collect", exact: true }));
     const details = nodeDetails(page);
     await expect(details.locator(NODE_NAME)).toHaveText("collect");
     const pane = async () => Math.round((await rightBlock(page)).canvas ?? 0);
@@ -696,7 +693,7 @@ test("of-03: with Diagnostics open on a narrow window the seam beside the Workfl
     page.on("pageerror", collectPageErrors(errors));
     await routeApi(page);
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
-    await workflowTab(page).getByRole("button", { name: "Inspect collect", exact: true }).click();
+    await clickNode(workflowTab(page).getByRole("button", { name: "Inspect collect", exact: true }));
     await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("collect");
     await page.getByRole("button", { name: /Show diagnostics/i }).first().click();
     await expect.poll(async () => (await rightBlock(page)).diagnostics ?? 0).toBeGreaterThan(50);
@@ -728,7 +725,7 @@ test("of-03: Diagnostics squeezed by a narrower window gets its width back first
     page.on("pageerror", collectPageErrors(errors));
     await routeApi(page);
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
-    await workflowTab(page).getByRole("button", { name: "Inspect collect", exact: true }).click();
+    await clickNode(workflowTab(page).getByRole("button", { name: "Inspect collect", exact: true }));
     await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("collect");
     await page.getByRole("button", { name: /Show diagnostics/i }).first().click();
     await expect.poll(async () => (await rightBlock(page)).diagnostics ?? 0).toBeGreaterThan(300);
@@ -1747,7 +1744,7 @@ test("r-3: the Log fills the bottom panel, a node on the graph shows the Node pa
     expect((await graph.boundingBox()).height).toBeGreaterThanOrEqual(150);
 
     // Selecting a node on the graph shows its Node panel in the Log's place.
-    await graph.getByRole("button", { name: "Inspect pause", exact: true }).click();
+    await clickNode(graph.getByRole("button", { name: "Inspect pause", exact: true }));
     await expect(log).toHaveCount(0);
     await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("pause");
     await expect(panelTab(main, "Node")).toHaveAttribute("aria-selected", "true");
@@ -3215,7 +3212,8 @@ function replayFixture() {
 /** The timeline under a Workflow tab's graph, its slider and its words. */
 const timelineOf = (tab) => {
     const bar = tab.getByRole("group", { name: "Timeline" });
-    return { bar, slider: bar.getByRole("slider", { name: "Timeline position" }), words: bar.locator(".ps-wf-replay-label"),
+    // Owner 2026-11-30T04:30Z: the moment shown is the graph's status (Live, Latest or Replay; its newer count is read, not shown).
+    return { bar, slider: bar.getByRole("slider", { name: "Timeline position" }), words: tab.getByRole("group", { name: "Workflow graph" }).locator(".ps-wf-graph-status"),
         button: name => bar.getByRole("button", { name, exact: true }) };
 };
 /** UXP-TL-04: the slider's value for a visit that began `seconds` into the replay fixture (its scale is time). */
@@ -3247,9 +3245,9 @@ test("timeline: a finished Workflow's visits by buttons, slider keys and Play; L
     await expect(words).toHaveText(/^Latest · .*done visit 1$/);
     await expect(slider).toHaveAttribute("max", sliderAt(50));
     await expect(slider).toHaveValue(sliderAt(50));
-    await expect(button("Step on")).toBeDisabled();
+    await expect(button("Step forward")).toBeDisabled();
     await expect(button("Play")).toBeDisabled();
-    await expect(button("Latest")).toHaveAttribute("aria-pressed", "true");
+    await expect(button("Full forward")).toBeDisabled();
     await expect.poll(phases).toEqual({ poll: "done", pause: "done", done: "done" });
     await expect.poll(() => litOf(stepOf(main, "done"))).toEqual(["1", "0", "true"]);
     await expect.poll(() => litOf(stepOf(main, "poll"))).toEqual(["2", "1", null]);
@@ -3271,7 +3269,7 @@ test("timeline: a finished Workflow's visits by buttons, slider keys and Play; L
     await expect(stepOf(main, "poll")).toHaveAttribute("aria-pressed", "true");
     await expect.poll(() => litOf(stepOf(main, "poll"))).toEqual(["2", "0", "true"]);
     await expect.poll(() => litOf(stepOf(main, "done"))).toEqual([null, null, null]);
-    await expect(button("Latest")).toBeEnabled();
+    await expect(button("Full forward")).toBeEnabled();
     await expect(main.locator(".ps-workflow-edge-flow")).toHaveCount(0);
 
     // The Log marks that visit's line; a click on pause's line shows it.
@@ -3311,7 +3309,7 @@ test("timeline: a finished Workflow's visits by buttons, slider keys and Play; L
     await button("Step back").click();
     await button("Step back").click();
     await expect(words).toContainText("pause visit 1");
-    await button("Latest").click();
+    await button("Full forward").click();
     await expect(bar).toHaveAttribute("data-mode", "live");
     await expect.poll(phases).toEqual({ poll: "done", pause: "done", done: "done" });
     expect(errors).toEqual([]);
@@ -3363,7 +3361,7 @@ test("timeline: a running Workflow is Live; it follows new visits, lights the la
     await expect(slider).toHaveValue(sliderAt(40));
     await expect(button("Play")).toBeDisabled();
     await expect(button("Play")).toHaveAttribute("data-title", "Play — step back first; live view already moves");
-    await expect(button("Live")).toHaveAttribute("aria-pressed", "true");
+    await expect(button("Full forward")).toBeDisabled();
     await expect.poll(() => litOf(stepOf(main, "poll"))).toEqual(["2", "0", "true"]);
     await expect.poll(() => litOf(stepOf(main, "pause"))).toEqual(["1", "1", null]);
     // The person's selection: Live never moves it.
@@ -3409,9 +3407,9 @@ test("timeline: a running Workflow is Live; it follows new visits, lights the la
     await button("Step back").click();
     await button("Step back").click();
     await expect(bar).toHaveAttribute("data-mode", "history");
-    await button("Live").click();
+    await button("Full forward").click();
     await expect(bar).toHaveAttribute("data-mode", "live");
-    await expect(button("Live")).toBeDisabled();
+    await expect(button("Full forward")).toBeDisabled();
     expect(errors).toEqual([]);
 });
 
@@ -3509,7 +3507,7 @@ for (const [name, size, touch] of [["portrait", { width: 390, height: 844 }, fal
             await expect(bar).toBeVisible();
             await button("Step back").click();
             const rows = new Set();
-            for (const control of [button("Step back"), button("Play"), button("Step on"), button("Latest"), slider]) {
+            for (const control of [button("Step back"), button("Play"), button("Step forward"), button("Full forward"), slider]) {
                 const box = await control.boundingBox();
                 expect(box.height, "44 px tall").toBeGreaterThanOrEqual(44 - 0.01);
                 if (control !== slider) expect(box.width, "44 px wide").toBeGreaterThanOrEqual(44 - 0.01);
@@ -3565,7 +3563,7 @@ test.describe("UXP-TL-03: a phone (390 x 844, touch)", () => {
         await page.waitForTimeout(800);
         await expect(page.getByRole("tooltip")).toHaveCount(0);
         expect(await page.evaluate(() => window.matchMedia("(hover: hover)").matches), "the screen cannot hover").toBe(false);
-        for (const name of ["Play", "Step on"]) {
+        for (const name of ["Play", "Step forward"]) {
             const box = await button(name).boundingBox();
             const hit = await page.evaluate(({ x, y }) => {
                 const element = document.elementFromPoint(x, y);
@@ -3905,9 +3903,9 @@ test.describe("FUI-F1: a phone held sideways (844 x 390, touch)", () => {
         const replay = main.getByRole("group", { name: "Timeline" });
         await expect(replay).toBeVisible();
         expect((await replay.getByRole("slider", { name: "Timeline position" }).boundingBox()).height).toBeGreaterThanOrEqual(44 - 0.01);
-        for (const name of ["Step back", "Play", "Step on"]) await target(replay.getByRole("button", { name, exact: true }), name);
+        for (const name of ["Step back", "Play", "Step forward"]) await target(replay.getByRole("button", { name, exact: true }), name);
         await replay.getByRole("button", { name: "Step back", exact: true }).click();
-        await target(replay.getByRole("button", { name: "Latest", exact: true }), "Latest");
+        await target(replay.getByRole("button", { name: "Full forward", exact: true }), "Latest");
         await shot(page, "fui-f1-replay-sideways");
         expect(errors).toEqual([]);
     });
@@ -3980,7 +3978,7 @@ test("S2UI-F5 replay: a replayed branch visit's Node details show its own branch
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
     const replay = main.getByRole("group", { name: "Timeline" });
-    const words = replay.locator(".ps-wf-replay-label");
+    const words = main.getByRole("group", { name: "Workflow graph" }).locator(".ps-wf-graph-status");
     const slider = replay.getByRole("slider", { name: "Timeline position" });
     // Six visits; the right end, Latest, is the newest's start (the slider's scale is time, UXP-TL-04).
     await expect(slider).toHaveAttribute("max", sliderAt(600));
@@ -4000,12 +3998,12 @@ test("S2UI-F5 replay: a replayed branch visit's Node details show its own branch
     await expect(node.locator('select[data-field="branch"]')).toHaveValue("0");
     await expect(node.locator('[data-action="open-agent-session"]')).toHaveAttribute("data-session", "owner-a-0000");
     // A branch chosen while replaying holds until the replay moves; the replayed visit's branch is shown again after it.
-    await replay.getByRole("button", { name: "Step on", exact: true }).click();
+    await replay.getByRole("button", { name: "Step forward", exact: true }).click();
     await expect(words).toContainText("work visit 1 · item 2");
     await node.locator('select[data-field="branch"]').selectOption("0");
     await expect(node.locator('[data-action="open-agent-session"]')).toHaveAttribute("data-session", "owner-a-0000");
     await replay.getByRole("button", { name: "Step back", exact: true }).click();
-    await replay.getByRole("button", { name: "Step on", exact: true }).click();
+    await replay.getByRole("button", { name: "Step forward", exact: true }).click();
     await expect(words).toContainText("work visit 1 · item 2");
     await expect(node.locator('select[data-field="branch"]')).toHaveValue("1");
     await expect(node.locator('[data-action="open-agent-session"]')).toHaveAttribute("data-session", "owner-b-0000");
@@ -4040,6 +4038,7 @@ test("visit input and output: the Node panel shows each visit's Input and Output
     const { bar, words, button } = timelineOf(main);
     await expect(bar).toHaveAttribute("data-mode", "live");
     await stepOf(main, "poll").click();
+    await openWorkflowPanel(main, "Node");
     const node = bottomPanel(main, "node");
     const head = node.locator('[data-field="visit-head"]');
     const input = node.locator('[data-field="visit-input"] pre');
@@ -4089,14 +4088,14 @@ test("visit input and output: the Node panel shows each visit's Input and Output
     await expect(head).toHaveText(/^Visit 1 of 1 · entered .+ · running$/);
     await expect(input).toHaveText('{ "n": 1 }');
     await expect(after).toHaveCount(1);
-    await button("Step on").click();
-    await button("Step on").click();
+    await button("Step forward").click();
+    await button("Step forward").click();
     await expect(words).toContainText("poll visit 2 · 1 newer");
     await expect(input).toHaveText('{ "n": 2 }');
     await expect(output.locator("pre")).toHaveText('{ "seen": 2 }');
 
     // Latest again: the latest visit, as it is now.
-    await button("Latest").click();
+    await button("Full forward").click();
     await expect(bar).toHaveAttribute("data-mode", "live");
     await expect(head).toHaveText(/^Visit 2 of 2 · entered .+ · ended .+$/);
     await expect(after).toHaveCount(0);
@@ -4154,7 +4153,7 @@ test("S2UI-F7 replay: an early visit of a long run gets its Log line, read from 
     await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
     const main = workflowTab(page);
     const replay = main.getByRole("group", { name: "Timeline" });
-    const words = replay.locator(".ps-wf-replay-label");
+    const words = main.getByRole("group", { name: "Workflow graph" }).locator(".ps-wf-graph-status");
     await expect(replay).toBeVisible();
     await openPanelTab(main, "Log");
     const log = bottomPanel(main, "log");
@@ -4177,7 +4176,7 @@ test("S2UI-F7 replay: an early visit of a long run gets its Log line, read from 
     await expect(current.locator('[data-visit="nx-pause-3"]')).toBeVisible();
     // Latest: the newest lines, nothing marked.
     await replay.getByRole("button", { name: "Step back", exact: true }).click();
-    await replay.getByRole("button", { name: "Latest", exact: true }).click();
+    await replay.getByRole("button", { name: "Full forward", exact: true }).click();
     await expect(words).toHaveText(/^Latest/);
     await expect(current).toHaveCount(0);
     await expect(log.locator('[data-log]')).toHaveCount(0);
@@ -4256,6 +4255,8 @@ test("parallel fixture: a parallel step mounts in React Flow with its branch box
     await prepare.focus();
     await page.keyboard.press("Enter");
     await expect(prepare).toHaveAttribute("aria-pressed", "true");
+    // Owner 2026-11-30T04:30Z: Enter only selects; the Node tab opens its details.
+    await openWorkflowPanel(workflowTab(page), "Node");
     const details = nodeDetails(page);
     await expect(details.locator(NODE_NAME)).toHaveText("prepare");
     const branchPicker = details.locator('select[data-field="branch"]');
@@ -4301,9 +4302,10 @@ test("parallel fixture: the same graph mounts on a phone, its join bar selects t
     await settledView(graph);
     await join.click();
     await expect(join).toHaveAttribute("aria-pressed", "true");
-    // On a phone a tap only selects; a second tap opens the Node panel as a sheet (12).
-    await expect.poll(() => detailsOnScreen(page)).toBe(0);
+    // Owner 2026-11-30T04:30Z: a tap (a second one too) only selects; Panes opens the Node panel as a sheet (12).
     await join.click();
+    await expect.poll(() => detailsOnScreen(page)).toBe(0);
+    await openWorkflowPanel(main, "Node");
     await expect(main.locator(".ps-wf-panel.is-sheet")).toBeVisible();
     await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("fan");
     await shot(page, "parallel-fixture-390");
@@ -4388,9 +4390,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         const details = nodeDetails(page);
         const open = async id => {
             const card = graph.getByRole("button", { name: `Inspect ${id}`, exact: true });
-            await card.click();
-            // On a phone a tap only selects; a second tap opens the Node panel as a sheet.
-            if (viewport.width < 600) await card.click();
+            // Owner 2026-11-30T04:30Z: a click or tap only selects; the Node tab (Panes on a phone) opens the panel.
+            await clickNode(card);
             await expect(details.locator(NODE_NAME)).toHaveText(id);
         };
         // On a phone the panel is a sheet over the graph: one step is enough there.
@@ -5163,7 +5164,7 @@ for (const theme of listThemes()) {
         await expect(page.locator("html")).toHaveAttribute("data-ps-theme", theme.id);
         const main = workflowTab(page);
         await expect(main.getByRole("combobox", { name: "Workflow", exact: true })).toHaveValue(OWNED.failed);
-        await main.getByRole("group", { name: "Workflow graph" }).getByRole("button", { name: "Inspect poll", exact: true }).click();
+        await clickNode(main.getByRole("group", { name: "Workflow graph" }).getByRole("button", { name: "Inspect poll", exact: true }));
         await expect(nodeDetails(page).locator(NODE_NAME)).toHaveText("poll");
         await expect(panelTab(main, "Node")).toHaveAttribute("aria-selected", "true");
         const measured = await textContrast(page, R3_TEXT);
@@ -5472,7 +5473,8 @@ test("after a Workflow row, a click on its session's row selects the session alo
 const panelHeight = async (tab) => Math.round((await tab.locator(".ps-wf-panel[data-panel]").boundingBox()).height);
 async function everyPanelHeight(tab) {
     const heights = [];
-    for (const name of await tab.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab").allTextContents()) {
+    // Owner 2026-11-30T04:30Z: icon tabs, named by their words (aria-label).
+    for (const name of await tab.getByRole("tablist", { name: "Workflow panel" }).getByRole("tab").evaluateAll((tabs) => tabs.map((t) => t.getAttribute("aria-label")))) {
         const button = panelTab(tab, name);
         if ((await button.getAttribute("aria-selected")) !== "true") await button.click();
         await expect(tab.locator(".ps-wf-panel[data-panel]")).toBeVisible();
@@ -5973,7 +5975,7 @@ test("agent node: the Node panel says what it does and the Log shows its session
     const main = workflowTab(page);
     const graph = main.getByRole("group", { name: "Workflow graph" });
     await flowReady(graph);
-    await graph.getByRole("button", { name: "Inspect fact", exact: true }).click();
+    await clickNode(graph.getByRole("button", { name: "Inspect fact", exact: true }));
     const details = nodeDetails(page);
     await expect(details.locator(NODE_NAME)).toHaveText("fact");
     await expect(details.locator("[data-node-what]")).toHaveText("Asks an agent: “Tell one new fact about PostgreSQL.”");
@@ -6041,7 +6043,7 @@ test("agent node: a session: continue node's Log shows one session across two vi
     const main = workflowTab(page);
     const graph = main.getByRole("group", { name: "Workflow graph" });
     await flowReady(graph);
-    await graph.getByRole("button", { name: "Inspect fact", exact: true }).click();
+    await clickNode(graph.getByRole("button", { name: "Inspect fact", exact: true }));
     const details = nodeDetails(page);
     await expect(details.locator('[data-fact="session"]')).toContainText("Same each visit");
     await details.getByRole("button", { name: "Show 2 visits in Log", exact: true }).click();
@@ -6093,7 +6095,7 @@ test("agent node: r4 C04 the Log shown again reads the session lines of a visit 
     const main = workflowTab(page);
     const graph = main.getByRole("group", { name: "Workflow graph" });
     await flowReady(graph);
-    await graph.getByRole("button", { name: "Inspect fact", exact: true }).click();
+    await clickNode(graph.getByRole("button", { name: "Inspect fact", exact: true }));
     await nodeDetails(page).getByRole("button", { name: "Show 2 visits in Log", exact: true }).click();
     const log = bottomPanel(main, "log");
     const visits = log.locator(".ps-wf-alog-visit:not(.is-earlier)");
