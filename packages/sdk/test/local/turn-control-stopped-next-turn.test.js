@@ -98,8 +98,8 @@ async function withSession(env, { pin } = {}, fn) {
 }
 
 describe("turn control: the turn after a stopped turn continues quietly", () => {
-    for (const pin of [null, "1.0.80"]) {
-        const label = pin ? `${pin} (earlier Stop path)` : "turn control";
+    for (const pin of [null, "1.0.82"]) {
+        const label = pin ? `${pin} (compatibility floor)` : "turn control";
         it(`a stopped first turn, ${label}: the next turn starts fresh without a lossy handoff`, { timeout: TIMEOUT }, async () => {
             await withSession(getEnv(), { pin }, async ({ model, catalog, mgmt, session, block }) => {
                 await session.send("STN-BLOCK first turn", { requiredTool: "tc_s_block" });

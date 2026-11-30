@@ -47,6 +47,7 @@ const ERROR_STATUS_BY_CODE = {
     VALIDATION_FAILED: 400,
     CONFLICT: 409,
     SYSTEM_SESSION_PROTECTED: 409,
+    ORCHESTRATION_VERSION_RETIRED: 409,
 };
 
 // Domain/lifecycle errors the runtime throws with actionable, non-sensitive

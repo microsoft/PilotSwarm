@@ -4,7 +4,7 @@ import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog, waitForEventCount, waitForSessionState } from "../helpers/cms-helpers.js";
 import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { withClient, defineTool } from "../helpers/local-workers.js";
-import { patchSessionStartInput, pinSessionStartVersion } from "../helpers/pinned-start.mjs";
+import { patchSessionStartInput } from "../helpers/pinned-start.mjs";
 import { CARRIED_STEERS_WAKE_PROMPT } from "../../src/turn-control-contract.ts";
 import { stopTurnQueueName } from "../../src/types.ts";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
@@ -207,35 +207,6 @@ describe("B2 live orchestration turn controls after A4", () => {
             });
         });
     }
-
-    it("a frozen 1.0.80 session still stops through its orchestration event", { timeout: TIMEOUT }, async () => {
-        const env = getEnv();
-        const block = blockingTool();
-        await withScriptedModel(env, {
-            tools: [block.tool],
-            respond: () => ({ tools: [{ name: "tc_b_block", args: {} }] }),
-        }, async ({ client }) => {
-            const catalog = await createCatalog(env);
-            const sessionId = randomUUID();
-            const pin = pinSessionStartVersion(client, "1.0.80", { sessionId });
-            try {
-                const session = await client.createSession({ sessionId, tools: [block.tool] });
-                await session.send("B2 legacy Stop", { requiredTool: "tc_b_block" });
-                await block.started.promise;
-                const row = await catalog.getSession(sessionId);
-                await client._getDuroxideClient().enqueueEvent(`session-${sessionId}`, stopTurnQueueName(row.activeTurnIndex),
-                    JSON.stringify({ reason: "legacy Stop", id: randomUUID() }));
-                await waitForEventCount(catalog, sessionId, "session.turn_stopped", 1);
-                await waitForSessionState(catalog, sessionId, "idle");
-                const events = await catalog.getSessionEvents(sessionId);
-                expect(events.filter(e => e.eventType === "system.message" && e.data.content === "Turn stopped by user.")).toHaveLength(1);
-            } finally {
-                block.released.resolve();
-                pin.restore();
-                await catalog.close();
-            }
-        });
-    });
 
     it("carry survives a pre-model error, budget wait, and thrown attempt before closing ran at a later index", { timeout: TIMEOUT }, async () => {
         const catalog = await createCatalog(getEnv());

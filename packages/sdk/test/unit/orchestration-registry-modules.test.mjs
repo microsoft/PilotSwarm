@@ -9,7 +9,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { DURABLE_SESSION_LATEST_VERSION, DURABLE_SESSION_ORCHESTRATION_REGISTRY } from "../../dist/orchestration-registry.js";
+import {
+    DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION,
+    DURABLE_SESSION_LATEST_VERSION,
+    DURABLE_SESSION_RETIRED_MAX_VERSION,
+    DURABLE_SESSION_RETIRED_MIN_VERSION,
+} from "../../dist/orchestration-version.js";
+import {
+    DURABLE_SESSION_ORCHESTRATION_REGISTRY,
+    DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS,
+} from "../../dist/orchestration-registry.js";
 
 const DIST = new URL("../../dist/", import.meta.url);
 const SRC = new URL("../../src/", import.meta.url);
@@ -23,7 +32,9 @@ function moduleOf(version) {
 
 test("each registered version is its own module's handler, exactly; the latest (1.0.86) is the live tree", async () => {
     assert.equal(DURABLE_SESSION_LATEST_VERSION, "1.0.86");
+    assert.equal(DURABLE_SESSION_COMPATIBILITY_FLOOR_VERSION, "1.0.82");
     const versions = DURABLE_SESSION_ORCHESTRATION_REGISTRY.map(entry => entry.version);
+    assert.deepEqual(versions, ["1.0.82", "1.0.83", "1.0.84", "1.0.85", "1.0.86"]);
     assert.equal(new Set(versions).size, versions.length, "no version is registered twice");
     assert.equal(versions.at(-1), DURABLE_SESSION_LATEST_VERSION);
     for (const { version, handler } of DURABLE_SESSION_ORCHESTRATION_REGISTRY) {
@@ -37,6 +48,14 @@ test("each registered version is its own module's handler, exactly; the latest (
     assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.find(entry => entry.version === "1.0.82").handler, frozen.durableSessionOrchestration_1_0_82);
     assert.equal(DURABLE_SESSION_ORCHESTRATION_REGISTRY.at(-1).handler, live.durableSessionOrchestration_1_0_86);
     assert.equal("durableSessionOrchestration_1_0_82" in live, false, "the live tree is not 1.0.82");
+
+    const sentinelVersions = DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS.map(entry => entry.version);
+    assert.equal(sentinelVersions[0], DURABLE_SESSION_RETIRED_MIN_VERSION);
+    assert.equal(sentinelVersions.at(-1), DURABLE_SESSION_RETIRED_MAX_VERSION);
+    assert.equal(sentinelVersions.length, 56, "1.0.26..1.0.81 inclusive = 56 retired sentinels");
+    for (const v of sentinelVersions) {
+        assert.equal(versions.includes(v), false, `retired sentinel ${v} must not overlap active registry`);
+    }
 });
 
 test("audit R2: frozen 1.0.82 names itself with the literal 1.0.82 and stamps it as a continue-as-new's source version", () => {

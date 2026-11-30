@@ -9,7 +9,6 @@ import { CARRIED_STEERS_WAKE_PROMPT } from "../../src/turn-control-contract.ts";
 import { SESSION_STATE_MISSING_PREFIX } from "../../src/types.ts";
 import { createRuntime } from "../../src/orchestration_1_0_82/runtime.ts";
 import { processPrompt } from "../../src/orchestration_1_0_82/turn.ts";
-import { processPrompt as legacyProcessPrompt } from "../../src/orchestration_1_0_80/turn.ts";
 import { appendToFifo, decide, drain } from "../../src/orchestration_1_0_82/queue.ts";
 import { buildContinueInput } from "../../src/orchestration_1_0_82/lifecycle.ts";
 import { completeSession, cancelSession, failPendingShutdown } from "../../src/orchestration_1_0_82/agents.ts";
@@ -207,7 +206,7 @@ describe("turn control on the frozen orchestration 1.0.82", () => {
         expect(next.input.retryCount).toBe(1);
     });
 
-    it("hydrate exhaustion adds only a give-up CMS write to the legacy activity sequence", () => {
+    it("hydrate exhaustion closes open controls with one give-up CMS write", () => {
         const input = { carriedSteers: [steer(27)], blobEnabled: true, needsHydration: true, hydrateError: "storage failed" };
         const current = harness(input);
         current.run({ type: "completed", content: "must not run" });
@@ -216,10 +215,6 @@ describe("turn control on the frozen orchestration 1.0.82", () => {
         expect(writes[0].args).toEqual(["turn-control-fixture", "error", "Hydrate failed after 3 attempts: storage failed", null, { closeControls: true }]);
         expect(current.runtime.state.carriedSteers).toEqual([]);
         expect(current.turns).toEqual([]);
-        const legacy = harness(input);
-        legacy.drive(legacyProcessPrompt(legacy.runtime, "original prompt", false));
-        expect(current.calls.filter(c => c.effect !== "manager.updateCmsState").map(c => c.effect))
-            .toEqual(legacy.calls.map(c => c.effect));
     });
 
     it("hydrate exhaustion is a give-up: it drops a thrown turn's key and resets the retry count, with no extra yield", () => {
@@ -229,13 +224,9 @@ describe("turn control on the frozen orchestration 1.0.82", () => {
         expect(current.turns).toEqual([]);
         expect(current.runtime.state.thrownTurnKey).toBeNull();
         expect(current.runtime.state.retryCount).toBe(0);
-        const legacy = harness(input);
-        legacy.drive(legacyProcessPrompt(legacy.runtime, "original prompt", false));
-        expect(current.calls.filter(c => c.effect !== "manager.updateCmsState").map(c => c.effect))
-            .toEqual(legacy.calls.map(c => c.effect));
     });
 
-    it("storeless connection-loss give-up adds only one CMS write to the legacy activity sequence", () => {
+    it("storeless connection-loss give-up writes one terminal CMS update and drops carried steers", () => {
         const input = { carriedSteers: [steer(28)], retryCount: 3 };
         const current = harness(input);
         current.run(new Error("Connection is closed"));
@@ -244,11 +235,6 @@ describe("turn control on the frozen orchestration 1.0.82", () => {
         expect(writes[0].args[2]).toContain("Durable handoff is unavailable because blob persistence is disabled.");
         expect(writes[0].args[4]).toEqual({ closeControls: true });
         expect(current.runtime.state.carriedSteers).toEqual([]);
-        const legacy = harness(input);
-        legacy.results.push(new Error("Connection is closed"));
-        legacy.drive(legacyProcessPrompt(legacy.runtime, "original prompt", false));
-        expect(current.calls.filter(c => c.effect !== "manager.updateCmsState").map(c => c.effect))
-            .toEqual(legacy.calls.filter(c => c.effect !== "race").map(c => c.effect));
     });
 
     it("a retryable returned error retains old and new late steers even after consumption", () => {
@@ -355,18 +341,8 @@ describe("turn control on the frozen orchestration 1.0.82", () => {
         expect(source).not.toMatch(/stopTurnQueueName|abortTurn\(/);
     });
 
-    it("an uncontrolled turn schedules the same activities as frozen 1.0.80 without its Stop race", () => {
-        const current = harness();
-        current.run({ type: "completed", content: "done" });
-        const legacy = harness();
-        legacy.results.push({ type: "completed", content: "done" });
-        legacy.drive(legacyProcessPrompt(legacy.runtime, "original prompt", false));
-        const scheduled = calls => calls.filter(c => c.effect !== "race").map(c => ({ effect: c.effect, args: c.args }));
-        expect(scheduled(current.calls)).toEqual(scheduled(legacy.calls));
-    });
-
-    it("a 1.0.80 input continued into 1.0.81 runs its next turn through the V4 contract", () => {
-        const h = harness({ sourceOrchestrationVersion: "1.0.80", iteration: 7 });
+    it("a 1.0.82 input runs its turn through the V4 contract", () => {
+        const h = harness({ sourceOrchestrationVersion: "1.0.82", iteration: 7 });
         h.run({ type: "completed", content: "done" });
         expect(h.routes.length).toBeGreaterThan(0);
         expect(h.routes.every(route => route.contract === "turn-control-v1")).toBe(true);

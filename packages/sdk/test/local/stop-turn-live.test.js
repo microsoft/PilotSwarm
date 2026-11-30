@@ -22,7 +22,7 @@ import { preflightChecks, useSuiteEnv } from "../helpers/local-env.js";
 import { withClient, createManagementClient, defineTool } from "../helpers/local-workers.js";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { stopTurnQueueName } from "../../src/types.js";
-import { pinSessionStartVersion, sessionOrchestrationVersion } from "../helpers/pinned-start.mjs";
+import { sessionOrchestrationVersion } from "../helpers/pinned-start.mjs";
 import { waitFor, waitForStoppedTurn } from "../helpers/stop-turn-readiness.mjs";
 import { DURABLE_SESSION_LATEST_VERSION } from "../../src/orchestration-version.ts";
 
@@ -50,13 +50,12 @@ function createBlockingTool(tracker) {
     });
 }
 
-async function testStopsRunningTurnMidFlight(env, { legacy = false } = {}) {
+async function testStopsRunningTurnMidFlight(env) {
     const tracker = {};
     const blockTool = createBlockingTool(tracker);
 
     await withClient(env, { tools: [blockTool] }, async (client) => {
         const mgmt = await createManagementClient(env);
-        const pin = legacy ? pinSessionStartVersion(client, "1.0.80") : null;
         try {
             const session = await client.createSession({
                 tools: [blockTool],
@@ -73,23 +72,14 @@ async function testStopsRunningTurnMidFlight(env, { legacy = false } = {}) {
             assert(started, "test_block tool never started — cannot exercise mid-flight stop");
             const version = await sessionOrchestrationVersion(client, session.sessionId);
             console.log(`  Turn is mid-flight (blocking tool executing) on orchestration ${version}. Stopping…`);
-            assertEqual(version, legacy ? "1.0.80" : DURABLE_SESSION_LATEST_VERSION, "session runs the intended orchestration version");
-            if (!legacy) {
-                const detail = await mgmt.getSession(session.sessionId);
-                assertEqual(detail.acceptsTurnControl, true, "a 1.0.81 turn accepts controls while it runs");
-            }
+            assertEqual(version, DURABLE_SESSION_LATEST_VERSION, "session runs the intended orchestration version");
+            const detail = await mgmt.getSession(session.sessionId);
+            assertEqual(detail.acceptsTurnControl, true, "turn accepts controls while it runs");
 
-            const result = await mgmt.stopSessionTurn(session.sessionId, { reason: "Stopped by test", requestId: `stop-live-${legacy ? "legacy" : "v81"}` });
+            const result = await mgmt.stopSessionTurn(session.sessionId, { reason: "Stopped by test", requestId: "stop-live-v81" });
             console.log(`  stopSessionTurn → ${JSON.stringify(result)}`);
-            if (legacy) {
-                assert(
-                    result.outcome === "stopped" || result.outcome === "stop_forced",
-                    `expected stopped/stop_forced, got ${result.outcome} (${result.detail ?? ""})`,
-                );
-            } else {
-                assertEqual(result.outcome, "stopped", `turn-control Stop outcome (${result.detail ?? ""})`);
-                assert(Number.isFinite(result.controlSeq), "the accepted Stop reports its control seq");
-            }
+            assertEqual(result.outcome, "stopped", `turn-control Stop outcome (${result.detail ?? ""})`);
+            assert(Number.isFinite(result.controlSeq), "the accepted Stop reports its control seq");
 
             const stoppedReady = await waitForStoppedTurn(mgmt, session.sessionId, result.turnIndex, 30_000);
             const row = await mgmt._catalog.getSession(session.sessionId);
@@ -105,19 +95,14 @@ async function testStopsRunningTurnMidFlight(env, { legacy = false } = {}) {
                 e.eventType === "system.message"
                 && String(e.data?.content ?? "").includes("Turn stopped by user"));
             const userStops = events.filter((e) => e.eventType === "user.stop");
-            if (legacy) {
-                assert(notice.length >= 1, "visible 'Turn stopped by user.' system message should be recorded");
-                assertEqual(userStops.length, 0, "a legacy Stop records no user.stop control");
-            } else {
-                assertEqual(notice.length, 0, "1.0.81 writes no 'Turn stopped by user.' system message (P22)");
-                assertEqual(userStops.length, 1, "exactly one user.stop line");
-                assertEqual(userStops[0].seq, result.controlSeq, "the user.stop is the accepted control");
-                assertEqual(userStops[0].data?.requestId, "stop-live-v81", "the request id is recorded unchanged");
-                const outcomes = events.filter((e) => e.eventType === "session.control_outcome" && e.data?.seq === userStops[0].seq);
-                assertEqual(outcomes.length, 1, "exactly one outcome for the Stop");
-                assertEqual(outcomes[0].data?.outcome, "stopped", "the Stop's outcome is stopped");
-                assertEqual(stopped[0].data?.interrupt, "turn-result", "1.0.81 records the stopped turn result");
-            }
+            assertEqual(notice.length, 0, "turn-control writes no 'Turn stopped by user.' system message (P22)");
+            assertEqual(userStops.length, 1, "exactly one user.stop line");
+            assertEqual(userStops[0].seq, result.controlSeq, "the user.stop is the accepted control");
+            assertEqual(userStops[0].data?.requestId, "stop-live-v81", "the request id is recorded unchanged");
+            const outcomes = events.filter((e) => e.eventType === "session.control_outcome" && e.data?.seq === userStops[0].seq);
+            assertEqual(outcomes.length, 1, "exactly one outcome for the Stop");
+            assertEqual(outcomes[0].data?.outcome, "stopped", "the Stop's outcome is stopped");
+            assertEqual(stopped[0].data?.interrupt, "turn-result", "records the stopped turn result");
 
             // Session stays usable: a follow-up prompt completes normally.
             tracker.release();
@@ -129,7 +114,6 @@ async function testStopsRunningTurnMidFlight(env, { legacy = false } = {}) {
             console.log(`  Follow-up response: "${followup}"`);
             assert(/alive/i.test(followup), `follow-up turn should complete normally, got: ${followup}`);
         } finally {
-            pin?.restore();
             tracker.release?.();
             await mgmt.stop?.();
         }
@@ -198,9 +182,6 @@ describe("Stop turn — live", () => {
 
     it("stops a running turn mid-flight and the session stays usable", { timeout: TIMEOUT * 2 }, async () => {
         await testStopsRunningTurnMidFlight(getEnv());
-    });
-    it("a session pinned to 1.0.80 still stops through the earlier event path", { timeout: TIMEOUT * 2 }, async () => {
-        await testStopsRunningTurnMidFlight(getEnv(), { legacy: true });
     });
     it("is an idempotent no-op on an idle session", { timeout: TIMEOUT * 2 }, async () => {
         await testStopIdleSessionIsNoop(getEnv());

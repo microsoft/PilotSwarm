@@ -195,13 +195,11 @@ describe("orchestration schedule-drift guard", () => {
         expect(driveFingerprint(gen, ctx)).toEqual(GOLDEN_DRIVE);
     });
 
-    it("frozen 1.0.57 still yields the needsHydration probe it was deployed with", async () => {
-        // In-flight 1.0.57 histories recorded the probe on the turn path. The
-        // frozen module MUST keep that yield or those histories fail replay.
-        const src = readFileSync(new URL("../../src/orchestration_1_0_57/turn.ts", import.meta.url), "utf8");
-        expect(src).toMatch(/yield\s+runtime\.session\.needsHydration\(\)/);
-        const mod = await import("../../src/orchestration_1_0_57/index.ts");
-        expect(mod.durableSessionOrchestration_1_0_57).toBeTypeOf("function");
-        expect(mod.CURRENT_ORCHESTRATION_VERSION).toBe("1.0.57");
+    it("frozen compatibility floor 1.0.82 pins its own version constant", async () => {
+        const src = readFileSync(new URL("../../src/orchestration_1_0_82/runtime.ts", import.meta.url), "utf8");
+        expect(src).toMatch(/CURRENT_ORCHESTRATION_VERSION\s*=\s*"1\.0\.82"/);
+        const mod = await import("../../src/orchestration_1_0_82/index.ts");
+        expect(mod.durableSessionOrchestration_1_0_82).toBeTypeOf("function");
+        expect(mod.CURRENT_ORCHESTRATION_VERSION).toBe("1.0.82");
     });
 });

@@ -851,8 +851,9 @@ Shared UI surfaces display wall-clock cron as `cron` with the next fire in the c
 | 1.0.27 | — | Compatibility freeze during SQL prompt rollback follow-up |
 | 1.0.28 | — | Context-usage status plumbing prerequisites |
 | 1.0.29 | — | Surfaces `contextUsage` and compaction state in status |
-| 1.0.47 … 1.0.55 | — | Frozen, replay-only (registered for in-flight sessions; compatibility floor 1.0.47) |
-| **1.0.56** | — | **Current** — durable stop-turn race + latest loop (see [orchestration design](./orchestration/design.md)) |
+| 1.0.26 … 1.0.81 | — | Retired (archived on `waldemort/archive-tui-and-legacy-orchestrations`; fast-fail sentinels only) |
+| 1.0.82 … 1.0.85 | — | Frozen, replay-only (registered for in-flight sessions; compatibility floor `1.0.82`) |
+| **1.0.86** | — | **Current** — latest durable session orchestration (see [orchestration design](./orchestration/design.md)) |
 
 **Versioning rule:** Changing yield sequences requires a new version. Existing
 in-flight orchestrations replay against their recorded version; the registry
