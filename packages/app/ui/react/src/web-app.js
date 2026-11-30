@@ -7333,6 +7333,7 @@ function SessionLinkModal({ url, warn, onCopyAgain, onClose }) {
             React.createElement("div", { className: "ps-share-modal-head" },
                 React.createElement("span", null, multi ? "Session links copied" : "Link copied"),
                 React.createElement("button", { className: "ps-modal-close", onClick: onClose, "aria-label": "Close", title: "Close" }, "✕")),
+            React.createElement("div", { className: "ps-link-modal-body" },
             React.createElement("div", { className: "ps-share-section-sub" },
                 multi
                     ? "All entry-point links were copied. Copy just the one your recipient's network can reach, or take both."
@@ -7340,7 +7341,7 @@ function SessionLinkModal({ url, warn, onCopyAgain, onClose }) {
             React.createElement(MultiOriginLinkRows, { url, keyPrefix: "session", copied, onCopy: copy }),
             warn
                 ? React.createElement("div", { className: "ps-link-warn" }, SESSION_LINK_PRIVATE_WARNING)
-                : null));
+                : null)));
 }
 
 const VISIBILITY_META = {
@@ -15427,12 +15428,12 @@ export function ModalLayer({ controller }) {
                     React.createElement("div", { className: "ps-modal-title", id: titleId }, modalState.confirm.title),
                     React.createElement("button", { type: "button", className: "ps-modal-close", onClick: close, "aria-label": "Close", title: "Close" }, "✕"),
                 ),
-                React.createElement("div", { className: "ps-modal-body", style: { padding: "16px 20px" } },
+                // One body (review D7): the message and Regenerate's options scroll together, never as two regions.
+                React.createElement("div", { className: "ps-modal-body ps-modal-stack" },
                     React.createElement("p", { id: messageId, style: { color: "#94a3b8", margin: 0 } }, modalState.confirm.message),
-                ),
                 isRegen
-                    ? React.createElement("div", { className: "ps-modal-body", style: { padding: "0 20px 12px", display: "flex", flexDirection: "column", gap: 10 } },
-                        React.createElement("label", { style: { color: "#94a3b8", fontSize: "12px", display: "flex", alignItems: "center", gap: 8 } },
+                    ? React.createElement("div", { className: "ps-modal-fields" },
+                        React.createElement("label", { className: "ps-modal-field-label" },
                             "Distillation",
                             React.createElement("select", {
                                 className: "ps-modal-input",
@@ -15449,8 +15450,7 @@ export function ModalLayer({ controller }) {
                             : null,
                         (extras.distillMode || "llm") === "llm"
                             ? React.createElement("textarea", {
-                                className: "ps-modal-input",
-                                style: { width: "100%", minHeight: "64px", resize: "vertical", fontFamily: "inherit", fontSize: "13px" },
+                                className: "ps-modal-input ps-modal-textarea",
                                 placeholder: "Distilling instructions (optional) — e.g. \"preserve every SQL snippet verbatim\"",
                                 value: extras.instructions || "",
                                 maxLength: 4000,
@@ -15458,7 +15458,7 @@ export function ModalLayer({ controller }) {
                             })
                             : null,
                     )
-                    : null,
+                    : null),
                 React.createElement("div", { className: "ps-modal-footer" },
                     isAlert ? null : React.createElement("button", { type: "button", className: "ps-modal-button", onClick: close }, "Cancel"),
                     React.createElement("button", {
@@ -15741,11 +15741,12 @@ export function ModalLayer({ controller }) {
                     React.createElement("div", { className: "ps-modal-title" }, modal.title || "Session Lifecycle"),
                     React.createElement("button", { type: "button", className: "ps-modal-close", onClick: close, "aria-label": "Close", title: "Close" }, "✕"),
                 ),
-                React.createElement("div", { className: "ps-modal-body", style: { padding: "12px 16px 4px" } },
-                    React.createElement("p", { style: { color: "#94a3b8", margin: 0 } }, bodyText)),
+                // One body (review D7): the question and its choices scroll together.
+                React.createElement("div", { className: "ps-modal-body ps-modal-stack is-choices" },
+                    React.createElement("p", { style: { color: "#94a3b8", margin: 0 } }, bodyText),
                 React.createElement("div", {
-                    className: "ps-modal-body",
-                    style: { padding: "10px 16px 16px", display: "flex", flexDirection: "column", gap: 8 },
+                    className: "ps-modal-fields",
+                    style: { gap: 8 },
                 },
                     modal.canRegenerate
                         ? React.createElement("button", {
@@ -15774,7 +15775,7 @@ export function ModalLayer({ controller }) {
                         style: { width: "100%", justifyContent: "flex-start" },
                         onClick: pick("delete"),
                     }, isBulk ? `Hard Delete ${bulkCount} Sessions` : isSystemRestart ? "Hard Delete & Restart" : "Delete Session"),
-                ),
+                )),
                 React.createElement("div", { className: "ps-modal-footer" },
                     React.createElement("button", { type: "button", className: "ps-modal-button", onClick: close }, "Close")),
             ));
@@ -15866,13 +15867,13 @@ function DistillerModelPickers({ controller, extras }) {
     const selected = options.find((m) => m.qualifiedName === extras.distillerModel) || null;
     const efforts = selected?.supportedReasoningEfforts || [];
     const tiers = selected?.supportedContextTiers || [];
-    const labelStyle = { color: "#94a3b8", fontSize: "12px", display: "flex", alignItems: "center", gap: 8 };
+    const labelClass = "ps-modal-field-label";
     const selectStyle = { flex: "1", padding: "4px 8px" };
 
     const pick = (patch) => controller.updateConfirmExtras(patch);
 
     return React.createElement(React.Fragment, null,
-        React.createElement("label", { style: labelStyle },
+        React.createElement("label", { className: labelClass },
             "Distiller model",
             React.createElement("select", {
                 className: "ps-modal-input",
@@ -15894,7 +15895,7 @@ function DistillerModelPickers({ controller, extras }) {
             ),
         ),
         efforts.length > 0
-            ? React.createElement("label", { style: labelStyle },
+            ? React.createElement("label", { className: labelClass },
                 "Reasoning",
                 React.createElement("select", {
                     className: "ps-modal-input",
@@ -15908,7 +15909,7 @@ function DistillerModelPickers({ controller, extras }) {
             )
             : null,
         tiers.length > 0
-            ? React.createElement("label", { style: labelStyle },
+            ? React.createElement("label", { className: labelClass },
                 "Context",
                 React.createElement("select", {
                     className: "ps-modal-input",
