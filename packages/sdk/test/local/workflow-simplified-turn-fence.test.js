@@ -65,7 +65,7 @@ function fenceStore({ visit, requestIds = new Map(), failIds = false }) {
 }
 
 function harness({ visit, start = { stopped: false, controls: [] }, requestIds, turn, failIds = false, writeback = false, turnEnd = null,
-    lifecycle = null } = {}) {
+    lifecycle = null, cancelled } = {}) {
     const fence = fenceStore({ visit, requestIds, failIds });
     const calls = [];
     const aborts = [];
@@ -77,6 +77,7 @@ function harness({ visit, start = { stopped: false, controls: [] }, requestIds, 
             turnEnd: vi.fn(async (...args) => { calls.push(["turnEnd", ...args]); return turnEnd ? turnEnd(...args) : { stopped: false, late: [] }; }),
         },
         ...(lifecycle ? { sessionStore: lifecycle.store, sessionStateDir: lifecycle.sessionStateDir } : {}),
+        ...(cancelled ? { cancelled } : {}),
         managerExtras: {
             abortWarmSessionTurn: vi.fn(async (sessionId, options) => { aborts.push([sessionId, options.reason]); return { outcome: "aborted" }; }),
         },
@@ -218,6 +219,23 @@ describe("the turn-to-visit fence of a session that continues", () => {
         unreadable.fence.store.readNodeStateAfterWriters = async () => { throw new Error("the visit could not be read"); };
         await expect(unreadable.h.runTurn("agent-new", { turnIndex: 1, clientMessageIds: [promptId(NX2)] }, "runTurnV5")).rejects.toThrow(/could not be read/);
         expect(unreadable.h.session.runTurn).not.toHaveBeenCalled();
+    });
+
+    // Review SF-3 (#382): a cancelled activity (its lock lost) recovers nothing, even when its visit was decided while it
+    // ran. It does not drop the warm session through the decided-visit path, and it returns cancelled, not stopped.
+    it("a cancelled turn whose visit was decided while it ran does not drop the warm session and returns cancelled", async () => {
+        let lockLost = false;
+        const { h, fence } = harness({ visit: { nodeExecutionId: NX2, open: true, inherited: false }, cancelled: () => lockLost,
+            turn: async () => {
+                fence.nodeState = "completed";
+                lockLost = true;
+                return { type: "error", message: `Session not found: ${AGENT_SESSION}` };
+            } });
+        const result = await h.runTurn(AGENT_SESSION, { turnIndex: 30, clientMessageIds: [promptId(NX2)] }, "runTurnV5");
+        expect(result.type).toBe("cancelled");
+        expect(h.session.runTurn).toHaveBeenCalledTimes(1);
+        expect(h.sessionManager.invalidateWarmSession).not.toHaveBeenCalled();
+        expect(h.traces.warn.filter(line => line.includes("it is not run again"))).toEqual([]);
     });
 
     // Review RT-D2 (C1): turn end gets the visit fence, exactly the turn visit live admission used (inherited included;
