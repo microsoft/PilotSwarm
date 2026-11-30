@@ -9222,7 +9222,7 @@ function CanvasShareDialog({ controller, sessionId, slot, onClose }) {
     const overlay = React.createElement("div", { className: "ps-canvas-share-overlay", onClick: onClose },
         React.createElement("div", { className: "ps-canvas-share-dialog", onClick: (e) => e.stopPropagation(), role: "dialog", "aria-label": "Share canvas" },
             React.createElement("div", { className: "ps-canvas-share-title" },
-                "Share this canvas",
+                React.createElement("span", { className: "ps-canvas-share-title-text" }, "Share this canvas"),
                 React.createElement("button", { type: "button", className: "ps-mini-button", onClick: onClose, "aria-label": "Close" }, "✕")),
 
             React.createElement("div", { className: "ps-manage-tabs", role: "tablist" },
