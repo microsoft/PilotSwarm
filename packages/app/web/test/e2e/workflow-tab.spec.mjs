@@ -4862,7 +4862,9 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
             // The compact header (owner, 2026-11-29): two rows above the graph; the meta line is relocated: the time taken
             // joins the state (a shape, the word, the time), and the state's button says it all (its name, its title, a tap).
             expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(2 * 56);
-            await expect(bar.locator(".ps-wf-bar-text")).toHaveCount(0);
+            // Review header-two-rows F1: "Rev 1" alone follows the state, shown while the row has the room beside it.
+            await expect(bar.locator(".ps-wf-bar-lead > .ps-wf-bar-text.is-rev")).toHaveText("Rev 1revision 1");
+            await expect(bar.locator(".ps-wf-bar-clock, .ps-wf-bar-took")).toHaveCount(0);
             await expect(bar.locator(".ps-wf-state")).toHaveText(/^\u25CFRunning \d+:\d{2}(:\d{2})?$/);
             await expect(bar.locator(".ps-wf-state-button")).toHaveAttribute("title", /^Running · Started \d.* · revision 1$/);
             // Review UI2-F5: a phone's Workflow picker options also say each run's revision (the title is not touch-readable).
