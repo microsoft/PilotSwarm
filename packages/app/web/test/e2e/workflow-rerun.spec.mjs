@@ -2723,6 +2723,61 @@ test("header: the Re-run of chip shows the keyboard's focus as the tool buttons 
     expect(shotFocused.equals(await chip.screenshot()), "the ring paints").toBe(false);
 });
 
+// Review ux-tester-fixes round 3 (B), case 5: a Run shown by selecting the Workflow's row in the session list (nothing kept in
+// the tab) is a place keyed on the Workflow it rendered: deleted, Back and Forward never show it again, nor one screen
+// twice in a row.
+// Selector: npx playwright test test/e2e/workflow-rerun.spec.mjs -g "session list's row" (from packages/app/web, after build).
+test("header: a Run opened from the session list's row is skipped by Back once that Workflow is deleted", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const state = await routeRerun(page, { rerunDone: true });
+    await page.route("**/me/profile", (route) => route.fulfill({ json: { ok: true, result: { isAdmin: false, profileSettings: { sessionOwnerFilter: { all: true } } } } }));
+    await page.route("**/api/v1/bootstrap", (route) => route.fulfill({ json: { ok: true, result: {
+        auth: { principal: { provider: "none", subject: "test", email: "test@example.com", displayName: "Test User" },
+            authorization: { allowed: true, role: "user", reason: "test", matchedGroups: [] } },
+        workflows: { schema: 1, enabled: true, rerun: true } } } }));
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${AGENT_ID}`);
+    const main = workflowTab(page);
+    await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => page.getByRole("button", { name: /^Workflow( —|$)/ }).click());
+    const views = main.getByRole("group", { name: "Definition, Workflows or Run" });
+    const back = page.getByRole("button", { name: /^Back.*\((Alt|Option)\+/ });
+    const run3 = main.locator(`.ps-wf-body[data-session-id="${W3}"]`);
+    const screen = async () => {
+        for (const action of ["show-definition", "show-workflows", "show-run"]) {
+            if (await views.locator(`[data-action="${action}"]`).getAttribute("aria-pressed") === "true") return action;
+        }
+        return null;
+    };
+    // #3 from its row in the session list (its session's row, then its Terminated row, opened first): its Run, nothing
+    // chosen in the tab.
+    const row3 = page.locator(`.ps-session-list-button[data-session-id="${W3}"]`).first();
+    const terminated = page.locator(`.ps-session-list-button[data-session-id="terminated:${AGENT_ID}"]`).first();
+    for (let tries = 0; tries < 3 && !(await terminated.isVisible().catch(() => false)) && !(await row3.isVisible().catch(() => false)); tries += 1) {
+        await page.locator(`.ps-session-list-button[data-session-id="${AGENT_ID}"] .ps-session-row-content`).first().click();
+        await page.waitForTimeout(250);
+    }
+    if (!(await row3.isVisible().catch(() => false))) await terminated.click();
+    await row3.click();
+    await expect(run3).toBeVisible();
+    await views.locator('[data-action="show-definition"]').click();
+    await expect.poll(screen).toBe("show-definition");
+    await views.locator('[data-action="show-run"]').click();
+    await expect(run3).toBeVisible();
+    state.definitionsFail = true;
+    await page.getByRole("button", { name: "Terminate — stop, cancel or delete this Workflow", exact: true }).click();
+    await page.locator('.ps-modal [data-action="delete"]').click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(main.getByRole("table", { name: "Workflows of provision-cluster" })).toBeVisible();
+    await page.waitForTimeout(300);
+    const seen = [await screen()];
+    for (let press = 0; press < 3 && await back.isEnabled(); press += 1) {
+        await back.click();
+        await page.waitForTimeout(300);
+        expect(await run3.count(), `Back ${press + 1}: not the deleted Workflow`).toBe(0);
+        seen.push(await screen());
+    }
+    for (let at = 1; at < seen.length; at += 1) expect(seen[at], JSON.stringify(seen)).not.toBe(seen[at - 1]);
+});
+
 // Review header-two-rows F2: Run never points at a Workflow that is gone: deleting the one shown leaves the list and Run off.
 test("header: deleting the Workflow shown turns Run off (\"Open a Workflow from the list\"); it never reopens a gone Workflow", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });

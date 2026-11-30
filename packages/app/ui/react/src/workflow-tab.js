@@ -26,7 +26,7 @@ import {
     WORKFLOW_AGENT_LOG_VISITS, workflowAgentLogSessions, workflowAgentNodeLog, workflowBaseInstructionsMatch, workflowBaseInstructionsReadable,
 } from "../../core/src/workflow-agent-log.js";
 import {
-    selectWorkflowTabContext, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowElapsedText, workflowFailure,
+    selectWorkflowTabContext, workflowTabScreenOf, workflowChildModel, workflowDefinitionName, workflowDefinitionsOf, workflowElapsedText, workflowFailure,
     workflowPanelHeight, workflowPanelIsSide, workflowPanelWidth, workflowPickerFace, workflowPickerGroupLabel, workflowPickerOptionLabel, workflowRunTimes, workflowStarted,
     workflowStateOf, workflowChildDefinitionFacts, workflowDefinitionHeaderText, workflowDefinitionOptionLabel, workflowListVersionText,
     workflowUnstartedChildren, workflowUnstartedLine, workflowChosenVersion, workflowDefinitionVersions, workflowVersionFromOptionValue,
@@ -48,6 +48,7 @@ import {
     workflowRerunTimeline,
 } from "../../core/src/workflow-rerun.js";
 import { WORKFLOW_TOOL_GLYPHS, WorkflowToolButton } from "./workflow-tool-button.js";
+import { SEEK_START, timelineFullForwardOn, timelineSeekStep, timelineSeekWantsPage } from "./workflow-timeline-seek.js";
 import { workflowRecordedVisit } from "../../core/src/workflow-visit-io.js";
 import { DecisionQuestionSection, NodeCodeSections } from "./workflow-code.js";
 import { workflowDecisionDefinition } from "../../core/src/workflow-decision.js";
@@ -253,6 +254,14 @@ export function WorkflowTab(props) {
     return h(StageOneWorkflowTab, props);
 }
 
+/** Round 3 (B): tell the store what this Workflow tab renders (ui/workflowTabShown), for the portal's Back and Forward. */
+export function useWorkflowTabShown(controller, ownerId, shown) {
+    const { screen, runId, definitionId, revision } = shown;
+    React.useLayoutEffect(() => {
+        if (ownerId) controller.dispatch({ type: "ui/workflowTabShown", ownerId, shown: { screen, runId, definitionId, revision } });
+    }, [controller, ownerId, screen, runId, definitionId, revision]);
+}
+
 /** The stage 1 Workflow tab: a session's Workflows grouped by definition name, each version its own child. */
 function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, displayMode = "normal" }) {
     // Owner, 2026-11-06T13:43Z: on a phone (600 px or less) the graph gets the height: two header rows, no meta line.
@@ -292,9 +301,11 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
         ?? definitions[0] ?? null;
     // Owner, 2026-11-30T03:17Z: "list" is the Workflows icon (the list, the Workflow shown kept); "workflows" (a Workflow
     // row chosen, the Run icon) shows the Workflow when there is one, else the list.
-    const listed = tab.view === "list";
-    const view = tab.view === "definition" ? "definition" : listed || tab.view === "workflows" ? "workflows" : shownId ? "workflows" : "definition";
     const workflow = shownId && definition ? definition.workflows.find(item => item.sessionId === shownId) ?? null : null;
+    // Round 3 (B): the one rule for what the tab shows (workflowTabScreenOf), also for the portal's Back and Forward.
+    const shownScreen = workflowTabScreenOf({ tabView: tab.view ?? null, runId: shownId ?? null, found: Boolean(workflow) });
+    const listed = shownScreen.listed;
+    const view = shownScreen.view;
     // F9 (owner, 2026-11-06T19:40Z): the Definition view shows the definition's newest child, or one not started that the
     // person chose from the Workflows view (every child that has not started is reachable there).
     // Owner, 2026-11-07T00:03Z: versions are first-class. The picker lists each version of a name (review UI3-F9: and each
@@ -302,7 +313,8 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     // Start… follow the entry chosen there (its newest child). Review UI3-F9: with none chosen, the Definition view shows the
     // Workflow shown (or last shown) itself, never a sibling of the same version; else the definition's newest child.
     const versions = React.useMemo(() => (definition ? workflowDefinitionVersions(byId, definition, views) : []), [definition, byId, views]);
-    const runShown = view === "workflows" && !listed && Boolean(workflow);
+    const runShown = shownScreen.screen === "run";
+    useWorkflowTabShown(controller, key, { screen: shownScreen.screen, runId: shownScreen.runId, definitionId: definition?.name ?? null, revision: null });
     // Review UI4-F2: while a Workflow is shown, the picker and the Definition view describe it, never a child shown before.
     const chosenChild = !runShown && definition && typeof tab.definitionChild === "string" && definition.children.includes(tab.definitionChild)
         ? tab.definitionChild : null;
@@ -1197,11 +1209,26 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     // R3-7: the status is announced on a change of mode and after a step the person moved to (`deliberate`), not on Play's
     // steps or new live visits.
     const [deliberate, setDeliberate] = React.useState(0);
-    // R3-1: a Full rewind that could not reach the run's start: the oldest loaded visit it showed and why.
+    // R3-1: why the last seek of older visits stopped short of its target (a read failed, the page cap); shown until the next
+    // navigation.
     const [rewindShort, setRewindShort] = React.useState(null);
-    // UX test 2026-11-30: a place on the track before the oldest visit loaded (onSeek): the moment sought, while it loads.
-    const [seekTo, setSeekTo] = React.useState(null);
-    const navigate = () => { intent.current += 1; setRewindShort(null); setSeekTo(null); return intent.current; };
+    // Review ux-tester-fixes round 3 (A): the moment sought whose visit is not loaded yet (workflow-timeline-seek.js): a tap
+    // on the track before the oldest visit loaded, Full rewind, a Step back from the oldest visit loaded. `seekRef` is the
+    // same state for the loader, which reads it after each page.
+    const [seek, setSeek] = React.useState(null);
+    const seekRef = React.useRef(null);
+    const stepSeek = event => {
+        const step = timelineSeekStep(seekRef.current, event);
+        seekRef.current = step.seek;
+        setSeek(step.seek);
+        if (step.short) {
+            setRewindShort({ why: workflowRewindShort(step.short.reason, step.short.error) });
+            // R3-7: the outcome of a step the person asked for is read aloud.
+            setDeliberate(count => count + 1);
+        }
+        return step;
+    };
+    const navigate = () => { intent.current += 1; setRewindShort(null); stepSeek({ type: "cancel" }); return intent.current; };
     /** Show the visit at `index` (history), or Live for null and for the right end (timelineVisitAt). */
     // Review R3-3: the timeline never selects a node: a node the person selected stays selected; without one, the panel and
     // Step re-run follow the visit shown.
@@ -1222,146 +1249,107 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     // R8: older visits can be loaded while the run runs too.
     const onOlder = projection && !projection.historyComplete && typeof controller.loadOlderWorkflowHistory === "function"
         ? () => controller.loadOlderWorkflowHistory(sessionId, { restart: Boolean(projection.historyStale) }).catch(() => {}) : null;
-    // UXP-TL-04: a Step back from the oldest visit loaded while older ones exist loads them first, then shows the one before:
-    // page after page older than the oldest page read (continueOlder), until one began before it, or none is left. Stale
-    // history is read again from its start first, as Load older visits does (a narrow timeline shows no Load older visits).
-    const [stepBackFrom, setStepBackFrom] = React.useState(null);
     // Review header-two-rows R4-1: the run shown (its session and run) scopes the older reads: when the view leaves it (a
-    // run switch, the view closed), `life` changes, every intent is void and a rewind's wait ends, so a page already asked
-    // for may still arrive but no further page is asked for that run.
+    // run switch, the view closed), `life` changes, the seek ends and its loader asks for no further page (one already asked
+    // for may still arrive; it only loads).
     const runKey = projection?.runId ?? null;
     const life = React.useRef(0);
-    const waiting = React.useRef(null);
     React.useEffect(() => () => {
         life.current += 1;
         intent.current += 1;
-        const pending = waiting.current;
-        waiting.current = null;
-        if (pending) { clearTimeout(pending.timer); pending.resolve(); }
+        seekRef.current = null;
+        setSeek(null);
     }, [sessionId, runKey]);
-    // Owner 2026-11-30T04:30Z: Full rewind loads every older visit (page after page, as many as TIMELINE_OLDER_PAGES_MAX),
-    // then shows the first. Review R3-1: it reaches the start only when the server says no older page is left and the
-    // timeline still keeps the first visit; otherwise it shows the oldest visit loaded and says why (workflowRewindShort).
-    // R3-2: a newer navigation stops it (its pages still load, the view does not move); presses while it loads are one.
-    const [rewind, setRewind] = React.useState(null);
-    const rewinding = React.useRef(null);
-    const [rewindingToken, setRewindingToken] = React.useState(null);
-    // Review ux-tester-fixes 1: the one reader of older visits for every timeline control (Full rewind, a Step back, a place
-    // sought on the track), under the intent that asked: page after page (as many as TIMELINE_OLDER_PAGES_MAX) until
-    // `beforeMs` is reached (a visit loaded that began at or before it; none: every older page), and only while that
-    // intent is the last. A read still loading for an earlier intent is waited for, then the pages go on.
-    const loadOlder = React.useCallback(async (token, stale = false, beforeMs = null) => {
-        let waits = 0;
-        const reached = () => {
-            if (beforeMs === null) return false;
-            const rows = controller.getState().ui.workflowViews?.[sessionId]?.olderHistory?.sections?.executions?.items;
-            return Array.isArray(rows) && rows.some(row => Date.parse(row?.enteredAt ?? "") <= beforeMs);
-        };
-        for (let page = 0; page < TIMELINE_OLDER_PAGES_MAX; page += 1) {
-            if (intent.current !== token) return { outcome: "cancelled" };
-            const result = await controller.loadOlderWorkflowHistory(sessionId, stale && page === 0 ? { restart: true } : { continueOlder: true })
-                .catch(() => null);
-            if (intent.current !== token) return { outcome: "cancelled" };
-            if (result?.ok) {
-                if (reached()) return { outcome: "reached" };
-                // R4-2: the page just read was the last (no section has an older page): the start, even on the last page allowed.
-                const sections = controller.getState().ui.workflowViews?.[sessionId]?.olderHistory?.sections;
-                if (sections && typeof sections === "object" && Object.values(sections).every(section => !section?.nextCursor)) return { outcome: "start" };
-                continue;
+    // What is loaded now, as the loader and the seek see it: the oldest visit's start and whether an older page is left
+    // (the older pages' cursors once one was read; before that, whether the read model says its history is whole).
+    const olderSections = view.olderHistory?.runId === runKey ? view.olderHistory?.sections : null;
+    const olderMore = olderSections && typeof olderSections === "object"
+        ? Object.values(olderSections).some(section => section?.nextCursor) : Boolean(onOlder);
+    const framesRef = React.useRef(frames);
+    framesRef.current = frames;
+    const loadedNow = () => {
+        const older = controller.getState().ui.workflowViews?.[sessionId]?.olderHistory;
+        const sections = older?.runId === runKey ? older.sections : null;
+        const starts = (sections?.executions?.items ?? []).map(row => Date.parse(row?.enteredAt ?? "")).filter(Number.isFinite);
+        const oldest = Math.min(framesRef.current[0]?.atMs ?? Infinity, ...starts);
+        return { oldestMs: Number.isFinite(oldest) ? oldest : null,
+            more: sections && typeof sections === "object" ? Object.values(sections).some(section => section?.nextCursor) : Boolean(onOlder) };
+    };
+    // The one loader of older visits (round 3 A): while a seek wants a page, it reads the next older page, joining a read of
+    // this run already under way (the controller's), then looks again at the latest seek. A read that fails, or the page
+    // cap (TIMELINE_OLDER_PAGES_MAX per run of the loader), ends the seek where the view is. No timer, no polling.
+    const loader = React.useRef(null);
+    const runLoader = () => {
+        if (loader.current || typeof controller.loadOlderWorkflowHistory !== "function") return;
+        const at = life.current;
+        let restart = Boolean(projection?.historyStale);
+        loader.current = (async () => {
+            for (let page = 0; ; page += 1) {
+                if (life.current !== at || !timelineSeekWantsPage(seekRef.current, loadedNow())) return;
+                if (page >= TIMELINE_OLDER_PAGES_MAX) { stepSeek({ type: "failed", reason: "cap" }); return; }
+                const result = await controller.loadOlderWorkflowHistory(sessionId, restart ? { restart: true } : { continueOlder: true })
+                    .catch(failure => ({ ok: false, reason: "failed", error: String(failure?.message ?? failure) }));
+                restart = false;
+                if (life.current !== at) return;
+                if (result?.ok || result?.reason === "none" || result?.reason === "discarded") continue;
+                if (seekRef.current) stepSeek({ type: "failed", reason: result?.reason ?? "failed", error: result?.error ?? null });
+                return;
             }
-            if (result?.reason === "none") return { outcome: "start" };
-            // Another read of this run's older visits (a Step back's) is still loading: wait for it, then go on.
-            if (result?.reason === "pending" && waits < TIMELINE_PENDING_WAITS_MAX) {
-                waits += 1;
-                page -= 1;
-                await new Promise(resolve => {
-                    waiting.current = { resolve, timer: setTimeout(() => { waiting.current = null; resolve(); }, TIMELINE_PENDING_WAIT_MS) };
-                });
-                continue;
-            }
-            return { outcome: "short", reason: result?.reason ?? "failed", error: result?.error ?? null };
-        }
-        return { outcome: "short", reason: "cap" };
-    }, [controller, sessionId]);
+        })().finally(() => {
+            loader.current = null;
+            // A seek set while the last page was answered: look again.
+            if (life.current === at && timelineSeekWantsPage(seekRef.current, loadedNow())) runLoader();
+        });
+    };
+    // Each render with a seek: covered now (the loaded visits reach its target, or none older is left), go where it says;
+    // else keep the loader going. Only the latest seek ever moves the view.
     React.useEffect(() => {
-        if (!rewind) return;
-        setRewind(null);
-        if (rewind.token !== intent.current || !frames.length) return;
-        const reason = rewind.outcome === "start" ? (seen.current?.evicted ? "evicted" : null) : rewind.reason;
-        goTo(0);
-        setRewindShort(reason && frames.length > 1 ? { id: frames[0].nodeExecutionId, why: workflowRewindShort(reason, rewind.error) } : null);
-    }, [rewind]);
-    React.useEffect(() => {
-        if (stepBackFrom === null) return;
-        if (stepBackFrom.token !== intent.current) { setStepBackFrom(null); return; }
-        const at = frames.findIndex(item => item.nodeExecutionId === stepBackFrom.id);
-        if (at > 0) { setStepBackFrom(null); goTo(at - 1); } else if (at < 0 || !onOlder || stepBackFrom.done) setStepBackFrom(null);
-    }, [stepBackFrom, frames]);
+        if (!seekRef.current) return;
+        const step = stepSeek({ type: "loaded", oldestMs: frames[0]?.atMs ?? null, more: olderMore });
+        if (!step.go) { runLoader(); return; }
+        if (step.go.kind === "rewind") {
+            goTo(0);
+            // R3-1: the start, unless the timeline keeps only the newest visits.
+            if (seen.current?.evicted && frames.length > 1) setRewindShort({ why: workflowRewindShort("evicted") });
+        } else goTo(timelineIndexAt(frames, step.go.target));
+    }, [seek, frames, olderMore]);
+    const startSeek = (target, kind) => {
+        setPlaying(false);
+        const token = navigate();
+        stepSeek({ type: "seek", target, token, kind });
+    };
     // UXP-TL-04: the slider places each visit by when it began, between the run's start (its session's creation; the oldest
     // visit seen when that is later or not known) and the newest visit, so a visit keeps its place while older visits load.
     const createdMs = typeof session?.createdAt === "number" ? session.createdAt : Date.parse(session?.createdAt ?? "");
     const startMs = frames.length ? (Number.isFinite(createdMs) ? Math.min(createdMs, frames[0].atMs) : frames[0].atMs) : null;
-    // UX test 2026-11-30 (a tap at the track's middle showed the first step): a place on the track before the oldest visit
-    // loaded, while older ones exist, is a moment whose visit is not read yet. Review ux-tester-fixes 1: the view stays as
-    // it was and the thumb waits at that place while the older pages load (loadOlder, under the seek's intent); then the
-    // visit begun by then shows. A newer navigation (another place, Full forward, Live) ends it; the latest wins.
-    React.useEffect(() => {
-        if (seekTo === null) return;
-        if (seekTo.token !== intent.current) { setSeekTo(null); return; }
-        if (!frames.length || (frames[0].atMs > seekTo.value && onOlder && !seekTo.done)) return;
-        setSeekTo(null);
-        goTo(timelineIndexAt(frames, seekTo.value));
-    }, [seekTo, frames]);
-    const settle = (setter, token) => setter(current => (current?.token === token ? { ...current, done: true } : current));
     const replay = timeline ? {
         frames, index: frame ? replayIndex : null, playing, ended, startMs,
         onGo: index => {
             setPlaying(false);
-            setStepBackFrom(null);
-            const token = navigate();
+            // UXP-TL-04: a Step back from the oldest visit loaded, while older ones exist, seeks the moment before it.
             if (index < 0) {
-                if (onOlder && frames.length) {
-                    setStepBackFrom({ id: frames[0].nodeExecutionId, token, done: false });
-                    loadOlder(token, Boolean(projection?.historyStale), frames[0].atMs - 1).catch(() => {}).finally(() => settle(setStepBackFrom, token));
-                }
+                if (onOlder && frames.length) startSeek(frames[0].atMs - 1, "step");
                 return;
             }
+            navigate();
             goTo(index);
         },
+        // UX test 2026-11-30: a place on the track before the oldest visit loaded, while older ones exist.
         onSeek: value => {
-            setPlaying(false);
-            setStepBackFrom(null);
-            const token = navigate();
-            if (!onOlder || !frames.length) { goTo(timelineIndexAt(frames, value)); return; }
-            setSeekTo({ value, token, done: false });
-            loadOlder(token, Boolean(projection?.historyStale), value).catch(() => {}).finally(() => settle(setSeekTo, token));
+            if (!onOlder || !frames.length) { setPlaying(false); navigate(); goTo(timelineIndexAt(frames, value)); return; }
+            startSeek(value, "seek");
         },
-        seeking: seekTo !== null && seekTo.token === intent.current ? seekTo.value : null,
+        seeking: seek ? seek.target : null,
         onPlay: () => { navigate(); if (frame !== null) setPlaying(true); },
         onPause: () => { navigate(); setPlaying(false); },
         canOlder: Boolean(onOlder),
-        rewinding: rewindingToken !== null && rewindingToken === intent.current,
-        short: rewindShort && frame?.nodeExecutionId === rewindShort.id ? rewindShort.why : null,
+        rewinding: seek?.kind === "rewind",
+        short: rewindShort ? rewindShort.why : null,
+        // Owner 2026-11-30T04:30Z: Full rewind shows the first visit, loading every older one first (a seek of the run's
+        // start). R3-2: a press while it loads is the same rewind (the loader goes on; no second read).
         onFirst: () => {
-            setPlaying(false);
-            setStepBackFrom(null);
-            // R3-2: a press while this rewind still loads is the same rewind.
-            if (rewinding.current && rewinding.current.token === intent.current) return rewinding.current.promise;
-            const token = navigate();
-            const prior = rewinding.current?.promise ?? null;
-            const stale = Boolean(projection?.historyStale);
-            const promise = (async () => {
-                if (prior) await prior;
-                if (intent.current !== token) return;
-                const result = onOlder ? await loadOlder(token, stale) : { outcome: "start" };
-                if (intent.current === token && result.outcome !== "cancelled") setRewind({ token, ...result });
-            })().catch(() => {}).finally(() => {
-                if (rewinding.current?.token === token) rewinding.current = null;
-                setRewindingToken(current => (current === token ? null : current));
-            });
-            rewinding.current = { token, promise };
-            setRewindingToken(token);
-            return promise;
+            if (!onOlder) { setPlaying(false); navigate(); goTo(0); return; }
+            startSeek(SEEK_START, "rewind");
         },
     } : null;
     const graphStatus = replay ? workflowReplayStatus(frames, replay.index, ended, replay.short) : null;
@@ -1478,7 +1466,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const side = workflowPanelIsSide(displayMode, mobile);
     // Owner 2026-11-30T04:30Z: selecting a node only selects it; the panel opens from its own tabs (Panes on a phone).
     // R3-2: it is a newer navigation than a rewind still loading.
-    const select = id => { intent.current += 1; controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } }); };
+    // R3-2: a node chosen is a navigation: it ends a seek still loading (round 3 A).
+    const select = id => { intent.current += 1; stepSeek({ type: "cancel" }); controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } }); };
     const onPlaces = React.useCallback(steps => controller.dispatch({ type: "ui/workflowLayout", key: `session:${sessionId}`, steps, at: Date.now() }),
         [controller, sessionId]);
     const onGraphView = React.useCallback(graphView => controller.dispatch({ type: "ui/workflowView", sessionId, view: { graphView } }), [controller, sessionId]);
@@ -1669,10 +1658,6 @@ export function workflowTimelineVisits(seen, runId, executions) {
 /** UXP-TL-04: the most older pages one Step back (or one Full rewind) reads to find the visit before the oldest loaded. */
 export const TIMELINE_OLDER_PAGES_MAX = 25;
 
-/** Review R3-1: how long, and how often, a Full rewind waits for another read of older visits to finish. */
-const TIMELINE_PENDING_WAIT_MS = 150;
-const TIMELINE_PENDING_WAITS_MAX = 40;
-
 /** UXP-TL-04: the most visits the timeline keeps of one run. */
 export const WORKFLOW_TIMELINE_VISITS_KEPT = 20_000;
 
@@ -1742,7 +1727,8 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
     const words = workflowReplayStatus(frames, index, ended, short).title;
     const range = h("input", { id, type: "range", className: "ps-wf-replay-range", min: scale.min, max: scale.max, step: "any",
         // Review ux-tester-fixes 1: while a place sought loads its visits, the thumb waits there (the scale does not change).
-        value: seeking !== null ? seeking : count ? frames[position].atMs : scale.min, disabled: count === 0, "aria-valuetext": words,
+        value: seeking !== null ? Math.min(scale.max, Math.max(scale.min, seeking)) : count ? frames[position].atMs : scale.min, disabled: count === 0,
+        "aria-valuetext": words,
         "aria-busy": seeking !== null ? "true" : undefined,
         title: count ? workflowTimeTitle(frames[position].atMs) ?? undefined : undefined,
         onChange: event => slide(Number(event.target.value)), onKeyDown: keys });
@@ -1775,8 +1761,11 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
         h(WorkflowToolButton, { label: "Step forward", glyph: "replay-forward", "data-action": "replay-on", disabled: live,
             title: live ? `Showing ${liveWord.toLowerCase()}` : timelineVisitAt(frames, index + 1) === null ? `Back to ${liveWord}` : "Show the next visit",
             onClick: () => onGo(index + 1) }),
-        h(WorkflowToolButton, { label: "Full forward", glyph: "forward-full", "data-action": "replay-live", disabled: live,
-            title: live ? `Showing ${liveWord.toLowerCase()}` : `Back to ${liveWord}`, onClick: () => onGo(null) }),
+        // Round 3 A: on while a seek loads, also from Live or Latest: it ends the seek there.
+        h(WorkflowToolButton, { label: "Full forward", glyph: "forward-full", "data-action": "replay-live",
+            disabled: !timelineFullForwardOn({ count, live, seeking: seeking !== null }),
+            title: live ? (seeking !== null ? `Stop loading older steps; stay at ${liveWord}` : `Showing ${liveWord.toLowerCase()}`) : `Back to ${liveWord}`,
+            onClick: () => onGo(null) }),
         h("label", { htmlFor: id, className: "ps-sr-only" }, "Timeline position"),
         track,
         band ? h("span", { className: "ps-sr-only", "data-field": "rerun-band-words" }, band.label) : null);
@@ -1792,14 +1781,18 @@ export function workflowReplayStatus(frames, index, ended = false, short = null)
     const list = Array.isArray(frames) ? frames : [];
     const of = (mode, text, more = "") => ({ mode, text, more, title: `${text}${more}` });
     if (!list.length) return of("empty", ended ? "Latest" : "Live", " · No steps yet");
-    if (index === null || index === undefined) return of(ended ? "latest" : "live", ended ? "Latest" : "Live", ` · ${workflowReplayLabel(list.at(-1))}`);
-    // Review R3-1: a Full rewind that could not reach the start says so where it stopped, and why.
-    if (short && index === 0) return of("replay", REWIND_SHORT_WORDS, ` · ${workflowReplayLabel(list[0])} · ${short} · ${list.length - 1} newer`);
+    if (index === null || index === undefined) {
+        const word = ended ? "Latest" : "Live";
+        return short ? of(ended ? "latest" : "live", `${word} — ${REWIND_SHORT_WORDS}`, ` · ${workflowReplayLabel(list.at(-1))} · ${short}`)
+            : of(ended ? "latest" : "live", word, ` · ${workflowReplayLabel(list.at(-1))}`);
+    }
+    // Review R3-1, round 3 A: a seek of older visits that could not reach its moment says so where the view stayed, and why.
+    if (short) return of("replay", `Replay · ${workflowReplayLabel(list[index])} — ${REWIND_SHORT_WORDS}`, ` · ${short} · ${list.length - 1 - index} newer`);
     return of("replay", `Replay · ${workflowReplayLabel(list[index])}`, ` · ${list.length - 1 - index} newer`);
 }
 
-/** Review R3-1: the words of a Full rewind that stopped at the oldest visit loaded. */
-export const REWIND_SHORT_WORDS = "Replay · oldest loaded step — the start could not be loaded";
+/** Review R3-1, round 3 A: the words of a seek of older visits that stopped short (the view stays where it was). */
+export const REWIND_SHORT_WORDS = "the start could not be loaded";
 
 /**
  * Review R3-1: why a Full rewind stopped short of the run's start, from its last read's reason ("cap": it read

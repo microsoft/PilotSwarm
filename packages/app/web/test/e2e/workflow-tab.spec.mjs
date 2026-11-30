@@ -3904,8 +3904,8 @@ async function rewindFixture(page, total) {
 }
 
 // Review header-two-rows R3-1: Full rewind reports its outcome. It reaches the run's start only when every older page is read
-// (here three, then the server's "none"); a failed page or the 25-page cap leaves it at the oldest visit loaded, with the
-// badge and its tooltip saying the start could not be loaded; another press goes on. R3-7: the status read aloud changes on
+// (here three, then the server's "none"); round 3 A: a failed page or the 25-page cap leaves the view where it was (Live
+// here), with the badge and its tooltip saying the start could not be loaded; another press goes on. R3-7: the status read aloud changes on
 // the rewind (a deliberate step) and on the change to Live, not on each of Play's steps.
 // Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "R3-1" (from packages/app/web, after build).
 test("R3-1: Full rewind reaches the start through several older pages; a failed page stops at the oldest loaded and says so; Play is not read aloud per step", async ({ page }) => {
@@ -3933,13 +3933,14 @@ test("R3-1: Full rewind reaches the start through several older pages; a failed 
     });
     const announced = () => page.evaluate(() => window.__announced.slice());
     await button("Full rewind").click();
-    await expect(words).toHaveText(/^Replay · oldest loaded step — the start could not be loaded · /);
-    await expect(words).toHaveAttribute("title", /poll visit 5 · older steps could not be read: .*; press Full rewind to try again · 7 newer$/);
+    await expect(words).toHaveText(/^Live — the start could not be loaded · /);
+    await expect(words).toHaveAttribute("title", /· older steps could not be read: .*; press Full rewind to try again$/);
+    await expect(bar).toHaveAttribute("data-mode", "live");
     expect(state.reads).toBe(2);
-    await expect.poll(async () => (await announced()).at(-1)).toMatch(/^Replay · oldest loaded step — the start could not be loaded/);
+    await expect.poll(async () => (await announced()).at(-1)).toMatch(/^Live — the start could not be loaded/);
     // R4-4: then the status line empties; the badge still says it.
     await expect(announce).toHaveText("", { timeout: 6_000 });
-    await expect(words).toHaveText(/^Replay · oldest loaded step/);
+    await expect(words).toHaveText(/^Live — the start could not be loaded/);
     await expect(button("Full rewind")).toBeEnabled();
     // Another press goes on from there: two more pages (the last has no older cursor), then none is left: the start.
     await button("Full rewind").click();
@@ -3959,7 +3960,7 @@ test("R3-1: Full rewind reaches the start through several older pages; a failed 
     expect(errors).toEqual([]);
 });
 
-test("R3-1 cap: Full rewind stops after 25 pages at the oldest visit loaded, says so, and the next press reaches the start", async ({ page }) => {
+test("R3-1 cap: Full rewind stops after 25 pages where the view was, says so, and the next press reaches the start", async ({ page }) => {
     test.setTimeout(90_000);
     await page.setViewportSize({ width: 1440, height: 900 });
     const errors = [];
@@ -3971,7 +3972,7 @@ test("R3-1 cap: Full rewind stops after 25 pages at the oldest visit loaded, say
     const { bar, words, button } = timelineOf(main);
     await expect(bar).toHaveAttribute("data-mode", "live");
     await button("Full rewind").click();
-    await expect(words).toHaveText(/^Replay · oldest loaded step — the start could not be loaded · /, { timeout: 30_000 });
+    await expect(words).toHaveText(/^Live — the start could not be loaded · /, { timeout: 30_000 });
     await expect(words).toHaveAttribute("title", /it read 25 pages of older steps; press Full rewind to read more/);
     expect(state.reads).toBe(25);
     await button("Full rewind").click();
@@ -4655,7 +4656,7 @@ test("timeline: a click on the track where the visits are not loaded yet loads t
 // a second place sought meanwhile wins; Full forward during a seek ends it (Live stays).
 // Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "places sought" (from packages/app/web, after build).
 test("timeline: places sought while a page loads: the thumb waits, the latest place wins, Full forward ends a seek", async ({ page }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(90_000);
     await page.setViewportSize({ width: 1440, height: 900 });
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
@@ -4676,10 +4677,15 @@ test("timeline: places sought while a page loads: the thumb waits, the latest pl
     await expect(slider).toHaveAttribute("aria-busy", "true");
     expect(await range()).toEqual([min, max]);
     await expect(bar).toHaveAttribute("data-mode", "live");
-    // 2. A second, earlier place while the first page is still held: it wins once the pages come.
+    // 2. A second, earlier place while the first page is still held (review round 2: for over 7 s, past any old wait): it
+    // joins the read under way and wins once the pages come.
     const early = at(0.15);
     await page.mouse.click(early.x, early.y);
     await expect.poll(async () => near(Number(await slider.inputValue()), early.value)).toBe(true);
+    await page.waitForTimeout(7_500);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    expect(near(Number(await slider.inputValue()), early.value), "the thumb still waits at the second place").toBe(true);
+    expect(state.reads, "one read under way").toBe(1);
     state.release();
     await expect.poll(async () => Number(await slider.inputValue()), { timeout: 15_000 }).toBeLessThanOrEqual(early.value + 1_000);
     const shown = Number(await slider.inputValue());
@@ -4699,6 +4705,45 @@ test("timeline: places sought while a page loads: the thumb waits, the latest pl
     await expect(bar).toHaveAttribute("data-mode", "live");
     expect(Number(await slider.inputValue())).toBe((await range())[1]);
     expect(await words.textContent()).toMatch(/Live/);
+    expect(errors).toEqual([]);
+});
+
+// Review ux-tester-fixes round 3 (A): a seek started from Live can be ended there: Full forward is on while it loads, and the
+// page answered later only loads (the view stays Live). A Step back from the oldest visit loaded is a seek too.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "Full forward from Live" (from packages/app/web, after build).
+test("timeline: Full forward from Live ends a seek still loading; a Step back from the oldest loaded is a seek", async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const errors = [];
+    page.on("pageerror", collectPageErrors(errors));
+    const { state } = await rewindFixture(page, 40);
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+    const { bar, slider, words, button } = timelineOf(workflowTab(page));
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await expect(button("Full forward")).toBeDisabled();
+    state.hold(1);
+    const box = await slider.boundingBox();
+    await page.mouse.click(box.x + box.width * 0.2, box.y + box.height / 2);
+    await expect.poll(() => state.held !== null).toBe(true);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await expect(button("Full forward")).toBeEnabled();
+    await button("Full forward").click();
+    await expect(button("Full forward")).toBeDisabled();
+    await expect(slider).not.toHaveAttribute("aria-busy", "true");
+    state.release();
+    await page.waitForTimeout(800);
+    await expect(bar).toHaveAttribute("data-mode", "live");
+    await expect(words).toHaveText(/^Live · /);
+    expect(state.reads).toBe(1);
+    // Step back from Live, then to the oldest loaded, then once more: the visit before it, read from an older page.
+    const [min, max] = await slider.evaluate((input) => [Number(input.min), Number(input.max)]);
+    for (let press = 0; press < 8; press += 1) await button("Step back").click();
+    await expect.poll(async () => Number(await slider.inputValue())).toBeLessThan(max);
+    const before = Number(await slider.inputValue());
+    await button("Step back").click();
+    await expect.poll(async () => Number(await slider.inputValue()), { timeout: 10_000 }).toBeLessThan(before);
+    await expect(bar).toHaveAttribute("data-mode", "history");
+    expect(Number(await slider.inputValue())).toBeGreaterThanOrEqual(min);
     expect(errors).toEqual([]);
 });
 

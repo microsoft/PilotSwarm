@@ -6,7 +6,7 @@ import {
 import { workflowDraftMarks, workflowRunInputs } from "../../core/src/workflow-commands.js";
 import {
     workflowChildModel, workflowElapsedText, workflowFailure, workflowRunTimes, workflowStateOf, workflowTabButtonTip,
-    WORKFLOW_DEFINITION_PANELS, workflowPanelIsSide,
+    WORKFLOW_DEFINITION_PANELS, workflowPanelIsSide, workflowTabScreenOf,
 } from "../../core/src/workflow-owner.js";
 import {
     sessionDefinitionDefault, sessionDefinitionOfWorkflow, sessionDefinitionOptionLabel, sessionLatestWorkflow, sessionDefinitionReadKey, sessionNextWorkflowNumber, sessionReadAccess,
@@ -22,7 +22,7 @@ import { PHONE_MEDIA_QUERY, useMediaQuery } from "./use-media-query.js";
 import { WORKFLOW_RUN_STATE_WORDS, workflowModelFromKey, workflowRefusalText, workflowSessionModelKey, workflowStartModels } from "../../core/src/workflow-words.js";
 import {
     BottomPanel, DecisionAvailabilityNotice, Dialog, FacedPicker, LIST_READ_LIMIT, NodeFacts, PanesButton, StartDialog, StateChip, WorkflowNumberPicker, WorkflowRunView,
-    WorkflowStage, WorkflowViewSwitch, revisionLine, shownTime, shownTimeTitle, workflowGraphMode,
+    WorkflowStage, WorkflowViewSwitch, revisionLine, shownTime, shownTimeTitle, useWorkflowTabShown, workflowGraphMode,
 } from "./workflow-tab.js";
 
 const h = React.createElement;
@@ -72,13 +72,17 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
     const workflow = found?.workflow ?? null;
     // Owner, 2026-11-30T03:17Z: "list" is the Workflows icon (the list, the Workflow shown kept); "workflows" (a Workflow
     // row chosen, the Run icon) shows the Workflow when there is one, else the list.
-    const listed = tab.view === "list";
-    const view = tab.view === "definition" ? "definition" : listed || tab.view === "workflows" ? "workflows" : workflow ? "workflows" : "definition";
-    const runShown = view === "workflows" && !listed && Boolean(workflow);
+    // Review ux-tester-fixes round 3 (B): the one rule for what the tab shows (workflowTabScreenOf), also for Back and Forward.
+    const shownScreen = workflowTabScreenOf({ tabView: tab.view ?? null, runId: workflow?.sessionId ?? null });
+    const listed = shownScreen.listed;
+    const view = shownScreen.view;
+    const runShown = shownScreen.screen === "run";
     // The Definition view shows the revision chosen ("newest" follows the newest); with none chosen, the revision of the
     // Workflow shown (stage 1 UI4-F2: the view describes the Workflow selected), else the newest.
     const revision = definition ? sessionShownRevision(definition, tab.sessionRevision === "newest" ? definition.currentRevision
         : Number.isSafeInteger(tab.sessionRevision) ? tab.sessionRevision : found?.workflow?.revision ?? found?.draft?.revision ?? null) : null;
+    useWorkflowTabShown(controller, key, { screen: shownScreen.screen, runId: shownScreen.runId, definitionId: definition?.definitionId ?? null,
+        revision: Number.isSafeInteger(revision) ? revision : null });
     const openWorkflow = React.useCallback(id => {
         // Review header-two-rows F2: a Workflow known gone (deleted) is never stored, nor put over the one remembered.
         if (id && goneIds?.includes?.(id)) return;

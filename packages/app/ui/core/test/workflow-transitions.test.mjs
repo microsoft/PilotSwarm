@@ -231,13 +231,17 @@ test("the bar: five icons in order, then the slider; off, never gone, where they
     assert.equal(replay.more, " · 3 newer");
     assert.equal(replay.title, `${replay.text} · 3 newer`);
     assert.equal(workflowReplayStatus([], null, false).mode, "empty");
-    // Review header-two-rows R3-1: a Full rewind that stopped short says so at the oldest visit loaded, and why; Full rewind
-    // then offers to try again.
+    // Review header-two-rows R3-1, round 3 A: a seek of older visits that stopped short says so where the view stayed (Live,
+    // Latest or the visit shown), and why; Full rewind then offers to try again.
     const short = workflowReplayStatus(FRAMES, 0, false, workflowRewindShort("cap"));
     assert.equal(short.mode, "replay");
-    assert.equal(short.text, REWIND_SHORT_WORDS);
-    assert.match(short.title, /· check visit 1 · it read 25 pages of older steps; press Full rewind to read more · 3 newer$/);
-    assert.equal(workflowReplayStatus(FRAMES, 1, false, "x").text.startsWith("Replay · "), true, "only at the oldest visit loaded");
+    assert.match(short.text, new RegExp(`^Replay · .*check visit 1 — ${REWIND_SHORT_WORDS}$`));
+    assert.match(short.title, /· it read 25 pages of older steps; press Full rewind to read more · 3 newer$/);
+    assert.match(workflowReplayStatus(FRAMES, 1, false, "x").text, new RegExp(` — ${REWIND_SHORT_WORDS}$`));
+    const shortLive = workflowReplayStatus(FRAMES, null, false, "x");
+    assert.equal(shortLive.mode, "live");
+    assert.equal(shortLive.text, `Live — ${REWIND_SHORT_WORDS}`);
+    assert.equal(workflowReplayStatus(FRAMES, null, true, "x").text, `Latest — ${REWIND_SHORT_WORDS}`);
     assert.match(workflowRewindShort("failed", "HTTP 500"), /^older steps could not be read: HTTP 500; press Full rewind to try again$/);
     assert.match(workflowRewindShort("evicted"), /keeps the newest 20,000 steps/);
     const again = render({ index: 0, canOlder: true, short: "x" });

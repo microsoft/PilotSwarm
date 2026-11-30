@@ -7601,7 +7601,12 @@ export class PilotSwarmUiController {
             return { ok: false, reason: "no run" };
         }
         const previous = !restart && view.olderHistory?.runId === run.runId ? view.olderHistory : null;
-        if (previous?.loading) return { ok: false, reason: "pending" };
+        // Review ux-tester-fixes round 3 (A): a read of this run's older history already under way is joined (its answer is
+        // this one's), never answered "pending" for a caller to poll.
+        if (previous?.loading) {
+            const flight = this.workflowOlderHistoryFlights?.get(sessionId);
+            return flight && flight.runId === run.runId ? flight.promise : { ok: false, reason: "pending" };
+        }
         // UXP-TL-04 (`continueOlder`, the timeline's Step back): the next page older than the oldest loaded, even when the run's
         // newest page has moved on since (the timeline keeps what it read; the read view leaves an older page out until it
         // joins again).
@@ -7623,6 +7628,18 @@ export class PilotSwarmUiController {
         if (!this.workflowOlderHistoryReads) this.workflowOlderHistoryReads = new Map();
         const generation = (this.workflowOlderHistoryReads.get(sessionId) ?? 0) + 1;
         this.workflowOlderHistoryReads.set(sessionId, generation);
+        if (!this.workflowOlderHistoryFlights) this.workflowOlderHistoryFlights = new Map();
+        const promise = this.readOlderWorkflowHistoryPages(sessionId, run, start, history, generation);
+        this.workflowOlderHistoryFlights.set(sessionId, { runId: run.runId, generation, promise });
+        try {
+            return await promise;
+        } finally {
+            if (this.workflowOlderHistoryFlights.get(sessionId)?.generation === generation) this.workflowOlderHistoryFlights.delete(sessionId);
+        }
+    }
+
+    /** The pages of one read of a run's older history (loadOlderWorkflowHistory), its generation; never throws. */
+    async readOlderWorkflowHistoryPages(sessionId, run, start, history, generation) {
         const sections = { ...start.sections };
         this.dispatch({ type: "ui/workflowView", sessionId, view: { olderHistory: { runId: run.runId, sections, loading: true, error: null } } });
         let error = null;

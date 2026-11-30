@@ -591,15 +591,23 @@ lists them; a connection without them keeps the stage 1 grouping above):
     end, End, or **Full forward** returns to Live. **Full rewind** shows the
     first visit, loading older ones first (at most 25 pages per press). It
     reaches the start only when the server says no older page is left and the
-    timeline still keeps the first visit (it keeps 20,000). Otherwise (a page
-    failed, a newer read replaced it, the 25 pages ran out, or the start was
-    let go) it shows the oldest visit loaded, and the status says "Replay ·
-    oldest loaded step — the start could not be loaded", with the reason in its
-    tooltip; another press goes on. Each navigation (a timeline control, a node
-    selected) takes a new intent: a rewind still loading then stops moving the
-    view, and presses while it loads are one rewind. Leaving the run (another
-    Workflow, another view) ends every intent and the rewind's wait. The
-    guarantee: after that cleanup the UI starts no new paging batch. A
+    timeline still keeps the first visit (it keeps 20,000).
+  - **Seeking older visits.** A tap on the track before the oldest visit
+    loaded, **Full rewind** (the run's start) and **Step back** from the
+    oldest visit loaded (the moment before it) are one kind of step: a seek
+    (`workflow-timeline-seek.js`). While it loads, the view stays where it was
+    (Live, Latest or the visit shown), the thumb waits at the moment sought,
+    and **Full forward** is on (also from Live) to end it. One loader reads
+    the older pages, joining a read already under way (the controller answers
+    a second caller with the read in flight; there is no polling). A newer
+    seek replaces the moment sought and the loader goes on; only the latest
+    moves the view, once a loaded visit reaches it (or none older is left).
+    If a page fails or 25 pages run out, the seek ends where the view is and
+    the status adds "— the start could not be loaded", with the reason in its
+    tooltip; another press goes on. Full forward, Live, Play, a step or a node
+    chosen ends a seek; so does leaving the run (another Workflow, another
+    view). Pages that arrive afterwards only load. The guarantee: after that
+    cleanup the UI starts no new paging batch. A
     controller request already in flight may still finish reading its
     sections (executions, then any other section with an older cursor); its
     answer is kept for that run and does not move the view. The status

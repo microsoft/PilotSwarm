@@ -4738,6 +4738,18 @@ function baseReducer(state, action) {
             return { ...state, ui: { ...state.ui, workflowTabs: { ...(state.ui.workflowTabs || {}), [ownerId]: { ...previous, ...action.patch } } } };
         }
 
+        // Review ux-tester-fixes round 3 (B): what a session's Workflow tab rendered ({ screen, runId, definitionId,
+        // revision }; workflowTabScreenOf), per owner, so the portal's Back and Forward key a place on what was shown.
+        case "ui/workflowTabShown": {
+            const ownerId = typeof action.ownerId === "string" && action.ownerId ? action.ownerId : null;
+            const shown = action.shown && typeof action.shown === "object" ? action.shown : null;
+            if (!ownerId || !shown) return state;
+            const next = { screen: shown.screen ?? null, runId: shown.runId ?? null, definitionId: shown.definitionId ?? null, revision: shown.revision ?? null };
+            const previous = state.ui.workflowTabsShown?.[ownerId];
+            if (previous && Object.keys(next).every(key => previous[key] === next[key])) return state;
+            return { ...state, ui: { ...state.ui, workflowTabsShown: { ...(state.ui.workflowTabsShown || {}), [ownerId]: next } } };
+        }
+
         // Stage 2.1b: a session's Workflow Definitions as last read ({ items, at, error, unsupported, loading }), per session.
         case "ui/sessionDefinitions": {
             const ownerId = typeof action.ownerId === "string" && action.ownerId ? action.ownerId : null;

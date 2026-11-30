@@ -25,6 +25,11 @@
   "Rev", and only then the clock. The run row's Re-run of and Spawned by
   chips show the keyboard's focus. On phones, the ✕ of Link copied, Manage
   session and Share canvas is a 44 x 44 px target.
+- Portal: Back and Forward keep one place per screen shown (Definition, the
+  Workflows list or Run, keyed on what the Workflow tab rendered, a Run
+  opened from the session list too). The current place is reconciled to what
+  is shown; places of a deleted Workflow are dropped; places next to each
+  other that become the same are merged, keeping the newest.
 - Portal (phones): opening or closing the panes keeps the graph's zoom (it
   had fitted the whole graph into the room left, 10 x 3 px nodes on a 320 px
   phone) and moves the selected step, else the replay's or the latest one,
@@ -61,12 +66,14 @@
   "Replay · 19:11:51 · pr_ready visit 1". A screen reader hears it when the
   mode changes or after a step you moved to, not on each step Play shows. Fit
   keeps the graph clear of the status and of the zoom controls, even in a short
-  graph. Full rewind reaches the start only when every older page is read; if
-  a page fails or it stops after 25 pages, it shows the oldest step loaded and
-  says "the start could not be loaded" (press it again to go on). A newer
-  timeline control, a node selected, Full forward, another Workflow or
-  leaving the view cancels a rewind still loading. Leaving stops new rewind
-  batches; an in-flight batch may finish reading its sections.
+  graph. Full rewind reaches the start only when every older page is read.
+  Full rewind, a Step back from the oldest step loaded and a tap on the track
+  before it are one seek of older steps: the view stays where it was while
+  they load (Full forward, on also from Live, ends it), a newer seek replaces
+  the moment sought, and only the latest moves the view. If a page fails or
+  25 pages run out, the view stays and the status adds "the start could not
+  be loaded" (press again to go on). A node selected, another Workflow or
+  leaving the view also ends a seek; pages arriving after it only load.
 - Portal: a Workflow's Re-run split (⟳ ▾) is two icons at the end of its
   second header row, in the style of VS Code's debug toolbar: Step re-run
   ("Re-run from <node> (visit n)…") and Full re-run (Run again…, Restart in

@@ -947,6 +947,22 @@ export function selectWorkflowTabContext(state) {
     return { ...none, ownerId: activeId, workflowId };
 }
 
+/**
+ * Review ux-tester-fixes round 3 (B): the one rule for what a Workflow tab shows, used by both of its renderers and by the
+ * portal's Back and Forward: from its chosen view (`tabView`: "definition", "list", "workflows" or none) and the Workflow
+ * it would show (`runId`: one its definition lists, known not gone; else null). "list" is the Workflows icon (the list,
+ * the Workflow kept); "workflows" (a row or the Run icon) shows the Workflow when there is one, else the list; with none
+ * chosen, a Workflow shown, else the Definition view. Returns { view: "definition" | "workflows", listed, screen:
+ * "definition" | "list" | "run", runId: the Workflow its Run shows, or null }. Pure.
+ */
+export function workflowTabScreenOf({ tabView = null, runId = null, found = true } = {}) {
+    const listed = tabView === "list";
+    const view = tabView === "definition" ? "definition" : listed || tabView === "workflows" ? "workflows" : runId ? "workflows" : "definition";
+    // `found`: the Workflow is one its definition lists (the first stage's renderer shows its list otherwise).
+    const run = view === "workflows" && !listed && Boolean(runId) && found;
+    return { view, listed, screen: view === "definition" ? "definition" : run ? "run" : "list", runId: run ? runId : null };
+}
+
 /** Whether two tab contexts (selectWorkflowTabContext) are the same. */
 export function workflowTabContextEqual(a, b) {
     return a === b || (Boolean(a) && Boolean(b) && a.ownerId === b.ownerId && a.workflowId === b.workflowId
