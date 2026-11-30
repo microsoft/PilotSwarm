@@ -1052,12 +1052,16 @@ async function unsavedFreshPredecessorRecorded(
         traceFailure(`reading the unpublished-turn records failed: ${errorMessage(error)}`);
         return false;
     }
-    // A dehydrate's record names its dehydrateReason; only the turns' own records count.
+    // A dehydrate's record names its dehydrateReason; only the turns' own records count. Review TH-2 (#382): a cancelled
+    // attempt's record (it may land after its retry's) and an earlier attempt of this same turn say nothing about the
+    // preceding turn, so neither can shadow its record.
     const latest = (events ?? [])
         .filter((event) => event?.eventType === "session.snapshot_unpublished"
             && event.data && typeof event.data === "object"
             && event.data.dehydrateReason === undefined
-            && typeof event.data.turnIndex === "number")
+            && typeof event.data.turnIndex === "number"
+            && event.data.reason !== "cancelled"
+            && !(turnKey && event.data.turnKey === turnKey))
         .reduce<{ seq?: unknown; data?: any } | null>((best, event) => (!best || Number(event.seq) > Number(best.seq) ? event : best), null);
     const data = latest?.data;
     return Boolean(data)
@@ -2153,20 +2157,27 @@ export function registerActivities(
         runConfig.isHarvester = runConfig.isCrawler;
         const trace = activityTrace(activityCtx, "runTurn");
 
-        const failForMissingState = async (message: string) => {
+        const failForMissingState = async (message: string): Promise<TurnResult> => {
             throwIfDrainCut("before recording a lost session");
+            // Review TH-7 (#382): a cancelled attempt (a lost lock, a cancel or a delete) records no failure and returns no
+            // fatal result; nothing of it is saved, and a lost lock's retry runs the turn again. Each write attempt re-reads.
+            if (lockCut()) return { type: "cancelled" } as TurnResult;
             if (catalog) {
                 // Best-effort: this fires from already-failed code paths;
                 // we don't want a CMS hiccup to escalate into a thrown activity.
                 await cmsRetryBestEffort(
                     `runTurn.failForMissingState session=${input.sessionId}`,
-                    () => catalog!.updateSession(input.sessionId, {
-                        state: "failed",
-                        lastError: message,
-                    }),
+                    async () => {
+                        if (lockCut()) return;
+                        await catalog!.updateSession(input.sessionId, {
+                            state: "failed",
+                            lastError: message,
+                        });
+                    },
                     (msg) => activityCtx.traceInfo(msg),
                 );
             }
+            if (lockCut()) return { type: "cancelled" } as TurnResult;
             return { type: "error", message } as TurnResult;
         };
 
@@ -2176,6 +2187,30 @@ export function registerActivities(
         // Review SF-1 (#382): set once this attempt's local dir holds a committed snapshot (its own published commit, or a
         // racing winner it restored). A cancellation read after that leaves nothing unsaved, so it marks nothing.
         let turnSaved = false;
+        // Cooperative cancellation (a lost lock, a cancel or a delete). A cancelled attempt is retried under the same turnKey
+        // and its result is not saved (runTurnCommit). Until a retry resolves the session here, this worker treats it as cut
+        // (SessionManager.markTurnCut): no legacy path publishes its unsaved dir, and while this worker drains, no sweep
+        // reclaims it and the shutdown does not release its workspace. On a live worker the eviction sweep reclaims it
+        // without publishing it. A terminal cancel or delete is never retried: its mark ends with the session
+        // (destroySession) or with that sweep. One latch serves the whole activity, including its fatal exits and the
+        // body's catch.
+        let cancelled = false;
+        const latchCancelled = () => {
+            if (cancelled) return;
+            cancelled = true;
+            if (!turnSaved) sessionManager.markTurnCut?.(input.sessionId, turnGeneration);
+        };
+        // Review SF-3 (#382): the activity's cancellation, read now rather than the poll's last sample. The poll aborts a
+        // run once and then stops, so a cancellation latched before a run exists aborts nothing: every send, recovery and
+        // exit re-reads it here, and a cancelled activity starts no run, sends nothing, resets nothing and records no failure.
+        const lockCut = (): boolean => {
+            if (!cancelled) {
+                let now = false;
+                try { now = typeof activityCtx.isCancelled === "function" && activityCtx.isCancelled() === true; } catch {}
+                if (now) latchCancelled();
+            }
+            return cancelled;
+        };
         let finalTurnResult: TurnResult | null = null;
         // Stage 2.1 (E2-4, F3): a person's save of one of this session's Workflow Definitions left a note; the session reads the notes
         // at the start of its next turn's prompt (read once per attempt; a save never starts a turn), and they are consumed only
@@ -4813,29 +4848,7 @@ export function registerActivities(
             findCanvasApp: async (args: { query?: string; limit?: number }) => findCanvasApp({ factStore }, args),
         } as const;
 
-        // Cooperative cancellation: poll for lock steal
-        let cancelled = false;
-        // A cancelled attempt is retried under the same turnKey and its result is not saved (runTurnCommit). Until a retry
-        // resolves the session here, this worker treats it as cut (SessionManager.markTurnCut): no legacy path publishes its
-        // unsaved dir, and while this worker drains, no sweep reclaims it and the shutdown does not release its workspace.
-        // On a live worker the eviction sweep reclaims it without publishing it. A terminal cancel or delete is never
-        // retried: its mark ends with the session (destroySession) or with that sweep.
-        const latchCancelled = () => {
-            if (cancelled) return;
-            cancelled = true;
-            if (!turnSaved) sessionManager.markTurnCut?.(input.sessionId, turnGeneration);
-        };
-        // Review SF-3 (#382): the activity's cancellation, read now rather than the poll's last sample. The poll aborts a
-        // run once and then stops, so a cancellation latched before a run exists aborts nothing: every send and recovery
-        // re-reads it here, and a cancelled activity starts no run, sends nothing and resets nothing.
-        const lockCut = (): boolean => {
-            if (!cancelled) {
-                let now = false;
-                try { now = typeof activityCtx.isCancelled === "function" && activityCtx.isCancelled() === true; } catch {}
-                if (now) latchCancelled();
-            }
-            return cancelled;
-        };
+        // Cooperative cancellation: poll for lock steal (the latch and fresh reader are activity-scoped, above).
         cancelPoll = setInterval(() => {
             if (activityCtx.isCancelled()) {
                 latchCancelled();
@@ -5275,10 +5288,14 @@ export function registerActivities(
                     // stopped turn (D6). A continued session's turn whose visit
                     // is decided is ended the same way (the fence: its Stop
                     // may have found no turn and is not sent again).
+                    // Review TH-4 (#382): a cancelled activity ends neither way. It returns cancelled, read again after the
+                    // event drain, so it takes no carried steers and records no turn not run at admission.
+                    if (lockCut()) return { type: "cancelled" } as TurnResult;
+                    await drainPendingEventWrites();
+                    if (lockCut()) return { type: "cancelled" } as TurnResult;
                     tc.earlyStop = true;
                     tc.startCursor = start;
                     tc.carriedTaken = tc.carried.length > 0;
-                    await drainPendingEventWrites();
                     notRunAtAdmission = Boolean(decided);
                     activityCtx.traceInfo(decided && !started.stopped && !openStop
                         ? `[turn-control] session=${input.sessionId} turn=${tc.turn} not run: its workflow visit ${decided} is decided`
@@ -5324,7 +5341,10 @@ export function registerActivities(
                 const decided = await decidedAtAdmission();
                 if (decided) {
                     session.closeWorkflowTools();
+                    // Review TH-4 (#382): as above, a cancelled activity returns cancelled.
+                    if (lockCut()) return { type: "cancelled" } as TurnResult;
                     await drainPendingEventWrites();
+                    if (lockCut()) return { type: "cancelled" } as TurnResult;
                     notRunAtAdmission = true;
                     activityCtx.traceInfo(`[runTurn] session=${input.sessionId} not run: its workflow visit ${decided} is decided`);
                     return { type: "stopped", reason: `The workflow already ended cycle ${decided}; this turn was not run.` } as TurnResult;
@@ -5673,6 +5693,9 @@ export function registerActivities(
             // store that cannot be read fails the turn (it is retried, and the turn-start fence reads the visit again).
             const visitDecidedNow = async (): Promise<boolean> => visitDecidedThisTurn || await storedTurnVisitDecided() === true;
             const notRunAgain = async (why: string): Promise<TurnResult> => {
+                // Review TH-3 (#382): a cancelled activity drops no warm session and is not recorded as not run again: its
+                // tail returns cancelled, and a lost lock's retry decides the visit afresh.
+                if (lockCut()) return { type: "cancelled" } as TurnResult;
                 notRunAgainRan = true;
                 traceWarn(`[runTurn] session=${input.sessionId}: the turn's workflow visit is decided; it is not run again after: ${why}`);
                 await sessionManager.invalidateWarmSession(input.sessionId, { lockHeld: true, destroyDeadlineMs: DROPPED_TURN_DESTROY_DEADLINE_MS }).catch((err: any) =>
@@ -5828,6 +5851,8 @@ export function registerActivities(
                     const fatalMessage =
                         `Live Copilot transcript became inconsistent for ${input.sessionId}, and fresh-session recovery failed. ${recoveryMessage}`;
                     activityCtx.traceInfo(`[runTurn] unrecoverable corrupted transcript for ${input.sessionId}: ${fatalMessage}`);
+                    // Review TH-7 (#382): a cancelled activity returns no fatal result.
+                    if (lockCut()) return { type: "cancelled" } as TurnResult;
                     return { type: "error", message: fatalMessage } as TurnResult;
                 }
 
@@ -5895,9 +5920,10 @@ export function registerActivities(
                 sessionManager.getTurnControlHub?.()?.unregister(tc.live);
             }
             // A drain cut is not saved (see drainCut), and neither is a lost lock's cancelled result (runTurnCommit): the
-            // retry runs the turn again.
+            // retry runs the turn again. Review TH-7 (#382): this is the T-1 boundary, so it reads the cancellation now, not
+            // the poll's last sample; a cancellation after this point leaves the result to the commit.
             throwIfDrainCut("before the CMS writeback");
-            if (cancelled) return { type: "cancelled" };
+            if (lockCut()) return { type: "cancelled" };
             if (tc) await faultPointAsync("turn.control.before-writeback", { sessionId: input.sessionId });
             throwIfDrainCut("at the CMS writeback");
 
@@ -6036,6 +6062,10 @@ export function registerActivities(
             try {
                 return await executeTurnBody();
             } catch (error) {
+                // Review TH-7 (#382): a fresh read, for its side effect only. A lost lock the poll had not yet sampled
+                // still marks the cut before the session lock is released, so no graceful release or sweep takes the
+                // unsaved dir. The error is handled as before.
+                lockCut();
                 if (drainCut()) {
                     sessionManager.markTurnCut?.(input.sessionId, turnGeneration);
                     throw error;
@@ -6168,12 +6198,18 @@ export function registerActivities(
             // at the limit or by force, its Copilot session or its worker lost, its snapshot not saved). The visit records that
             // its conversation is lost before this turn ends, so before the next cycle's turn starts and reads it. A turn not run
             // at admission counts only for the visit whose own prompt it carries: an earlier attempt of it reported and was lost.
+            // Review TH-5 (#382): a cancelled attempt (a lost lock) of a direct prompt leaves the record to its retry, which is
+            // not run at admission and records it; a retry admitted before the report runs and may save the conversation. An
+            // inherited prompt's retry cannot record it, so the cancelled attempt does (as session_lost). The user chose this
+            // trade-off: a false notice if that retry saves the conversation, rather than no notice if it does not.
             const lossFence = memoryLossFence as { store: WorkflowStore; visit: () => WorkflowTurnVisit | null } | null;
             const lossVisit = lossFence?.visit() ?? null;
+            const cancelledAttempt = committed.unpublishedReason === "cancelled";
             if (!committed.published && !committed.alreadyCommitted && lossFence && lossVisit?.nodeExecutionId
+                && !(cancelledAttempt && !lossVisit.inherited)
                 && (visitDecidedThisTurn || notRunAgainRan || (notRunAtAdmission && !lossVisit.inherited))) {
                 const reason: WorkflowAgentMemoryLossReason = replyLimitHit ? (runForcedSettled ? "forced_stop" : "reply_limit")
-                    : notRunAgainRan || notRunAtAdmission || committed.unpublishedReason === "transport_loss" ? "session_lost"
+                    : notRunAgainRan || notRunAtAdmission || cancelledAttempt || committed.unpublishedReason === "transport_loss" ? "session_lost"
                         : committed.unpublishedReason === "stopped" ? "stopped" : "not_committed";
                 const visit = lossVisit.nodeExecutionId;
                 await cmsRetryBestEffort(`runTurn.memoryLost session=${input.sessionId}`,

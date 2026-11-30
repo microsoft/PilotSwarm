@@ -2515,7 +2515,10 @@ export class SessionManager {
 
             try {
                 await this._withSessionLock(sessionId, "eviction", async () => {
-                    // Re-check under the lock — a turn may have landed, or the drain may have begun.
+                    // Re-check under the lock — a turn may have landed, or the drain may have begun. Review TH-10 (#382):
+                    // this re-check, under the session lock and before any teardown await, is the sweep's linearization
+                    // point for a cut session. One that passed it before the drain began may finish its eviction (and its
+                    // workspace release) after the drain begins; one checked after that is kept.
                     const touched = this.sessionLastTouchedAt.get(sessionId);
                     if (touched != null && Date.now() - touched < evictAfterMs) return;
                     if (this._drainKeepsCut(sessionId)) return;
@@ -4881,7 +4884,8 @@ export class SessionManager {
      * A turn of this session was cut, by a shutdown or drain or by a lost activity lock, and runs again. No legacy
      * path publishes the cut attempt's local files while the mark is set (_legacyPublishBlocker). During this worker's
      * drain the session's workspace stays held and the session is not evicted, so the next worker sees this one as a
-     * dead holder (_drainKeepsCut). On a live worker the eviction sweep reclaims it like any idle session: it releases
+     * dead holder (_drainKeepsCut), except that an eviction the sweep admitted before the drain began may still finish.
+     * On a live worker the eviction sweep reclaims it like any idle session: it releases
      * the workspace, drops the handle, deletes the dir unpublished and only then clears the mark (review MF-1). A
      * terminal destroy clears it too. A late attempt of an older generation changes nothing in this one.
      */
@@ -4904,7 +4908,8 @@ export class SessionManager {
 
     /**
      * A cut session that this worker's drain keeps (review MF-1): not evicted, its workspace not cleanly released, so
-     * the next worker sees this one as a dead holder. On a live worker nothing keeps it.
+     * the next worker sees this one as a dead holder. It is checked when the sweep admits a session (under its lock), so
+     * an eviction admitted before the drain began is not stopped. On a live worker nothing keeps it.
      */
     private _drainKeepsCut(sessionId: string): boolean {
         if (!this.isDraining(this.generation) || !this.isTurnCut(sessionId)) return false;

@@ -608,8 +608,10 @@ describe("issue 329 (review S11): the turn after a first turn that lost its runt
             fs.mkdirSync(sessionStateDir, { recursive: true });
             const store = new FilesystemSessionStore(path.join(root, "session-store"), sessionStateDir);
             const opened = [];
+            let lockLost = false;
             const h = makeRunTurnHarness({
                 sessionStore: store, sessionStateDir, catalogExtras,
+                cancelled: () => lockLost,
                 turn: async () => { makeSessionLayout(sessionStateDir, sessionId); return { type: "completed", content: "ok" }; },
             });
             h.sessionManager.getOrCreate.mockImplementation(async (_id, _config, opts) => {
@@ -628,7 +630,13 @@ describe("issue 329 (review S11): the turn after a first turn that lost its runt
                 makeSessionLayout(sessionStateDir, sessionId);
                 return { type: "stopped", reason: "stop" };
             });
-            return { h, opened, run, loseRuntimeNextTurn, stopNextTurn, store };
+            // The attempt's activity lock is lost during the run: it returns cancelled, and duroxide runs it again.
+            const cutNextTurn = () => h.session.runTurn.mockImplementationOnce(async () => {
+                makeSessionLayout(sessionStateDir, sessionId);
+                lockLost = true;
+                return { type: "completed", content: "ok" };
+            });
+            return { h, opened, run, loseRuntimeNextTurn, stopNextTurn, cutNextTurn, store };
         };
         const of = (type) => events.filter((e) => e.eventType === type);
         const emptyStore = () => fs.rmSync(path.join(root, "session-store"), { recursive: true, force: true });
@@ -689,6 +697,41 @@ describe("issue 329 (review S11): the turn after a first turn that lost its runt
         expect(f.of("session.lossy_handoff")).toEqual([]);
         expect(f.of("system.message").filter((e) => /worker restart/.test(String(e.data?.content)))).toEqual([]);
         expect(b.h.session.runTurn.mock.calls[0][0]).toBe("next prompt");
+    });
+
+    // Review TH-2 (#382): only the preceding turn's own record is the witness. A cut attempt's record can land after its
+    // retry's, and an earlier attempt of this turn says nothing about the turn before it.
+    const freshAgain = async (f, next, turnIndex) => {
+        expect((await next.run(turnIndex)).snapshotVersion).toBe(1);
+        expect(next.opened).toEqual([expect.objectContaining({ turnIndex, epochStart: true })]);
+        expect(f.of("session.lossy_handoff")).toEqual([]);
+        expect(f.of("system.message").filter((e) => /worker restart/.test(String(e.data?.content)))).toEqual([]);
+    };
+
+    it("a cut attempt of the first turn, recorded after its retry lost the runtime, does not hide that retry's record", async () => {
+        const f = fleet();
+        const b = f.worker("b");
+        b.loseRuntimeNextTurn();
+        expect((await b.run(0)).type).toBe("error");
+        const a = f.worker("a");
+        a.cutNextTurn();
+        expect((await a.run(0)).type).toBe("cancelled");
+        expect(f.of("session.snapshot_unpublished").map((e) => e.data.reason)).toEqual(["transport_loss", "cancelled"]);
+        await freshAgain(f, f.worker("c"), 1);
+    });
+
+    it("an earlier attempt of the same turn, cut or with its runtime lost, does not hide the first turn's record", async () => {
+        for (const lose of ["cutNextTurn", "loseRuntimeNextTurn"]) {
+            const f = fleet();
+            const a = f.worker("a");
+            a.loseRuntimeNextTurn();
+            await a.run(0);
+            const b = f.worker("b");
+            b[lose]();
+            expect((await b.run(1)).type).toBe(lose === "cutNextTurn" ? "cancelled" : "error");
+            expect(f.of("session.snapshot_unpublished").map((e) => [e.data.turnIndex, e.data.turnKey])).toEqual([[0, "k0"], [1, "k1"]]);
+            await freshAgain(f, f.worker("c"), 1);
+        }
     });
 
     // Negative controls: an empty store at turn N+1 that no unsaved predecessor explains is a lost snapshot.
@@ -1050,5 +1093,87 @@ describe("runTurnV4: a turn whose activity lock is lost (review SF-5, #382)", ()
         probeFails = false;
         expect((await h.runTurn(sessionId, { turnIndex: 2, snapshot: { turnKey: "k2" } }, "runTurnV4")).type).toBe("completed");
         expect(clearTurnCut).toHaveBeenCalled();
+    });
+
+    // Review TH-7 (#382): each exit reads the cancellation now, not the poll's last sample (taken every 2 s).
+    const lostLockHarness = (turn) => {
+        const { dirA, storeA } = twoWorkers();
+        const sessionId = `tc-${randomUUID()}`;
+        const state = { lockLost: false };
+        const markTurnCut = vi.fn();
+        const h = makeRunTurnHarness({
+            catalogExtras: turnControlCatalog({ writeback: false }).extras, sessionStore: storeA, sessionStateDir: dirA,
+            cancelled: () => state.lockLost,
+            managerExtras: { currentGeneration: () => 7, markTurnCut, clearTurnCut: vi.fn() },
+            turn: (opts) => turn(opts, { dirA, sessionId, state }),
+        });
+        return { h, storeA, sessionId, state, markTurnCut };
+    };
+
+    it("a lock lost while the reply is written commits nothing and returns cancelled (review TH-7)", async () => {
+        let runs = 0;
+        const t = lostLockHarness(async (opts, { dirA, sessionId }) => {
+            runs += 1;
+            appendEvent(dirA, sessionId, `turn-${runs}`);
+            if (runs === 2) opts.onEvent({ eventType: "assistant.message", data: { content: "ok" } });
+            return { type: "completed", content: "ok" };
+        });
+        // The lock is lost after the run returned, while the activity writes its reply, before the poll samples it again.
+        t.h.catalog.recordEvents.mockImplementation(async (_id, events) => {
+            t.h.recordedEvents.push(...events);
+            if (events.some((e) => e.eventType === "assistant.message")) {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                t.state.lockLost = true;
+            }
+        });
+        expect((await t.h.runTurn(t.sessionId, { turnIndex: 1, snapshot: { turnKey: "k1" } }, "runTurnV4")).type).toBe("completed");
+        const result = await t.h.runTurn(t.sessionId, { turnIndex: 2, snapshot: { turnKey: "k2" } }, "runTurnV4");
+        expect(result.type).toBe("cancelled");
+        expect((await t.storeA.probeSnapshot(t.sessionId)).version).toBe(1);
+        expect(t.markTurnCut).toHaveBeenCalledWith(t.sessionId, 7);
+        expect(t.h.recordedEvents).toContainEqual(expect.objectContaining({
+            eventType: "session.snapshot_unpublished",
+            data: expect.objectContaining({ reason: "cancelled" }),
+        }));
+    });
+
+    const fatalRecoveries = [
+        ["a lost session", (id) => `Session not found: ${id}`, true],
+        ["an inconsistent transcript", () => "assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'", false],
+    ];
+    for (const [name, message, recordsFailure] of fatalRecoveries) {
+        it(`a lock lost while ${name}'s recovery fails records no failure and returns cancelled (review TH-7)`, async () => {
+            for (const cut of [true, false]) {
+                const t = lostLockHarness(async (_opts, { dirA, sessionId }) => {
+                    appendEvent(dirA, sessionId, "ran");
+                    return { type: "error", message: message(sessionId) };
+                });
+                let opened = 0;
+                t.h.sessionManager.getOrCreate.mockImplementation(async () => {
+                    opened += 1;
+                    if (opened === 1) return t.h.session;
+                    // The recovery cannot reopen the session, and the lock is lost meanwhile.
+                    t.state.lockLost = cut;
+                    throw new Error(`${SESSION_STATE_MISSING_PREFIX} gone`);
+                });
+                const result = await t.h.runTurn(t.sessionId, { turnIndex: 1, snapshot: { turnKey: "k1" } }, "runTurnV4");
+                expect(opened).toBe(2);
+                expect(result.type).toBe(cut ? "cancelled" : "error");
+                const failed = t.h.catalog.updateSession.mock.calls.filter(([, patch]) => patch?.state === "failed");
+                expect(failed).toHaveLength(!cut && recordsFailure ? 1 : 0);
+            }
+        });
+    }
+
+    it("a body that throws after its runtime is lost, with its lock lost, marks the cut and drops the warm session (review TH-7)", async () => {
+        const t = lostLockHarness(async (_opts, { dirA, sessionId, state }) => {
+            appendEvent(dirA, sessionId, "ran");
+            state.lockLost = true;
+            throw new Error("Connection is closed.");
+        });
+        await expect(t.h.runTurn(t.sessionId, { turnIndex: 1, snapshot: { turnKey: "k1" } }, "runTurnV4")).rejects.toThrow(/Connection is closed/);
+        expect(t.markTurnCut).toHaveBeenCalledWith(t.sessionId, 7);
+        expect(t.h.sessionManager.invalidateWarmSession).toHaveBeenCalled();
+        expect((await t.storeA.probeSnapshot(t.sessionId)).exists).toBe(false);
     });
 });

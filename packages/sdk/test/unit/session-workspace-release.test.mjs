@@ -218,6 +218,39 @@ test("on a live worker the sweep reclaims a cut session without publishing it, t
     assert.equal(h.manager.isTurnCut("s2"), false);
 });
 
+// Review TH-10 (#382): the sweep's re-check under the session lock is its linearization point for a cut session. One it
+// admitted before the drain began finishes its eviction and workspace release; one it reaches after that is kept.
+test("a drain that begins mid-sweep keeps the cut sessions the sweep has not admitted yet", async (t) => {
+    const store = recordingStore();
+    const h = fixture(t, { store });
+    // The sweep tears down at most eight sessions at once (EVICTION_SWEEP_CONCURRENCY), so the ninth waits for a slot.
+    const ids = Array.from({ length: 9 }, (_, i) => `c${i}`);
+    for (const id of ids) {
+        await open(h, id);
+        h.manager.markTurnCut(id, h.manager.currentGeneration());
+        h.manager.sessionLastTouchedAt.set(id, Date.now() - 60_000);
+    }
+    let admitted = 0;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    for (const handle of h.handles.slice(0, 8)) {
+        const list = handle.rpc.tasks.list;
+        handle.rpc.tasks.list = async () => { admitted += 1; await gate; return list(); };
+    }
+    const sweep = h.manager.sweepIdleSessions(1_000);
+    for (let i = 0; admitted < 8 && i < 400; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(admitted, 8, "eight teardowns are under way");
+    h.manager.beginDrain();
+    release();
+    assert.equal(await sweep, 8);
+    assert.deepEqual(h.releases.map((r) => r.sessionId).sort(), ids.slice(0, 8));
+    for (const id of ids.slice(0, 8)) assert.equal(existsSync(join(h.home, id)), false);
+    assert.notEqual(h.manager.get("c8"), null, "the queued cut session keeps its handle");
+    assert.equal(existsSync(join(h.home, "c8")), true);
+    assert.equal(h.manager.isTurnCut("c8"), true);
+    assert.deepEqual(store.writes, [], "nothing is published");
+});
+
 // Reviews MF-1/MF-2 (#382): no legacy path writes a turn that never committed over the store's last commit.
 test("dehydrate, checkpoint and the sweep never publish a dir with a dirty turn sentinel", async (t) => {
     const store = recordingStore();

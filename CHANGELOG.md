@@ -1,5 +1,89 @@
 # Changelog
 
+## Unreleased
+
+**Upgrade: rolling deploy from 0.8.21 works.** No migration and no
+orchestration or Workflow controller version. Stopping every worker first
+also avoids one rare repeat; see "A turn whose activity lock was lost runs
+again".
+
+### Idle Copilot runtimes stop
+
+A worker now stops a pooled Copilot runtime after 30 seconds with no session
+and no short-lived user, such as a model list (#331). The next session for
+that key starts a fresh runtime and resumes from its saved state. Set
+`copilotClientIdleStopMs` or `PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS` to change
+the period, or `0` to keep idle runtimes; see
+[configuration](docs/developer/reference/configuration.md). A client the caller
+supplied is never stopped for being idle.
+
+### Session teardown ends tool shells
+
+**Behavior change:** a background shell no longer survives its session's
+eviction, complete, cancel or delete, or its worker's shutdown.
+Every teardown of a warm session now cancels the session's shells. Before,
+only workspace sessions, a user Stop and Workflow script tasks did, and
+stopping a runtime never did. Except on Windows, the worker also kills the
+processes each shell left behind, and signals a pid only while it still
+belongs to the process it recorded. No cancel or kill runs after its caller's
+deadline, so a Stop's cancel ends within 1.5 s. A shutdown still lets the
+runtime's stop end a running turn, and kills the shells after it. Killed
+orphans are reaped only when the container runs a reaping init, such as
+`tini`, as PID 1. The default agent prompts say so. See
+[the design](docs/architecture/orchestration/design.md#idle-copilot-runtimes-and-tool-shells).
+
+### Title summaries are bounded
+
+Writing a session's title summary now gives up after 60 seconds instead of
+waiting forever, and always stops its Copilot client.
+
+### A turn whose activity lock was lost runs again
+
+Since v0.6.0, a turn with snapshots on whose activity lock was lost outside a
+drain was saved with the result `cancelled`. Its retry, on any worker, took
+that as the finished turn and ended without running it, so the prompt was
+dropped. (0.8.16 fixed this for a drain, #367.) Now a cancelled attempt is
+never saved (`session.snapshot_unpublished { reason: "cancelled" }`), and a
+saved `cancelled` result is never adopted: the retry runs the turn from the
+last saved snapshot. Without a session store nothing is saved, so a retry on
+the same worker continues the warm session with what the cut attempt left in
+it.
+
+One exception: a Workflow agent step that has already reported its result
+is not run again. If the lock is lost in the reply after the report, the
+Workflow keeps the result, and the step's conversation is recorded as lost
+(`session_lost`), so its next visit is told so.
+
+- **Dropped prompts are not recovered.** To find one, look in the session's
+  duroxide history for a `runTurn` that completed with `cancelled` (traced as
+  `[session] turn cancelled`) for a turn nobody stopped, cancelled or deleted.
+- **Side effects may repeat.** If the lock is lost after tools ran, the
+  retry may repeat their side effects, as after a worker crash.
+- **The activity checks for a cancel before every send.** After a lost lock,
+  a cancel or a delete, it starts no model run, sends no steer or corrective
+  prompt, does not reset the stored session state and reports no failure.
+- **A cut session's local files are never published.** The worker treats the
+  session as cut until a retry here has loaded it from the store. During a
+  graceful shutdown the worker keeps a cut session's workspace and local copy;
+  only an eviction the sweep started before the shutdown may still finish. On
+  a running worker, the eviction sweep reclaims a cut session after its idle
+  period (35 minutes by default): it cancels the session's background tasks,
+  releases its workspace and deletes the local copy without publishing it.
+  The sweep deletes an unfinished turn's files the same way; the store keeps
+  its last commit. The mark clears when such a retry (or, without snapshots,
+  any retry) starts here, when the session is cancelled or deleted, or when
+  the sweep reclaims it. It stays if the retry's store read fails.
+- **The `cancelled` message promises a retry only for a lost lock.** The
+  activity cannot tell a lost lock from a cancel or delete.
+- **Upgrades.** A `cancelled` result that an older build saved is found
+  and run again, whether or not the workers were stopped. Stopping every
+  worker first only keeps an older worker from saving a `cancelled` attempt
+  after this release has started the same turn. If that happens, this release
+  returns its own result unpublished (`session.snapshot_unpublished { reason:
+  "foreign_cancelled_winner" }`) and does not mark its turn controls or
+  carried steers consumed. The retry runs on top of the older commit, so the
+  model may see the partial attempt and then the same prompt again.
+
 ## 0.8.21 — 2026-11-30
 
 **Upgrade: rolling deploy from 0.8.20 is safe once no session older than
@@ -534,74 +618,6 @@ Stop ends its turn unsaved), and a recovery that starts a fresh conversation
 - A recorded JSON `null` output shows as `null` in the Portal.
 - A session summary title no longer names the title prompt itself ("Session
   Title Generation"): the summarizer gets the transcript in a delimited block.
-
-### Idle Copilot runtimes stop
-
-A worker now stops a pooled Copilot runtime after 30 seconds with no session
-and no short-lived user, such as a model list (#331). The next session for
-that key starts a fresh runtime and resumes from its saved state. Set
-`copilotClientIdleStopMs` or `PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS` to change
-the period, or `0` to keep idle runtimes; see
-[configuration](docs/developer/reference/configuration.md). A client the caller
-supplied is never stopped for being idle.
-
-### Session teardown ends tool shells
-
-**Behavior change:** a background shell no longer survives its session's
-eviction, dehydrate, complete, cancel or delete, or its worker's shutdown.
-Every teardown of a warm session now cancels the session's shells. Before,
-only workspace sessions, a user Stop and Workflow script tasks did, and
-stopping a runtime never did. Except on Windows, the worker also kills the
-processes each shell left behind, and signals a pid only while it still
-belongs to the process it recorded. No cancel or kill runs after its caller's
-deadline, so a Stop's cancel ends within 1.5 s. A shutdown still lets the
-runtime's stop end a running turn, and kills the shells after it. Killed
-orphans are reaped only when the container runs a reaping init, such as
-`tini`, as PID 1. The default agent prompts say so. See
-[the design](docs/architecture/orchestration/design.md#idle-copilot-runtimes-and-tool-shells).
-
-### Title summaries are bounded
-
-Writing a session's title summary now gives up after 60 seconds instead of
-waiting forever, and always stops its Copilot client.
-
-### A turn whose activity lock was lost runs again
-
-Since v0.6.0, a turn with snapshots on whose activity lock was lost outside a
-drain was saved with the result `cancelled`. Its retry, on any worker, took
-that as the finished turn and ended without running it, so the prompt was
-dropped. (0.8.16 fixed this for a drain, #367.) Now a cancelled attempt is
-never saved (`session.snapshot_unpublished { reason: "cancelled" }`), and a
-saved `cancelled` result is never adopted: the retry runs the turn from the
-last saved snapshot.
-
-- **Dropped prompts are not recovered.** To find one, look in the session's
-  duroxide history for a `runTurn` that completed with `cancelled` (traced as
-  `[session] turn cancelled`) for a turn nobody stopped, cancelled or deleted.
-- **Side effects may repeat.** If the lock is lost after tools ran, the
-  retry may repeat their side effects, as after a worker crash.
-- **The activity checks for a cancel before every send.** After a lost lock,
-  a cancel or a delete, it starts no model run, sends no steer or corrective
-  prompt, and does not reset the stored session state.
-- **A cut session's local files are never published.** The worker treats the
-  session as cut until a retry here has loaded it from the store. A graceful
-  shutdown neither releases its workspace nor reclaims its local copy. On a
-  running worker, the eviction sweep reclaims it without publishing it: it
-  cancels the session's background tasks, releases its workspace and deletes
-  the local copy. A legacy dehydrate or checkpoint (orchestration before
-  1.0.57) never publishes a cut session or an unfinished turn's files
-  (`session.snapshot_unpublished`); the store keeps its last commit. The mark
-  clears when such a retry (or, without snapshots, any retry) starts here,
-  when the session is cancelled or deleted, or when the sweep reclaims it. It
-  stays if the retry's store read fails.
-- **The `cancelled` message promises a retry only for a lost lock.** The
-  activity cannot tell a lost lock from a cancel or delete.
-- **Upgrades: stop every worker first.** If an older worker commits a
-  `cancelled` attempt of the same turn first, this release returns its own
-  result unpublished (`session.snapshot_unpublished { reason:
-  "foreign_cancelled_winner" }`) and does not mark its turn controls or
-  carried steers consumed. A retry that finds such a commit runs on top of it,
-  so the model may see the partial attempt and then the same prompt again.
 
 ### Decision cleanups
 
