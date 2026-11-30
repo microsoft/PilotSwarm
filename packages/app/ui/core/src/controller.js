@@ -267,6 +267,9 @@ async function loadSessionCatalogPages(transport, systemFilter, options = {}) {
     const sessions = [];
     let cursor = options.startCursor ?? null;
     const seenCursors = new Set();
+    if (cursor) {
+        seenCursors.add(`${Number(cursor.updatedAt)}\0${String(cursor.sessionId || "")}`);
+    }
     for (;;) {
         const page = await transport.listSessionsPage({
             limit: SESSION_REFRESH_PAGE_LIMIT,
@@ -317,15 +320,18 @@ async function loadSessionCatalogPageOne(transport) {
             viewerOnly: true,
         }),
     ]);
+    if ((onlyPage?.hasMore && !onlyPage?.nextCursor) || (excludePage?.hasMore && !excludePage?.nextCursor)) {
+        throw new Error("Session catalog page reported more rows without a next cursor");
+    }
     const onlySessions = Array.isArray(onlyPage?.sessions) ? onlyPage.sessions : [];
     const excludeSessions = Array.isArray(excludePage?.sessions) ? excludePage.sessions : [];
     return {
         onlySessions,
         excludeSessions,
         sessions: dedupeCatalogRows([...onlySessions, ...excludeSessions]),
-        hasMoreOnly: Boolean(onlyPage?.hasMore && onlyPage?.nextCursor),
+        hasMoreOnly: Boolean(onlyPage?.hasMore),
         nextCursorOnly: onlyPage?.nextCursor || null,
-        hasMoreExclude: Boolean(excludePage?.hasMore && excludePage?.nextCursor),
+        hasMoreExclude: Boolean(excludePage?.hasMore),
         nextCursorExclude: excludePage?.nextCursor || null,
     };
 }
@@ -3284,7 +3290,11 @@ export class PilotSwarmUiController {
 
         if (canFastColdBoot) {
             const page1 = await loadSessionCatalogPageOne(this.transport);
-            if (page1.hasMoreOnly || page1.hasMoreExclude) {
+            const canSeedPageOne = (page1.hasMoreOnly || page1.hasMoreExclude)
+                && page1.sessions.length > 0
+                && (!page1.hasMoreOnly || page1.onlySessions.length > 0)
+                && (!page1.hasMoreExclude || page1.excludeSessions.length > 0);
+            if (canSeedPageOne) {
                 let seedSessions = page1.sessions.map(normalizeSessionListRow);
                 pendingGroupRows = await groupRowsPromise;
                 seedSessions = await this._resolveCatalogIntentAndActive(seedSessions, pendingIntent, pendingGroupRows, preRefreshState, previousActive);
@@ -3401,7 +3411,24 @@ export class PilotSwarmUiController {
                 });
                 return;
             }
-            sessions = page1.sessions.map(normalizeSessionListRow);
+            if (page1.hasMoreOnly || page1.hasMoreExclude) {
+                const [moreOnly, moreExclude] = await Promise.all([
+                    page1.hasMoreOnly
+                        ? loadSessionCatalogPages(this.transport, "only", { startCursor: page1.nextCursorOnly })
+                        : Promise.resolve([]),
+                    page1.hasMoreExclude
+                        ? loadSessionCatalogPages(this.transport, "exclude", { startCursor: page1.nextCursorExclude })
+                        : Promise.resolve([]),
+                ]);
+                sessions = dedupeCatalogRows([
+                    ...page1.onlySessions,
+                    ...moreOnly,
+                    ...page1.excludeSessions,
+                    ...moreExclude,
+                ]).map(normalizeSessionListRow);
+            } else {
+                sessions = page1.sessions.map(normalizeSessionListRow);
+            }
         } else {
             sessions = (await loadSessionCatalog(this.transport)).map(normalizeSessionListRow);
         }

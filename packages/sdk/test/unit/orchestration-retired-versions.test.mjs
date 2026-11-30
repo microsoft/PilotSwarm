@@ -22,6 +22,7 @@ import {
     DURABLE_SESSION_RETIRED_ORCHESTRATION_SENTINELS,
     ORCHESTRATION_VERSION_RETIRED_CODE,
     PilotSwarmClient,
+    extractSessionOrchestrationVersion,
     isRetiredSessionOrchestrationVersion,
     retiredSessionOrchestrationError,
 } from "../../dist/index.js";
@@ -36,6 +37,21 @@ test("isRetiredSessionOrchestrationVersion classifies retired, active, future, a
     for (const version of [null, undefined, "", "2.0.0", "1.0.-1", "1.0.081", "1.0.81-beta", "invalid"]) {
         assert.equal(isRetiredSessionOrchestrationVersion(version), false, `expected ${String(version)} not to be retired`);
     }
+
+    assert.equal(
+        extractSessionOrchestrationVersion({ orchestrationName: "durable-session-v2", orchestrationVersion: "1.0.81" }),
+        "1.0.81",
+    );
+    assert.equal(
+        extractSessionOrchestrationVersion({ orchestrationVersion: "1.0.81" }),
+        "1.0.81",
+    );
+    assert.equal(
+        extractSessionOrchestrationVersion({ orchestrationName: "end-mark-listener", orchestrationVersion: "1.0.0" }),
+        null,
+        "non-session orchestrations registered at 1.0.0 must not be treated as retired durable-session-v2 instances",
+    );
+    assert.equal(extractSessionOrchestrationVersion(null), null);
 });
 
 test("retiredSessionOrchestrationError carries exact structured metadata and actionable guidance", () => {
