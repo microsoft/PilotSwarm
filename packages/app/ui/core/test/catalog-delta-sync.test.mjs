@@ -433,3 +433,209 @@ test("delta ticks refresh session groups and tick 6 full reconcile forces active
     assert.ok(detailFetches.includes("s-active"), "tick 6 full reconcile must force selected session detail sync");
     assert.ok(!detailFetches.includes("s-other"), "tick 6 still skips unchanged idle non-active sidebar rows");
 });
+
+test("C-A1-R2: mode:'full' during backfill clears handle so pollCatalogTick resumes delta polling, and visibilitychange skips while backfill is in flight", async () => {
+    // Part (a): explicit refreshSessions({ mode: "full" }) while backfill holds page 2.
+    {
+        const page2Gate = deferred();
+        const pageCalls = [];
+        const transport = {
+            async start() {},
+            async stop() {},
+            async listSessionGroups() { return []; },
+            async listSessionsPage({ cursor, systemFilter, updatedAfter }) {
+                pageCalls.push({ cursor, systemFilter, updatedAfter });
+                if (systemFilter === "only") return { sessions: [], hasMore: false, nextCursor: null };
+                if (updatedAfter != null) return { sessions: [], hasMore: false, nextCursor: null };
+                if (!cursor) {
+                    return {
+                        sessions: [{ sessionId: "s-1", title: "Session 1", status: "idle", updatedAt: 20_000 }],
+                        hasMore: true,
+                        nextCursor: { updatedAt: 20_000, sessionId: "s-1" },
+                    };
+                }
+                await page2Gate.promise;
+                return {
+                    sessions: [{ sessionId: "s-2", title: "Session 2", status: "idle", updatedAt: 19_000 }],
+                    hasMore: false,
+                    nextCursor: null,
+                };
+            },
+            async getSession() { return null; },
+            async getSessionEvents() { return []; },
+            subscribeSession: () => () => {},
+        };
+
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        const controller = new PilotSwarmUiController({ store, transport });
+
+        await controller.refreshSessions();
+        assert.ok(controller._catalogBackfillPromise, "backfill should be in flight after page 1");
+        const backfill = controller._catalogBackfillPromise;
+
+        const fullPromise = controller.refreshSessions({ mode: "full" });
+        page2Gate.resolve();
+        await fullPromise;
+        await backfill;
+        await new Promise((r) => setTimeout(r, 0));
+
+        assert.equal(store.getState().sessions.listingSeen, true, "listingSeen must be true after full refresh");
+        assert.equal(controller._catalogBackfillPromise, null, "backfill handle must be null after full refresh + settle");
+        assert.equal(controller._backfillGoneIds, null, "backfillGoneIds must be null after full refresh + settle");
+
+        pageCalls.length = 0;
+        await controller.pollCatalogTick();
+        assert.ok(pageCalls.length > 0, "pollCatalogTick must issue requests after full refresh supersedes backfill");
+        assert.ok(
+            pageCalls.every((c) => Number.isFinite(c.updatedAfter)),
+            "subsequent pollCatalogTick must issue delta requests with updatedAfter",
+        );
+    }
+
+    // Part (b): visibilitychange while backfill is in flight must not cancel the backfill.
+    {
+        const page2Gate = deferred();
+        let page1Calls = 0;
+        let page2Calls = 0;
+        const listeners = new Map();
+        const prevDocument = globalThis.document;
+        const fakeDocument = {
+            visibilityState: "hidden",
+            addEventListener(event, fn) { listeners.set(event, fn); },
+            removeEventListener(event, fn) { if (listeners.get(event) === fn) listeners.delete(event); },
+        };
+        globalThis.document = fakeDocument;
+
+        const transport = {
+            async start() {},
+            async stop() {},
+            async listSessionGroups() { return []; },
+            async listSessionsPage({ cursor, systemFilter, updatedAfter }) {
+                if (systemFilter === "only") return { sessions: [], hasMore: false, nextCursor: null };
+                if (updatedAfter != null) return { sessions: [], hasMore: false, nextCursor: null };
+                if (!cursor) {
+                    page1Calls += 1;
+                    return {
+                        sessions: [{ sessionId: "s-1", title: "Session 1", status: "idle", updatedAt: 20_000 }],
+                        hasMore: true,
+                        nextCursor: { updatedAt: 20_000, sessionId: "s-1" },
+                    };
+                }
+                page2Calls += 1;
+                await page2Gate.promise;
+                return {
+                    sessions: [{ sessionId: "s-2", title: "Session 2", status: "idle", updatedAt: 19_000 }],
+                    hasMore: false,
+                    nextCursor: null,
+                };
+            },
+            async getSession() { return null; },
+            async getSessionEvents() { return []; },
+            subscribeSession: () => () => {},
+        };
+
+        const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+        const controller = new PilotSwarmUiController({ store, transport });
+        try {
+            await controller.start();
+            assert.equal(store.getState().sessions.listingSeen, false);
+            assert.ok(controller._catalogBackfillPromise, "backfill should be in flight after start()");
+            assert.equal(page1Calls, 1);
+            assert.equal(page2Calls, 1);
+
+            const backfill = controller._catalogBackfillPromise;
+            const onVisChange = listeners.get("visibilitychange");
+            assert.equal(typeof onVisChange, "function", "visibilitychange listener should be registered");
+
+            // User switches to the tab while backfill is still draining page 2.
+            fakeDocument.visibilityState = "visible";
+            onVisChange();
+            await new Promise((r) => setTimeout(r, 0));
+
+            assert.equal(page1Calls, 1, "visibilitychange must not fire a competing full refresh during backfill");
+            assert.equal(controller._catalogBackfillPromise, backfill, "visibilitychange must not cancel the in-flight backfill");
+
+            page2Gate.resolve();
+            await backfill;
+
+            const finalState = store.getState();
+            assert.equal(controller._catalogBackfillPromise, null, "backfill handle cleared after completion");
+            assert.equal(finalState.sessions.listingSeen, true, "listingSeen flipped true by original backfill");
+            assert.ok(finalState.sessions.byId["s-2"], "page 2 session delivered by original backfill");
+        } finally {
+            await controller.stop();
+            if (prevDocument === undefined) delete globalThis.document;
+            else globalThis.document = prevDocument;
+        }
+    }
+});
+
+test("M-R2-1: backfill preserves fresher store rows over stale page-1 snapshots and advances catalogHighWaterMs", async () => {
+    const page2Gate = deferred();
+    const deltaCalls = [];
+
+    const transport = {
+        async start() {},
+        async stop() {},
+        async listSessionGroups() { return []; },
+        async listSessionsPage({ cursor, systemFilter, updatedAfter }) {
+            if (updatedAfter != null) {
+                deltaCalls.push({ systemFilter, updatedAfter });
+                return { sessions: [], hasMore: false, nextCursor: null };
+            }
+            if (systemFilter === "only") return { sessions: [], hasMore: false, nextCursor: null };
+            if (!cursor) {
+                return {
+                    sessions: [
+                        { sessionId: "s-1", title: "Stale Page-1 Title", status: "idle", updatedAt: 20_000, viewerGroupId: "g-1" },
+                    ],
+                    hasMore: true,
+                    nextCursor: { updatedAt: 20_000, sessionId: "s-1" },
+                };
+            }
+            await page2Gate.promise;
+            return {
+                sessions: [
+                    { sessionId: "s-2", title: "Page-2 Session", status: "idle", updatedAt: 18_000 },
+                ],
+                hasMore: false,
+                nextCursor: null,
+            };
+        },
+        async getSession() { return null; },
+        async getSessionEvents() { return []; },
+        subscribeSession: () => () => {},
+    };
+
+    const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+    const controller = new PilotSwarmUiController({ store, transport });
+
+    await controller.refreshSessions();
+    assert.ok(controller._catalogBackfillPromise);
+
+    // While page 2 is still draining, a fresher live update arrives for s-1.
+    store.dispatch({
+        type: "sessions/merged",
+        session: {
+            sessionId: "s-1",
+            title: "Fresher Live Title",
+            status: "running",
+            updatedAt: 40_000,
+        },
+    });
+
+    const backfill = controller._catalogBackfillPromise;
+    page2Gate.resolve();
+    await backfill;
+
+    const finalState = store.getState();
+    assert.equal(finalState.sessions.byId["s-1"]?.title, "Fresher Live Title", "backfill must not regress title to stale page-1 snapshot");
+    assert.equal(finalState.sessions.byId["s-1"]?.status, "running", "backfill must not regress status to stale page-1 snapshot");
+    assert.equal(finalState.sessions.byId["s-1"]?.updatedAt, 40_000, "backfill must retain fresher updatedAt");
+    assert.equal(finalState.sessions.byId["s-1"]?.groupId, "g-1", "catalog-only fields from page-1 row must still be retained");
+    assert.equal(controller.catalogHighWaterMs, 40_000, "high-water must reflect fresher store updatedAt");
+
+    await controller.pollCatalogTick();
+    assert.ok(deltaCalls.length > 0);
+    assert.ok(deltaCalls.every((c) => c.updatedAfter === 25_000), "next delta tick should use updatedAfter = 40_000 - 15_000");
+});

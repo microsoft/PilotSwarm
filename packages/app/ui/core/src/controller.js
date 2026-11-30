@@ -3007,7 +3007,7 @@ export class PilotSwarmUiController {
         if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
             this._visibilityChangeHandler = () => {
                 if (document.visibilityState !== "visible") return;
-                if (this.catalogPollInFlight) return;
+                if (this.catalogPollInFlight || this._catalogBackfillPromise) return;
                 this.catalogPollInFlight = true;
                 const mode = this.getState().sessions.listingSeen ? "delta" : "full";
                 this.refreshSessions({ mode }).catch(() => {}).finally(() => {
@@ -3179,6 +3179,8 @@ export class PilotSwarmUiController {
         if (mode === "full") {
             // An explicit full refresh supersedes any in-flight cold-boot backfill.
             this._catalogBackfillSeq = (this._catalogBackfillSeq || 0) + 1;
+            this._catalogBackfillPromise = null;
+            this._backfillGoneIds = null;
         }
         const preRefreshState = this.getState();
         const recoveringConnection = !preRefreshState.connection.connected || Boolean(preRefreshState.connection.error);
@@ -3335,19 +3337,37 @@ export class PilotSwarmUiController {
                             ...seedExtraRows,
                         ]).map(normalizeSessionListRow);
                         const fetchedIds = new Set(fetched.map((row) => row?.sessionId).filter(Boolean));
+                        const currentSessionRows = [];
                         // Preserve any sessions created or fetched into the store while
                         // the background backfill was draining, while respecting deletions.
                         const concurrentlyAdded = [];
                         for (const row of Object.values(currentById)) {
                             if (!row?.sessionId || row.isGroup || isVirtualSessionRowId(row.sessionId)) continue;
+                            currentSessionRows.push(row);
                             if (backfillGoneIds.has(row.sessionId) || fetchedIds.has(row.sessionId)) continue;
                             concurrentlyAdded.push(row);
                         }
+                        const mergedFetched = [];
+                        for (const row of fetched) {
+                            if (!row?.sessionId || backfillGoneIds.has(row.sessionId)) continue;
+                            const current = currentById[row.sessionId];
+                            if (current && !current.isGroup && !isVirtualSessionRowId(current.sessionId)
+                                && sessionUpdatedAtMs(current) > sessionUpdatedAtMs(row)) {
+                                const merged = { ...row };
+                                for (const [key, value] of Object.entries(current)) {
+                                    if (value !== undefined) merged[key] = value;
+                                }
+                                mergedFetched.push(merged);
+                            } else {
+                                mergedFetched.push(row);
+                            }
+                        }
                         const fullSessions = [
-                            ...fetched.filter((row) => row?.sessionId && !backfillGoneIds.has(row.sessionId)),
+                            ...mergedFetched,
                             ...concurrentlyAdded,
                         ];
                         this.recordCatalogHighWater(fullSessions);
+                        this.recordCatalogHighWater(currentSessionRows);
                         this.batch(() => {
                             const canvasSeed = [];
                             for (const row of fullSessions) {
@@ -3365,7 +3385,7 @@ export class PilotSwarmUiController {
                             console.warn(`[PilotSwarmUi] background catalog backfill failed: ${error?.message || error}`);
                         })
                         .finally(() => {
-                            if (this._catalogBackfillSeq === backfillSeq) {
+                            if (this._catalogBackfillPromise === backfillPromise) {
                                 this._catalogBackfillPromise = null;
                                 this._backfillGoneIds = null;
                             }
