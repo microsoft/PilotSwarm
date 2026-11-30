@@ -60,6 +60,7 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
     const byId = useControllerSelector(controller, state => state.sessions.byId);
     const views = useControllerSelector(controller, state => state.ui.workflowViews);
     const tabs = useControllerSelector(controller, state => state.ui.workflowTabs);
+    const goneIds = useControllerSelector(controller, state => state.sessions.goneIds);
     const key = ownerId ?? shownId;
     const tab = (key && tabs?.[key]) || EMPTY;
     const setTab = React.useCallback(patch => {
@@ -121,27 +122,36 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
         && !definition.deleted && Number.isSafeInteger(definition.newestValidRevision);
     const onListStart = () => setTab({ view: "definition", sessionRevision: definition.newestValidRevision ?? null, definitionStart: true });
     const modes = modeButtons ? h("span", { className: "ps-wf-tab-modes" }, modeButtons) : null;
-    // The Run icon's Workflow: the one shown (also while the list is), else the one opened last that is still listed.
-    const runTarget = workflow ?? (typeof tab.workflowId === "string" ? definition.workflows.find(item => item.sessionId === tab.workflowId) ?? null : null);
-    const runSwitch = runTarget ? { number: runTarget.number, state: workflowStateOf(byId?.[runTarget.sessionId], views?.[runTarget.sessionId] ?? null) } : null;
+    // Review header-two-rows F2: the Run icon's Workflow is the one shown (also while the list is), else the one opened
+    // last, while this definition still lists it; never one known gone (deleted) or one of another definition. A row the
+    // catalog has not loaded yet (just started) says its listed state.
+    const rememberedId = workflow?.sessionId ?? (typeof tab.workflowId === "string" ? tab.workflowId : null);
+    const runTarget = rememberedId && !goneIds?.includes?.(rememberedId)
+        ? definition.workflows.find(item => item.sessionId === rememberedId) ?? null : null;
+    const runSwitch = runTarget ? { number: runTarget.number, state: byId?.[runTarget.sessionId]
+        ? workflowStateOf(byId[runTarget.sessionId], views?.[runTarget.sessionId] ?? null) : listedState(runTarget.runStatus) } : null;
+    // The Workflows icon and the Workflow picker's "All Workflows": the list of this definition's Workflows, the session's,
+    // as "Back to Workflows" was (W2): its row is selected; Run remembers the Workflow shown.
+    const showList = () => {
+        setTab({ view: "list", sessionDefinitionId: definition.definitionId, ...(workflow ? { workflowId: workflow.sessionId } : {}) });
+        if (workflow && ownerId) controller.dispatch({ type: "sessions/selected", sessionId: ownerId });
+    };
     // Owner, 2026-11-30T03:17Z: row one is the Definition picker, the view icons (Definition | Workflows | Run) and the
-    // modes; the Definition view's Rev picker, YAML, Compare, Start… and Delete… are its second row.
+    // modes; the Definition view's Rev picker, YAML, Compare, Start… and Delete… are its second row. Review header-two-rows
+    // F1: the icons and the modes keep their place at the row's end in every view; what a view adds (a phone list's
+    // Start…) is to their left.
     const rest = h("span", { className: "ps-wf-head-rest" },
-        h(WorkflowViewSwitch, { view, runShown, run: runSwitch, onDefinition: () => setTab({ view: "definition" }),
-            // The list is the session's, as "Back to Workflows" was (W2): its row is selected; Run remembers the Workflow.
-            onList: () => {
-                setTab({ view: "list", ...(workflow ? { workflowId: workflow.sessionId } : {}) });
-                if (workflow && ownerId) controller.dispatch({ type: "sessions/selected", sessionId: ownerId });
-            },
-            onRun: () => (workflow ? setTab({ view: "workflows" }) : runTarget ? openWorkflow(runTarget.sessionId) : null) }),
         listStart ? h(WorkflowToolButton, { label: "Start…", glyph: "start", "data-action": "start", tipAbove: true,
-            title: `start Workflow #${sessionNextWorkflowNumber(definition)} from revision ${definition.newestValidRevision}`, onClick: onListStart }) : null);
+            title: `start Workflow #${sessionNextWorkflowNumber(definition)} from revision ${definition.newestValidRevision}`, onClick: onListStart }) : null,
+        // Review F3: Run opens the Workflow as its row in the list does (its row selected, a view of its own in Back).
+        h(WorkflowViewSwitch, { view, runShown, run: runSwitch, onDefinition: () => setTab({ view: "definition" }), onList: showList,
+            onRun: () => (runTarget ? openWorkflow(runTarget.sessionId) : null) }));
     return h("section", { className: `ps-wf-tab${mobile ? " is-mobile" : ""}${phone ? " is-phone" : ""}${compact ? " is-compact" : ""}`, "aria-label": "Workflow",
         "data-view": view, "data-definition": definition.name, "data-definition-id": definition.definitionId, "data-revision": revision ?? undefined,
         "data-session-definitions": "true" },
         h("header", { className: `ps-wf-tab-head is-pickers${compact ? " is-compact" : ""}` },
             h(SessionDefinitionPicker, { definitions, chosen: definition, onChoose: chooseDefinition, compact }),
-            compact && runShown ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, phone, compact: true }) : null,
+            compact && runShown ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, onAll: showList, phone, compact: true }) : null,
             rest,
             modes),
         listLine,
@@ -153,7 +163,7 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
                 onChooseDefinition: chooseDefinition, compact })
             : runShown
                 ? h(SessionRunView, { key: workflow.sessionId, controller, ownerId, definition, workflow, tab, setTab, mobile, phone, displayMode,
-                    onOpen: openWorkflow, nodeStateId: context.nodeStateId, compact })
+                    onOpen: openWorkflow, onList: showList, nodeStateId: context.nodeStateId, compact })
                 : h(SessionWorkflowList, { controller, definition, byId, views, onOpen: openWorkflow, onStart: onListStart, compact,
                     onShowRevision: number => setTab({ view: "definition", sessionRevision: number }) }));
 }
@@ -676,7 +686,7 @@ function SessionWorkflowList({ controller, definition, byId, views, onOpen, onSt
 }
 
 /** One Workflow of a session's definition: the stage 1 Workflow view, with the revision it runs and Run again… (the same revision, Q10). */
-function SessionRunView({ controller, ownerId, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen, nodeStateId, compact = false }) {
+function SessionRunView({ controller, ownerId, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen, onList = null, nodeStateId, compact = false }) {
     const revision = workflow.revision;
     const { read } = useSessionRevisionRead(controller, ownerId, definition.definitionId, revision);
     const control = startControlOf(definition, revision, read);
@@ -703,7 +713,7 @@ function SessionRunView({ controller, ownerId, definition, workflow, tab, setTab
             : control.enabled ? `start Workflow #${nextNumber} from revision ${revision}, the revision #${workflow.number} ran` : control.title,
         onClick: () => setAgain(true) });
     return h(React.Fragment, null,
-        h(WorkflowRunView, { controller, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen, nodeStateId, sessionRevision: revision, extraActions,
+        h(WorkflowRunView, { controller, definition, workflow, tab, setTab, mobile, phone, displayMode, onOpen, onList, nodeStateId, sessionRevision: revision, extraActions,
             runAgain: { label: "Run again…", disabled: !control.enabled || decisionBlocked,
                 title: decisionBlocked ? "Decision nodes are unavailable for this definition"
                     : control.enabled ? `start Workflow #${nextNumber} from revision ${revision}, the revision #${workflow.number} ran` : control.title,

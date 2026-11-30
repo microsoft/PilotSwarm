@@ -12,7 +12,8 @@ const WORKFLOW_TAB_VIEWS = ["definition", "workflows", "list"];
 function cleanWorkflowTab(value) {
     const ownerId = value && typeof value === "object" ? text(value.ownerId) : null;
     if (!ownerId) return null;
-    return { ownerId, workflowId: text(value.workflowId), definition: text(value.definition),
+    // Review header-two-rows F5: and the session definition chosen (a list's definition, with no Workflow remembered).
+    return { ownerId, workflowId: text(value.workflowId), definition: text(value.definition), sessionDefinitionId: text(value.sessionDefinitionId),
         view: WORKFLOW_TAB_VIEWS.includes(value.view) ? value.view : null };
 }
 /**
@@ -28,7 +29,7 @@ export function reloadReadySessionId(state) {
 }
 /** The ui/workflowTab patch that shows a view's Workflow tab context again. */
 export function workflowTabPatch(tab) {
-    return { workflowId: tab.workflowId, definition: tab.definition, view: tab.view };
+    return { workflowId: tab.workflowId, definition: tab.definition, sessionDefinitionId: tab.sessionDefinitionId ?? null, view: tab.view };
 }
 /**
  * Review UI-D3: after a reload, the Workflow tab context the tab's saved current view had, when that view is of the
