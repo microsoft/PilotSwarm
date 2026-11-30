@@ -4542,6 +4542,17 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
   flex: none;
 }
 
+/* A dialog body of several parts (a confirm's message and its options; Session Lifecycle's question and its choices) is
+   ONE scrolling region, so scrolling the upper part always moves the form under it (review D7). */
+.ps-modal-stack { padding: 16px 20px; display: flex; flex-direction: column; gap: 16px; }
+.ps-modal-stack.is-choices { padding: 12px 16px 16px; gap: 14px; }
+.ps-modal-stack > * { flex: none; }
+.ps-modal-fields { display: flex; flex-direction: column; gap: 10px; }
+/* Its small labels and its text box, as classes (they were inline sizes, which the phone scale and the 16 px field floor
+   for iOS could not reach: review D8). The floor rule below (pointer: coarse) still lifts the text box to 16 px. */
+.ps-modal-field-label { color: #94a3b8; font-size: 12px; display: flex; align-items: center; gap: 8px; }
+.ps-modal-textarea { width: 100%; min-height: 64px; resize: vertical; font-family: inherit; font-size: 13px; }
+
 .ps-modal-list-heading-line,
 .ps-modal-list-line,
 .ps-modal-detail-line {
@@ -5827,6 +5838,11 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
     height: min(540px, 82svh);
     padding: 12px;
   }
+
+  .ps-link-modal {
+    max-height: min(82svh, 100%);
+    padding: 12px;
+  }
 }
 
 .ps-share-modal-head {
@@ -5838,12 +5854,23 @@ select.ps-workflow-input option { background: var(--ps-background); color: var(-
   margin-bottom: 12px;
 }
 
+.ps-link-modal > .ps-share-modal-head { flex: none; }
+.ps-link-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 /* Compact copy-link confirmation dialog (auto height, unlike the fixed-size
    Manage modal). */
 .ps-link-modal {
   width: min(480px, 100%);
-  max-height: 80vh;
-  overflow-y: auto;
+  /* A pinned frame: the head stays, the body scrolls (review D6). Never taller than the overlay's room. */
+  max-height: min(80vh, 100%);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--ps-modal-background, var(--ps-surface));
   border: 1px solid var(--ps-modal-border);
   border-radius: var(--ps-radius-md);
@@ -10401,6 +10428,10 @@ body.ps-dragging-sessions .ps-session-list-button.is-insert-before {
 
 .ps-canvas-share-dialog {
   width: min(560px, calc(100vw - 32px));
+  /* A pinned frame (review D6): the title, the tabs and an error stay; the panels scroll between them. */
+  max-height: calc(100vh - 32px);
+  max-height: calc(100svh - 32px);
+  overflow: hidden;
   background: var(--ps-modal-background, var(--ps-surface));
   border: 1px solid var(--ps-modal-border, var(--ps-border));
   border-radius: var(--ps-radius-md);
@@ -10469,7 +10500,12 @@ body.ps-dragging-sessions .ps-session-list-button.is-insert-before {
 .ps-canvas-share-panels {
   display: grid;
   min-width: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
+.ps-canvas-share-dialog > :not(.ps-canvas-share-panels) { flex: none; }
 
 .ps-canvas-share-panels > .ps-canvas-share-panel {
   grid-area: 1 / 1;
@@ -10891,7 +10927,9 @@ textarea.ps-link-input {
   display: flex; align-items: center; justify-content: center; padding: 16px;
 }
 .ps-budget-sheet {
-  width: min(520px, 100%); max-height: calc(100vh - 32px); overflow: auto;
+  /* A pinned frame (review D6): the title and the foot with the confirm stay; only the body scrolls. */
+  width: min(520px, 100%); max-height: calc(100vh - 32px); overflow: hidden;
+  display: flex; flex-direction: column;
   background: var(--ps-modal-background); border: 1px solid var(--ps-modal-border);
   border-radius: var(--ps-radius-md); color: var(--ps-modal-foreground);
   /* The same drop shadow every other dialog in this file uses. A shadow is
@@ -10901,7 +10939,13 @@ textarea.ps-link-input {
 .ps-budget-sheet-top { padding: 14px 18px; border-bottom: 1px solid var(--ps-modal-border); display: flex; flex-direction: column; gap: 3px; }
 .ps-budget-sheet-title { font-weight: 600; }
 .ps-budget-sheet-sub { color: var(--ps-modal-muted); font-size: 11px; }
-.ps-budget-sheet-body { padding: 18px; display: flex; flex-direction: column; gap: 16px; }
+.ps-budget-sheet-body {
+  padding: 18px; display: flex; flex-direction: column; gap: 16px;
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+}
+.ps-budget-sheet-body > * { flex: none; }
+.ps-budget-sheet-top,
+.ps-budget-sheet-foot { flex: none; }
 .ps-budget-sheet-foot {
   border-top: 1px solid var(--ps-modal-border); padding: 14px 18px;
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -13836,6 +13880,7 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   /* 0.92em of the text before the 1 px came off, less 1 px. */
   .ps-modal .ps-wf-label,
   .ps-modal .ps-wf-field > label { font-size: calc((1em + 1px) * 0.92 - 1px); }
+  .ps-modal .ps-modal-field-label { font-size: 11px; }
 }
 .ps-wf-dialog-foot .ps-wf-muted { padding: 0; margin-left: auto; }
 .ps-wf-field { display: grid; gap: 4px; }
