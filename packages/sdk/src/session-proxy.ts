@@ -7,10 +7,10 @@ import { isCopilotTransportLossMessage, transportLossMessage } from "./copilot-r
 import { assertControlBridgeOpen } from "./control-bridge-fence.js";
 import {
     BoundAgentPackageUnavailableError,
+    cancelBackgroundTasksWithin,
     isSessionLockAcquireTimeoutError,
     PackageToolBindingError,
     STOP_TASK_CANCEL_DEADLINE_MS,
-    withWorkspaceDeadline,
     type SessionManager,
 } from "./session-manager.js";
 import { findCanvasApp } from "./canvas-app-catalog.js";
@@ -2399,9 +2399,8 @@ export function registerActivities(
             const active = managed.getActiveTurn();
             const cancelTurnTasks = (when: string): void => {
                 if (!active || managed.getActiveTurn() !== active) return;
-                void withWorkspaceDeadline(
-                    managed.cancelBackgroundTasks({ rounds: 3, pauseMs: 100, startedWithin: { since: active.startedAt, until: Date.now() } }),
-                    "the report's task cancel", STOP_TASK_CANCEL_DEADLINE_MS,
+                void cancelBackgroundTasksWithin(managed, "the report's task cancel", STOP_TASK_CANCEL_DEADLINE_MS,
+                    { rounds: 3, pauseMs: 100, startedWithin: { since: active.startedAt, until: Date.now() } },
                 ).then((cancelled) => { if (cancelled > 0) activityCtx.traceInfo(`[runTurn] session=${input.sessionId}: ${when} ended ${cancelled} background task(s) of its turn`); })
                     .catch((err: any) => traceWarn(`[runTurn] session=${input.sessionId}: ${when} could not end its turn's background tasks: ${err?.message ?? err}`));
             };

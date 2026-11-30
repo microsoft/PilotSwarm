@@ -795,6 +795,8 @@ export const DEFAULT_TURN_TIMEOUT_MS = 20 * 60_000;
 export const DEFAULT_TURN_INACTIVITY_TIMEOUT_MS = 5 * 60_000;
 /** Review RT-F1: the bound on settling a model run aborted after a turn-control admission failure. */
 export const CONTROL_FAILURE_QUIESCE_MS = 5_000;
+/** How long one round of cancelBackgroundTasks waits for its cancels to answer before it kills what is left. */
+export const TASK_CANCEL_WAIT_MS = 2_000;
 // The inactivity settle is phrased to match isCopilotConnectionClosedError()
 // (orchestration/utils.ts) so the existing connection-closed recovery runs:
 // release affinity, delayed retry on a fresh subprocess, bounded by
@@ -5448,7 +5450,7 @@ export class ManagedSession {
      * any of them. `select` (a workflow script state's own tasks, by id or
      * start time; E1c) replaces `startedWithin` when given.
      */
-    async cancelBackgroundTasks({ rounds = 5, pauseMs = 200, cancelWaitMs = 2_000, deadline = Number.POSITIVE_INFINITY, startedWithin, select }: {
+    async cancelBackgroundTasks({ rounds = 5, pauseMs = 200, cancelWaitMs = TASK_CANCEL_WAIT_MS, deadline = Number.POSITIVE_INFINITY, startedWithin, select }: {
         rounds?: number; pauseMs?: number; cancelWaitMs?: number; deadline?: number;
         startedWithin?: { since: number; until: number } | ReadonlyArray<{ since: number; until: number }>;
         select?: (task: { id: string; startedAt?: unknown }) => boolean;

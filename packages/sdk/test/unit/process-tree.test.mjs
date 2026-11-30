@@ -15,6 +15,7 @@ import {
     processIds, processStartTimeMs, readProcess, shellProcessScope, taskProcessAlive,
 } from "../../dist/process-tree.js";
 import { ManagedSession } from "../../dist/managed-session.js";
+import { cancelBackgroundTasksWithin } from "../../dist/session-manager.js";
 import { fakeProcessHost, fakeTaskSession } from "../helpers/fake-process-host.mjs";
 
 /** A task's start, in epoch milliseconds. */
@@ -157,6 +158,26 @@ test("one cancel that never answers holds back neither the other cancels nor the
     assert.deepEqual(session.calls, ["list", "cancel:a1", "cancel:a2", "list"]);
     assert.equal(host.table.has(202), false, "a1's daemon went with a1's session");
     assert.deepEqual(pids(host), [100, 1000]);
+});
+
+test("a cancel bounded by its caller's wait kills an unanswered cancel inside that wait, and does nothing after it (review 377)", { timeout: 10_000 }, async () => {
+    const host = cliLayout({ now: () => Date.now() });
+    const kills = [];
+    const kill = host.kill;
+    host.kill = (target, signal) => { if (signal !== 0) kills.push(Date.now()); return kill(target, signal); };
+    // The shell's cancel never answers, and the agent task can only be cancelled: it stays listed.
+    const session = fakeTaskSession(host, [
+        { id: "sh", type: "shell", pid: 201, startedAt: T },
+        { id: "ag", type: "agent", startedAt: T },
+    ], () => new Promise(() => {}));
+    const managed = { cancelBackgroundTasks: (options) => cancelTasks(session, options) };
+    const t0 = Date.now();
+    await assert.rejects(cancelBackgroundTasksWithin(managed, "test cancel", 400, { pauseMs: 50 }), /400 ms|deadline/);
+    const callsAtDeadline = session.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    assert.equal(kills.length > 0 && kills.every((at) => at < t0 + 400), true, "the shell was killed inside the wait");
+    assert.equal(host.table.has(201), false);
+    assert.equal(session.calls.length, callsAtDeadline, "nothing was listed or cancelled after the caller gave up");
 });
 
 test("one process-table read per pass serves every shell, however many a session has (review 377 SF-5)", async () => {

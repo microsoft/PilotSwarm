@@ -553,10 +553,11 @@ Every teardown of a warm session now cancels the session's shells. Before,
 only workspace sessions, a user Stop and Workflow script tasks did, and
 stopping a runtime never did. Except on Windows, the worker also kills the
 processes each shell left behind, and signals a pid only while it still
-belongs to the process it recorded. A shutdown still lets the runtime's stop
-end a running turn, and kills the shells after it. Killed orphans are reaped
-only when the container runs a reaping init, such as `tini`, as PID 1. The
-default agent prompts say so. See
+belongs to the process it recorded. No cancel or kill runs after its caller's
+deadline, so a Stop's cancel ends within 1.5 s. A shutdown still lets the
+runtime's stop end a running turn, and kills the shells after it. Killed
+orphans are reaped only when the container runs a reaping init, such as
+`tini`, as PID 1. The default agent prompts say so. See
 [the design](docs/architecture/orchestration/design.md#idle-copilot-runtimes-and-tool-shells).
 
 ### Title summaries are bounded

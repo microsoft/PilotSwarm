@@ -864,8 +864,9 @@ Except on Windows, the worker also kills what each shell left behind:
 - A session's cancels are sent together, so one that never answers holds
   back neither the others nor the kills.
 - One deadline covers a teardown's cancels and disconnect: 20 s, or 5 s when
-  the runtime may be gone (after a lost connection). Nothing is signalled
-  after it.
+  the runtime may be gone (after a lost connection) or a turn was dropped or
+  stopped by force. A Stop's cancel has 1.5 s. Every cancel gets its caller's
+  deadline, so nothing is signalled after the caller gives up.
 - An eviction sweep tears down up to eight sessions at a time.
 
 This also works when the worker is PID 1 of its container, as in the deploy

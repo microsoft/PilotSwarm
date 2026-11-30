@@ -19,7 +19,7 @@ import { CopilotClient, type CopilotSession, type SectionOverride, type SessionC
 import { BYOK_CLIENT_PREFIX, createCopilotClient, needsByokRequestCompatibility, stopCopilotClient } from "./copilot-client.js";
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
-import { ManagedSession } from "./managed-session.js";
+import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
 import { killListedShells, type ListedShell } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
 import { readWorkflowPackagePins, refuseLostWorkflowTool, retryWorkflowPackageCheck, withoutWorkflowPackageCheck, workflowUnavailableToolMessages, WorkflowPackageCheckError, type WorkflowCapabilitySnapshot, type WorkflowToolLabels } from "./workflow/package-pins.js";
@@ -870,6 +870,22 @@ export function withWorkspaceDeadline<T>(work: Promise<T>, what: string, ms = WO
         (timer as { unref?: () => void }).unref?.();
     });
     return Promise.race([work, deadline]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
+/**
+ * cancelBackgroundTasks under the caller's own wait of `ms`: the call gets the same deadline, so it lists, cancels and
+ * kills nothing after the caller gives up. Each round waits at most half the budget for its cancels, which leaves a
+ * cancel that never answers time for the kill after it.
+ */
+export function cancelBackgroundTasksWithin(
+    managed: Pick<ManagedSession, "cancelBackgroundTasks">,
+    what: string,
+    ms: number = WORKSPACE_RELEASE_DEADLINE_MS,
+    options: Omit<NonNullable<Parameters<ManagedSession["cancelBackgroundTasks"]>[0]>, "deadline"> = {},
+): Promise<number> {
+    const deadline = Date.now() + ms;
+    const cancelWaitMs = Math.min(options.cancelWaitMs ?? TASK_CANCEL_WAIT_MS, Math.floor(ms / 2));
+    return withWorkspaceDeadline(managed.cancelBackgroundTasks({ ...options, cancelWaitMs, deadline }), what, ms);
 }
 
 function buildEffectivePromptLayers(
@@ -2631,12 +2647,9 @@ export class SessionManager {
         // kept. Bounded and never throws: the grace wait below is the backstop.
         if (opts.cancelTurnTasks) {
             try {
-                const cancelled = await withWorkspaceDeadline(
-                    // From the stopped turn's start to the Stop: never a later turn's tasks.
-                    managed.cancelBackgroundTasks({ rounds: 3, pauseMs: 100, startedWithin: { since: active.startedAt, until: Date.now() } }),
-                    "stop task cancel",
-                    STOP_TASK_CANCEL_DEADLINE_MS,
-                );
+                // From the stopped turn's start to the Stop: never a later turn's tasks.
+                const cancelled = await cancelBackgroundTasksWithin(managed, "stop task cancel", STOP_TASK_CANCEL_DEADLINE_MS,
+                    { rounds: 3, pauseMs: 100, startedWithin: { since: active.startedAt, until: Date.now() } });
                 if (cancelled > 0) emitSessionManagerTrace(sessionId, `stop cancelled ${cancelled} background task(s) of turn ${active.turnIndex}`);
             } catch (error: unknown) {
                 emitSessionManagerTrace(sessionId, `stop could not cancel the turn's background tasks: ${normalizeError(error).message}`, { level: "warn" });
@@ -4128,8 +4141,7 @@ export class SessionManager {
     ): Promise<number> {
         if (!managed || typeof managed.cancelBackgroundTasks !== "function") return 0;
         try {
-            const deadline = Date.now() + deadlineMs;
-            const cancelled = await withWorkspaceDeadline(managed.cancelBackgroundTasks({ deadline }), "task cancel", deadlineMs);
+            const cancelled = await cancelBackgroundTasksWithin(managed, "task cancel", deadlineMs);
             if (cancelled > 0) emitSessionManagerTrace(sessionId, `cancelled ${cancelled} background task(s) before ${reason}`);
             return cancelled;
         } catch (error: unknown) {
@@ -5586,7 +5598,7 @@ export class SessionManager {
                 // E1c-R2: a task assigned to an owner that was already disposed is cancelled at once.
                 if (released && mine.size > 0) {
                     try {
-                        await withWorkspaceDeadline(ready.managed.cancelBackgroundTasks({ select: task => mine.has(task.id) }), "workflow task cancel");
+                        await cancelBackgroundTasksWithin(ready.managed, "workflow task cancel", undefined, { select: task => mine.has(task.id) });
                     } catch (error) {
                         this.raiseWorkflowBarrier(sessionId, owned.lease, normalizeError(error));
                     }
@@ -5612,7 +5624,7 @@ export class SessionManager {
                 // While others hold the share, stop only the background tasks this owner's calls started (VR-3).
                 if (owned.owners > 1 && windows.length > 0) {
                     try {
-                        await withWorkspaceDeadline(ready.managed.cancelBackgroundTasks({ select: startedByMe }), "workflow task cancel");
+                        await cancelBackgroundTasksWithin(ready.managed, "workflow task cancel", undefined, { select: startedByMe });
                     } catch (error) {
                         const failure = normalizeError(error);
                         this.raiseWorkflowBarrier(sessionId, owned.lease, failure);
@@ -5806,7 +5818,7 @@ export class SessionManager {
             const own = managed !== undefined && (this.holdsWorkflowTools(sessionId, lease) || this.sessions.get(sessionId) !== managed) ? managed : undefined;
             const errors: unknown[] = [];
             if (own) {
-                try { await withWorkspaceDeadline(own.cancelBackgroundTasks(), "workflow task cancel"); }
+                try { await cancelBackgroundTasksWithin(own, "workflow task cancel"); }
                 catch (error) { errors.push(error); }
                 try { await withWorkspaceDeadline(own.destroy(), "workflow disconnect"); }
                 catch (error) { errors.push(error); }
