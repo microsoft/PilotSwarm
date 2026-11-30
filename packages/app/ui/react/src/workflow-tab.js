@@ -589,9 +589,14 @@ export function BottomPanel({ controller, panels, panel, onPanel, mobile, childr
  * aria-expanded says which. The panes' × closes them too.
  */
 export function PanesButton({ open = false, onOpen, panes = "Node, Log, Variables", buttonRef = null, controls = null }) {
-    return h("button", { ref: buttonRef, type: "button", className: "ps-mini-button ps-wf-panes", "data-action": "panes", "aria-label": `Panes — ${panes}`,
-        "aria-expanded": open, "aria-controls": open && controls ? controls : undefined, title: `Panes — ${panes}`, onClick: onOpen },
-    h("span", { className: "ps-wf-panes-glyph", "aria-hidden": "true" }, WORKFLOW_TOOL_GLYPHS.panes()));
+    // Review panes-split F7: a tool button like its neighbours (a long-press shows its tooltip on a phone). `buttonRef` is
+    // the button itself, where closing the panes puts the focus.
+    const wrap = React.useRef(null);
+    React.useLayoutEffect(() => { if (buttonRef) buttonRef.current = wrap.current?.querySelector("button") ?? null; });
+    return h("span", { ref: wrap, className: "ps-wf-panes" },
+        h(WorkflowToolButton, { label: `Panes — ${panes}`, glyph: "panes", "data-action": "panes", "aria-expanded": open,
+            title: open ? "close the panes" : "open the panes at the one shown last",
+            "aria-controls": open && controls ? controls : undefined, onClick: onOpen }));
 }
 
 /** The panel's tab buttons: one per panel; a second click on the shown one closes it (not on a phone, whose sheet has Back). */
@@ -643,8 +648,19 @@ function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extr
         measure();
         if (typeof ResizeObserver === "undefined") return undefined;
         const observer = new ResizeObserver(measure);
-        observer.observe(box);
-        return () => observer.disconnect();
+        // Review panes-split F5: the phone's panes also watch the graph's column and its parts (a timeline that mounts
+        // later takes room from them).
+        const column = panes ? box.querySelector(":scope > .ps-wf-stage-graph") : null;
+        const watch = () => {
+            observer.disconnect();
+            observer.observe(box);
+            if (column) for (const part of column.children) observer.observe(part);
+            measure();
+        };
+        watch();
+        const mounts = column && typeof MutationObserver !== "undefined" ? new MutationObserver(watch) : null;
+        mounts?.observe(column, { childList: true });
+        return () => { observer.disconnect(); mounts?.disconnect(); };
     }, [Boolean(panel)]);
     const height = workflowPanelHeight({ [device]: dragHeight ?? stored ?? undefined }, device, room);
     const keep = next => controller.dispatch({ type: "ui/workflowPanelHeight", device,
@@ -666,10 +682,8 @@ function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extr
     React.useLayoutEffect(() => {
         if (!panes) return;
         if (panel && !opened.current) sheetRef.current?.querySelector('[role="tab"][aria-selected="true"]')?.focus();
-        if (!panel && opened.current && typeof document !== "undefined") {
-            const active = document.activeElement;
-            if (!active || active === document.body || !active.isConnected) panes.returnRef?.current?.focus();
-        }
+        // Review panes-split F2: every close (×, the Panes toggle, Back) puts the focus on Panes, wherever it was.
+        if (!panel && opened.current && panes.returnRef?.current?.isConnected) panes.returnRef.current.focus();
         opened.current = Boolean(panel);
     }, [Boolean(panes), panel]);
     const tabs = h(PanelTabs, { panels, panel, onPanel, mobile });

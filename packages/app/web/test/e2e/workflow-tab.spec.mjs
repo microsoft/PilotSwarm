@@ -3691,6 +3691,46 @@ for (const [name, size, touch, panel] of [["a phone held sideways (844 x 390, to
     });
 }
 
+// Owner 2026-11-30T07:35Z; review panes-split F6: a stage 1 Workflow's panes (its run and its Definition view) split the stage
+// as a session's do: the graph keeps 120 px, nothing overlaps, its strip is inside it, nothing is inert, × closes.
+// Selector: npx playwright test test/e2e/workflow-tab.spec.mjs -g "stage 1 panes" (from packages/app/web, after build).
+test.describe("stage 1 panes: a phone (390 x 844, touch)", () => {
+    test.use({ hasTouch: true, isMobile: true });
+    test("stage 1 panes: the run and the Definition view split the stage with their panes", async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const errors = [];
+        page.on("pageerror", collectPageErrors(errors));
+        const { events, model } = chainFixture();
+        await routeApi(page, { workflowEvents: events, workflowState: { title: "Workflow: chain-flow", status: "running" },
+            onReadWorkflow: (route) => route.fulfill({ json: { ok: true, result: model } }) });
+        await page.goto(`http://127.0.0.1:${stub.port}/?session=${WORKFLOW_ID}`);
+        const main = workflowTab(page);
+        await main.waitFor({ state: "visible", timeout: 10_000 }).catch(() => showWorkflowPane(page));
+        const graph = main.getByRole("group", { name: "Workflow graph" });
+        await expect(graph).toHaveAttribute("data-renderer", "flow");
+        const apart = (a, b) => a.x + a.width <= b.x + 0.5 || b.x + b.width <= a.x + 0.5 || a.y + a.height <= b.y + 0.5 || b.y + b.height <= a.y + 0.5;
+        for (const view of ["run", "definition"]) {
+            if (view === "definition") {
+                await viewSwitch(main, "Definition").click();
+                await expect(graph).toHaveAttribute("data-renderer", "flow");
+            }
+            const panes = main.getByRole("button", { name: /^Panes — / });
+            await panes.click();
+            const sheet = main.locator(".ps-wf-panel.is-panes");
+            await expect(sheet).toBeVisible();
+            await expect(main.locator("[inert]")).toHaveCount(0);
+            const [g, p, strip] = [await main.locator(".ps-wf-main").first().boundingBox(), await sheet.boundingBox(), await main.locator(".ps-workflow-graph-controls").boundingBox()];
+            expect(g.height, `${view}: the graph keeps 120 px`).toBeGreaterThanOrEqual(120 - 0.5);
+            expect(apart(g, p), `${view}: graph and panes apart`).toBe(true);
+            expect(strip.y + strip.height, `${view}: the strip inside the graph`).toBeLessThanOrEqual(g.y + g.height + 0.5);
+            await sheet.getByRole("button", { name: "Close panes", exact: true }).click();
+            await expect(sheet).toHaveCount(0);
+            await expect(panes).toBeFocused();
+        }
+        expect(errors).toEqual([]);
+    });
+});
+
 // UXP-TL-04 (owner, TEST at 09d98247, a long running run): "when I hit back back back.. the slider moves back a bit forward
 // then back etc. the node highlights are correct though". A running run of many visits whose older visits are behind a
 // cursor and whose events are dense (only the newest few visits' lines are loaded), a new visit every second, the Log open:
@@ -5064,7 +5104,8 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
         // Owner 2026-11-30T03:17Z: Definition | Workflows | Run (named by the Workflow it shows); no ‹.
         const runName = await main.locator('[data-action="show-run"]').getAttribute("aria-label");
         expect(runName).toMatch(/^Workflow #\d+ · Running$/);
-        await checkIcons(["Definition", "Workflows", runName, "Pause", "Stop…"]);
+        // Owner 2026-11-30T07:35Z (review panes-split F7): a phone's Panes is a tool button too.
+        await checkIcons(["Definition", "Workflows", runName, "Pause", "Stop…", ...(phone ? ["Panes — Node, Log, Variables"] : [])]);
         await expect(main.locator('[data-action="show-run"]')).toHaveAttribute("aria-pressed", "true");
         await expect(viewSwitch(main, "Workflows")).toHaveAttribute("aria-pressed", "false");
         await expect(viewSwitch(main, "Definition")).toHaveAttribute("aria-pressed", "false");
@@ -5129,7 +5170,7 @@ for (const viewport of OWNER_1343_VIEWPORTS) {
         // The Definition view's toolbar: Start another… (watch-flow has started), YAML and Compare, icons too.
         await viewSwitch(main, "Definition").click();
         await expect(main.getByRole("group", { name: "Workflow graph" })).toBeVisible();
-        await checkIcons(["Definition", "Workflows", runName, "Start another…", "YAML", "Compare"]);
+        await checkIcons(["Definition", "Workflows", runName, "Start another…", "YAML", "Compare", ...(phone ? ["Panes — Node, Revisions"] : [])]);
         if (phone) expect(await graphTopBelowTab(page)).toBeLessThanOrEqual(150);
         await shot(page, `owner-1343-icons-definition-${viewport.width}`);
         // Stop's dialog keeps its words. Run (owner 2026-11-30T03:17Z) shows the Workflow again.
