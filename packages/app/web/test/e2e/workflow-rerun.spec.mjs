@@ -263,7 +263,12 @@ async function routeRerun(page, { rerunDone = false, decision = false, rerunActi
         if (pathname.endsWith("/management/sessions")) return answer({ sessions, hasMore: false, nextCursor: null });
         if (pathname.endsWith("/sessions") && req.method() === "GET") return answer({ sessions, hasMore: false });
         const view = () => ({ ...state.definition, current: state.definition.revisions.find((entry) => entry.revision === state.definition.currentRevision) });
-        if (pathname.endsWith(`/sessions/${AGENT_ID}/workflow-definitions`) && req.method() === "GET") return answer([view()]);
+        if (pathname.endsWith(`/sessions/${AGENT_ID}/workflow-definitions`) && req.method() === "GET") {
+            // Review header-two-rows F2: a test can make the definitions' refresh fail (`definitionsFail`), so the cached list stays.
+            state.definitionReads = (state.definitionReads ?? 0) + 1;
+            if (state.definitionsFail) return refuse(502, "UPSTREAM_UNAVAILABLE", "The definitions could not be read.");
+            return answer([view()]);
+        }
         if (pathname.endsWith(`/sessions/${AGENT_ID}/workflow-definition`) && req.method() === "GET") {
             const number = JSON.parse(url.searchParams.get("revision") ?? "null");
             const summary = state.definition.revisions.find((entry) => entry.revision === number);
@@ -291,7 +296,7 @@ async function routeRerun(page, { rerunDone = false, decision = false, rerunActi
         if (req.method() === "DELETE" && state.rows.some((item) => pathname.endsWith(`/sessions/${item.sessionId}`))) {
             const id = pathname.split("/").pop();
             state.rows = state.rows.filter((item) => item.sessionId !== id);
-            state.definition.workflows = state.definition.workflows.filter((item) => item.workflowSessionId !== id);
+            if (!state.definitionsFail) state.definition.workflows = state.definition.workflows.filter((item) => item.workflowSessionId !== id);
             return answer({});
         }
         if (pathname.includes(`/sessions/${AGENT_ID}/events`)) return answer([]);
@@ -1864,7 +1869,9 @@ for (const label of ["Link copied", "Manage session"]) {
 // Workflow, the Definition view and the list: two rows, nothing sideways, 44 px targets on touch.
 const HEADER_SIZES = [["1440x900", { width: 1440, height: 900 }, false], ["600x900", { width: 600, height: 900 }, false],
     ["390x844", PHONE, true], ["320x640", { width: 320, height: 640 }, true], ["844x390", { width: 844, height: 390 }, true],
-    ["800x1000", { width: 800, height: 1000 }, true]];
+    ["800x1000", { width: 800, height: 1000 }, true],
+    // Review header-two-rows F6: a touch tablet in the desktop layout; every control in the header's rows is 44 px.
+    ["1024x768", { width: 1024, height: 768 }, true]];
 /** The sizes whose Workflow tab is the phone's compact one (a phone, a phone held sideways, a 600 px window). */
 const COMPACT_SIZES = ["390x844", "320x640", "844x390", "600x900"];
 
@@ -1933,7 +1940,8 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
             await expect(run).toHaveAccessibleName("Workflow #3 · Running");
             await page.waitForTimeout(300);
             const inRun = await headerRows(main);
-            expect(inRun, `${sizeName}: the Workflow's header`).toMatchObject({ headOneLine: true, secondOneLine: true, secondUnderHead: true, sideways: false, backLink: 0 });
+            expect(inRun, `${sizeName}: the Workflow's header (wide: ${inRun.wide.join(", ")}; tab ${await main.evaluate((tab) => Math.round(tab.getBoundingClientRect().width))} px)`)
+                .toMatchObject({ headOneLine: true, secondOneLine: true, secondUnderHead: true, sideways: false, backLink: 0 });
             expect(inRun.second).toContain("is-run");
             if (touch) expect(inRun.small, "44 px targets on touch").toEqual([]);
             const switchInRun = await switchBox();
@@ -1949,8 +1957,10 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
             if (compact) {
                 // Review F1: "Rev 3" follows the state while the row has the room; a 320 px phone keeps it in the details.
                 const rev = bar.locator(":scope > .ps-wf-bar-lead > .ps-wf-state-wrap + .ps-wf-bar-text.is-rev");
-                await expect(rev.locator(".ps-wf-bar-rev [aria-hidden=true]")).toHaveText("Rev 3");
-                await expect(rev.locator(".ps-sr-only")).toHaveText("Saved definition revision 3");
+                await expect(rev.locator(".ps-wf-bar-rev")).toHaveText("Rev 3");
+                // Review N1: seen, not read; the state's button carries the full words once (its description).
+                await expect(rev).toHaveAttribute("aria-hidden", "true");
+                await expect(bar.locator('[data-action="state-details"]')).toHaveAccessibleDescription(/Saved definition revision 3/);
                 // Shown on the state's line only when the whole state fits beside it; the state is never cut for it.
                 const lead = await bar.locator(".ps-wf-bar-lead").evaluate((element) => {
                     const box = element.getBoundingClientRect(), rev = element.querySelector(".is-rev").getBoundingClientRect();
@@ -2128,10 +2138,13 @@ test("header: deleting the Workflow shown turns Run off (\"Open a Workflow from 
     await page.setViewportSize({ width: 1440, height: 900 });
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
-    await routeRerun(page, { rerunDone: true });
+    const state = await routeRerun(page, { rerunDone: true });
     const main = await openWorkflow(page, 3);
     const run = main.getByRole("group", { name: "Definition, Workflows or Run" }).locator('[data-action="show-run"]');
     await expect(run).toHaveAccessibleName("Workflow #3 · Completed");
+    // Review F2 (round 2): every refresh of the definitions fails from now on, so the cached list still lists #3; the known-gone
+    // guard alone keeps #3 out of Run, the list, the Workflow picker and the opener.
+    state.definitionsFail = true;
     await page.getByRole("button", { name: "Terminate — stop, cancel or delete this Workflow", exact: true }).click();
     await page.locator('.ps-modal [data-action="delete"]').click();
     await page.getByRole("button", { name: "Delete", exact: true }).click();
@@ -2140,6 +2153,16 @@ test("header: deleting the Workflow shown turns Run off (\"Open a Workflow from 
     await expect(run).toBeDisabled();
     await expect(run).toHaveAccessibleDescription("Open a Workflow from the list");
     await expect(main.getByRole("button", { name: "Open provision-cluster #3", exact: true })).toHaveCount(0);
+    await expect(main.getByRole("button", { name: "Open provision-cluster #2", exact: true })).toBeVisible();
+    // #2 from the list: its Workflow picker offers #1 and #2, not #3; Run is #2 (#3 never comes back over it).
+    await main.getByRole("button", { name: "Open provision-cluster #2", exact: true }).click();
+    await expect(main.locator(`.ps-wf-body[data-session-id="${W2}"]`)).toBeVisible();
+    const picker = main.getByRole("combobox", { name: "Workflow", exact: true });
+    expect(await picker.locator("optgroup option").evaluateAll((options) => options.map((option) => option.value))).toEqual([W2, W1]);
+    await expect(run).toHaveAccessibleName("Workflow #2 · Failed");
+    await main.getByRole("group", { name: "Definition, Workflows or Run" }).locator('[data-action="show-workflows"]').click();
+    await expect(main.getByRole("button", { name: "Open provision-cluster #3", exact: true })).toHaveCount(0);
+    await expect(run).toHaveAccessibleName("Workflow #2 · Failed");
     expect(errors).toEqual([]);
 });
 

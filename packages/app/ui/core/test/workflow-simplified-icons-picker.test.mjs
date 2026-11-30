@@ -154,7 +154,8 @@ test("on a phone the Workflow tab has no meta line: Rev beside the state, the st
         // Review F7: the compact Definition picker's tooltip is "Definition — <the option shown>", as the session's own.
         assert.match(phone, /<select [^>]*class="ps-workflow-input ps-wf-picker-select"[^>]*title="Definition — watch-flow[^"]*"/);
         // Review header-two-rows F1: no meta line; "Rev 1" alone after the state (CSS hides it in a narrow phone).
-        assert.match(phone, /<span class="ps-wf-bar-text is-rev" title="revision 1"><span class="ps-wf-bar-rev"><span aria-hidden="true">Rev 1<\/span><span class="ps-sr-only">revision 1<\/span><\/span><\/span>/);
+        // Review N1: seen, not read; the state's button says the revision once (its title and its details).
+        assert.match(phone, /<span class="ps-wf-bar-text is-rev" title="revision 1" aria-hidden="true"><span class="ps-wf-bar-rev">Rev 1<\/span><\/span>/);
         assert.ok(!phone.includes("ps-wf-bar-clock") && !phone.includes("ps-wf-bar-took"), "no clock or time taken in the line");
         // No events read here: no time taken yet. The compact header's state (2026-11-29) is a button named by the state, with a
         // shape before the word; its details (a tap) say the revision.

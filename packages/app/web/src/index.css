@@ -13340,6 +13340,24 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-wf-tab .ps-wf-tab-head .ps-wf-picker-select { min-height: 44px; }
   .ps-wf-tab .ps-wf-tab-modes .ps-canvas-max-btn,
   .ps-wf-tab .ps-wf-tab-modes .ps-artifact-pane-btn { min-width: 44px; min-height: 44px; }
+  /* Review header-two-rows F6: a touch tablet in the desktop layout (1024 x 768): the run row's chips that act (Re-run of,
+     Spawned by) and every other button in the header's rows are 44 px tall too. */
+  .ps-wf-tab .ps-wf-tab-head .ps-mini-button,
+  .ps-wf-tab .ps-wf-body > .ps-wf-bar .ps-mini-button { min-height: 44px; }
+  .ps-wf-tab .ps-wf-bar.is-run > .ps-wf-rerun-chip,
+  .ps-wf-tab .ps-wf-bar.is-run > [data-field="spawned-by"] { line-height: 42px; padding-block: 0; }
+  /* A 511 px pane of a 1024 px touch tablet: the bigger targets fit one row when the gaps narrow. */
+  @container wf-tab (max-width: 599.98px) {
+    .ps-wf-body > .ps-wf-bar.is-run:not(.is-compact) { gap: 4px; padding-inline: 2px; }
+    .ps-wf-bar.is-run:not(.is-compact) > .ps-wf-picker-group { gap: 4px; }
+    .ps-wf-body > .ps-wf-bar.is-run:not(.is-compact) > .ps-wf-bar-actions { gap: 2px; }
+    .ps-wf-bar.is-run > .ps-wf-rerun-chip,
+    .ps-wf-bar.is-run > [data-field="spawned-by"] { min-width: 44px; padding-inline: 4px; }
+    /* The Workflow picker's face gives way too ("#3 of…"; its tooltip and options say it whole), down to 64 px. */
+    .ps-wf-bar.is-run:not(.is-compact) > .ps-wf-picker-group { flex: 0 1 auto; min-width: 64px; }
+    .ps-wf-bar.is-run:not(.is-compact) > .ps-wf-picker-group > .ps-wf-picker.is-faced { flex: 1 1 auto; min-width: 0; display: inline-flex; }
+    .ps-wf-bar.is-run:not(.is-compact) > .ps-wf-picker-group > .ps-wf-picker.is-faced > .ps-wf-picker-face { flex: 1 1 auto; min-width: 0; width: 100%; }
+  }
 }
 /* Owner 2026-11-30T04:30Z (VS Code's debug toolbar): Full re-run (Run again…) is Restart in the theme's success colour. */
 .ps-mini-button.ps-workflow-tool-button[data-tone="success"]:not(.is-disabled) { color: var(--ps-success, var(--ps-accent)); }

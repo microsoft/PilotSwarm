@@ -344,10 +344,12 @@ function StageOneWorkflowTab({ controller, mobile = false, modeButtons = null, d
     }, [controller, workflow?.sessionId, runShown, shownState?.key]);
     // Opening one Workflow, here or in the session list, selects its row (W2).
     const openWorkflow = React.useCallback(id => {
+        // Review header-two-rows F2: a Workflow known gone (deleted) is never stored, nor put over the one remembered.
+        if (id && goneIds?.includes?.(id)) return;
         setTab({ view: "workflows", workflowId: id, definition: definition?.name ?? null, definitionChild: null, versionChild: null });
         const target = id ?? ownerId;
         if (target) controller.dispatch({ type: "sessions/selected", sessionId: target });
-    }, [controller, setTab, ownerId, definition?.name]);
+    }, [controller, setTab, ownerId, definition?.name, goneIds]);
     const askSession = React.useCallback(text => {
         controller.setPrompt(text, text.length);
         if (typeof document !== "undefined") document.querySelector(".ps-prompt-input")?.focus?.();
@@ -1310,9 +1312,10 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                         details: [state.label, state.title, started ? `Started ${started}` : null, took ? `Took ${took}` : null, revisionShort].filter(Boolean),
                         fullWords: revisionShort && revisionWords ? { [revisionShort]: revisionWords } : null,
                         lineage: lineage }),
-                    revisionShort ? h("span", { className: "ps-wf-bar-text is-rev", title: revisionWords || undefined },
-                        h("span", { className: "ps-wf-bar-rev" }, h("span", { "aria-hidden": "true" }, revisionShort),
-                            h("span", { className: "ps-sr-only" }, revisionWords))) : null)
+                    // Review N1: seen, not read (it may be out of sight): the state's button says the revision in its
+                    // description (its title) and its details, once.
+                    revisionShort ? h("span", { className: "ps-wf-bar-text is-rev", title: revisionWords || undefined, "aria-hidden": "true" },
+                        h("span", { className: "ps-wf-bar-rev" }, revisionShort)) : null)
                 : phone
                 ? h(StateChip, { state, time: took,
                     title: [state.title, started ? `Started ${started}` : null, revisionWords].filter(Boolean).join(" · ") })
@@ -1549,7 +1552,9 @@ export function WorkflowNumberPicker({ controller, definition, chosen, onOpen, o
     const byId = useControllerSelector(controller, state => state.sessions.byId);
     const views = useControllerSelector(controller, state => state.ui.workflowViews);
     const histories = useControllerSelector(controller, state => state.history.bySessionId);
-    const rows = [...definition.workflows].reverse();
+    // Review header-two-rows F2: a Workflow known gone (deleted) is not offered, while the cached list still has it.
+    const goneIds = useControllerSelector(controller, state => state.sessions.goneIds);
+    const rows = definition.workflows.filter(row => !goneIds?.includes?.(row.sessionId)).reverse();
     const stamp = rows.map(row => `${row.sessionId}:${byId?.[row.sessionId]?.updatedAt ?? ""}`).join(",");
     // The shown Workflow is read by its own view; a second ask while that read is in flight would read it once more.
     React.useEffect(() => {
