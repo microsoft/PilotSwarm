@@ -41,7 +41,7 @@ Also simplify new-session UX:
 - Keep the bundled generic harvester invisible unless an app explicitly opts in
   through session policy.
 - Preserve the ordinary session safety model for non-harvester sessions.
-- Make the TUI/portal new-session path faster for the common generic case.
+- Make the portal new-session path faster for the common generic case.
 
 ## Non-Goals
 
@@ -363,7 +363,7 @@ Update the shared controller so:
   and all registered non-system named agents.
 
 This is a shared UI behavior and must be implemented in `packages/ui-core` so
-the native TUI and portal stay in sync.
+the portal stay in sync.
 
 The bundled default-agent tier does not need special UI handling. Once an app
 opts in to `generic-harvester`, the generic harvester behaves like any other
@@ -377,11 +377,10 @@ Surfaces to update together:
 - `packages/ui-core/src/selectors.js`
 - `packages/ui-react/src/components.js` only if modal wording/details need a
   rendering update
-- `packages/cli/src/app.js` if keybinding help changes
 - portal help components that mention New/New+Model
-- `docs/keybindings.md`
-- `.github/copilot-instructions.md` TUI keybinding guidance
-- `.github/skills/pilotswarm-tui/SKILL.md`
+- `docs/user-guide/portal.md`
+- `.github/copilot-instructions.md` portal guidance
+- `.github/skills/pilotswarm-portal/SKILL.md`
 
 ## Implementation Plan
 
@@ -495,7 +494,7 @@ Surfaces to update together:
 - The picker includes only non-system creatable named agents.
 - Active group default inheritance still works for fast generic creation and the
   model/agent wizard.
-- Portal and native TUI use the same controller behavior.
+- portal use the same controller behavior.
 
 ### Regression suites
 
@@ -526,7 +525,7 @@ Update these user-facing docs when implementation lands:
   - Update Horizon Harvester example references if generic harvester becomes the
     recommended starter.
 
-- `docs/keybindings.md`
+- `docs/user-guide/portal.md`
   - Update `New` and `New + Model` behavior.
 
 - `docs/session-creation-policy.md`
@@ -546,7 +545,7 @@ Update these user-facing docs when implementation lands:
   - Explain `harvester: true` as an authored agent capability and warn that it
     grants broad source/corpus authority.
 
-- Package READMEs where they describe plugins, named agents, or the TUI.
+- Package READMEs where they describe plugins, named agents, or the portal.
 
 ## Builder Template Updates
 
@@ -583,9 +582,9 @@ Update these repo-local instruction surfaces when implementation lands:
 - `.github/copilot-instructions.md`
   - Add harvester authority boundaries.
   - Add the `default-agents/` tier and `creation.bundledAgents` convention.
-  - Update TUI keybinding guidance for `New` and `New + Model`.
+  - Update portal keybinding guidance for `New` and `New + Model`.
 
-- `.github/skills/pilotswarm-tui/SKILL.md`
+- `.github/skills/pilotswarm-portal/SKILL.md`
   - Update New/New+Model workflow expectations and status/help surfaces.
 
 - `.github/skills/agent-versioning/SKILL.md`

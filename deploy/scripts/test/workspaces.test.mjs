@@ -231,7 +231,7 @@ for (const [edge, tls, overlay] of PORTAL_OVERLAYS) {
     const attacher = container(workerObjects["DaemonSet/pilotswarm-attacher"], "attacher");
     assert.equal(byName(deployment.spec.template.spec.volumes, "workspaces").hostPath.path, envOf(attacher).ATTACHER_MOUNT_BASE);
     // Base entries survive the strategic merge.
-    for (const name of ["PORTAL_TUI_MODE", "PS_MODEL_PROVIDERS_PATH"]) assert.ok(byName(portal0.env, name), name);
+    for (const name of ["PORTAL_MODE", "PS_MODEL_PROVIDERS_PATH"]) assert.ok(byName(portal0.env, name), name);
     // Canvas apps may run their declared git commands (Dockerfile.portal installs git).
     assert.equal(envOf(portal0).PORTAL_CANVAS_COMMANDS_RUNNER, "local");
     // Room for whole-file calls: 2 GiB, and the base's request is kept.

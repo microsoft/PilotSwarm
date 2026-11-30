@@ -12,7 +12,7 @@ smuggled through facts, "transfers reported as blocked" — burning hours and mi
 tokens on ceremony, then canonizing it as learned skills. Separately, the portal resolved
 its artifact store from the wrong env flag (`PILOTSWARM_USE_MANAGED_IDENTITY`, the DB flag,
 instead of `PILOTSWARM_BLOB_USE_MANAGED_IDENTITY`) and silently fell back to an empty
-filesystem store — every TUI/MCP download said "not found" while workers wrote to blob.
+filesystem store — every portal/MCP download said "not found" while workers wrote to blob.
 
 ## Design rule
 

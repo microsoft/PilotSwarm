@@ -6,7 +6,7 @@ This pass reorganizes the docs around three concrete audiences:
 
 1. Contributors working on PilotSwarm itself
 2. Developers building apps on the PilotSwarm SDK
-3. Developers building apps on the PilotSwarm CLI/TUI
+3. Developers building apps on the PilotSwarm CLI/portal
 
 The biggest requirement behind the restructure is that agent authoring must be obvious for both SDK and CLI users.
 
@@ -15,7 +15,7 @@ The biggest requirement behind the restructure is that agent authoring must be o
 - [docs/README.md](./README.md) is now the documentation hub
 - [docs/contributors/working-on-pilotswarm.md](./contributors/working-on-pilotswarm.md) is the contributor landing page
 - [docs/sdk/building-apps.md](./sdk/building-apps.md) and [docs/sdk/building-agents.md](./sdk/building-agents.md) are the SDK path
-- [docs/cli/building-cli-apps.md](./cli/building-cli-apps.md) and [docs/cli/building-agents.md](./cli/building-agents.md) are the CLI/TUI path
+- [docs/cli/building-cli-apps.md](./cli/building-cli-apps.md) and [docs/cli/building-agents.md](./cli/building-agents.md) are the CLI/portal path
 - [docs/contracts/agent-contracts.md](./contracts/agent-contracts.md) captures key prompt/tool/runtime contracts
 
 ## Current Doc Disposition
@@ -30,15 +30,15 @@ The biggest requirement behind the restructure is that agent authoring must be o
 | [docs/plugin-architecture-guide.md](./plugin-architecture-guide.md) | `keep` | Deep plugin reference |
 | [docs/system-reference.md](./system-reference.md) | `keep` | Detailed contributor/system reference |
 | [docs/deploying-to-aks.md](./deploying-to-aks.md) | `keep` | Operational guide for remote workers |
-| [docs/keybindings.md](./keybindings.md) | `keep` | Focused TUI reference |
+| [docs/user-guide/portal.md](../user-guide/portal.md) | `keep` | Focused portal reference |
 | [docs/examples.md](./examples.md) | `keep` | Example index |
 | [docs/building-apps.md](./building-apps.md) | `legacy` | Kept for context, but replaced by persona-specific SDK/CLI docs |
 | [docs/writing-agents.md](./writing-agents.md) | `legacy` | Still valuable detail, but replaced by dedicated SDK/CLI agent guides |
-| [docs/tui-apps.md](./tui-apps.md) | `legacy` | Describes an older AppAdapter concept that is not the current CLI story |
+| [docs/portal-apps.md](./portal-apps.md) | `legacy` | Describes an older AppAdapter concept that is not the current CLI story |
 | [docs/guide.md](./guide.md) | `legacy/deep` | Broad overview; no longer the best starting point |
 | [docs/blog-*.md](./blog-test-swarm-cli.md) | `examples` | Good worked examples, not canonical reference docs |
 | [docs/orchestration-hardening-plan.md](./orchestration-hardening-plan.md) | `internal` | Active engineering plan |
-| [docs/tui-cleanup-status.md](./tui-cleanup-status.md) | `internal` | Point-in-time cleanup notes |
+| [docs/portal-cleanup-status.md](./portal-cleanup-status.md) | `internal` | Point-in-time cleanup notes |
 | [docs/proposals/*](./proposals/) | `internal` | Open or still-in-flight design notes, not primary user docs |
 | [docs/proposals-impl/*](./proposals-impl/) | `internal/archive` | Implemented proposal writeups retained as historical design records |
 
@@ -52,7 +52,7 @@ Important content existed, but it was spread across:
 - `building-apps.md`
 - `writing-agents.md`
 - `guide.md`
-- `tui-apps.md`
+- `portal-apps.md`
 
 That made it hard to answer simple questions like:
 
@@ -60,9 +60,9 @@ That made it hard to answer simple questions like:
 - “What exactly is an agent file?”
 - “How do CLI apps differ from SDK apps?”
 
-### The old TUI guide no longer matched the current code
+### The old portal guide no longer matched the current code
 
-[docs/tui-apps.md](./tui-apps.md) describes an AppAdapter framework. The current CLI package instead exposes a shipped TUI binary plus:
+[docs/portal-apps.md](./portal-apps.md) describes an AppAdapter framework. The current CLI package instead exposes a shipped portal binary plus:
 
 - a plugin directory via `--plugin`
 - an optional local worker module via `--worker`

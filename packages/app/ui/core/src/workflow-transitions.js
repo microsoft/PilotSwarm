@@ -1,13 +1,13 @@
 /**
  * Owner 2026-11-09T03:37Z (the timeline as a viewing mode): "as a workflow is executing, the last four transitions need to
  * be visually lit up. if the transitions are already lit up then they need to be double lit". One model for both graph
- * renderers (React Flow and the plain picture); the terminal UI draws no graph, so it has none of this.
+ * renderers (React Flow and the plain picture).
  *
  * workflowTransitions: how each loaded visit was entered, in the timeline's order (workflowReplayFrames).
  * workflowLitTransitions: the last four of them up to the visit shown, by edge and by step, each with how often it was
  * taken among the four and how long ago (0 the newest).
  */
-import { workflowGraphBodies, workflowGraphEdgeKey, workflowGraphEdgeKeys, workflowGroupId, workflowJoinId } from "./workflow-graph-layout.js";
+import { workflowGraphBodies, workflowGraphEdgeKey, workflowGraphEdgeKeys, workflowGroupId, workflowJoinId } from "./workflow-graph-ids.js";
 import { workflowReplayFrames, workflowVisitScope } from "./workflow-view.js";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);

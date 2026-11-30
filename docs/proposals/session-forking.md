@@ -50,7 +50,7 @@ Approved design · draft 3.5 · 18 October 2026 · **P0** forking · **P1** merg
 - **Session toolbar** (Recommended): Pin, Move to group, Manage, Copy link, **Fork**, Terminate. Same icon button and tooltip as its neighbours.
 - **Read-only notice** (Recommended): Today it is a dead end. With Fork it is the next step for a watcher.
 - **Sub-agent toolbar** (Recommended): The same button on a sub-agent of your own session. The copy joins the same parent (U7). Other people's sub-agents do not show it.
-- **TUI** (Later): Not in P0: forking ships in the portal and the API first. The TUI shows forks as ordinary sessions until it gets its own design.
+- **portal** (Later): Not in P0: forking ships in the portal and the API first. The portal shows forks as ordinary sessions until it gets its own design.
 - **Row menu** (Dropped): The portal has no row menu today, so Fork does not add one.
 - **Fork from an earlier reply** (Later): The CLI's fork can cut the conversation at an earlier event (`toEventId`). Facts and files cannot go back to that point, so P0 forks at the latest reply.
 
@@ -211,15 +211,15 @@ message from you or the user. The original is not changed.
 
 ## U9 · More ideas
 
-*Other uses of forks. The TUI is out of scope for now: forking ships in the web UX and the API first.*
+*Other uses of forks. The portal is out of scope for now: forking ships in the web UX and the API first.*
 
 - **Another model** (Recommended): Pick model, reasoning and context window in the fork dialog (U2), as for New session. Then compare answers on the same context.
 - **Scratch fork** (Idea): A throwaway fork, deleted after 7 days unless kept. Nothing to merge.
 - **Fork and compare** (Idea): Open the source and the fork side by side in a Master of Agents dashboard.
 
-> **TUI: later**
+> **portal: later**
 >
-> P0 adds no TUI keys, dialogs or panes. The TUI shows a fork as an ordinary session with its title; the Fork action, the dialog and the Stats rows come later, with their own design.
+> P0 adds no portal keys, dialogs or panes. The portal shows a fork as an ordinary session with its title; the Fork action, the dialog and the Stats rows come later, with their own design.
 
 ## 03 · What a fork copies
 
@@ -228,7 +228,7 @@ message from you or the user. The original is not changed.
 | Layer | What it is | Fork rule | Action |
 |---|---|---|---|
 | **Mind** | The model's context: the Copilot session state behind every answer. | Copied exactly from the last finished turn. Only internal ids change. | Copy |
-| **Story** | The transcript people read in the portal and the TUI. | Copied up to the fork point, then a “Forked from …” divider. | Copy |
+| **Story** | The transcript people read in the portal. | Copied up to the fork point, then a “Forked from …” divider. | Copy |
 | **Things** | Facts, artifacts, canvases, sub-agents, repos, folders and the knowledge graph. | Private facts and artifacts copied. Shared facts renamed. Canvases copied. Sub-agents not forked unless the forker chooses **Fork them too**. Repos re-cloned. Folders re-attached. The graph is read live. | Copy + Rename + Re-clone + Re-attach + Read only |
 | **Outside world** | Pull requests, remote branches, cloud resources, tickets, locks. | Not touched. The prompt says they belong to the source. | Untouched |
 | **Machinery** | Schedules, timers, queued messages, settings. | Anything that acts on its own is off. Settings carry over, re-checked for the forker. | Reset + Carry |
@@ -683,7 +683,7 @@ Its sessions go, and with them their private facts, artifacts and canvases. The 
 
 ## 13 · API and product surfaces
 
-*Repository rule: the management client gets each operation first, then the Web API, MCP, CLI and portal, with the same behavior everywhere. The TUI comes later (decided in review, 18 October 2026).*
+*Repository rule: the management client gets each operation first, then the Web API, MCP, CLI and portal, with the same behavior everywhere. The portal comes later (decided in review, 18 October 2026).*
 
 | Management client | Returns | Web API | MCP | Access |
 |---|---|---|---|---|
@@ -717,7 +717,7 @@ Its sessions go, and with them their private facts, artifacts and canvases. The 
 - **Fork dialog**: Fork point and what happens if a turn is running. Model, reasoning effort and context window, as for New session. Sub-agents: not forked, or Fork them too. Inherited context size and what is copied.
 - **Fork details**: Fork of, Source, At and Children rows in the Stats tab, and Fork of in session details. The source shows Forks to its owner.
 - **Merge review page**: Three-way item cards, conflict badges, and one Apply action with a mode choice.
-- **TUI later**: P0 has no TUI surface; this is an agreed exception to TUI and portal parity. The TUI lists forks as ordinary sessions.
+- **portal later**: P0 has no portal surface; this is an agreed exception to portal parity. The portal lists forks as ordinary sessions.
 
 ## 14 · Data model
 
@@ -907,7 +907,7 @@ Its sessions go, and with them their private facts, artifacts and canvases. The 
 | External resources are untouched. The prompt says the fork must ask the source session or the user first. | `07` |
 | The tools use the map. The model never reads it, and sessions that are not forks pay nothing. | `06, 07` |
 | No Paused state: sub-agent copies keep their state and wait for a message. | `09` |
-| Forking is web UX, API and portal only for now; the TUI comes later. | `U9, 13` |
+| Forking is web UX, API and portal only for now; the portal comes later. | `U9, 13` |
 | No fork tab in diagnostics: fork rows go in the Stats tab, and the source keeps a Forks row for its owner. | `U5` |
 | The fork dialog offers model, reasoning effort and context window, as New session does. | `U2` |
 | The member table stays separate from the map. | `14` |

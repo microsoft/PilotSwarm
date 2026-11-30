@@ -13,7 +13,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SESSION_TITLE_EVENT_MAX, sessionTitleChangedForRecord, startsWithRuntimeNote, stripLeadingRuntimeNotes }
+import { SESSION_TITLE_EVENT_MAX, sessionSummaryTitlePrompt, sessionTitleChangedForRecord, startsWithRuntimeNote,
+    stripLeadingRuntimeNotes }
     from "../../dist/session-title.js";
 import { workflowParentNotification } from "../../dist/workflow/runtime.js";
 
@@ -78,11 +79,19 @@ test("nothing reads the runtime's session.title_changed event as a session's tit
             else if (/\.(m?[jt]sx?)$/.test(name)) files.push(path);
         }
     };
-    for (const dir of ["sdk/src", "app/ui", "app/web/src", "app/web/api", "app/tui", "app/mcp"]) {
+    for (const dir of ["sdk/src", "app/ui", "app/web/src", "app/web/api", "app/host", "app/cli", "app/mcp"]) {
         try { walk(join(root, dir)); } catch { /* a package this checkout does not have */ }
     }
     assert.ok(files.length > 100, String(files.length));
     // Code that reads the event names its type as a string; session-title.ts is the rule above.
     const readers = files.filter(path => /["'`]session\.title_changed["'`]/.test(readFileSync(path, "utf8")) && !path.endsWith("session-title.ts"));
     assert.deepEqual(readers, []);
+});
+
+test("the summary prompt delimits the transcript and asks for its topic, not the instructions", () => {
+    // Review finding: an undelimited transcript let a model title a session "Session Title Generation", and the Workflow
+    // it drove then showed "Message taken Note@1 from Session Title Generation".
+    const prompt = sessionSummaryTitlePrompt("User: start the run");
+    assert.match(prompt, /<transcript>\nUser: start the run\n<\/transcript>$/);
+    assert.match(prompt, /not these instructions/);
 });

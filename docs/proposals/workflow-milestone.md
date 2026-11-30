@@ -70,7 +70,7 @@ is refused as an unknown operation, exactly as before. The tool's published
 description and parameter enum are unchanged.
 
 Covered since: the UI read model's `stopped` label ("Stopped · no new state
-was started after the stop") and the portal's and the TUI's Stop with its
+was started after the stop") and the portal's and the portal's Stop with its
 confirmation; a person's `stop` through the portal's and the API's
 `updateWorkflow` command and MCP's `update_workflow` (on a 1.9.0 host, as the
 tool). Not yet covered: the formal lifecycle model's stop transitions (the
@@ -199,7 +199,7 @@ so outside its tests no session is in such a subtree and nothing below
 changes a session's behavior.
 
 - **Human input is refused at the SDK chokepoints.** Every transport reaches
-  them: the portal (through its transport), and the TUI and MCP direct modes.
+  them: the portal (through its transport), and the portal and MCP direct modes.
   A person's prompt (the client session's send, which also carries canvas
   actions, and the management client's `sendMessage`), answer, steer, custom
   session event, canvas KV write and workspace command (`setSessionWorkspace`,
@@ -299,7 +299,7 @@ review_changes:
 - **Reading.** `read_workflow`'s graph marks each body state with its
   `parallel` state; a branch's node execution shows its `scopeId` and
   `branch` (parallel node execution and index); a parallel node execution
-  shows its number of `branches`. The portal's Details and the TUI's details
+  shows its number of `branches`. The portal's Details and the portal's details
   of a parallel state say its branches now, from the loaded executions
   (mock M21: active, queued and ended), and a blocked join how many of its
   branches succeeded (mock M22: k of n); with older history not loaded they
@@ -516,7 +516,7 @@ binds a publication and a test to the exact versions they used
   test option `workflowRequests` (its `update_workflow` and
   `spawn_workflow` tools) and a management client created with
   `workflowCommands.requests` (a person's `updateWorkflow` from the portal,
-  the Web API, MCP or the TUI). Other hosts set no resolver and pin
+  the Web API, MCP or the portal). Other hosts set no resolver and pin
   nothing, as before. The name goes through `spawn_agent`'s own rule
   (`resolveAgentDefinitionForCaller`: owner privacy and the owner's own
   copy first, with the owner from the caller's lineage) over the
@@ -657,7 +657,7 @@ build.
   an interface. The listed interface is the installed version's; a worker
   that has not refreshed after a republish lists the previous one, and
   publication, which reads the registry, reports any mismatch.
-- **Display (`workflow-view.js`, the portal's node details, the TUI's
+- **Display (`workflow-view.js`, the portal's node details, the portal's
   workflow view).** An agent state's details show its agent and package,
   the interface it names, and what the shown run pins it to: the
   publication's pin for the published revision (`Pinned by publication`),
@@ -667,8 +667,8 @@ build.
   exact revision and of the interface's digest; a pin made before
   revisions shows `by version`, a deployment agent is pinned `by name`, and
   a state that names an interface whose pin has no digest shows
-  `Not pinned`. A malformed pin shows only what it holds. The portal and
-  the TUI use the same rows (`workflowAgentBindingRows`).
+  `Not pinned`. A malformed pin shows only what it holds. Shared UI views use
+  the same rows (`workflowAgentBindingRows`).
 - **Compatibility.** A publication without an interface, its pins and its
   runs are as before (a pin's extra `interface` field is ignored by the
   binding). A package without a `workflowInterface`, at schemaVersion 1 to
@@ -688,7 +688,7 @@ snapshot, the tool) and on PostgreSQL `agent-package-worker-install.test.js`
 (a published package's export in the registry manifest and in a real
 worker's `ps_list_agents`, and a republish's). Display:
 `workflow-agent-binding.test.mjs` (the projection, the portal's details
-and the TUI's view for publication, test, mocked, draft, older and
+and the portal's view for publication, test, mocked, draft, older and
 malformed pins).
 
 Not covered (required, not waived): no adapter maps a workflow schema to an
@@ -704,17 +704,17 @@ most 64 KiB per schema file).
 |---|---|---|
 | Agent tools (the workflow's parent) | `read_workflow` | `update_workflow` (draft, publish, start, KV, pause, resume, cancel; on a 1.9.0 host also stop, test, test_respond, test_advance), `send_workflow_input` |
 | Agent tools (a request's responder, an agent state's child) | — | `respond_session_request`, `complete_workflow_node` (in-process, bound by the host) |
-| REST `GET /sessions/:id/workflow`, SDK and TUI `readWorkflow`, MCP `read_workflow`, portal | the same `readWorkflowView`: the view, a section's next page (`cursor`) or one execution's whole value (`executionId`); with `workflowCommands` (INACTIVE) the view also `personCommands` | nothing |
+| REST `GET /sessions/:id/workflow`, SDK and portal `readWorkflow`, MCP `read_workflow`, portal | the same `readWorkflowView`: the view, a section's next page (`cursor`) or one execution's whole value (`executionId`); with `workflowCommands` (INACTIVE) the view also `personCommands` | nothing |
 | Portal workflow view run controls (INACTIVE: only with `personCommands`) | `personCommands` and the shown run | a person's `pause`, `resume`, `stop`, `cancel` of the shown run, as `updateWorkflow` commands |
 | Portal workflow view variables panel (INACTIVE: only with `personCommands`) | the shown run's `kv` preview and `kvRevision` | a person's `set_vars` of one variable (set, or remove after confirming) at the revision shown |
 | Portal workflow view draft editor (INACTIVE: only with `personCommands.draft`) | the draft's current revision and YAML, for a caller who may change it | a person's `replace_definition` at the revision the edit started from |
 | Portal workflow view test review (INACTIVE: only with `personCommands` listing `test`) | the definition's current revision, definition hash and validity | a person's `test` of that exact revision, with inputs, agent mode and an optional scenario name |
 | Portal workflow view test answers and clock (INACTIVE: only with `personCommands` listing `test_respond` or `test_advance`) | the shown test run's interceptions, what each reached and must match, its virtual clock | a person's `test_respond` to one waiting interception, and `test_advance` of the run's virtual clock |
 | Portal workflow view publication review (INACTIVE: only with `personCommands`) | the definition's state, revision, definition hash, validity and runs; each named agent as written and, once published, its pin; the tests of exactly that revision (information) | a person's `publish`, `publish_and_start` (exact revision and hash) or `start` (published hash), with JSON inputs and optional initial variables |
-| Portal and TUI composer, management client, SDK client | session access (`canSendPrompt`, `canAnswer`, `canSteer`; the TUI's direct mode reads `getWorkflowInputPolicy`) | human input, refused for an agent state's subtree at the SDK (both composers are read-only there) |
-| REST `POST /sessions/:id/workflow/commands`, SDK (direct and web) and TUI `updateWorkflow`, MCP `update_workflow` (INACTIVE: test-only option `workflowCommands`) | — | a person's `update_workflow` command (below) |
+| portal composer, management client, SDK client | session access (`canSendPrompt`, `canAnswer`, `canSteer`; the portal's direct mode reads `getWorkflowInputPolicy`) | human input, refused for an agent state's subtree at the SDK (both composers are read-only there) |
+| REST `POST /sessions/:id/workflow/commands`, SDK (direct and web) and portal `updateWorkflow`, MCP `update_workflow` (INACTIVE: test-only option `workflowCommands`) | — | a person's `update_workflow` command (below) |
 | Bootstrap (`GET /api/bootstrap`, `/api/v1/bootstrap`), SDK `getWorkflowCapabilities` (direct and web), both transports | `workflows`: the workflow support the deployment takes now (below) | nothing |
-| TUI workflow view (`w` on a workflow session) | the states in graph order for the chosen run (←→), the selected state's details, transitions and history, one visit's own result (the latest, or an older visit chosen with [ ]; f reads its whole value; i compares the variables it applied with the accepted ones), the run's older history (o), an agent state's child session per occurrence, a test run's intercepted effects, and with `personCommands` (INACTIVE) the shown run's controls and variables, the definition's publication and test and, with `personCommands.draft`, the draft's revision and YAML, and two of its versions compared as formatted YAML (C, with , and .) (below) | a person's `pause`, `resume`, `stop`, `cancel` of the shown run (p, r, s, c; stop and cancel ask first), `set_vars` of one variable (v: set, or remove after confirming) or of several in one update (V: a JSON object to set and a JSON list to remove; an update that removes asks first), `replace_definition` of the draft (e: the editor; ctrl-o saves at the revision the edit started from), `publish`, `publish_and_start` or `start` of the exact revision and hash reviewed (P: the review; each asks first), `test` of the current revision and hash (t: the review, mocked or real agents; it asks first), and for a shown test run `test_respond` to one waiting effect (a) and `test_advance` of its virtual clock (+) as `updateWorkflow` commands; it opens a child session's chat to read |
+| portal workflow view (`w` on a workflow session) | the states in graph order for the chosen run (←→), the selected state's details, transitions and history, one visit's own result (the latest, or an older visit chosen with [ ]; f reads its whole value; i compares the variables it applied with the accepted ones), the run's older history (o), an agent state's child session per occurrence, a test run's intercepted effects, and with `personCommands` (INACTIVE) the shown run's controls and variables, the definition's publication and test and, with `personCommands.draft`, the draft's revision and YAML, and two of its versions compared as formatted YAML (C, with , and .) (below) | a person's `pause`, `resume`, `stop`, `cancel` of the shown run (p, r, s, c; stop and cancel ask first), `set_vars` of one variable (v: set, or remove after confirming) or of several in one update (V: a JSON object to set and a JSON list to remove; an update that removes asks first), `replace_definition` of the draft (e: the editor; ctrl-o saves at the revision the edit started from), `publish`, `publish_and_start` or `start` of the exact revision and hash reviewed (P: the review; each asks first), `test` of the current revision and hash (t: the review, mocked or real agents; it asks first), and for a shown test run `test_respond` to one waiting effect (a) and `test_advance` of its virtual clock (+) as `updateWorkflow` commands; it opens a child session's chat to read |
 
 All read surfaces serve one projection (`readWorkflowView`), so they show
 the same agent child, branch, stop, test and pin fields. The shared UI
@@ -749,7 +749,7 @@ the same agent child, branch, stop, test and pin fields. The shared UI
   refusal was known are refused by the server only (a queued one shows as
   rejected with the server's reason). A pending question there (none should
   exist: `ask_user` is refused) shows the reason instead of asking for an
-  answer below; in the TUI too. A session that may be in such a subtree
+  answer below; in the portal too. A session that may be in such a subtree
   (its loaded parents say it may) shows "Checking whether you can send
   messages here…" instead of the message box until the access read
   answers, and "Could not check whether you can send messages here." with
@@ -815,7 +815,7 @@ with the test-only option `workflowCommands`; otherwise it answers 501
   not-found privacy), enforced even while the ownership switch is off, as
   `session:share` is (a new capability); an admin outside the owner's
   visibility is audited as break-glass; the direct client is trusted. The
-  recorded actor is the signed-in caller (a user), the TUI's own user in its
+  recorded actor is the signed-in caller (a user), the portal's own user in its
   direct mode, or the client itself (system) without one; a command never
   names its actor.
 - **What.** The command targets the session it is sent to (a `workflow_id`
@@ -833,7 +833,7 @@ with the test-only option `workflowCommands`; otherwise it answers 501
   container above it takes every command.
 - **Surfaces.** `POST /api/v1/sessions/:sessionId/workflow/commands` with
   `{ command }` (protocol operation `updateWorkflow`); the web management
-  client and `HttpApiTransport` send it; the TUI's direct transport and the
+  client and `HttpApiTransport` send it; the portal's direct transport and the
   portal's transport run it through the management client; the MCP server
   registers `update_workflow` only with its test-only `workflowCommands`
   option. Over HTTP a refusal keeps its code and status, its `details` when
@@ -841,7 +841,7 @@ with the test-only option `workflowCommands`; otherwise it answers 501
   conflicting state, the controlling agent), and the inactive 501's message;
   both HTTP-backed clients carry the details back on the error.
 - **Inactive.** A deployment enables it only through the test-only
-  `workflowCommands` option of the portal runtime, the TUI transport, the
+  `workflowCommands` option of the portal runtime, the portal transport, the
   management client or the MCP server; none is set anywhere in production.
 
 **Run controls in the workflow view (R17, R26; mocks M04, M16; INACTIVE).**
@@ -916,7 +916,7 @@ KV), through the same `updateWorkflow` transport, with no new route.
   refuses it (409 `KV_REVISION_CONFLICT`), the notice says so, and the view
   reads the workflow again, keeping what the person typed. A batch of
   several keys in one update goes through the API, MCP, the agent tool or
-  the TUI's several-variables form (below); the portal's panel changes one
+  the portal's several-variables form (below); the portal's panel changes one
   at a time.
 
 **Editing a draft's YAML (R03, R17, R26; mocks M01, M02; INACTIVE).** The
@@ -1031,15 +1031,15 @@ Unfulfilled requirements (open, not waived; R26):
   names, are API review item D11.
 - **The rest of the UI commands**: the portal sends every person's command
   (above). Test fixtures go through the API, MCP or the agent tool; a
-  several-key variables update goes through them or the TUI. The TUI's
+  several-key variables update goes through them or the portal. The portal's
   workflow view (below) sends only a person's run controls, variable
   changes, draft saves, publication commands, test starts, test answers and
   virtual clock advances.
 
-**The TUI's read-only workflow view (design 02 "Portal/TUI: graph, observed
+**The portal's read-only workflow view (design 02 "Portal: graph, observed
 state, read-only child sessions"; T115).** On a workflow session, `w` (outside
 the prompt) opens it: the same projection the portal's workflow pane draws
-(`projectWorkflow`, or the legacy node views; `workflow-tui.js`), from the
+(`projectWorkflow`, or the legacy node views; `workflow-projection.js`), from the
 same reads (`ensureWorkflowDefinition`, which also reads the read model,
 again while the view is open as new events arrive). The states come in graph
 order: by layer as the portal lays the graph out (a loop is one layer), then
@@ -1070,7 +1070,7 @@ changes nothing (the run's parent agent, a fixture or a person in the
 portal answers an intercepted effect); the server keeps refusing human
 input to an agent state's subtree.
 
-**The TUI's run controls (design 04, 07, mocks M04, M16; R17, R26;
+**The portal's run controls (design 04, 07, mocks M04, M16; R17, R26;
 INACTIVE: only a deployment that takes a person's workflow commands offers
 any).** In the workflow view, p pauses, r resumes, s stops and c cancels the
 run the view shows, and d dismisses the notice about the last command. They
@@ -1099,7 +1099,7 @@ applies it once). The server decides every command again (its session
 gate, the subtree rule, the run's state). Long reasons and notices are
 wrapped, not cut. Nothing about the run lifecycle changes.
 
-**The TUI's run variables (design 02 open KV; R04, R05; mock M15;
+**The portal's run variables (design 02 open KV; R04, R05; mock M15;
 INACTIVE likewise).** The workflow view's details list the shown run's
 variables with their revision, as the portal's variables panel does
 (`workflowRunVariables`: name = value, the first 8, with the note or the
@@ -1156,7 +1156,7 @@ the variables form, and what was typed stays until the update is
 accepted or the form is closed. The one-variable form (`v`) is unchanged;
 an ordinary session has neither form.
 
-**The TUI's draft editor (design 04 replace_definition; mocks M01, M02;
+**The portal's draft editor (design 04 replace_definition; mocks M01, M02;
 R03, R17, R26; INACTIVE likewise).** The workflow view's details name the
 draft's revision and version when the read model gives this person the
 draft's YAML (`personCommands.draft`: a draft, `replace_definition` offered,
@@ -1192,7 +1192,7 @@ is not given to, or a deployment that takes no person's commands; the status
 line says why, and an open editor whose draft is published meanwhile edits
 and sends nothing. The server decides every save again.
 
-**The TUI's publication review (design 04 publish, publish_and_start,
+**The portal's publication review (design 04 publish, publish_and_start,
 start; mocks M01, M03; R17, R18, R26, R28; INACTIVE likewise).** The
 workflow view's details say what can be published or started (a draft's
 revision, or a published revision without its live run) when the portal's
@@ -1235,7 +1235,7 @@ T018 to T020) has no review of the definition's inputs schema; the review
 does not show it, as the portal's does not, and the server's refusal names
 the problems.
 
-**The TUI's test review (design 05 test; mocks M18 to M20; R19, R20, R26,
+**The portal's test review (design 05 test; mocks M18 to M20; R19, R20, R26,
 R28; INACTIVE likewise).** The workflow view's details say that a test of
 the current revision can start, where the portal's test review would offer
 it (`workflowTestControls`: a host with controller 1.9.0, outside an
@@ -1273,7 +1273,7 @@ controlling agent named), by a host that takes no test from people, or
 without a person's commands; the status line says why. Test semantics are
 unchanged: the server decides every test again.
 
-**The TUI's test answers and virtual clock (design 05 test_respond,
+**The portal's test answers and virtual clock (design 05 test_respond,
 test_advance; mocks M18, M19; R08, R19, R20, R26; INACTIVE likewise).** For
 a test run the view shows, its details say what a person may do there, as
 the portal's answer form and clock allow it (`workflowTestResponder`, from
@@ -1312,8 +1312,8 @@ sent; after an answer that never came, Enter sends the same command again
 subtree, by a host without controller 1.9.0, or without a person's
 commands, neither is offered and the status line says why.
 
-**The TUI composer of a session in an agent state's subtree (design 03
-human-input denial; T115 "no human composer", T116 in the TUI).** It is
+**The portal composer of a session in an agent state's subtree (design 03
+human-input denial; T115 "no human composer", T116 in the portal).** It is
 read-only, as the portal's is: it shows the server's reason and the
 controlling agent. What a person may send comes from the server
 (`ensureWorkflowInputPolicy`: the direct transport's
@@ -1335,17 +1335,17 @@ composer (`recordWorkflowInputAccess`; "Human input" above).
 
 Its workspace commands to such a session (set, clear, retry) and the resend
 of an unconfirmed steer are refused locally too, from the same recorded
-policy; Stop stays (a lifecycle control). The TUI has no canvas.
+policy; Stop stays (a lifecycle control). The portal has no canvas.
 
 **Each execution's own result (R01 history; design 02 node occurrences;
-mock M10 "Inspect typed output"; portal and TUI).** A state's visits stay
+mock M10 "Inspect typed output"; portal).** A state's visits stay
 distinct, a loop's included, and each
 shows its own result, never another's. The portal's History tab gives each
 row of one execution a Result button: it chooses exactly that execution of
 the shown run and state (`selectedExecution`: run, state, execution id)
 and opens the Output tab, which then says which visit it shows, with a
 button that shows the latest result again; a row of combined repeats has
-none, and the full list below it chooses each of them. In the TUI, the
+none, and the full list below it chooses each of them. In the portal, the
 selected state's details show the result of one visit (the latest by
 default), and `[` and `]` step to an older or newer visit of the shown run
 (past the newest chosen visit, the latest result again). Both show that
@@ -1410,21 +1410,21 @@ without a revision, or a KV read mixed with a page or an execution read,
 `WORKFLOW_READ_INVALID`. Reading changes nothing. The portal's node Details show
 the revision the current visit applied beside the run's accepted one, with
 Compare with the accepted variables (or Inspect these variables when they
-are the same); the TUI's details show the same for the visit they show, and
+are the same); the portal's details show the same for the visit they show, and
 `i` compares them. A comparison lists each variable added, removed or
 changed (by sha256) with its values before and after, as read, and counts
 the unchanged ones, for exactly the shown run.
 
-The portal and the TUI join older pages a person loads to the shown run's
+The portal joins older pages a person loads to the shown run's
 own read model: the portal's History tab and test effects table have Load
-older history, the TUI `o`; a newer read whose page no longer joins the
+older history; a newer read whose page no longer joins the
 loaded rows hides them, says so, and reads older history again from its own
 page, so no unread row is skipped; an older row that was open when it was
 read and is no longer open is left out and counted. Every loaded visit of
 a state is reachable (the former cap of 40 per state is gone). The portal's
 Output tab reads the whole value of the execution it shows (Read the whole
-value), the TUI `f`, for exactly the shown run and execution, never
-another's in its place; the TUI shows at most 40,000 characters of it.
+value), the portal `f`, for exactly the shown run and execution, never
+another's in its place; the portal shows at most 40,000 characters of it.
 
 Not covered: the pages are bounded reads, not a snapshot of the run; the
 inbox has no `(run_id, seq)` index (as before; no migration added); a
@@ -1674,7 +1674,7 @@ serves), no typed input into a running test, and no display of lineage, receipts
 
 - **The confirm box is a dialog (q17).** Every web confirm has the dialog role, is marked modal, is named by its title
   and described by its message; it takes focus when it opens and gives it back when it closes (`ModalDialog`).
-- **No message box before the server's word (q18).** See "Human input" above and the TUI composer section.
+- **No message box before the server's word (q18).** See "Human input" above and the portal composer section.
 - **The agent versions before publishing (q1).** `read_workflow` `agent_versions: true` (the API's and MCP's
   `agentVersions`), alone, reads what publishing the current revision would lock now: each named agent state's agent,
   package, version and exact package revision (and a matched interface), resolved exactly as publication resolves them
@@ -1682,12 +1682,12 @@ serves), no typed input into a running test, and no display of lineage, receipts
   or `CONTRACT_MISMATCH` with its message), and `locked: true` with what was locked once the current revision is
   published; a host that does not resolve agents locks nothing (`resolves: false`). Reading locks nothing, and a package
   republished before publishing changes what publishing then locks (its receipt says what it locked). The portal's and
-  the TUI's publish review read it when they open and show "version now: review-kit 1.2.0 (revision …); publishing locks
+  the portal's publish review read it when they open and show "version now: review-kit 1.2.0 (revision …); publishing locks
   it", or "Publishing would be refused: …".
 - **Errors marked inside the YAML editor (q5).** The diagnostics of the revision being edited that name a line are marked
   on that line (`workflowDraftMarks`). In the portal, the box keeps a plain text box and gains a line-number column:
   a marked line shows "●" in the error or warning colour with its messages as the title, and below the box each marked
-  line has a button that selects it. The box no longer wraps lines, so a number stays beside its line. In the TUI, a
+  line has a button that selects it. The box no longer wraps lines, so a number stays beside its line. In the portal, a
   marked line's number turns red (a warning yellow) with "!". Marks belong to the saved revision: an edit does not
   move them, and the portal says so when the text has changed; saving checks the new text. (The portal's CodeMirror
   editor was not used for this box: the plain text box keeps what screen readers and the existing tests read.)
@@ -1699,14 +1699,14 @@ serves), no typed input into a running test, and no display of lineage, receipts
   reads it only for a person who may change the workflow, as the draft's YAML. The portal's draft editor has "Compare
   versions": two revisions (by default the one before the latest and the latest), side by side or in one column, in the
   Workspace pane's read-only diff view (CodeMirror), with a summary of the lines added and removed; until that view
-  loads, the same comparison shows as + and - lines (`workflowLineDiff`, `workflowRevisionCompare`). In the TUI's
+  loads, the same comparison shows as + and - lines (`workflowLineDiff`, `workflowRevisionCompare`). In the portal's
   workflow view, a draft this person may change names "C compares versions" once it has two: C shows, in the details,
   the version before the latest compared with the latest (the summary, then each changed line with its line numbers in
   both versions and two unchanged lines around it; at most 200 rows, the portal shows them all), , and . choose an older
-  or newer first version, and C closes it. The latest version is always the second side in the TUI.
+  or newer first version, and C closes it. The latest version is always the second side in the portal.
 - **"Reply waiting" (q15, mock M16).** A reply can reach a run before the run is ready for it: while the run is paused,
   before it started, or before it reaches the step that takes it. The reply waits in the run's inbox until that step
-  takes it or it expires. The workflow view now says so, in the portal and the TUI alike, from the run's read: the run's
+  takes it or it expires. The workflow view now says so in the portal, from the run's read: the run's
   status gains "· 1 reply waiting" (for example "Paused · 1 reply waiting"), and a notice says why: "Reply waiting: 1
   reply arrived while the run is paused. The run uses it once it resumes." (before it started: "… when it reaches the
   step that takes it"; while it runs: "… waits for the step that takes it"). It counts the replies no step took that
@@ -1724,9 +1724,9 @@ serves), no typed input into a running test, and no display of lineage, receipts
   outcome is its **check** ("Check by recipient", "Checked at"); a business result is an **outcome**; the portal's
   "Node details" and "Execution log" are "Step details" and "Step log". The wire, the stored names and the YAML keep
   the design's terms (`states`, `initial`, `nodeExecutions`, `contract`). This pass is done in parts: the shared
-  workflow view, then the portal's and the TUI's panels, keys, help and transcript lines, then the test-mode words and
+  workflow view, then the portal's and the portal's panels, keys, help and transcript lines, then the test-mode words and
   the texts the server writes for people. In a test run an intercepted effect is a **call** (the portal's "Calls"
-  table and its "Call" column, the TUI's "Call:" and "Call id:" lines; review item ui-06 dropped "held call"), a fixture is a **prepared
+  table and its "Call" column, the portal's "Call:" and "Call id:" lines; review item ui-06 dropped "held call"), a fixture is a **prepared
   answer**, and the test notices say **workflow tools are mocked** (not framework tools). The server's texts follow:
   the human-input refusal says "This session runs a step of a workflow" (its error "Session … runs a step of workflow
   …"), the restriction of a workflow under an agent step says "This workflow was started by an agent step of another
@@ -1744,10 +1744,10 @@ serves), no typed input into a running test, and no display of lineage, receipts
   prepared on, so a draft changed meanwhile is refused, never overwritten. Nothing is saved while the YAML box has
   unsaved edits. Required fields left unset are named; the step's own check still runs when it starts. Only a draft's
   agent step written as a block mapping (one field per line) is edited this way; anything else says to use the YAML
-  editor. The portal reads it only for a person who may change the workflow. The TUI keeps the YAML editor.
+  editor. The portal reads it only for a person who may change the workflow. The portal keeps the YAML editor.
 - **Send a test answer through the parent agent (q12, mock M18).** In a test run, a held call that waits for an
   answer offers "Ask the parent agent" in the portal's held-call list, and the answer form offers "Send to the parent
-  agent instead" (the TUI's answer form: ctrl-p). Either sends an ordinary message to the workflow's parent session's
+  agent instead" (the portal's answer form: ctrl-p). Either sends an ordinary message to the workflow's parent session's
   session (`askWorkflowParent`, `workflowHeldCallQuestion`): which workflow and test run, which held call in which
   step, the answer the person suggests (from the form, checked as for sending it), and, for the agent, the exact
   `update_workflow` `test_respond` call that would give that answer. The parent decides and answers with its own tool;
@@ -1763,18 +1763,18 @@ serves), no typed input into a running test, and no display of lineage, receipts
   limit, the run's cancel, stop or time limit, another branch's failure, its outcome, or a runtime error with its
   message) and how its agent session ended (`workflowVisitEnding`), with "Activity of this visit". An agent step lists
   "Sessions under this step": every session its session started, as loaded here, with its status and an "Open
-  (read-only)" button (`workflowSessionSubtree`). The TUI shows the same in the details (the run's line, the visit's
+  (read-only)" button (`workflowSessionSubtree`). The portal shows the same in the details (the run's line, the visit's
   line, the visit's last six events, and the sessions under the chosen session, up to eight). Only what the events and
   the read record is shown: a response that arrives after its request timed out is not recorded as an event, so it is
   not listed.
 - **Branch results, and asking the parent agent about a step (q16, mocks M22 to M24).** A parallel step's details
   list "Branch results" for the visit shown: how many branches succeeded (and are running), which branches block a
   blocked join, and per branch where it is (running, succeeded, did not succeed, not started), its last step, a short
-  result and why it did not succeed (`workflowBranchEvidence`; the TUI lists up to twelve). Any step's details offer
+  result and why it did not succeed (`workflowBranchEvidence`; the portal lists up to twelve). Any step's details offer
   "Ask the parent agent" with "Send findings", "Ask for rework" or "Ask for approval" and an optional note: an
   ordinary message in the parent session's chat that names the run, step, visit and branch, how it ended and its
   result, and what is asked (`askParentAboutStep`, `workflowStepQuestion`); the parent decides, and nothing in the
-  run changes. Offered only for a workflow with a parent (the TUI does not offer it yet). Rework and approval inside
+  run changes. Offered only for a workflow with a parent (the portal does not offer it yet). Rework and approval inside
   a workflow are written into its graph (a `request` to the parent, a route back to an earlier step); the authoring
   skill's section 12 says how. No control re-runs a finished step inside a live run: that would need a new runtime
   operation and a change to the formal model.

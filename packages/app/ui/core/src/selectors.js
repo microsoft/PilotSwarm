@@ -41,7 +41,7 @@ import { canonicalSystemTitle } from "./system-titles.js";
 import { isWorkflowSession, WORKFLOW_SESSION_GLYPH } from "./workflow-sessions.js";
 import { isWorkflowChild, sessionGrowsWorkflows, WORKFLOW_OWNER_MARK_TITLE, workflowHighlightedSessionId, workflowNodeSessionTitle, workflowRowTitle, workflowStateOf,
 } from "./workflow-owner.js";
-import { selectWorkflowInputNote } from "./workflow-tui.js";
+import { selectWorkflowInputNote } from "./workflow-projection.js";
 import { matchesSessionError } from "./session-warning.js";
 import { normalizeQuestionForDisplay } from "./question-display.js";
 import { withSessionWarnings, isActivityOnlySessionError } from "./session-errors.js";
@@ -586,8 +586,7 @@ export const OWNER_BADGE_HUES = 12;
 export function ownerBadgeHue(key) {
     const text = String(key || "").trim().toLowerCase();
     if (!text) return 0;
-    // FNV-1a: tiny, dependency-free, and stable across processes — a hash that
-    // changed between the TUI and the portal would defeat the whole purpose.
+    // FNV-1a: tiny, dependency-free, and stable across processes and reloads.
     let hash = 0x811c9dc5;
     for (let i = 0; i < text.length; i += 1) {
         hash ^= text.charCodeAt(i);
@@ -1199,9 +1198,9 @@ function sessionCtxRuns(session) {
 
 /**
  * The Terminated row (R4, R5, R8): a disclosure mark and its words, muted, then the same [+N] run a parent row ends its
- * title with (`collapseBadge`, from getCollapseBadge), so the portal pins it and the TUI prints it as it does a parent's.
+ * title with (`collapseBadge`, from getCollapseBadge), so the portal pins it and the host prints it as it does a parent's.
  * No status mark, owner, pin or session detail: it is not a session. `role: "disclosure"` lets the portal draw its own
- * chevron in place of the TUI's ▸/▾.
+ * chevron in place of the host's ▸/▾.
  * `ctxSpace` is the text of its parent's context column. The portal keeps that column's place with it, never shows it,
  * so the [+N] sits where its parent's does; it is not part of the row's runs or text.
  */
@@ -1260,7 +1259,7 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
     if (depthPrefix) {
         // `role` lets a host drop this run without losing the rest: the portal
         // draws nesting as a surface (the "well") and would otherwise show a
-        // box-drawing character inside it. The TUI renders text+colour and
+        // box-drawing character inside it. the host renders text+colour and
         // ignores the field, so its glyphs are untouched.
         prefixRuns.push({ text: depthPrefix, color: "gray", role: "depth" });
     }
@@ -1280,7 +1279,7 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
     // so the bar there was pure duplication that cost one column: selected
     // rows truncated one character earlier than their neighbours, which
     // clipped the pin/folder/system icon on any row whose glyph happened to
-    // land on the boundary. The TUI ignores the tag and keeps the bar.
+    // land on the boundary. the host ignores the tag and keeps the bar.
     if (isSelected) {
         prefixRuns.push({ text: "▌", color: "cyan", bold: true, role: "selection" });
     }
@@ -1313,7 +1312,7 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         const icon = sessionStatusIcon(session, mode);
         // role:"status" so a host can render this as a MARK rather than a
         // character — the portal draws a dot, since "~" vs "*" is unreadable
-        // without a legend. The TUI renders text+colour and ignores the field.
+        // without a legend. the host renders text+colour and ignores the field.
         prefixRuns.push({
             text: icon ? `${icon} ` : "  ",
             color: sessionStatusColor(session, mode),
@@ -1369,17 +1368,17 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         const isMine = Boolean(viewerKey && ownerKeyForOwner(effectiveOwner) === viewerKey);
         const initials = effectiveOwner ? ownerInitials(effectiveOwner) : "?";
         // Tagged so the PORTAL can drop this run and draw a real avatar in its
-        // place, while the TUI — which can only print text — keeps the chip.
+        // place, while the host — which can only print text — keeps the chip.
         // Both read from the same descriptor, so they cannot disagree.
         titleRuns.push({ text: `[${initials}] `, color: isMine ? "green" : "cyan", bold: true, ownerChip: true });
     }
     // OF-S2-5: a session (a sub-agent too) that has grown Workflows says so beside its title. Tagged so the portal draws
-    // the Workflow glyph with its tooltip; the TUI prints the mark. After the title, in gray: never a Workflow row's mark.
+    // the Workflow glyph with its tooltip; the host prints the mark. After the title, in gray: never a Workflow row's mark.
     const ownerMark = !session?.isSystem && sessionGrowsWorkflows(state, session?.sessionId) ? workflowOwnerMarkRun() : null;
     if (hasRealTitle) {
         titleRuns.push({ text: rawTitle, color: mainColor, bold: Boolean(session?.isSystem || session?.isGroup) });
         if (ownerMark) titleRuns.push(ownerMark);
-        // A Workflow's own state, in words (S2, 05). Tagged so the portal draws it as a chip; the TUI prints it.
+        // A Workflow's own state, in words (S2, 05). Tagged so the portal draws it as a chip; the host prints it.
         if (workflowState) titleRuns.push({ text: ` ${workflowState.label}`, color: WORKFLOW_STATE_COLORS[workflowState.tone] || "gray", role: "workflowState" });
     } else {
         // Untitled → id · age · model on one line (no wasted title line). OF-S2-5-F1: the mark right after the id, its title.
@@ -1396,7 +1395,7 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         // hidden children exists ONLY here — when the title is ellipsized the
         // badge is the first thing cut, and a parent with four hidden
         // sub-agents then reads exactly like a leaf. Renderers that do not
-        // clip (the TUI's flat runs) keep it inline, in place, as before.
+        // clip (the host's flat runs) keep it inline, in place, as before.
         titleRuns.push({
             text: ` ${collapseBadge.text}`,
             color: collapseBadge.color,
@@ -1481,7 +1480,7 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         }
     }
 
-    // Flat runs for the TUI: title + (for titled rows) dim age + context.
+    // Flat runs for the host: title + (for titled rows) dim age + context.
     const runs = [
         ...titleRuns,
         ...(hasRealTitle && relTime && !session?.isGroup ? [{ text: "  ", color: "gray" }, { text: relTime, color: "gray" }] : []),
@@ -1503,13 +1502,13 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         // NOTE: `detailRuns` above computes its own childCount by indexing this
         // Map with brackets, which always yields undefined — so its "N children"
         // segment has never rendered. Left alone deliberately: fixing it would
-        // change TUI and mobile output.
+        // change host and mobile output.
         childCount: totalDescendantCounts?.get?.(session?.sessionId) || 0,
         // Structured row description for renderers that draw real chrome
         // instead of terminal runs (the portal's rich session list): status
         // becomes a dot, depth becomes indentation, the owner/child/cron
         // badges become chips. Purely additive — `runs`/`titleRuns` above
-        // stay the terminal's source of truth and the TUI ignores this.
+        // stay the terminal's source of truth and the host ignores this.
         chrome: {
             kind: session?.isGroup ? "group"
                 : session?.isSystem ? "system"
@@ -1531,7 +1530,7 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
                 }
                 : null,
             childBadge: collapseBadge ? { text: collapseBadge.text, color: collapseBadge.color } : null,
-            // The pause as a CHIP: the portal draws one, the TUI already has
+            // The pause as a CHIP: the portal draws one, the host already has
             // the same words in titleRuns above and ignores this.
             // { kind, label, reason, provider, period, resetsAtUtc, color } or null.
             pause: pauseMark,
@@ -2001,7 +2000,7 @@ export function selectSessionRows(state) {
 }
 
 /**
- * The TUI's window on the session list: at most `maxRows` rows around the highlighted one. It is sized, placed and cut
+ * The host's window on the session list: at most `maxRows` rows around the highlighted one. It is sized, placed and cut
  * from the exact rows selectSessionRows returns, in their order (R9c): under search those are the searched rows,
  * including matches inside Terminated rows opened for the search, which the stored (closed) `flat` does not hold.
  */
@@ -2569,7 +2568,7 @@ function describeChatMessageHeader(message, options = {}) {
     const mergedMessages = isUser && !sender && Number.isSafeInteger(message?.mergedMessages) && message.mergedMessages >= 2;
     const roleLabel = mergedMessages ? "Several messages arrived together" : isAgentKickoffMessage(message)
         // Belt and braces: the chat pane collapses a kickoff before it reaches
-        // here, but the TUI and any other renderer share this labeling, and
+        // here, but the host and any other renderer share this labeling, and
         // "You" is the one label this message must never carry.
         ? (sender?.display || "System")
         : isUser
@@ -3097,7 +3096,8 @@ function splashArtWidth(text) {
 const chatMessageLinesCache = new WeakMap();
 function buildChatMessageLines(message, maxWidth, options = {}) {
     if (!message || typeof message !== "object") return buildChatMessageLinesUncached(message, maxWidth, options);
-    const key = JSON.stringify([maxWidth, options]);
+    const cacheWidth = options?.tableMode === "sentinel" && !message?.splash ? 0 : maxWidth;
+    const key = JSON.stringify([cacheWidth, options]);
     let entries = chatMessageLinesCache.get(message);
     if (entries?.has(key)) return entries.get(key);
     const lines = buildChatMessageLinesUncached(message, maxWidth, options);
@@ -3142,7 +3142,7 @@ function buildChatMessageLinesUncached(message, maxWidth, options = {}) {
     // answer. Its identity is not evidence of streaming: durable history uses
     // this shell too, including turns created with PILOTSWARM_LIVE_TURN=0.
     // Only actual transient content may use preview labels/status. The native
-    // TUI keeps its line-oriented rendering of these same durable messages.
+    // host keeps its line-oriented rendering of these same durable messages.
     if ((message?.liveTurn || message?.streamSettling || message?.assistantPreview) && options.tableMode === "sentinel") {
         // streamSettling also preserves DOM through durable arrival; it does
         // not mean those saved bytes are still provisional.
@@ -3150,7 +3150,7 @@ function buildChatMessageLinesUncached(message, maxWidth, options = {}) {
         // Carry raw markdown: collapsed previews never parse their hidden body.
         return [{
             kind: "assistantPreview",
-            width: maxWidth,
+            width: 120,
             text: provisional ? "Message preview" : "Agent update",
             statusText: !provisional ? "" : message?.liveTurn
                 ? (message?.text ? "Responding" : "Thinking")
@@ -3369,7 +3369,7 @@ function appendStreamingCaret(lines) {
 
 // Image attachment chips under a message. In sentinel mode (browser portal)
 // a single structured line carries the refs so the web renderer can show
-// authenticated thumbnails; everywhere else (TUI) each file renders as a
+// authenticated thumbnails; everywhere else (host) each file renders as a
 // `[image: name · 312 KB]` text chip.
 function buildAttachmentChipLines(message, options = {}) {
     const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
@@ -3504,7 +3504,7 @@ function liveActivityPhaseText(item) {
 // Single-line live activity status: while a turn is running, one dim line —
 // spinner + "Working" + elapsed + a high-level phase. Replaces the old
 // bordered multi-line card: hosts pin it OUTSIDE the scrolling transcript
-// (portal: bottom-sticky strip above the composer; TUI: appended below the
+// (portal: bottom-sticky strip above the composer; host: appended below the
 // transcript, which autoscroll keeps at the bottom). Assistant messages can
 // land before the turn is actually done (streamed/tool-interleaved replies),
 // so visibility is governed by session status rather than transcript role.
@@ -3596,7 +3596,7 @@ export function selectLiveActivityLines(state, options = {}) {
 //      comment claimed the poll rebuilds the session object every time. It does
 //      not, and that wrong assumption is what made the bug possible.)
 //   2. This memo is module-level and shared by callers that pass DIFFERENT
-//      state shapes: the TUI's ChatPane passes a synthetic single-session byId
+//      state shapes: the host's ChatPane passes a synthetic single-session byId
 //      while the controller's scroll math passes the real full state. Every
 //      other key field can match between them, so whichever missed first
 //      populated one entry for both, and the member list flipped depending on
@@ -3734,6 +3734,50 @@ export function selectChatLines(state, maxWidth = 80, options = {}) {
     return memoize(lines.length > 0 ? lines : [{ text: "No messages yet.", color: "gray" }]);
 }
 
+export function buildTranscriptMessageEntryLines(message, sessionId, maxWidth = 120, buildOptions = { tableMode: "sentinel" }) {
+    const lines = [];
+    if (message?.kind === "native-task-group") {
+        if (buildOptions.tableMode === "sentinel") {
+            lines.push({ kind: "nativeTasks", group: message });
+        } else {
+            const labels = { starting: "Starting", running: "Running", waiting: "Waiting", completed: "Done",
+                failed: "Failed", cancelled: "Cancelled", interrupted: "Interrupted" };
+            appendChatBlockLines(lines, buildChatMessageLines({ ...message, cardTitle: "Native tasks",
+                cardTitleColor: "cyan", cardBorderColor: "cyan",
+                text: message.tasks.map(task => `[${labels[task.status] || task.status}] ${task.title}`
+                    + (task.toolCalls ? ` · ${task.toolCalls} calls` : "")
+                    + (task.error || task.result || task.preview ? `\n  ${String(task.error || task.result || task.preview).replace(/\s+/g, " ").slice(0, 240)}` : "")).join("\n\n"),
+            }, maxWidth, buildOptions));
+        }
+    } else if (message?.kind === "epoch-divider") {
+        lines.push(buildEpochDividerLine(message, maxWidth));
+    } else if (message?.kind === "regen-refused") {
+        lines.push(buildRegenRefusedLine(message, maxWidth));
+    } else if (message?.kind === "regen-failed") {
+        lines.push(buildRegenFailedLine(message, maxWidth));
+    } else if (message?.kind === "canvas-update") {
+        lines.push(buildCanvasUpdateLine(message, message.sessionId || sessionId));
+    } else if (message?.kind === "canvas-action") {
+        lines.push(buildCanvasActionLine(message));
+    } else if (message?.kind === "turn-control" || message?.kind === "turn-stop-legacy") {
+        appendChatBlockLines(lines, buildTurnControlLines(message, maxWidth, buildOptions));
+    } else {
+        const messageLines = buildChatMessageLines(message, maxWidth, buildOptions);
+        appendChatBlockLines(lines, messageLines);
+        if (buildOptions.tableMode === "sentinel" && isTranscriptUserMessage(message) && messageLines.length > 0) {
+            lines.splice(lines.length - messageLines.length, 0, {
+                kind: "groupStart",
+                group: "transcript-user-message",
+                clientMessageIds: Array.isArray(message.clientMessageIds) ? message.clientMessageIds : [],
+            });
+            lines.push({ kind: "groupEnd", group: "transcript-user-message" });
+        }
+    }
+    return lines;
+}
+
+export { shouldInsertChatSpacer, createBlankLine, flattenLineText };
+
 // An agent's message renders as a call row inside an activity run, not as a
 // person's message: wrapping it would split that run.
 function isTranscriptUserMessage(message) {
@@ -3756,7 +3800,7 @@ const TURN_CONTROL_OUTCOME_COLORS = {
 };
 
 /**
- * A Stop or Steer transcript item. The TUI renders the runs; the portal
+ * A Stop or Steer transcript item. the host renders the runs; the portal
  * renders the `turnControl` sentinel line as its own element (the
  * data-testid contract lives there). Both read the same resolved outcome.
  */
@@ -3828,7 +3872,7 @@ export function selectTurnStateLabel({ status, acceptsControls = false, stopping
         : TURN_STATE_LABELS[key] || words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** Stop and Steer state of one session, for the composer and the TUI status line. */
+/** Stop and Steer state of one session, for the composer and the host status line. */
 export function selectTurnControlView(state, sessionId = state?.sessions?.activeSessionId) {
     const session = sessionId ? state?.sessions?.byId?.[sessionId] || null : null;
     const entry = sessionId ? state?.turnControl?.bySessionId?.[sessionId] || null : null;
@@ -3899,7 +3943,7 @@ export function selectSteerAction(state, sessionId = state?.sessions?.activeSess
  *
  * The line is flagged `canvasUpdate: true`; the portal's chat renderer skips
  * flagged lines outright (there, the canvas pane updating is the whole
- * signal), while the TUI renders it as an ordinary artifact link, press-a
+ * signal), while the host renders it as an ordinary artifact link, press-a
  * affordance and all — a host that cannot render the canvas needs the link.
  */
 /**
@@ -4043,7 +4087,7 @@ function computeCanvasView(state) {
 
 /**
  * A validated canvas response on its way to the agent. Flagged `canvasAction`
- * so each host renders it its own way: the TUI prints the compact dim line
+ * so each host renders it its own way: the host prints the compact dim line
  * below, while the portal collapses it to a single row that opens to show the
  * payload. Both need the same facts, so the action name and the full payload
  * ride on the line rather than only inside the truncated runs.
@@ -4197,7 +4241,7 @@ const OUTBOX_PHASE_LABELS = { steering: "steering", cancelling: "Cancelling…" 
 /**
  * The outbox strip of the active session: its header line and one block per
  * message (its transcript lines, its phase label and its notice). The portal
- * renders the blocks; the TUI renders the flattened lines. Steer and Cancel
+ * renders the blocks; the host renders the flattened lines. Steer and Cancel
  * act on the selected message or the queue from the composer.
  * `revision` changes with everything a block shows, so a view that keeps the
  * strip after its transcript follows any change of it.
@@ -4255,7 +4299,7 @@ export function selectOutboxOverlayBlocks(state, maxWidth = 80, options = {}) {
     return { header, blocks, revision };
 }
 
-/** The strip as lines (TUI): each block's lines, then its phase and notice. */
+/** The strip as lines (host): each block's lines, then its phase and notice. */
 export function selectOutboxOverlayLines(state, maxWidth = 80, options = {}) {
     const { header, blocks } = selectOutboxOverlayBlocks(state, maxWidth, options);
     if (!header) return [];
@@ -4315,19 +4359,30 @@ function shortBucketModelLabel(model) {
 
 /**
  * OF-S2-5: the mark beside the title of a session that has grown Workflows (sessionGrowsWorkflows): the Workflow glyph in
- * the portal (role "workflowOwner", with its tooltip), " ◇" in the TUI, gray and after the title, where a Workflow row's
+ * the portal (role "workflowOwner", with its tooltip), " ◇" in the host, gray and after the title, where a Workflow row's
  * own mark is magenta and before it.
  */
 function workflowOwnerMarkRun() {
     return { text: ` ${WORKFLOW_SESSION_GLYPH}`, color: "gray", role: "workflowOwner", title: WORKFLOW_OWNER_MARK_TITLE };
 }
 
-export function selectChatPaneChrome(state, options = {}) {
-    const session = selectActiveSession(state);
+export function selectSessionCollapseBadgeCount(state, sessionId) {
+    if (!sessionId) return 0;
     const sessionsById = state.sessions?.byId || {};
     const sessionsFlat = Array.isArray(state.sessions?.flat) ? state.sessions.flat : [];
     const totalDescendantCounts = getTotalDescendantCounts(sessionsById);
     const visibleDescendantCounts = getVisibleDescendantCounts(sessionsFlat, sessionsById);
+    const entry = sessionsFlat.find((item) => item.sessionId === sessionId);
+    const totalDescendants = totalDescendantCounts.get(sessionId) || 0;
+    const visibleDescendants = visibleDescendantCounts.get(sessionId) || 0;
+    const hiddenDescendants = Math.max(0, totalDescendants - visibleDescendants);
+    return entry?.collapsed ? totalDescendants : hiddenDescendants;
+}
+
+export function selectChatPaneChrome(state, options = {}) {
+    const session = selectActiveSession(state);
+    const sessionsById = state.sessions?.byId || {};
+    const sessionsFlat = Array.isArray(state.sessions?.flat) ? state.sessions.flat : [];
     const compactSecondaryMeta = shouldCompactPaneTitleMetadata(options?.width);
 
     if (!session) {
@@ -4349,10 +4404,19 @@ export function selectChatPaneChrome(state, options = {}) {
     );
 
     // OF-S2-5: the session's title says it has grown Workflows, as its list row does.
-    if (!session.isSystem && sessionGrowsWorkflows(state, session.sessionId)) title.push(workflowOwnerMarkRun());
+    const growsWorkflows = typeof options?.growsWorkflows === "boolean"
+        ? options.growsWorkflows
+        : sessionGrowsWorkflows(state, session.sessionId);
+    if (!session.isSystem && growsWorkflows) title.push(workflowOwnerMarkRun());
 
-    const activeEntry = sessionsFlat.find((entry) => entry.sessionId === session.sessionId);
-    const collapseBadge = getCollapseBadge(session.sessionId, activeEntry, totalDescendantCounts, visibleDescendantCounts);
+    const collapseBadge = Number.isFinite(options?.collapseBadgeCount)
+        ? (options.collapseBadgeCount > 0 ? { text: `[+${options.collapseBadgeCount}]`, color: "cyan" } : null)
+        : (() => {
+            const totalDescendantCounts = getTotalDescendantCounts(sessionsById);
+            const visibleDescendantCounts = getVisibleDescendantCounts(sessionsFlat, sessionsById);
+            const activeEntry = sessionsFlat.find((entry) => entry.sessionId === session.sessionId);
+            return getCollapseBadge(session.sessionId, activeEntry, totalDescendantCounts, visibleDescendantCounts);
+        })();
     if (collapseBadge) {
         title.push({ text: ` ${collapseBadge.text}`, color: collapseBadge.color });
     }
@@ -5009,7 +5073,7 @@ export function selectFilesView(state, options = {}) {
 
 /**
  * Project the Admin Console view-model. Returns the props needed to
- * render the admin pane in either the native TUI or the portal: the
+ * render the admin pane in the portal: the
  * current principal label, the GitHub Copilot key state (configured /
  * editing / saving / error), and a small set of "actions" describing
  * what keybindings or buttons are currently meaningful.
@@ -5859,8 +5923,8 @@ export function selectAdminConsole(state) {
 }
 
 /**
- * Native-TUI view-model for the GitHub Copilot key editor overlay.
- * Returns `null` when the user is not currently editing — the TUI
+ * shared UI view-model for the GitHub Copilot key editor overlay.
+ * Returns `null` when the user is not currently editing — the host
  * mounts the overlay only when this returns a value, mirroring the
  * `selectRenameSessionModal` pattern.
  *
@@ -7494,7 +7558,7 @@ function formatSeqCount(value) {
 }
 
 // Turn index -> turn_completed event data, mirroring the portal's per-turn
-// completion model so the TUI sequence tab can show the same detail.
+// completion model so the host sequence tab can show the same detail.
 export function buildSequenceCompletionByTurn(events) {
     const map = new Map();
     for (const event of events || []) {
@@ -7507,7 +7571,7 @@ export function buildSequenceCompletionByTurn(events) {
 }
 
 // The magenta "Mod: ..." divider (+ optional detail lines) inserted under a
-// completed-turn row when the TUI sequence tab is showing turn expansion.
+// completed-turn row when the host sequence tab is showing turn expansion.
 function buildSequenceTurnLines(data, { expanded, selected, maxWidth }) {
     const caret = expanded ? "v" : ">";
     const model = shortModelForSequence(data?.model);
@@ -10359,7 +10423,7 @@ export function buildHelpModalRows() {
     return rows;
 }
 
-// TUI-only help overlay (the portal relies on tooltips). Reuses the single
+// terminal-only help overlay (the portal relies on tooltips). Reuses the single
 // modal slot; opened with `?` and dismissed with `?`/Esc.
 export function selectHelpModal(state, maxWidth = 88) {
     const modal = state.ui?.modal;
@@ -10400,8 +10464,8 @@ export function selectThemePickerModal(state, maxWidth = 80) {
 
     const detailsLines = selectedItem
         ? [
-            [{ text: `theme: ${selectedItem.description || "Shared theme for the portal and native TUI."}`, color: "white" }],
-            // The portal draws group headings between rows; the TUI list is a
+            [{ text: `theme: ${selectedItem.description || "Shared theme for the PilotSwarm portal."}`, color: "white" }],
+            // The portal draws group headings between rows; the host list is a
             // flat scroller with no room for them, so the group is surfaced
             // here instead. The ORDER still clusters by group in both.
             ...(selectedItem.group ? [[{ text: `group: ${selectedItem.group}`, color: "gray" }]] : []),
@@ -10413,15 +10477,15 @@ export function selectThemePickerModal(state, maxWidth = 80) {
                 color: previewingTheme ? "yellow" : "green",
             }],
             buildThemeSwatchRuns([
-                { label: "bg", color: selectedItem.tui?.background || selectedItem.terminal?.background || "#000000" },
-                { label: "surface", color: selectedItem.tui?.surface || selectedItem.terminal?.background || "#000000" },
-                { label: "fg", color: selectedItem.tui?.white || selectedItem.terminal?.foreground || "#ffffff" },
+                { label: "bg", color: selectedItem.palette?.background || selectedItem.terminal?.background || "#000000" },
+                { label: "surface", color: selectedItem.palette?.surface || selectedItem.terminal?.background || "#000000" },
+                { label: "fg", color: selectedItem.palette?.white || selectedItem.terminal?.foreground || "#ffffff" },
             ]),
             buildThemeSwatchRuns([
-                { label: "blue", color: selectedItem.tui?.blue || selectedItem.terminal?.blue || "#5555ff" },
-                { label: "green", color: selectedItem.tui?.green || selectedItem.terminal?.green || "#55ff55" },
-                { label: "magenta", color: selectedItem.tui?.magenta || selectedItem.terminal?.magenta || "#ff55ff" },
-                { label: "yellow", color: selectedItem.tui?.yellow || selectedItem.terminal?.yellow || "#ffff55" },
+                { label: "blue", color: selectedItem.palette?.blue || selectedItem.terminal?.blue || "#5555ff" },
+                { label: "green", color: selectedItem.palette?.green || selectedItem.terminal?.green || "#55ff55" },
+                { label: "magenta", color: selectedItem.palette?.magenta || selectedItem.terminal?.magenta || "#ff55ff" },
+                { label: "yellow", color: selectedItem.palette?.yellow || selectedItem.terminal?.yellow || "#ffff55" },
             ]),
             { text: "", color: "gray" },
             [{ text: "Selecting previews immediately. Apply Theme keeps it; Cancel restores the previous theme.", color: "gray" }],

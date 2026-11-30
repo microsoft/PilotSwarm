@@ -192,7 +192,7 @@ test("sessions loaded normalizes a relation that arrived with a full refresh", (
     assert.deepEqual(refreshed.sessions.selectedIds, ["child"]);
 });
 
-test("TUI select mode replaces an active parent with a newly selected child", () => {
+test("host select mode replaces an active parent with a newly selected child", () => {
     const store = createStore(appReducer, createInitialState());
     store.dispatch({ type: "sessions/loaded", sessions: [
         { sessionId: "parent", title: "Parent", status: "idle" },

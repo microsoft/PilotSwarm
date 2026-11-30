@@ -60,10 +60,10 @@ test("FUI-F2: danger words use the Workflow's danger-text colour, which reads 4.
     for (const id of ["gruvbox-dark", "ms-dos"]) {
         const theme = getTheme(id);
         const danger = themeWorkflowColors(theme)["danger-text"];
-        for (const ground of [theme.tui.background, theme.tui.surface, theme.page.workflowGround ?? theme.tui.background]) {
+        for (const ground of [theme.palette.background, theme.palette.surface, theme.page.workflowGround ?? theme.palette.background]) {
             assert.ok(contrastRatio(danger, ground) >= 4.5, `${id}: danger-text on ${ground}`);
             assert.ok(contrastRatio(danger, ground) >= 3, `${id}: a failed card's edge on ${ground}`);
-            assert.ok(contrastRatio(theme.tui.red, ground) < 4.5 || danger === theme.tui.red, `${id}: its own red on ${ground} was the defect`);
+            assert.ok(contrastRatio(theme.palette.red, ground) < 4.5 || danger === theme.palette.red, `${id}: its own red on ${ground} was the defect`);
         }
     }
 });

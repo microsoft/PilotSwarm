@@ -100,7 +100,7 @@ export function workflowRestrictionText(commands) {
 function restrictionText(commands) {
     if (!isRecord(commands.restriction)) return null;
     // The server's reason when it sends one; else one short line, the same in the portal and the terminal.
-    // Review 19:27Z: no session id where a person reads it (the TUI has no tooltip to carry it).
+    // Review 19:27Z: no session id where a person reads it (the host has no tooltip to carry it).
     return text(commands.restriction.reason) ?? "People can only pause, stop or cancel this Workflow.";
 }
 
@@ -322,7 +322,7 @@ export function workflowVariableEditBehind(base, revision) {
 }
 
 /**
- * Adversarial review R3-UI-2: whether a variables update (`input`: { expectedKvRevision, set?, delete? }, as the TUI's
+ * Adversarial review R3-UI-2: whether a variables update (`input`: { expectedKvRevision, set?, delete? }, as the host's
  * forms send it) is exactly the unconfirmed set_vars command it would retry (`command`, the view's last run command): the
  * same run, the same revision and the same set and delete, as sendWorkflowRunCommand compares them (it then reuses that
  * command's operation id). Only such a retry may go out at a revision the view has moved past; any other edit keeps the
@@ -687,7 +687,7 @@ function publicationEvidence(model, state, reviewedRevision, publishedRevision) 
 }
 
 /**
- * The publication review's evidence rows, `[label, value]`, in the same words in the portal and the TUI: each named
+ * The publication review's evidence rows, `[label, value]`, in the same words in the portal: each named
  * agent and what is pinned for it, and the tests of exactly this revision (information only: publishing requires none).
  * For a draft, `versionsNow` (the view's `agentVersions`: the agent-versions read, controller.loadWorkflowAgentVersions)
  * adds what publishing would lock now (owner decision q1): each agent's package, version and exact revision, or the
@@ -760,7 +760,7 @@ export function workflowTestRunsShown(model) {
 
 /**
  * Whether the server lists a test operation for this workflow (its test mode is on and the workflow takes tests from
- * people): only then does the terminal UI take its test keys (t, a, +); otherwise they do nothing (spec 16). Never throws.
+ * people). Never throws.
  */
 export function workflowTestModeListed(model) {
     const operations = isRecord(model) && isRecord(model.personCommands) && Array.isArray(model.personCommands.operations)
@@ -1063,13 +1063,13 @@ export function workflowRunCommandAccepted(operation, runId, receipt, args = nul
 export function workflowApprovalView(model, execution) {
     const approval = isRecord(execution?.approval) ? execution.approval : null;
     if (!approval) return null;
-    const command = Array.isArray(model?.personCommands?.approvals)
-        ? model.personCommands.approvals.find(item => item.approvalId === approval.approvalId && item.runId === model?.run?.runId) : null;
-    const mayAnswer = command?.mayAnswer === true && model?.personCommands?.operations?.includes("approval_respond") === true
-        && approval.status === "pending";
+    // The row's own answer (mayAnswer, answerReason), the one field every surface reads.
+    const mayAnswer = approval.mayAnswer === true
+        && model?.personCommands?.operations?.includes("approval_respond") === true && approval.status === "pending";
     return { ...approval, runId: model?.run?.runId ?? null, mayAnswer,
-        answerReason: mayAnswer ? null : text(command?.reason) ?? "Read and answer this approval directly in the portal as its pinned owner.",
-        ownerLabel: text(approval.owner?.displayName) ?? "Workflow owner" };
+        answerReason: mayAnswer ? null : text(approval.answerReason)
+            ?? "Only the Workflow owner can answer this approval, directly or through a session that may control the Workflow.",
+        ownerLabel: text(approval.owner?.name) ?? text(approval.owner?.displayName) ?? "Workflow owner" };
 }
 
 /**

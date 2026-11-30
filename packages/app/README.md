@@ -5,7 +5,7 @@ surface of a [PilotSwarm](https://github.com/microsoft/PilotSwarm) deployment:
 
 | Bin | What it is |
 |---|---|
-| `pilotswarm` | Terminal UI. `pilotswarm remote --api-url <portal-url>` attaches to any deployment (auto Entra sign-in); `pilotswarm local` runs an embedded dev stack. `pilotswarm-cli` is an alias. |
+| `pilotswarm` | Headless CLI (`pilotswarm auth login\|status\|logout`, `pilotswarm agents ...`). `pilotswarm-cli` is an alias. |
 | `pilotswarm-web` | The portal server: hosts the browser UI **and** the deployment's Web API (`/api/v1` + `/api/v1/ws`) — the single integration surface every client rides. |
 | `pilotswarm-mcp` | MCP server exposing PilotSwarm sessions/facts/models to Claude Code, Claude Desktop, Copilot CLI, VS Code, Cursor, or any MCP client. |
 
@@ -102,7 +102,7 @@ pilotswarm auth login --api-url https://portal.example.com
 
 This opens your browser for Entra sign-in and caches the token under
 `~/.config/pilotswarm/auth/<origin>.json`. **Every surface in this package —
-the TUI and the MCP server — reads that same cache**, so you sign in once per
+the CLI and the MCP server — reads that same cache**, so you sign in once per
 deployment, not once per client.
 
 If the deployment has auth disabled, the command simply tells you so and there
@@ -117,38 +117,17 @@ On a headless box (no browser), add `--device-code` to use the device-code flow
 instead — but note many corporate tenants block device code via Conditional
 Access.
 
-### 3. Run the TUI
+### 3. Run the Web Portal or CLI
 
 ```bash
-pilotswarm remote --api-url https://portal.example.com
+pilotswarm-web
+# or manage auth and agent packages via the headless CLI:
+pilotswarm auth status --api-url https://portal.example.com
+pilotswarm agents list --api-url https://portal.example.com
 ```
 
-The `remote` positional is required — `--api-url` without it is an error,
-because bare `pilotswarm` means *local* mode. You can drop the flag entirely by
-setting `PILOTSWARM_API_URL`, or by putting it in a `.env.remote` file next to
-you (remote mode auto-loads `.env.remote`; local mode auto-loads `.env`):
-
-```bash
-export PILOTSWARM_API_URL=https://portal.example.com
-pilotswarm remote
-```
-
-Step 2 is optional in practice: the TUI runs the same sign-in lazily on start
-if no cached token is found. Running `auth login` first just gets the browser
-dance out of the way before the full-screen UI takes over your terminal, and it
-is what makes the MCP servers below work without any further setup.
-
-Useful TUI flags: `-m, --model <name>` (initial model), `-p, --plugin <dir>`
-(plugin directory), `-e, --env <file>` (env file), `-h, --help`.
-
-Programmatic launchers can import `startTuiApp` from `pilotswarm` and pass
-`logFile: applicationLogPath` alongside their existing configuration. The host
-creates missing parent directories and truncates that file on startup, routing
-console, stderr, warnings, and native tracing to it. Explicit invalid paths or
-initialization failures reject startup; omitting the option preserves the
-best-effort `/tmp/duroxide-tui.log` default. See
-[Programmatic TUI Hosts](https://github.com/microsoft/PilotSwarm/blob/main/docs/developer/building/cli-apps.md#programmatic-tui-hosts)
-for the public API example and lifecycle contract.
+Running `pilotswarm auth login` caches tokens so both `pilotswarm agents` and
+the MCP server work against Entra-protected deployments without further setup.
 
 ---
 
@@ -173,7 +152,7 @@ for admin credentials.
 On shared deployments, sessions are owner-scoped. Owners can open a whole
 session tree as read/write or grant a named teammate targeted read/write access;
 management, deletion, and sharing remain owner/admin operations. The portal,
-TUI, Web API, WebSocket stream, and MCP server enforce the same rules. See the
+Web API, WebSocket stream, and MCP server enforce the same rules. See the
 [security and sharing guide](https://github.com/microsoft/PilotSwarm/blob/main/docs/user-guide/security-and-sharing.md).
 
 ### Claude Code
@@ -306,8 +285,8 @@ Full tool catalog, resources, and every flag:
 way to try PilotSwarm or develop a plugin:
 
 ```bash
-pilotswarm local            # bare `pilotswarm` does the same
-pilotswarm local -p ./plugin -n 4
+PORTAL_MODE=local pilotswarm-web
+PLUGIN_DIRS=./plugin WORKERS=4 PORTAL_MODE=local pilotswarm-web
 ```
 
 **Host a portal** — serves the browser UI and the Web API that every client
@@ -317,10 +296,10 @@ above rides on. Needs worker-side env (`DATABASE_URL`, model providers, …):
 pilotswarm-web --plugin ./plugin
 ```
 
-**Library surfaces** (used by the shipped UIs; importable for custom hosts):
+**Library surfaces** (used by the browser portal; importable for custom hosts):
 
 - `pilotswarm/ui-core` — framework-free UI controller/state/selectors
-- `pilotswarm/ui-react` — the shared React composition (Ink + DOM)
+- `pilotswarm/ui-react` — the shared browser React UI composition
 - `pilotswarm/host` — node-host layer (SDK transport, plugin/config resolution)
 - `pilotswarm/web` — the portal server entry (`startServer`)
 

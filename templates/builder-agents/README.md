@@ -6,14 +6,14 @@ They are not active in this repository. Copy the relevant templates into the tar
 
 ## Optional Agent Entry Points
 
-- `pilotswarm-cli-builder` — scaffolds plugin-driven CLI/TUI apps built on the shipped PilotSwarm UI
+- `pilotswarm-cli-builder` — scaffolds plugin-driven portal & headless CLI apps built on the shipped PilotSwarm package
 - `pilotswarm-portal-builder` — scaffolds browser-portal customization, portal branding, and auth add-on wiring
 - `pilotswarm-sdk-builder` — scaffolds SDK-first apps and services built around `PilotSwarmClient` and `PilotSwarmWorker`
 - `pilotswarm-azure-deployer` — prepares PilotSwarm-based apps for Azure / AKS deployment, including env templates, manifests, and worker observability
 
 ## Included Skills (split for focused retrieval)
 
-- `pilotswarm-cli-builder` — CLI/TUI scaffold guidance, env files, launcher scripts
+- `pilotswarm-cli-builder` — CLI/portal scaffold guidance, env files, launcher scripts
 - `pilotswarm-portal-builder` — portal branding, `plugin.json.portal`, auth add-ons, and deployment wiring
 - `pilotswarm-sdk-builder` — SDK app scaffold guidance, client/worker split, tests
 - `pilotswarm-agent-versioning` — `.agent.md` schema/version frontmatter and version bump guidance
@@ -28,7 +28,7 @@ They are not active in this repository. Copy the relevant templates into the tar
 These templates assume apps consume:
 
 - `pilotswarm-sdk`
-- `pilotswarm` (the app package: TUI + portal + MCP bins)
+- `pilotswarm` (the app package: portal + headless CLI + MCP bins)
 
 from matching public GitHub Release tarballs, not name-only registry installs.
 Follow the [package installation guide](../../docs/quickstart/packages.md) to
@@ -124,7 +124,7 @@ cp -R templates/builder-agents/skills/* .github/skills/
 ## Topology Baseline (all templates assume this)
 
 Every deployment exposes one integration surface: the portal's Web API
-(`/api/v1` + `/api/v1/ws`). Clients — TUI (`pilotswarm remote --api-url`),
+(`/api/v1` + `/api/v1/ws`). Clients — browser portal, CLI (`pilotswarm auth` / `pilotswarm agents`),
 SDK apps (`new PilotSwarmClient({ apiUrl })`), the MCP server
 (`pilotswarm-mcp --api-url`), and custom UXes on `pilotswarm-sdk/api` —
 hold only the portal URL (plus an Entra token where auth is enabled). Only

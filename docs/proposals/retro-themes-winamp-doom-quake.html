@@ -134,24 +134,24 @@
     box-shadow: var(--t-btn-shadow); color: var(--t-muted); }
   .p-tab.on { background: var(--t-sel-bg); color: var(--t-sel-fg); font-weight: 700; }
 
-  /* ── TUI ─────────────────────────────────────────────────────── */
-  .tui { font-family: var(--f-mono); font-size: 11.5px; line-height: 1.32;
+  /* ── portal ─────────────────────────────────────────────────────── */
+  .portal { font-family: var(--f-mono); font-size: 11.5px; line-height: 1.32;
     white-space: pre; overflow-x: auto; margin: 0;
     background: var(--t-bg); color: var(--t-fg);
     padding: 16px 18px; border: 1px solid var(--rule-hard); }
-  .tui .fr   { color: var(--t-frame); }
-  .tui .hdr  { color: var(--t-fg); font-weight: 700; }
-  .tui .dim  { color: var(--t-muted); }
-  .tui .acc  { color: var(--t-accent); font-weight: 700; }
-  .tui .fold { color: var(--t-folder); }
-  .tui .disc { color: var(--t-disc); font-weight: 700; }
-  .tui .you  { color: var(--t-user); font-weight: 700; }
-  .tui .ag   { color: var(--t-agent); font-weight: 700; }
-  .tui .ok   { color: var(--t-st-ok); }
-  .tui .run  { color: var(--t-st-run); }
-  .tui .wait { color: var(--t-st-wait); }
-  .tui .fail { color: var(--t-st-fail); }
-  .tui .sel  { background: var(--t-sel-bg); color: var(--t-sel-fg); font-weight: 700; }
+  .portal .fr   { color: var(--t-frame); }
+  .portal .hdr  { color: var(--t-fg); font-weight: 700; }
+  .portal .dim  { color: var(--t-muted); }
+  .portal .acc  { color: var(--t-accent); font-weight: 700; }
+  .portal .fold { color: var(--t-folder); }
+  .portal .disc { color: var(--t-disc); font-weight: 700; }
+  .portal .you  { color: var(--t-user); font-weight: 700; }
+  .portal .ag   { color: var(--t-agent); font-weight: 700; }
+  .portal .ok   { color: var(--t-st-ok); }
+  .portal .run  { color: var(--t-st-run); }
+  .portal .wait { color: var(--t-st-wait); }
+  .portal .fail { color: var(--t-st-fail); }
+  .portal .sel  { background: var(--t-sel-bg); color: var(--t-sel-fg); font-weight: 700; }
 
   /* ── Mobile ──────────────────────────────────────────────────── */
   .phone { width: 340px; max-width: 100%; border: 1px solid var(--rule-hard);
@@ -334,7 +334,7 @@
     <p class="standfirst">
       Each carries its own mark and header architecture, and each is shown on all
       three surfaces the portal actually ships: <strong>desktop</strong>,
-      <strong>TUI</strong> and <strong>mobile</strong>. The TUI is the honest
+      <strong>portal</strong> and <strong>mobile</strong>. The portal is the honest
       test — it strips gradients, bevels and shadows, leaving only the palette.
       A theme that dies there was chrome, not a theme.
     </p>
@@ -371,7 +371,7 @@
           <rect x="27" y="20" width="3" height="8" fill="#ff3b00"/></svg></div>
       <p class="lockup-note">
         The mark is a <b>spectrum analyser</b>: one bar per agent, coloured by the
-        status ramp. Five rectangles, so it survives to 16px — and in the TUI it
+        status ramp. Five rectangles, so it survives to 16px — and in the portal it
         becomes <b>▂▄█▅▂</b>, the one mark here that loses nothing in text.
       </p>
     </div>
@@ -439,8 +439,8 @@
 
     <div class="surfaces">
       <div>
-        <p class="surface-label">TUI <span>— 60 columns</span></p>
-        <pre class="tui t-winamp"><span class="fr">┌──────────────────────────────────────────────────────────┐</span>
+        <p class="surface-label">portal <span>— 60 columns</span></p>
+        <pre class="portal t-winamp"><span class="fr">┌──────────────────────────────────────────────────────────┐</span>
 <span class="fr">│</span><span class="acc"> ▂▄█▅▂  </span><span class="hdr">PILOTSWARM</span>                   <span class="dim">v0.5.30</span>  <span class="hdr">[Sign Out]</span>  <span class="fr">│</span>
 <span class="fr">│</span>        <span class="hdr">Ada Lovelace</span><span class="dim"> · ada@example.com</span>                    <span class="fr">│</span>
 <span class="fr">├─────────────────────────┬────────────────────────────────┤</span>
@@ -527,7 +527,7 @@
         scrolling title, fleet counts where the bitrate goes.
       </p>
       <p>
-        <strong>TUI is where it hurts.</strong> Strip the bevels and the black
+        <strong>portal is where it hurts.</strong> Strip the bevels and the black
         glass and what remains is green text on black — very close to the
         existing Terminal Green theme, distinguished only by the amber and the
         ramp. This is the strongest theme on the surface with the most pixels and
@@ -652,8 +652,8 @@
 
     <div class="surfaces">
       <div>
-        <p class="surface-label">TUI <span>— 60 columns</span></p>
-        <pre class="tui t-doom"><span class="fr">┌──────────────────────────────────────────────────────────┐</span>
+        <p class="surface-label">portal <span>— 60 columns</span></p>
+        <pre class="portal t-doom"><span class="fr">┌──────────────────────────────────────────────────────────┐</span>
 <span class="fr">│</span><span class="acc"> [▀▄▀]  </span><span class="hdr">PILOTSWARM</span>                   <span class="dim">v0.5.30</span>  <span class="hdr">[Sign Out]</span>  <span class="fr">│</span>
 <span class="fr">│</span>        <span class="hdr">Ada Lovelace</span><span class="dim"> · ada@example.com</span>                    <span class="fr">│</span>
 <span class="fr">├─────────────────────────┬────────────────────────────────┤</span>
@@ -740,9 +740,9 @@
         status lamps. Counts that hide in a corner today become big red numerals.
       </p>
       <p>
-        <strong>TUI survives better than expected.</strong> Bone-on-brown needs
+        <strong>portal survives better than expected.</strong> Bone-on-brown needs
         no gradient, and the keycard triad still reads as three coloured marks in
-        a column. What is lost is the face and the metal — so the TUI is DOOM's
+        a column. What is lost is the face and the metal — so the portal is DOOM's
         palette without DOOM's furniture.
       </p>
       <p>
@@ -846,8 +846,8 @@
 
     <div class="surfaces">
       <div>
-        <p class="surface-label">TUI <span>— 60 columns</span></p>
-        <pre class="tui t-quake"><span class="fr">┌──────────────────────────────────────────────────────────┐</span>
+        <p class="surface-label">portal <span>— 60 columns</span></p>
+        <pre class="portal t-quake"><span class="fr">┌──────────────────────────────────────────────────────────┐</span>
 <span class="fr">│</span><span class="acc"> ─[Q]─  </span><span class="hdr">PILOTSWARM</span>                   <span class="dim">v0.5.30</span>  <span class="hdr">[Sign Out]</span>  <span class="fr">│</span>
 <span class="fr">│</span>        <span class="hdr">Ada Lovelace</span><span class="dim"> · ada@example.com</span>                    <span class="fr">│</span>
 <span class="fr">├─────────────────────────┬────────────────────────────────┤</span>
@@ -927,7 +927,7 @@
         amber with a faint bloom, the same light as the mark's core.
       </p>
       <p>
-        <strong>TUI is where it quietly wins.</strong> Nothing here depended on a
+        <strong>portal is where it quietly wins.</strong> Nothing here depended on a
         gradient, so almost nothing is lost: amber on stone, parchment text, and
         the single quad-blue dot still pulling the eye to the running session.
         This is the only one of the three that looks like the same theme on all
@@ -945,14 +945,14 @@
   <section class="closing">
     <h3 class="sec">What the three surfaces settled</h3>
     <p>
-      Rendering the TUI changed the ranking twice. On desktop alone WinAMP is the
+      Rendering the portal changed the ranking twice. On desktop alone WinAMP is the
       most impressive of the three; across all three surfaces it is the least
       consistent, because everything that makes it WinAMP is chrome the terminal
       cannot draw.
     </p>
 
     <table class="verdict">
-      <tr><th>Theme</th><th>Desktop</th><th>TUI</th><th>Mobile</th><th>Build</th></tr>
+      <tr><th>Theme</th><th>Desktop</th><th>portal</th><th>Mobile</th><th>Build</th></tr>
       <tr>
         <td>Quake</td>
         <td>Strong — one lit slab</td>
@@ -985,7 +985,7 @@
     </p>
     <p>
       <strong>WinAMP second</strong>, with eyes open: it will be the one people
-      screenshot, and the one that disappoints in the TUI. If that matters, its
+      screenshot, and the one that disappoints in the portal. If that matters, its
       terminal variant should lean much harder on the amber and the status ramp
       than the desktop one does, so it is not mistaken for Terminal Green.
     </p>
@@ -1002,7 +1002,7 @@
       <code>createTheme({ id, label, description, page, terminal })</code>, plus
       one import in <code>themes/index.js</code>. <code>ms-dos.js</code> and
       <code>win95.js</code> are the models. The <code>terminal</code> block is
-      what drives the TUI column above, so it is not an afterthought — it is half
+      what drives the portal column above, so it is not an afterthought — it is half
       the theme.
     </p>
 

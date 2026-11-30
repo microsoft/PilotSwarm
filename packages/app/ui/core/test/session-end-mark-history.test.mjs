@@ -1,6 +1,6 @@
 /**
  * G1 residual: a done or cancel is marked on its session (session.end_requested) before it is queued. The transcript and
- * the activity views (portal and TUI, both ui/core) show no row for the mark, and never its raw event type; the command
+ * the activity views (portal, both ui/core) show no row for the mark, and never its raw event type; the command
  * and the end still show as before.
  *
  * Run: node --test ui/core/test/session-end-mark-history.test.mjs

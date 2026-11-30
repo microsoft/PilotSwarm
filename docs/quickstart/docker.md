@@ -8,8 +8,7 @@ PilotSwarm can be up and running in a few minutes from a single Docker image.
 
 This starter image gives you:
 
-- a browser portal at `http://localhost:3001`
-- an SSH-accessible TUI at `ssh -o StrictHostKeyChecking=accept-new -p 2222 pilotswarm@localhost`
+- a browser portal + Web API at `http://localhost:3001`
 - two background PilotSwarm workers
 - durable session state in PostgreSQL
 - local filesystem artifacts by default, or Azure Blob storage if you wire it in
@@ -48,7 +47,6 @@ export GITHUB_TOKEN=your_github_token
 docker run -d \
   --name pilotswarm-starter \
   -p 127.0.0.1:3001:3001 \
-  -p 127.0.0.1:2222:2222 \
   -e GITHUB_TOKEN \
   -v pilotswarm-data:/data \
   affandar/pilotswarm-starter:latest
@@ -56,8 +54,7 @@ docker run -d \
 
 That is the simplest mode:
 
-- portal exposed at `http://localhost:3001`
-- SSH TUI exposed at port `2222`
+- browser portal + Web API exposed at `http://localhost:3001`
 - embedded PostgreSQL enabled automatically
 - local filestore used automatically
 
@@ -75,33 +72,6 @@ Open the portal:
 
 ```text
 http://localhost:3001
-```
-
-Optional SSH access:
-
-```bash
-ssh -o StrictHostKeyChecking=accept-new -p 2222 pilotswarm@localhost
-```
-
-Default SSH password:
-
-```text
-pilotswarm
-```
-
-The first SSH connection records the starter container's host key in your local
-`~/.ssh/known_hosts`. The starter stores its SSH host keys in the Docker volume
-at `/data/ssh`, so recreating or upgrading the container with the same
-`pilotswarm-data` volume keeps the same SSH identity.
-
-If you intentionally delete the volume or switch to a fresh volume, SSH may warn
-that the host key for `localhost:2222` changed. That is expected after a full
-reset; remove only the stale local entry and connect again:
-
-```bash
-ssh-keygen -R '[localhost]:2222'
-ssh-keygen -R '[127.0.0.1]:2222'
-ssh -o StrictHostKeyChecking=accept-new -p 2222 pilotswarm@localhost
 ```
 
 ---
@@ -196,16 +166,11 @@ What this does:
            │ default         │           │ optional        │
            │ /data           │           │ if configured   │
            └─────────────────┘           └─────────────────┘
-
-                    ┌──────────────────────────────┐
-                    │          SSH TUI             │
-                    │ localhost:2222 + accept-new  │
-                    └──────────────────────────────┘
 ```
 
 The important mental model is simple:
 
-- the portal and TUI are clients
+- the browser portal and API clients talk to the server
 - the two workers do the actual orchestration work
 - PostgreSQL stores the durable session state
 - artifacts and dehydrated session files live in local storage by default, or Blob if configured
@@ -320,7 +285,7 @@ That is why PilotSwarm can keep doing useful work even when:
 - the session waits for minutes or hours
 - one worker goes away
 - you disconnect your browser
-- you reconnect later from either the portal or the SSH TUI
+- you reconnect later in the browser or from the MCP server / CLI
 
 In practice, the fun thing to watch is the Sequence pane after a few timer cycles. You will see the session pause, wake, move, and resume without losing the thread.
 
@@ -391,11 +356,11 @@ docker volume rm pilotswarm-data
 
 After you are comfortable in the portal:
 
-- try the SSH TUI
-- run the same long-lived session from both surfaces
-- watch the same session tree, activity, and artifacts appear in both places
+- connect `pilotswarm-mcp --api-url http://localhost:3001` from your AI coding assistant (or run `pilotswarm agents list --api-url http://localhost:3001`)
+- inspect or drive the same long-lived session from both surfaces
+- watch the same session tree, activity, and artifacts update live in the portal
 
-That is when the architecture really lands: two interfaces, one durable runtime, shared state underneath.
+That is when the architecture really lands: multiple clients over one Web API and one durable runtime underneath.
 
 ---
 
@@ -407,7 +372,6 @@ If you already have a shared PostgreSQL instance:
 docker run -d \
   --name pilotswarm-starter \
   -p 127.0.0.1:3001:3001 \
-  -p 127.0.0.1:2222:2222 \
   -e GITHUB_TOKEN \
   -e DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/DBNAME \
   -v pilotswarm-data:/data \
@@ -420,7 +384,6 @@ If you also want shared blob-backed artifacts and dehydration:
 docker run -d \
   --name pilotswarm-starter \
   -p 127.0.0.1:3001:3001 \
-  -p 127.0.0.1:2222:2222 \
   -e GITHUB_TOKEN \
   -e DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/DBNAME \
   -e AZURE_STORAGE_CONNECTION_STRING="DefaultEndpointsProtocol=https;AccountName=...;AccountKey=...;EndpointSuffix=core.windows.net" \

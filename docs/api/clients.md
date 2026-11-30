@@ -19,7 +19,7 @@ your app's shape:
   HTTP.
 - **UI-shaped work wants the transport.** A UI tracks many sessions in its own
   store and reduces raw events; stateful session handles would fight it. The
-  shipped portal and TUI both sit on `HttpApiTransport` for exactly this
+  shipped portal both sit on `HttpApiTransport` for exactly this
   reason.
 - **Never bypass the seam.** `{ store }` constructors and `--store` flags are
   internal (portal server, workers, tests). If you're holding a database URL

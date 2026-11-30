@@ -6,7 +6,7 @@ dependencies — `fetch` and `WebSocket` come from the environment and are
 injectable for tests.
 
 This package is the transport layer under everything that talks to a
-PilotSwarm deployment remotely: the browser portal, the TUI's API mode, and
+PilotSwarm deployment remotely: the browser portal, the portal's API mode, and
 the SDK's web provider (`new PilotSwarmClient({ apiUrl })`). Most applications
 should use the [SDK](../sdk/README.md) rather than this package directly.
 
@@ -40,7 +40,7 @@ are never part of the durable session event log.
   automatic resubscribe + backoff.
 - `src/http-api-transport.js` — `HttpApiTransport`: the shared-UI transport
   surface (`pilotswarm/ui-core`) over `ApiClient`. Environment conveniences
-  (save-to-disk, open-in-app) are injected by the host (browser portal, TUI).
+  (save-to-disk, open-in-app) are injected by the host (browser portal, portal).
 
 ## Auth
 

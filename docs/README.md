@@ -14,9 +14,8 @@ Running in minutes.
 Driving sessions as an end user — scenario-based, from "say hello" to
 multi-hour multi-agent workflows.
 
-- [Terminal UI track](./user-guide/tui.md) · [Browser portal track](./user-guide/portal.md)
-- [Keybindings](./user-guide/keybindings.md) — TUI controls and slash commands
-- [Workflows](./user-guide/workflows.md) — hand a fixed procedure to the server and watch it as a graph: the portal walkthrough, the SDK, HTTP API, MCP server and terminal, and the agent tools
+- [Browser portal guide](./user-guide/portal.md) — sessions, chat, inspector tabs, canvas, sharing, and admin console
+- [Workflows](./user-guide/workflows.md) — hand a fixed procedure to the server and watch it as a graph: the portal walkthrough, the SDK, HTTP API, MCP server, and the agent tools
 - [Working in folders and repos](./user-guide/workspaces.md) — session workspaces: repo clones, your own folder, the shared folder
 
 ## 3. [Architecture](./architecture/README.md)
@@ -27,7 +26,7 @@ How the system works. Start at the layering map, then descend.
 - [Architecture deep dive](./architecture/system.md) — durable runtime, CMS, client, worker
 - [Orchestration design](./architecture/orchestration/design.md) (+ [the loop, oriented](./architecture/orchestration/loop.md))
 - [System reference](./architecture/system-reference.md) — file map, lifecycle, schema, invariants
-- [Facts store design](./architecture/facts.md) · [Session creation policy](./architecture/session-creation-policy.md) · [TUI architecture](./architecture/tui.md)
+- [Facts store design](./architecture/facts.md) · [Session creation policy](./architecture/session-creation-policy.md)
 - [Internals](./architecture/internals/README.md) — CMS schema, session manager
 
 ## 4. [API Reference](./api/reference.md)
@@ -44,7 +43,7 @@ Building **on** PilotSwarm, deploying it, and contributing **to** it.
 
 **Building apps**
 - [SDK apps](./developer/building/sdk-apps.md) (+ [agents](./developer/building/sdk-agents.md), [facts & graph](./developer/building/facts-and-graph.md))
-- [CLI/TUI apps](./developer/building/cli-apps.md) (+ [agents](./developer/building/cli-agents.md))
+- [CLI/portal apps](./developer/building/cli-apps.md) (+ [agents](./developer/building/cli-agents.md))
 - [Plugin architecture & layering](./developer/building/plugins.md) · [Builder agent templates](./developer/building/builder-agents.md)
 - [Examples](./developer/building/examples.md) — runnable samples incl. the DevOps Command Center
 
@@ -58,7 +57,6 @@ Building **on** PilotSwarm, deploying it, and contributing **to** it.
 
 **Contributing to PilotSwarm**
 - [Working on PilotSwarm](./developer/contributing/working-on-pilotswarm.md) — repo map, workflows, checklists
-- [TUI implementor guide](./developer/contributing/tui-implementor-guide.md)
 - [High-severity dependency plan](./developer/contributing/high-dependency-remediation.md) — advisory inventory and upgrade batches
 - [Local test spec](./developer/contributing/local-test-spec.md) · [integration test plan](./developer/contributing/local-integration-test-plan.md) · [facts table tests](./developer/contributing/facts-table-tests.md)
 

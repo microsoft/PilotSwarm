@@ -1,10 +1,9 @@
 # PilotSwarm User Guide — Browser Portal
 
 This guide walks through the browser portal scenario by scenario. Same
-sessions, same runtime as the [terminal UI](./tui.md) — different surface.
+sessions and durable workflows in your browser.
 
-The portal lives at `http://localhost:3001` by default. You can switch
-between the TUI and the portal at any time; they don't conflict.
+The portal lives at `http://localhost:3001` by default.
 
 ## Prerequisites
 
@@ -563,44 +562,39 @@ conversation.
 
 ---
 
-## Scenario 9: Portal ↔ TUI — same sessions, different surface
+## Scenario 9: Portal ↔ MCP — same sessions, different surface
 
-**What you're trying to do:** start work in the portal, continue in
-the TUI. Or vice versa.
+**What you're trying to do:** start work in the browser portal and continue
+from your AI assistant over MCP (`pilotswarm-mcp`), or vice versa.
 
-**Setup:** Portal at `http://localhost:3001`, TUI via
-`ssh -p 2222 pilotswarm@localhost` or `./run.sh local --db`.
+**Setup:** Portal at `http://localhost:3001`, plus `pilotswarm-mcp` configured
+against `http://localhost:3001` (see [MCP local setup](./mcp-local-setup.md)).
 
 **Steps:**
 
 1. Start a session in the portal as in Scenario 1. Send a couple of
    messages.
-2. Open the TUI.
-3. The same sessions list is in the TUI's left pane.
-4. Select the session you started in the portal. The chat history is
-   there.
-5. Send a message from the TUI. Tab back to the portal — the message
-   shows up within a poll cycle.
-6. The state badges, message states (`○`/`✓`/`✓✓`), inspector tabs,
-   files all match.
+2. In your MCP client, list sessions and inspect or send a message to the
+   same session.
+3. Return to the browser portal — the new message and turn response appear
+   within a poll cycle.
+4. State badges, message states (`○`/`✓`/`✓✓`), inspector tabs, and files
+   stay in sync across both surfaces.
 
 **Model providers and defaults (Admin Console):**
 
-7. Open **Admin → Model Providers**.
-8. **My Providers** holds your credentials and default. **Shared Providers**
+5. Open **Admin → Model Providers**.
+6. **My Providers** holds your credentials and default. **Shared Providers**
    holds cluster/system routing and system-agent overrides (administrators).
-9. Use **Update Key** on a personal provider when its credential expires. The
+7. Use **Update Key** on a personal provider when its credential expires. The
    provider name, defaults, session routing, and usage history stay intact.
-10. **Providers & Budgets** shows user spend by provider and model. Admins also
+8. **Providers & Budgets** shows user spend by provider and model. Admins also
    see system spend as a separate, uncapped breakdown.
 
 **What just happened:**
 
-Both surfaces talk to the same Postgres + duroxide pair. They both
-poll the catalog and the orchestration's custom-status. Either can
-drive a session, both reflect changes within a poll cycle. The
-portal supports mobile layouts and richer inline previews; the TUI is
-faster for keyboard-heavy work and runs over SSH.
+Both surfaces talk to the same Web API backed by PostgreSQL and duroxide.
+Either can drive a session, and both reflect changes within a poll cycle.
 
 **Try this next:**
 
@@ -674,12 +668,15 @@ as your app's portal.
 | Toggle session summary | Click **Summary** / **Chat** in the top toolbar; Summary is read-only and hides the prompt box |
 | Open Admin Console | Admin / settings menu → Model Providers |
 
-Many of the TUI keys (`j`/`k` to navigate, `r` to refresh,
+Many of the portal keys (`j`/`k` to navigate, `r` to refresh,
 etc.) work inside the portal too when no input is focused.
 
 Desktop view history remembers the last ten deliberate destinations in this browser tab:
 sessions, MoA dashboards, canvases, artifact previews, Settings and Budget. Back and Forward
-restore the view; opening a new destination after Back replaces the forward branch.
+restore the view; opening a new destination after Back replaces the forward branch. In the
+Workflow tab, the Definition view, the Workflows list and a Run are separate stops, each shown
+again as it was (its definition and revision). A deleted Workflow's Run is skipped; the stops
+reached from it stay.
 Background refreshes and agent activity do not create entries. History stores only view
 references, scoped to the signed-in account and site, and survives a tab refresh. The controls
 and shortcuts are unavailable on mobile layouts. Browser zoom shortcuts remain unchanged.

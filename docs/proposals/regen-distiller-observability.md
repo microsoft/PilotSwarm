@@ -27,7 +27,7 @@ the cluster.
   normal stale-terminal flow** all apply because nothing is special-cased.
   On completion of its single distillation turn it self-completes
   (terminal `completed`).
-- Read-only + distinct icon in portal/TUI (§6); refuses user messages,
+- Read-only + distinct icon in portal (§6); refuses user messages,
   regen, cron, children. Visibility follows the served tree.
 - Deterministic distills create **no** service session; the parent gets a
   `session.regen_distill` event (`mode: "deterministic"`, reason,
@@ -75,7 +75,7 @@ transcripts cost more tool iterations, not new machinery.
   `PILOTSWARM_REGEN_DETERMINISTIC_ONLY=1` (replaces the old opt-in
   `PILOTSWARM_REGEN_LLM_DISTILLER`).
 - `instructions` (≤4000): how to distill; every surface (self tool,
-  parent tool, API, MCP, portal textarea; TUI input). Untrusted-fenced;
+  parent tool, API, MCP, portal textarea; portal input). Untrusted-fenced;
   embedded as `requesterInstructions` in deterministic packages.
 - Model: per-call `distillerModel` (catalog-validated) → **cluster
   default model** (`defaultModel`) → configured fallback → deterministic.

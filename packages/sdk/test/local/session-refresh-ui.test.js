@@ -1,5 +1,5 @@
 import { describe, it } from "vitest";
-import { NodeSdkTransport } from "../../../app/tui/src/node-sdk-transport.js";
+import { NodeSdkTransport } from "../../../app/host/src/node-sdk-transport.js";
 import { FOCUS_REGIONS, UI_COMMANDS } from "../../../app/ui/core/src/commands.js";
 import { PilotSwarmUiController } from "../../../app/ui/core/src/controller.js";
 import { buildHistoryModel } from "../../../app/ui/core/src/history.js";

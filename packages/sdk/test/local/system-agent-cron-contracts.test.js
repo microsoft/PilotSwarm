@@ -106,7 +106,7 @@ describe("system agent cron contracts", () => {
         assert(!sessionProxy.includes("NEVER use setTimeout, sleep, setInterval, cron, or any other timing mechanism."), "session-proxy should not forbid cron for sub-agents");
     });
 
-    it("releases affinity for cron waits and renders cron wait state in the TUI", () => {
+    it("releases affinity for cron waits and renders cron wait state in the host", () => {
         const orchestration = readRepoFile("packages/sdk/src/orchestration.ts");
         const selectors = readRepoFile("packages/app/ui/core/src/selectors.js");
 

@@ -2,7 +2,7 @@
 
 See also [local-test-spec.md](./local-test-spec.md) for the current file-by-file local test inventory, concrete assertions, and hardening ideas.
 
-This plan is for a comprehensive local test matrix that exercises the PilotSwarm runtime without the TUI.
+This plan is for a comprehensive local test matrix that exercises the PilotSwarm runtime without the portal.
 
 ## GitHub Actions provider coverage
 
@@ -40,7 +40,7 @@ The target topology is:
 - a shared local filesystem for session state via `sessionStateDir`
 - a local `FilesystemSessionStore` when we need durable dehydration without Azure
 - no blob storage
-- no TUI
+- no portal
 - tests drive the system through `PilotSwarmClient`, `PilotSwarmWorker`, `PilotSwarmManagementClient`, CMS reads, and process control
 
 ## Goals
@@ -58,7 +58,7 @@ We want a local test suite that catches the same classes of regressions we keep 
 
 ## Non-Goals
 
-- TUI rendering behavior
+- portal rendering behavior
 - Azure Blob Storage integration
 - AKS-only operational behavior
 
@@ -106,7 +106,7 @@ The local harness should provide reusable helpers for:
 - resetting schemas between tests
 - waiting for CMS/event conditions
 - collecting worker logs for assertions
-- driving client and management-client flows without the TUI
+- driving client and management-client flows without the portal
 
 Recommended helper shape:
 
@@ -278,7 +278,7 @@ Cases:
 
 Purpose:
 
-- verify slash-command-like flows at the orchestration level, without the TUI
+- verify slash-command-like flows at the orchestration level, without the portal
 
 Cases:
 
@@ -335,7 +335,7 @@ Cases:
 
 Purpose:
 
-- verify the persisted read model that clients and TUI depend on
+- verify the persisted read model that clients and portal depend on
 
 Cases:
 
@@ -462,7 +462,7 @@ We should consider the local integration plan successful when:
 
 - the major orchestration regressions we have recently fixed are each covered by at least one automated test
 - the suite runs locally with only Docker Postgres plus a GitHub token
-- the suite does not depend on the TUI
+- the suite does not depend on the portal
 - two-worker tests run against shared Postgres and shared local `sessionStateDir`
 - failures clearly identify whether the bug is in orchestration logic, worker/client wiring, or CMS persistence
 

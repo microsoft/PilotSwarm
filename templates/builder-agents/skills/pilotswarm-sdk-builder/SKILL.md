@@ -39,7 +39,7 @@ my-sdk-app/
 
 1. Run a guided intake before scaffolding.
 2. Separate plugin content from runtime code. Put reusable methods in skills, executable actions in worker tools or MCP servers, and add an agent only for a complex authored workflow or durable named entry point. A package with no agents is valid and discoverable by Base Agent V2 sessions.
-3. Treat `plugin/agents/default.agent.md` as the app-wide default overlay, not as a replacement for PilotSwarm's embedded framework base. It is **not** a selectable session agent — PilotSwarm excludes it at all three layers (worker, client, TUI). Do not name any other agent file `default`.
+3. Treat `plugin/agents/default.agent.md` as the app-wide default overlay, not as a replacement for PilotSwarm's embedded framework base. It is **not** a selectable session agent — PilotSwarm excludes it at all three layers (worker, client, portal). Do not name any other agent file `default`.
 4. Every generated `.agent.md` must include `schemaVersion: 1` and a `version` string. Use `version: 1.0.0` for new agents by default. When editing an existing agent, bump its `version` according to the app's versioning style; prefer SemVer when the app uses it.
 4. Define tools with `defineTool()` in worker-side code.
 5. Register tool handlers on the worker.
@@ -123,12 +123,12 @@ Do not guess these answers when the user has not provided them. Offer the standa
 
 ## Launcher Script Guidance
 
-- Generate a single `scripts/run.sh` that supports both local and remote modes:
-  - `./scripts/run.sh` or `./scripts/run.sh local` — local mode
-  - `./scripts/run.sh remote` — remote mode connecting to AKS workers
-- Wire `package.json` scripts to point at `run.sh`:
-  - `"start": "./scripts/run.sh"` for local
-  - `"start:remote": "./scripts/run.sh remote"` for remote
+- Generate a single `scripts/start.sh` that supports both local and remote modes:
+  - `./scripts/start.sh` or `./scripts/start.sh local` — local mode
+  - `./scripts/start.sh remote` — remote mode connecting to AKS workers
+- Wire `package.json` scripts to point at `start.sh`:
+  - `"start": "./scripts/start.sh"` for local
+  - `"start:remote": "./scripts/start.sh remote"` for remote
 - Use `.env` for local mode and `.env.remote` for remote mode. The script selects the right file based on the mode argument.
 - Include preflight checks (env file exists, plugin dir exists).
 - Make the script executable and verify the executable bit after creation.

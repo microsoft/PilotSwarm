@@ -3,7 +3,7 @@
 Read in this order — each doc assumes the ones above it:
 
 1. **[Layering — One Way In](./layering.md)** — the map. Every user-facing
-   surface (TUI, portal, MCP, SDK apps) rides the Web API; only the portal
+   surface (portal, MCP, SDK apps) rides the Web API; only the portal
    server, workers, and tests touch the datastore directly. Start here; it
    orients everything else.
 2. **[Architecture deep dive](./system.md)** — the durable runtime: worker,
@@ -24,7 +24,6 @@ Focused designs:
   tools, interactive contracts, reusable canvas apps, gating and caps
 - [Facts store](./facts.md) — the memory subsystem's design spec
 - [Session creation policy](./session-creation-policy.md) — who may create what
-- [TUI architecture](./tui.md) — the shared terminal/browser UI stack
 - [Component interactions](./component-interactions.md) — message-flow diagrams
 - [Internals](./internals/README.md) — CMS schema and SessionManager, for
   contributors working in those files

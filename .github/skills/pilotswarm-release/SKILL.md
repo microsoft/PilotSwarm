@@ -241,7 +241,7 @@ Future tarballs must embed the notice as well as publishing the sidecar.
 
 - `pilotswarm-sdk`: runtime, plugins, browser-safe `pilotswarm-sdk/api`.
 - `pilotswarm-horizon-store`: optional enhanced facts and graph providers.
-- `pilotswarm`: TUI, portal/Web API and MCP server application.
+- `pilotswarm`: portal, portal/Web API and MCP server application.
 
 There are exactly three package tarballs. GitHub's generated source archives
 are additional source downloads, not the package artifacts.

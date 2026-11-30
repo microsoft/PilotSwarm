@@ -16,7 +16,7 @@ import { createTheme, THEME_GROUP_OTHER } from "./helpers.js";
 // warm-dark themes from collapsing into each other.
 //
 // Note the cyan slot carries Ferris orange. The portal derives `--ps-accent`
-// from `tui.cyan` (see applyDocumentTheme), so the accent role travels on that
+// from `palette.cyan` (see applyDocumentTheme), so the accent role travels on that
 // slot regardless of its name — and an orange accent is the entire point of a
 // Rust theme. rustc's cyan `help:` register is given to `blue` instead, which
 // is where the gutter rail lives anyway.
@@ -107,7 +107,7 @@ const rustTheme = createTheme({
         brightCyan: "#ff7a3d",
         brightWhite: "#fdf6ee",
     },
-    tui: {
+    palette: {
         border: "#4a4038",
         // Speakers keep the diagnostic register: the human is the amber
         // `warning:` line, the accent stays reserved for the machine.

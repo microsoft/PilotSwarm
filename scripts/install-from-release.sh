@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Install the pilotswarm CLI/TUI/MCP from the GitHub Release tarballs.
+# Install the pilotswarm CLI/Web/MCP from the GitHub Release tarballs.
 #
 # Every release attaches three npm-format package tarballs
 # (pilotswarm-sdk, pilotswarm-horizon-store, pilotswarm). This script downloads
@@ -19,8 +19,7 @@ set -euo pipefail
 #   scripts/install-from-release.sh --keep              # leave the downloaded tarballs in ./dist-tarballs
 #   scripts/install-from-release.sh --dry-run           # resolve and download, do not install
 #
-# Note: `pilotswarm --version` is not a flag (it opens the TUI); the version is
-# printed by this script and shown in the TUI header.
+# Run `pilotswarm --version` after install to verify the installed version.
 #
 # Options:
 #   [version]         Release version, with or without the leading "v". Default: the latest release.
@@ -44,7 +43,7 @@ PACKAGES=(pilotswarm-sdk pilotswarm-horizon-store pilotswarm)
 
 usage() {
     cat <<'EOF'
-Install the pilotswarm CLI/TUI/MCP from the GitHub Release tarballs.
+Install the pilotswarm CLI/Web/MCP from the GitHub Release tarballs.
 
   install-from-release.sh [version] [--repo owner/repo] [--registry url] [--prefix dir] [--keep] [--dry-run]
 
@@ -59,7 +58,7 @@ Install the pilotswarm CLI/TUI/MCP from the GitHub Release tarballs.
 For internal repositories, sign in with `gh auth login` before running this
 script from a checkout.
 
-Note: `pilotswarm --version` is not a flag (it opens the TUI); this script prints the installed version.
+Run `pilotswarm --version` to verify the installed version.
 EOF
 }
 
@@ -162,8 +161,7 @@ if [ -n "$PREFIX" ]; then
 else
     BIN="$(npm prefix -g)/bin/pilotswarm"
 fi
-# `pilotswarm --version` is not a flag: it starts the TUI. Read the installed
-# package.json for the version and use --help as the smoke test.
+# Print the installed version and use --help as the smoke test.
 PKG_JSON="$(dirname "$(dirname "$BIN")")/lib/node_modules/pilotswarm/package.json"
 echo
 if [ -x "$BIN" ]; then

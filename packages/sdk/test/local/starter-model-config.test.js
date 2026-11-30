@@ -72,20 +72,6 @@ describe("starter docker model config", () => {
         const descriptor = new ModelProviderRegistry(config).getDescriptor("github-copilot:claude-opus-4.8");
         expect(descriptor.supportedReasoningEfforts).toEqual(["low", "medium", "high", "xhigh", "max"]);
     });
-
-    it("persists starter SSH host keys in the data volume", () => {
-        const starter = readRepoFile("deploy/bin/start-starter.sh");
-        const quickstart = readRepoFile("docs/quickstart/docker.md");
-
-        expect(starter).toContain("SSH_HOST_KEY_DIR=${PILOTSWARM_SSH_HOST_KEY_DIR:-${DATA_DIR}/ssh}");
-        expect(starter).toContain("configure_ssh_host_keys");
-        expect(starter).toContain("ensure_ssh_host_key rsa 3072");
-        expect(starter).toContain("ln -sf \"${key_path}\" \"${system_key_path}\"");
-
-        expect(quickstart).toContain("StrictHostKeyChecking=accept-new");
-        expect(quickstart).toContain("/data/ssh");
-        expect(quickstart).toContain("ssh-keygen -R '[localhost]:2222'");
-    });
 });
 
 describe("GPT-6 Astra provider type catalog", () => {
