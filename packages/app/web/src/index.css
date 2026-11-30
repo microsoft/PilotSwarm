@@ -13232,19 +13232,22 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
    colour (cobalt2, hearth) it vanished (1:1), on every press. Only the fill and edge stop easing: the hover lift keeps its
    120 ms (dropping it too changed when a second Zoom out lands during the first one's 150 ms zoom; 997ee50c). */
 .ps-wf-tab .ps-mini-button.ps-workflow-tool-button { transition: transform 120ms ease; }
-.ps-wf-tab .ps-mini-button.ps-workflow-tool-button[aria-pressed="true"] {
+.ps-wf-tab .ps-mini-button.ps-workflow-tool-button[aria-pressed="true"],
+.ps-wf-tab .ps-wf-panes .ps-mini-button.ps-workflow-tool-button[aria-expanded="true"] {
   border-color: var(--ps-modal-selected-border);
   background: var(--ps-modal-selected-background);
   color: var(--ps-modal-selected-foreground);
 }
-:root[data-ps-theme="win95"] .ps-wf-tab .ps-mini-button.ps-workflow-tool-button[aria-pressed="true"] {
+:root[data-ps-theme="win95"] .ps-wf-tab .ps-mini-button.ps-workflow-tool-button[aria-pressed="true"],
+:root[data-ps-theme="win95"] .ps-wf-tab .ps-wf-panes .ps-mini-button.ps-workflow-tool-button[aria-expanded="true"] {
   border-color: var(--w95-dark) var(--w95-light) var(--w95-light) var(--w95-dark);
   box-shadow: none;
   background:
     repeating-conic-gradient(var(--w95-face) 0% 25%, #dfdfdf 0% 50%) 0 0 / 2px 2px;
   color: var(--w95-dark);
 }
-:root[data-ps-theme="ms-dos"] .ps-wf-tab .ps-mini-button.ps-workflow-tool-button[aria-pressed="true"] {
+:root[data-ps-theme="ms-dos"] .ps-wf-tab .ps-mini-button.ps-workflow-tool-button[aria-pressed="true"],
+:root[data-ps-theme="ms-dos"] .ps-wf-tab .ps-wf-panes .ps-mini-button.ps-workflow-tool-button[aria-expanded="true"] {
   background: var(--dos-fg);
   color: #000000;
   border-color: var(--dos-bright);
@@ -13904,9 +13907,8 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-state.has-glyph > .ps-wf-state-glyph { flex: none; }
 .ps-wf-state.has-glyph > .ps-wf-state-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ps-wf-state.has-glyph > .ps-wf-state-time { flex: none; white-space: pre; font-variant-numeric: tabular-nums; }
-.ps-wf-panes { display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: none; box-sizing: border-box; min-width: 44px; min-height: 44px; }
-.ps-wf-panes[aria-expanded="true"] { color: var(--ps-accent); border-color: var(--ps-accent); }
-.ps-wf-panes-glyph { display: inline-flex; line-height: 1; }
+.ps-wf-panes { display: inline-flex; flex: none; }
+.ps-wf-panes .ps-mini-button.ps-workflow-tool-button { min-width: 44px; min-height: 44px; }
 /* Under about 380 px (the inset pane of a 390 px phone is 374 px) the state shows its shape and time; the word is its name
    and tooltip. */
 @container wf-compact (max-width: 379.98px) {
@@ -13951,6 +13953,13 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-stage.has-panes > .ps-wf-stage-graph { flex: 1 0 auto; }
 .ps-wf-stage.has-panes > .ps-wf-stage-graph > .ps-wf-main { min-height: 120px; }
 .ps-wf-panel.is-panes { position: relative; flex: 0 1 auto; min-height: 56px; }
+/* Review panes-split F1: the panes' handle stays inside their own box (no reach over the timeline above them). */
+.ps-wf-panel.is-panes > .ps-wf-panel-resize { margin-top: 0; }
+/* Review panes-split F3: the graph (120 px) and its timeline always keep their room: a long failure's open details scroll
+   in a box of their own, at most the height the screen leaves after the header, the graph and the timeline. */
+.ps-wf-tab.is-compact .ps-wf-body > .ps-wf-failure {
+  flex: 0 0 auto; max-height: max(44px, calc(100dvh - 300px)); overflow-y: auto; overscroll-behavior: contain;
+}
 .ps-wf-tab.is-mobile .ps-wf-panel-close { min-width: 44px; min-height: 44px; font-size: 18px; }
 @media (orientation: landscape) and (max-height: 500px) {
   .ps-wf-tab.is-compact .ps-wf-stage { flex-direction: row; }

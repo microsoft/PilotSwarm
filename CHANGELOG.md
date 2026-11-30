@@ -12,6 +12,9 @@
   the graph and its timeline; beside them, on the right, on a phone held
   sideways). Nothing is inert: a tap selects a node (an open Node pane shows
   it), zoom, Fit and the timeline work, and the graph keeps at least 120 px.
+  Every close (×, Panes, Back) returns the focus to Panes; a long failure's
+  open details scroll in their own box. A tablet's overlay panel (800 px) has
+  × instead of "← Graph" too.
 
 - Portal: the Workflow timeline is one row of five icons and the slider: Full
   rewind (the first step, loading older visits as needed), Step back, Play or
