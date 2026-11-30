@@ -3,6 +3,7 @@ import { CopilotSession } from "@github/copilot-sdk";
 import { ManagedSession } from "../../src/managed-session.js";
 import { SessionManager } from "../../src/session-manager.js";
 import { stopTurnQueueName } from "../../src/types.js";
+import { fakeProcessHost } from "../helpers/fake-process-host.mjs";
 
 /**
  * Stop-turn (docs/proposals-impl/stop-button-turn-abort-plan.md) — deterministic
@@ -368,6 +369,54 @@ describe("SessionManager.abortWarmSessionTurn", () => {
         expect(result.outcome).toBe("stop_forced");
         expect(Date.now() - t0).toBeLessThan(5_000);
         expect((await turnPromise).type).toBe("stopped");
+    });
+
+    // Review 377 (Copilot): the cancel gets the Stop's own deadline. A cancel that never answers still lets the kill run
+    // inside the Stop's budget, and nothing is listed, cancelled or killed after the Stop has moved on.
+    it("V4 Stop: a cancel that never answers is killed within the Stop's budget, and nothing runs after it", { timeout: 10_000 }, async () => {
+        const manager = createBareSessionManager();
+        const copilot = createFakeCopilotSession({ abortFiresIdle: false });
+        const managed = createManagedSession(copilot);
+        manager.sessions.set(managed.sessionId, managed);
+
+        const turnPromise = managed.runTurn("long shell", { turnIndex: 7 });
+        await waitFor(() => managed.getActiveTurn() != null);
+        const T = managed.getActiveTurn().startedAt;
+        // The CLI below this process, and the shell it started in a session of its own.
+        const host = fakeProcessHost({
+            now: () => Date.now(),
+            processes: [
+                { pid: 1000, pgid: 1000, sid: 1000, start: T - 60_000 },
+                { pid: 100, ppid: 1000, pgid: 1000, sid: 1000, start: T - 30_000 },
+                { pid: 200, ppid: 100, pgid: 200, sid: 200, start: T - 5 },
+                { pid: 201, ppid: 200, pgid: 200, sid: 200, start: T - 4 },
+            ],
+        });
+        managed.processHost = host;
+        const events = [];
+        const kill = host.kill;
+        host.kill = (target, signal) => { if (signal !== 0) events.push(["kill", Date.now()]); return kill(target, signal); };
+        copilot.rpc = { tasks: {
+            list: async () => {
+                events.push(["list", Date.now()]);
+                return { tasks: host.table.has(201) ? [{ id: "sh", type: "shell", status: "running", pid: 201, startedAt: new Date(T).toISOString() }] : [] };
+            },
+            cancel: () => { events.push(["cancel", Date.now()]); return new Promise(() => {}); },
+        } };
+
+        const t0 = Date.now();
+        const result = await manager.abortWarmSessionTurn(managed.sessionId, {
+            reason: "Stopped by user", expectedTurnIndex: 7, unwindGraceMs: 100, cancelTurnTasks: true,
+        });
+        expect(result.outcome).toBe("stop_forced");
+        expect((await turnPromise).type).toBe("stopped");
+        // Past the cancel's old wait (2 s) and the pause after it.
+        await sleep(Math.max(0, t0 + 3_000 - Date.now()));
+        const budget = 1_500; // STOP_TASK_CANCEL_DEADLINE_MS
+        expect(events.some(([what]) => what === "kill")).toBe(true);
+        expect(host.table.has(201)).toBe(false);
+        const late = events.filter(([, at]) => at > t0 + budget + 100);
+        expect(late).toEqual([]);
     });
 
     // Issue I1, review R2-2: the stopped turn can end while its Stop waits, and the next turn can then run on the same warm
