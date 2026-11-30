@@ -1028,6 +1028,8 @@ for (const [sizeName, size, touch] of DIALOG_SIZES) {
             await actions(page).getByRole("button", { name: "Edit usage policy" }).click();
             const s = sheet(page);
             await expect(s.locator(".ps-budget-sheet-title")).toHaveText("Limits");
+            // Its confirm turns on once the sheet has read the limits it would replace.
+            await expect(s.locator(".ps-budget-sheet-foot :is(.is-primary, .is-danger)").first()).toBeEnabled();
             // Its named parts (review D9): no ✕, so its Cancel stands for the way out.
             const reach = await dialogReach(s, { head: ":scope > .ps-budget-sheet-top", title: ".ps-budget-sheet-title",
                 close: ":scope > .ps-budget-sheet-foot .ps-mini-button:not(.is-primary):not(.is-danger)", body: ":scope > .ps-budget-sheet-body",
@@ -1055,9 +1057,26 @@ for (const [sizeName, size, touch] of DIALOG_SIZES.filter(([name]) => name !== "
                 await s.locator(".ps-budget-seg[aria-label='What to change']").getByRole("button", { name: what, exact: true }).click();
                 const parts = await dialogFontShift(s);
                 if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ font: `BudgetSheet · ${what}`, size: sizeName, parts })}\n`);
-                expectPhoneFontShift(expect, `BudgetSheet · ${what} at ${sizeName}`, parts, { phone: touch });
+                expectPhoneFontShift(expect, `BudgetSheet · ${what}|${sizeName}`, parts, { phone: touch });
             }
             await context.close();
         });
     });
 }
+
+// Review D8 (round 6): a touch tablet (768 x 1024) keeps its text sizes, but every field is 16 px or more (iOS zooms on
+// a smaller one), the budget sheet's 13 px inputs included.
+test("dialog BudgetSheet on a touch tablet (768x1024): its fields are 16 px or more", async ({ browser }) => {
+    await withStub({}, async (stub) => {
+        const context = await browser.newContext({ viewport: { width: 768, height: 1024 }, hasTouch: true, isMobile: true });
+        const page = await context.newPage();
+        await openBudget(page, stub);
+        await row(page, "azure-prod").locator(".ps-budget-grid-pick").click();
+        await actions(page).getByRole("button", { name: "Edit usage policy" }).click();
+        const fields = sheet(page).locator("input.ps-budget-input");
+        expect(await fields.count()).toBeGreaterThan(0);
+        for (const px of await fields.evaluateAll((list) => list.map((element) => parseFloat(getComputedStyle(element).fontSize)))) expect(px).toBeGreaterThanOrEqual(16);
+        expect(await sheet(page).locator(".ps-budget-note").first().evaluate((element) => getComputedStyle(element).fontSize), "tablet text keeps its size").toBe("11.5px");
+        await context.close();
+    });
+});

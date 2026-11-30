@@ -91,57 +91,80 @@ test("portrait full screen keeps the open strip", async ({ page }) => {
     await expect(layer.getByRole("button", { name: "Canvas controls" })).toHaveCount(0);
 });
 
-// Review D6: Share canvas is a pinned frame with one scrolling body (its tab panels): no height cap before, so a short
-// screen pushed its buttons off.
+/** The portal with a drawn canvas, its Share canvas dialog open. */
+async function openShare(page) {
+    await page.route("**/api/v1/**", async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname.endsWith("/events-before") && url.search.includes("session.canvas_updated")) {
+            return route.fulfill({ json: { ok: true, result: [{ seq: 1, eventType: "session.canvas_updated", data: { slot: 1, rev: 1, sizeBytes: PAGE.length, name: "share" } }] } });
+        }
+        if (url.pathname.includes("/artifacts/") && url.pathname.includes("canvas.html")) return route.fulfill({ contentType: "text/html", body: PAGE });
+        return route.fallback();
+    });
+    await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
+    const share = page.getByRole("button", { name: "Share canvas", exact: true }).filter({ visible: true });
+    await expect.poll(async () => {
+        if (await share.count()) return true;
+        const toggle = page.locator('button[aria-label*="anvas"]').filter({ visible: true }).filter({ hasNot: page.locator("[aria-label='Share canvas']") });
+        if (await toggle.count()) await toggle.first().click().catch(() => {});
+        const controls = page.getByRole("button", { name: "Canvas controls" }).filter({ visible: true });
+        if (await controls.count()) await controls.first().click().catch(() => {});
+        return (await share.count()) > 0;
+    }, { timeout: 15_000 }).toBe(true);
+    await share.first().click();
+    const dialog = page.locator(".ps-canvas-share-dialog");
+    await expect(dialog).toBeVisible();
+    return dialog;
+}
+
+// Review D6, D9: Share canvas is a pinned frame with one scrolling body (its tab panels), on both of its tabs, each with
+// its own enabled action in reach (Copy; Create link). Ruling 2026-11-30 01:07Z: on a phone its text is 1 px smaller;
+// fields keep 16 px.
 for (const [sizeName, size, touch] of DIALOG_SIZES) {
-    test(`dialog Share canvas at ${sizeName}: a pinned frame, one scrolling body, its action reachable; text 1 px smaller on a phone`, async ({ browser }) => {
+    test(`dialog Share canvas at ${sizeName}: a pinned frame, one scrolling body, each tab's action reachable; text 1 px smaller on a phone`, async ({ browser }) => {
         const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
         const page = await context.newPage();
-        await page.route("**/api/v1/**", async (route) => {
-            const url = new URL(route.request().url());
-            if (url.pathname.endsWith("/events-before") && url.search.includes("session.canvas_updated")) {
-                return route.fulfill({ json: { ok: true, result: [{ seq: 1, eventType: "session.canvas_updated", data: { slot: 1, rev: 1, sizeBytes: PAGE.length, name: "share" } }] } });
-            }
-            if (url.pathname.includes("/artifacts/") && url.pathname.includes("canvas.html")) return route.fulfill({ contentType: "text/html", body: PAGE });
-            return route.fallback();
-        });
-        await page.goto(`http://127.0.0.1:${stub.port}/?session=${sessionId}`);
-        const share = page.getByRole("button", { name: "Share canvas", exact: true }).filter({ visible: true });
-        await expect.poll(async () => {
-            if (await share.count()) return true;
-            const toggle = page.locator('button[aria-label*="anvas"]').filter({ visible: true }).filter({ hasNot: page.locator("[aria-label='Share canvas']") });
-            if (await toggle.count()) await toggle.first().click().catch(() => {});
-            const controls = page.getByRole("button", { name: "Canvas controls" }).filter({ visible: true });
-            if (await controls.count()) await controls.first().click().catch(() => {});
-            return (await share.count()) > 0;
-        }, { timeout: 15_000 }).toBe(true);
-        await share.first().click();
-        const dialog = page.locator(".ps-canvas-share-dialog");
-        await expect(dialog).toBeVisible();
-        // Ruling 2026-11-30 01:07Z: on a phone its text is 1 px smaller, like every dialog (both tabs); fields keep 16 px.
-        for (const tab of sizeName === "320x640" ? [] : ["Anyone with link", null]) {
-            if (tab) {
-                const button = dialog.getByRole("tab").filter({ hasText: /anyone/i });
-                if (await button.count()) await button.first().click();
-            }
-            if (!tab && touch) {
-                // Review D8: its access-policy select (0.82rem, about 11 px before) keeps the 16 px field floor on a phone.
+        const dialog = await openShare(page);
+        const parts = { head: ":scope > .ps-canvas-share-title", title: ".ps-canvas-share-title-text",
+            close: ":scope > .ps-canvas-share-title > button", body: ":scope > .ps-canvas-share-panels" };
+        for (const [tab, action, label] of [["Session access", ".ps-canvas-share-panel.is-active .ps-link-row button", "Copy"],
+            ["Anyone with link", ".ps-canvas-share-panel.is-active .ps-canvas-share-actions button", "Create link"]]) {
+            const button = dialog.getByRole("tab", { name: tab, exact: true });
+            await expect(button).toHaveCount(1);
+            await button.click();
+            await expect(button).toHaveAttribute("aria-selected", "true");
+            if (tab === "Session access" && touch) {
+                // Review D8: its access-policy select (0.82rem, about 11 px before) keeps the 16 px field floor.
                 const select = dialog.locator("select.ps-canvas-slot-select");
                 await expect(select).toHaveCount(1);
-                expect(await select.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(16);
+                expect.soft(await select.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(16);
             }
-            const parts = await dialogFontShift(dialog);
-            if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ font: `Share canvas${tab ? ` · ${tab}` : ""}`, size: sizeName, parts })}\n`);
-            expectPhoneFontShift(expect, `Share canvas${tab ? ` · ${tab}` : ""} at ${sizeName}`, parts, { phone: touch });
-            if (tab) await dialog.getByRole("tab").first().click();
+            if (sizeName !== "320x640") {
+                const shift = await dialogFontShift(dialog);
+                const font = `Share canvas · ${tab}`;
+                // PS_DIALOG_AUDIT records the numbers too; it never stands in for the assertions.
+                if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ font, size: sizeName, parts: shift })}\n`);
+                expectPhoneFontShift(expect, `${font}|${sizeName}`, shift, { phone: touch });
+            }
+            const reach = await dialogReach(dialog, { ...parts, action });
+            if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ dialog: `Share canvas · ${tab}`, size: sizeName, ...reach })}\n`);
+            expect.soft(reach.action).toBe(label);
+            expectDialogContract(expect, `Share canvas · ${tab}`, reach, { touch });
         }
-        // Its named parts (review D9; its title is an element of its own now).
-        const reach = await dialogReach(dialog, { head: ":scope > .ps-canvas-share-title", title: ".ps-canvas-share-title-text",
-            close: ":scope > .ps-canvas-share-title > button", body: ":scope > .ps-canvas-share-panels",
-            action: ".ps-canvas-share-panel.is-active button" });
-        // PS_DIALOG_AUDIT records the numbers too; it never stands in for the assertions.
-        if (process.env.PS_DIALOG_AUDIT) fs.appendFileSync(process.env.PS_DIALOG_AUDIT, `${JSON.stringify({ dialog: "Share canvas", size: sizeName, ...reach })}\n`);
-        expectDialogContract(expect, "Share canvas", reach, { touch });
         await context.close();
     });
 }
+
+// Review D8 (round 6): a touch tablet (768 x 1024) keeps its text sizes, but its fields are 16 px or more.
+test("dialog Share canvas on a touch tablet (768x1024): its access select is 16 px or more; its text keeps its size", async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 768, height: 1024 }, hasTouch: true, isMobile: true });
+    const page = await context.newPage();
+    const dialog = await openShare(page);
+    const select = dialog.locator("select.ps-canvas-slot-select");
+    await expect(select).toHaveCount(1);
+    expect(await select.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThanOrEqual(16);
+    const sub = await dialog.locator(".ps-canvas-share-sub").first().evaluate((element) => ({ px: parseFloat(getComputedStyle(element).fontSize),
+        rem: parseFloat(getComputedStyle(document.documentElement).fontSize) }));
+    expect(sub.px, "tablet text keeps its size (0.84rem)").toBeCloseTo(0.84 * sub.rem, 2);
+    await context.close();
+});

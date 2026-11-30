@@ -640,9 +640,12 @@ for (const [label, viewport] of [["desktop", DESKTOP], ["phone", PHONE]]) {
         await supply.locator('[data-field="rerun-schema"] > summary').click();
         const hint = await supply.locator('[data-field="rerun-schema"] > pre').evaluate((element) => {
             const style = getComputedStyle(element);
-            return { overflowY: style.overflowY, maxHeight: style.maxHeight, inBody: Boolean(element.closest(".ps-wf-dialog-body")) };
+            return { overflowY: style.overflowY, maxHeight: style.maxHeight, inBody: Boolean(element.closest(".ps-wf-dialog-body")),
+                px: parseFloat(style.fontSize), base: parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ps-font-size-base")) };
         });
-        expect(hint).toEqual({ overflowY: "visible", maxHeight: "none", inBody: true });
+        expect({ ...hint, px: undefined, base: undefined }).toEqual({ overflowY: "visible", maxHeight: "none", inBody: true, px: undefined, base: undefined });
+        // Review D12: 0.9em of the dialog text, and on a phone exactly 1 px under that.
+        expect(hint.px).toBeCloseTo(0.9 * hint.base - (phone ? 1 : 0), 2);
         await supply.locator('[data-field="rerun-schema"] > summary').click();
         await supply.locator('[data-action="rerun-output-fields"]').click();
         await expect(field("resourceId")).toHaveValue(BAD_ID);
@@ -1629,6 +1632,8 @@ async function asAdmin(page) {
         json.result = { ...json.result, auth: { principal: { provider: "none", subject: "test", email: "test@example.com" }, authorization: { role: "admin", allowed: true } } };
         return route.fulfill({ response, json });
     });
+    await page.route(/\/api\/v1\/management\/users(\?|$)/, (route) => route.fulfill({ json: { ok: true, result: [
+        { provider: "none", subject: "alice", email: "alice@example.com", displayName: "Alice Example" }] } }));
     await page.route("**/api/v1/sessions/*/access", (route) => route.fulfill({ json: { ok: true, result: {
         canRead: true, canWrite: true, canManage: true, relation: "owner", owner: { provider: "none", subject: "test" } } } }));
 }
@@ -1809,16 +1814,22 @@ for (const label of ["Link copied", "Manage session"]) {
                 // Review D11: the phone cap and padding apply (they follow the base rule); the desktop keeps its own.
                 const frame = await dialog.evaluate((element) => ({ cap: parseFloat(/min\(([\d.]+)px/.exec(getComputedStyle(element).maxHeight)?.[1] ?? "NaN") / innerHeight,
                     padding: getComputedStyle(element).paddingTop }));
-                expect(frame.cap, "the cap: 82% of the screen's height on a phone, 80% on a desktop").toBeCloseTo(touch ? 0.82 : 0.8, 2);
-                expect(frame.padding).toBe(touch ? "12px" : "18px");
+                expect.soft(frame.cap, "the cap: 82% of the screen's height on a phone, 80% on a desktop").toBeCloseTo(touch ? 0.82 : 0.8, 2);
+                expect.soft(frame.padding).toBe(touch ? "12px" : "18px");
             }
             const tabs = label === "Manage session" ? ["General", "Access"] : [null];
             for (const tab of tabs) {
                 if (tab) await dialog.getByRole("tab", { name: tab, exact: true }).click();
                 if (tab) await expect(dialog.getByRole("tab", { name: tab, exact: true })).toHaveAttribute("aria-selected", "true");
+                if (tab === "Access") {
+                    // Review D12: the directory's suggestions (a name and an email) are measured too.
+                    await dialog.getByPlaceholder("Name, email, or id").fill("ali");
+                    await expect(dialog.locator(".ps-share-suggestion-email")).toHaveText("alice@example.com");
+                }
                 const parts = await dialogFontShift(dialog);
-                if (AUDIT) audit.push({ font: `${label}${tab ? ` · ${tab}` : ""}`, size: sizeName, parts });
-                expectPhoneFontShift(expect, `${label}${tab ? ` · ${tab}` : ""} at ${sizeName}`, parts, { phone: touch });
+                const font = `${label}${tab ? ` · ${tab}` : ""}`;
+                if (AUDIT) audit.push({ font, size: sizeName, parts });
+                expectPhoneFontShift(expect, `${font}|${sizeName}`, parts, { phone: touch });
             }
             await context.close();
         });
