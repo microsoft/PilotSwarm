@@ -56,6 +56,8 @@ export const WORKFLOW_TOOL_GLYPHS = Object.freeze({
     // to a line), Show the newest (an arrow to the end).
     copy: () => codicon(h("rect", { x: "5.4", y: "5.4", width: "8.4", height: "8.4", rx: "1.2" }), h("path", { d: "M10.6 5.2V3.4a1.2 1.2 0 0 0-1.2-1.2H3.4a1.2 1.2 0 0 0-1.2 1.2v6a1.2 1.2 0 0 0 1.2 1.2h1.8" })),
     "use-newer": () => codicon(h("path", { d: "M3 2.6h10" }), h("path", { d: "M8 13.4V5.4" }), h("path", { d: "M4.8 8.4L8 5.2l3.2 3.2" })),
+    // Review R3-4: a phone's one icon for a package's Make a copy and Use the newer version (codicon "package").
+    package: () => codicon(h("path", { d: "M8 1.8l5.8 3v6.4L8 14.2l-5.8-3V4.8z" }), h("path", { d: "M2.2 4.8L8 7.8l5.8-3" }), h("path", { d: "M8 7.8v6.4" })),
     newest: () => codicon(h("path", { d: "M2.6 8h8.8" }), h("path", { d: "M8.4 4.8L11.6 8l-3.2 3.2" }), h("path", { d: "M13.6 3v10" })),
     // The timeline (codicon "debug-step-back"-like marks): Full rewind |◁◁, Step back |◁, Play ▷, Pause ‖, Step forward ▷|,
     // Full forward ▷▷|.

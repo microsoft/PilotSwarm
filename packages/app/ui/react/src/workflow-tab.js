@@ -1110,19 +1110,29 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const frameAt = frame ? frame.atMs : null;
     const replayed = React.useMemo(() => frameAt !== null ? child.projectAt(frameAt) : null, [frameAt, child.projectAt]);
     const newest = frames.length - 1;
+    // Review header-two-rows R3-2: each navigation (a timeline control, Live, a node selected) takes a new intent; a slower
+    // one still loading (Full rewind, a Step back that reads older visits) moves the view only while its intent is the last.
+    const intent = React.useRef(0);
+    // R3-7: the status is announced on a change of mode and after a step the person moved to (`deliberate`), not on Play's
+    // steps or new live visits.
+    const [deliberate, setDeliberate] = React.useState(0);
+    // R3-1: a Full rewind that could not reach the run's start: the oldest loaded visit it showed and why.
+    const [rewindShort, setRewindShort] = React.useState(null);
+    const navigate = () => { intent.current += 1; setRewindShort(null); return intent.current; };
     /** Show the visit at `index` (history), or Live for null and for the right end (timelineVisitAt). */
-    const goTo = index => {
+    // Review R3-3: the timeline never selects a node: a node the person selected stays selected; without one, the panel and
+    // Step re-run follow the visit shown.
+    const goTo = (index, { tick = false } = {}) => {
         const nextId = timelineVisitAt(frames, index);
         setReplayId(nextId);
-        // A visit shown in history is the node selected (its panel says it as it stood then); Live never moves the selection.
-        if (nextId !== null) controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: frames[index].stateId } });
+        if (!tick) setDeliberate(count => count + 1);
         return nextId;
     };
     // Playing shows each next visit in turn, and rejoins Live at the right end (an ended run: Latest).
     React.useEffect(() => {
         if (!playing) return undefined;
         if (frame === null) { setPlaying(false); return undefined; }
-        const timer = setTimeout(() => { if (goTo(replayIndex + 1) === null) setPlaying(false); }, REPLAY_STEP_MS);
+        const timer = setTimeout(() => { if (goTo(replayIndex + 1, { tick: true }) === null) setPlaying(false); }, REPLAY_STEP_MS);
         return () => clearTimeout(timer);
     }, [playing, replayId, frames.length]);
     const ended = projection?.status?.ended === true;
@@ -1143,19 +1153,44 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         }
     }, [controller, sessionId]);
     // Owner 2026-11-30T04:30Z: Full rewind loads every older visit (page after page, as many as TIMELINE_OLDER_PAGES_MAX),
-    // then shows the first.
-    const [rewound, setRewound] = React.useState(0);
-    const loadAll = React.useCallback(async (stale = false) => {
+    // then shows the first. Review R3-1: it reaches the start only when the server says no older page is left and the
+    // timeline still keeps the first visit; otherwise it shows the oldest visit loaded and says why (workflowRewindShort).
+    // R3-2: a newer navigation stops it (its pages still load, the view does not move); presses while it loads are one.
+    const [rewind, setRewind] = React.useState(null);
+    const rewinding = React.useRef(null);
+    const [rewindingToken, setRewindingToken] = React.useState(null);
+    const loadAll = React.useCallback(async (token, stale = false) => {
+        let waits = 0;
         for (let page = 0; page < TIMELINE_OLDER_PAGES_MAX; page += 1) {
+            if (intent.current !== token) return { outcome: "cancelled" };
             const result = await controller.loadOlderWorkflowHistory(sessionId, stale && page === 0 ? { restart: true } : { continueOlder: true })
                 .catch(() => null);
-            if (!result?.ok || !result.rows) return;
+            if (intent.current !== token) return { outcome: "cancelled" };
+            if (result?.ok) continue;
+            if (result?.reason === "none") return { outcome: "start" };
+            // Another read of this run's older visits (a Step back's) is still loading: wait for it, then go on.
+            if (result?.reason === "pending" && waits < TIMELINE_PENDING_WAITS_MAX) {
+                waits += 1;
+                page -= 1;
+                await new Promise(resolve => setTimeout(resolve, TIMELINE_PENDING_WAIT_MS));
+                continue;
+            }
+            return { outcome: "short", reason: result?.reason ?? "failed", error: result?.error ?? null };
         }
+        return { outcome: "short", reason: "cap" };
     }, [controller, sessionId]);
-    React.useEffect(() => { if (rewound && frames.length) goTo(0); }, [rewound]);
+    React.useEffect(() => {
+        if (!rewind) return;
+        setRewind(null);
+        if (rewind.token !== intent.current || !frames.length) return;
+        const reason = rewind.outcome === "start" ? (seen.current?.evicted ? "evicted" : null) : rewind.reason;
+        goTo(0);
+        setRewindShort(reason && frames.length > 1 ? { id: frames[0].nodeExecutionId, why: workflowRewindShort(reason, rewind.error) } : null);
+    }, [rewind]);
     React.useEffect(() => {
         if (stepBackFrom === null) return;
-        const at = frames.findIndex(item => item.nodeExecutionId === stepBackFrom);
+        if (stepBackFrom.token !== intent.current) { setStepBackFrom(null); return; }
+        const at = frames.findIndex(item => item.nodeExecutionId === stepBackFrom.id);
         if (at > 0) { setStepBackFrom(null); goTo(at - 1); } else if (at < 0 || !onOlder) setStepBackFrom(null);
     }, [stepBackFrom, frames]);
     // UXP-TL-04: the slider places each visit by when it began, between the run's start (its session's creation; the oldest
@@ -1167,22 +1202,56 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         onGo: index => {
             setPlaying(false);
             setStepBackFrom(null);
+            const token = navigate();
             if (index < 0) {
-                if (onOlder && frames.length) { setStepBackFrom(frames[0].nodeExecutionId); loadBefore(frames[0].atMs, Boolean(projection?.historyStale)); }
+                if (onOlder && frames.length) {
+                    setStepBackFrom({ id: frames[0].nodeExecutionId, token });
+                    loadBefore(frames[0].atMs, Boolean(projection?.historyStale));
+                }
                 return;
             }
             goTo(index);
         },
-        onPlay: () => { if (frame !== null) setPlaying(true); },
-        onPause: () => setPlaying(false),
+        onPlay: () => { navigate(); if (frame !== null) setPlaying(true); },
+        onPause: () => { navigate(); setPlaying(false); },
         canOlder: Boolean(onOlder),
-        onFirst: async () => {
+        rewinding: rewindingToken !== null && rewindingToken === intent.current,
+        short: rewindShort && frame?.nodeExecutionId === rewindShort.id ? rewindShort.why : null,
+        onFirst: () => {
             setPlaying(false);
             setStepBackFrom(null);
-            if (onOlder) await loadAll(Boolean(projection?.historyStale));
-            setRewound(count => count + 1);
+            // R3-2: a press while this rewind still loads is the same rewind.
+            if (rewinding.current && rewinding.current.token === intent.current) return rewinding.current.promise;
+            const token = navigate();
+            const prior = rewinding.current?.promise ?? null;
+            const stale = Boolean(projection?.historyStale);
+            const promise = (async () => {
+                if (prior) await prior;
+                if (intent.current !== token) return;
+                const result = onOlder ? await loadAll(token, stale) : { outcome: "start" };
+                if (intent.current === token && result.outcome !== "cancelled") setRewind({ token, ...result });
+            })().catch(() => {}).finally(() => {
+                if (rewinding.current?.token === token) rewinding.current = null;
+                setRewindingToken(current => (current === token ? null : current));
+            });
+            rewinding.current = { token, promise };
+            setRewindingToken(token);
+            return promise;
         },
     } : null;
+    const graphStatus = replay ? workflowReplayStatus(frames, replay.index, ended, replay.short) : null;
+    // Review R3-7: the status read aloud changes on a change of mode (Live, Latest, Replay) and after a step the person moved
+    // to; Play's steps and new live visits change only what is shown.
+    const [announced, setAnnounced] = React.useState("");
+    const announcedFor = React.useRef({ mode: null, deliberate: 0 });
+    React.useEffect(() => {
+        if (!graphStatus) return;
+        const last = announcedFor.current;
+        // The first visits arriving (no steps yet to Live) are not a change of mode to read aloud.
+        const changed = (last.mode !== null && last.mode !== "empty" && last.mode !== graphStatus.mode) || last.deliberate !== deliberate;
+        announcedFor.current = { mode: graphStatus.mode, deliberate };
+        if (changed) setAnnounced(graphStatus.title);
+    }, [graphStatus?.mode, graphStatus?.title, deliberate]);
     // The last four transitions up to the visit shown (Live: up to the newest), drawn on the graph.
     const shownIndex = replayIndex ?? newest;
     // Owner 2026-11-09T06:40Z: while the run is active (running, paused, stopping), in Live and in history, a soft light moves
@@ -1192,13 +1261,15 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     [timeline, transitions, shownIndex, frames.length, ended]);
     const logReplay = React.useMemo(() => replay ? {
         visits: new Set(frames.map(item => item.nodeExecutionId)), current: frame?.nodeExecutionId ?? null,
-        onVisit: id => { const index = frames.findIndex(item => item.nodeExecutionId === id); if (index >= 0) { setPlaying(false); goTo(index); } },
+        onVisit: id => { const index = frames.findIndex(item => item.nodeExecutionId === id); if (index >= 0) { setPlaying(false); navigate(); goTo(index); } },
         // Review S2UI-F7: the Workflow's older events, read while a visit's line shown in history is older than the loaded ones.
         older: { more: child.olderEvents, load: typeof controller.expandSessionHistory === "function" ? () => controller.expandSessionHistory(sessionId) : null },
     } : null, [Boolean(replay), frames, frame?.nodeExecutionId, child.olderEvents, controller, sessionId]);
     const nodes = replayed ? replayed.nodes : child.nodes;
     const graph = child.definition;
-    const chosen = nodeStateId && view.selectedNodeId == null ? nodeStateId : view.selectedNodeId;
+    // Review R3-3: the node the person selected (or the one a link opened) wins; without one, the visit shown in a replay.
+    const explicitId = (nodeStateId && view.selectedNodeId == null ? nodeStateId : view.selectedNodeId) ?? null;
+    const chosen = explicitId ?? frame?.stateId ?? null;
     const selected = nodes.find(node => node.id === chosen) || (projection ? nodes.find(node => node.pending) : null)
         || nodes.find(node => node.id === graph?.initial) || nodes[0] || null;
     const state = workflowStateOf(session, view);
@@ -1259,14 +1330,19 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const replayRerun = {
         band: rerunOf ? workflowRerunTimeline(frames, { sourceNumber: typeof numberOf === "function" ? numberOf(rerunOf.workflowId) : null }) : null,
     };
-    // The graph highlights a default node even before a person selects one.
-    const menuNode = frame ? frameNode : nodes.find(node => node.id === chosen) ?? null;
-    const menuVisit = frame ? frameVisit : rerunnable && menuNode ? workflowNodeDetailsVisit(menuNode, {
-        runId, selection: view.selectedExecution, branch: workflowBranchChoice(menuNode.branches, branchIndex),
+    // The graph highlights a default node even before a person selects one. Review R3-3: Step re-run is the node the person
+    // selected, its visit as the Node panel shows it (in a replay: by the moment shown); only with none selected, the visit
+    // shown in the replay.
+    const shownNode = explicitId ? nodes.find(node => node.id === explicitId) ?? null : null;
+    const fromFrame = !shownNode && frame !== null;
+    const menuNode = fromFrame ? frameNode : shownNode ? child.nodes.find(node => node.id === shownNode.id) ?? shownNode : null;
+    const menuVisit = fromFrame ? frameVisit : rerunnable && shownNode ? workflowNodeDetailsVisit(shownNode, {
+        runId, selection: frame ? null : view.selectedExecution,
+        branch: workflowBranchChoice(shownNode.branches, frame ? workflowReplayBranchIndex(shownNode, frame) : branchIndex),
     }) : null;
     // Owner 2026-11-30T04:30Z: Step re-run is the step selected (in a replay with none selected, the step shown); with no step,
     // it is off and says how to get one. The failure banner keeps its own Re-run from here….
-    const menuState = menuVisit ? (frameRerun ?? rerunState(workflowRecordedVisit(visits, menuVisit), menuNode)) : {
+    const menuState = menuVisit ? (fromFrame ? frameRerun : rerunState(workflowRecordedVisit(visits, menuVisit), menuNode)) : {
         enabled: false, title: menuNode ? "This node has no recorded visit." : "Select a step in the graph to re-run from it",
     };
     const controls = runControls?.controls ?? [];
@@ -1276,7 +1352,8 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     // OF-S2-1: full screen and zen on a desktop put the panel beside the graph.
     const side = workflowPanelIsSide(displayMode, mobile);
     // Owner 2026-11-30T04:30Z: selecting a node only selects it; the panel opens from its own tabs (Panes on a phone).
-    const select = id => controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } });
+    // R3-2: it is a newer navigation than a rewind still loading.
+    const select = id => { intent.current += 1; controller.dispatch({ type: "ui/workflowView", sessionId, view: { selectedNodeId: id } }); };
     const onPlaces = React.useCallback(steps => controller.dispatch({ type: "ui/workflowLayout", key: `session:${sessionId}`, steps, at: Date.now() }),
         [controller, sessionId]);
     const onGraphView = React.useCallback(graphView => controller.dispatch({ type: "ui/workflowView", sessionId, view: { graphView } }), [controller, sessionId]);
@@ -1352,7 +1429,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                 // Owner 2026-11-30T04:30Z (VS Code's debug toolbar): Step re-run, then Full re-run (Run again…) at the right end,
                 // two icons in place of the Re-run split. Review D1/D4: Step re-run is drawn from the first paint and keeps its
                 // place; off, and why: still reading, the read failed, the server found no such Workflow, or no run to re-run.
-                rerun ? h(StepRerunButton, { key: sessionId, visit: menuVisit, node: menuNode, frame, onRerun: openRerun,
+                rerun ? h(StepRerunButton, { key: sessionId, visit: menuVisit, node: menuNode, frame: fromFrame ? frame : null, onRerun: openRerun,
                     state: rerunnable ? menuState : { enabled: false, title: readError ? `This Workflow could not be read: ${readError}`
                         : readModel ? "This Workflow has no run to re-run."
                             : view.readModelUnavailable ? "This Workflow was not found, so it cannot be re-run." : "Reading this Workflow…" } }) : null,
@@ -1386,7 +1463,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         h("div", { className: "ps-wf-main" },
             graph ? h(WorkflowGraph, { definition: graph, nodes, selected, select, scope: sessionId, viewport: view.graphView ?? null, onViewport: onGraphView,
                 places: places ?? null, onPlaces, mobile, mode: workflowGraphMode(displayMode, side, Boolean(panel)), lit,
-                status: replay ? workflowReplayStatus(frames, replay.index, ended) : null })
+                status: graphStatus ? { ...graphStatus, announce: announced } : null })
                 : projection ? h(WorkflowNoGraph, { projection })
                 : h("p", { className: "ps-wf-muted" }, view.error || "Loading the Workflow…")),
         // The timeline stays with the graph (OF-S2-1).
@@ -1412,17 +1489,24 @@ export function workflowTimelineVisits(seen, runId, executions) {
         if (!item || typeof item.id !== "string") continue;
         if (kept.byId.get(item.id) !== item) { kept.byId.set(item.id, item); changed = true; }
     }
+    let evicted = kept.evicted === true;
     if (kept.byId.size > WORKFLOW_TIMELINE_VISITS_KEPT) {
         const ms = item => { const at = Date.parse(item?.enteredAt ?? ""); return Number.isFinite(at) ? at : -Infinity; };
         const order = [...kept.byId.values()].sort((a, b) => ms(a) - ms(b));
         for (const item of order.slice(0, kept.byId.size - WORKFLOW_TIMELINE_VISITS_KEPT)) kept.byId.delete(item.id);
         changed = true;
+        evicted = true;
     }
-    return changed ? { runId, byId: kept.byId, list: [...kept.byId.values()] } : kept;
+    // Review R3-1: `evicted` once a visit was let go, so the oldest kept may not be the run's first.
+    return changed ? { runId, byId: kept.byId, list: [...kept.byId.values()], evicted } : kept;
 }
 
-/** UXP-TL-04: the most older pages one Step back reads to find the visit before the oldest loaded. */
+/** UXP-TL-04: the most older pages one Step back (or one Full rewind) reads to find the visit before the oldest loaded. */
 export const TIMELINE_OLDER_PAGES_MAX = 25;
+
+/** Review R3-1: how long, and how often, a Full rewind waits for another read of older visits to finish. */
+const TIMELINE_PENDING_WAIT_MS = 150;
+const TIMELINE_PENDING_WAITS_MAX = 40;
 
 /** UXP-TL-04: the most visits the timeline keeps of one run. */
 export const WORKFLOW_TIMELINE_VISITS_KEPT = 20_000;
@@ -1471,7 +1555,8 @@ export function timelineVisitAt(frames, index) {
  * that cannot act is off, never gone: Full rewind at the start, Step forward and Full forward at the newest. Play steps
  * on every REPLAY_STEP_MS in history and rejoins Live at the right end. With no visit yet every control is off.
  */
-export function ReplayBar({ frames, index, playing, ended = false, startMs = null, onGo, onPlay, onPause, onFirst = null, canOlder = false, rerun = null }) {
+export function ReplayBar({ frames, index, playing, ended = false, startMs = null, onGo, onPlay, onPause, onFirst = null, canOlder = false, rerun = null,
+    rewinding = false, short = null }) {
     const id = `wf-replay-${React.useId().replace(/:/g, "")}`;
     const count = frames.length;
     const newest = count - 1;
@@ -1488,7 +1573,7 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
         onGo(Math.min(to, newest));
     };
     const liveWord = ended ? "Latest" : "Live";
-    const words = workflowReplayStatus(frames, index, ended).title;
+    const words = workflowReplayStatus(frames, index, ended, short).title;
     const range = h("input", { id, type: "range", className: "ps-wf-replay-range", min: scale.min, max: scale.max, step: "any",
         value: count ? frames[position].atMs : scale.min, disabled: count === 0, "aria-valuetext": words,
         title: count ? workflowTimeTitle(frames[position].atMs) ?? undefined : undefined,
@@ -1508,8 +1593,11 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
     const atStart = count === 0 || (position <= 0 && !canOlder);
     return h("div", { className: "ps-wf-replay", role: "group", "aria-label": "Timeline", "data-replaying": live ? "false" : "true",
         "data-mode": count === 0 ? "empty" : live ? "live" : "history" },
+        // Review R3-1: while it loads older steps it says so; a press then is the same rewind (R3-2).
         h(WorkflowToolButton, { label: "Full rewind", glyph: "rewind-full", "data-action": "replay-first", disabled: atStart || !onFirst,
-            title: atStart ? "Showing the first step" : "Show the first step", onClick: () => onFirst?.() }),
+            "aria-busy": rewinding || undefined, "data-pending": rewinding ? "true" : undefined,
+            title: atStart ? "Showing the first step" : rewinding ? "Loading the older steps…" : short ? "Try again to show the first step" : "Show the first step",
+            onClick: () => onFirst?.() }),
         h(WorkflowToolButton, { label: "Step back", glyph: "replay-back", "data-action": "replay-back", disabled: count < 2 || (position <= 0 && !canOlder),
             title: live ? "Show the visit before the newest" : "Show the visit before", onClick: () => onGo(position - 1) }),
         playing
@@ -1532,12 +1620,30 @@ export function ReplayBar({ frames, index, playing, ended = false, startMs = nul
  * yet". `text` is shown; `more` is read, not shown (the newest visit's moment in Live and Latest, how many are newer in a
  * replay); `title` is both. `mode` is live, latest, replay or empty. Pure.
  */
-export function workflowReplayStatus(frames, index, ended = false) {
+export function workflowReplayStatus(frames, index, ended = false, short = null) {
     const list = Array.isArray(frames) ? frames : [];
     const of = (mode, text, more = "") => ({ mode, text, more, title: `${text}${more}` });
     if (!list.length) return of("empty", ended ? "Latest" : "Live", " · No steps yet");
     if (index === null || index === undefined) return of(ended ? "latest" : "live", ended ? "Latest" : "Live", ` · ${workflowReplayLabel(list.at(-1))}`);
+    // Review R3-1: a Full rewind that could not reach the start says so where it stopped, and why.
+    if (short && index === 0) return of("replay", REWIND_SHORT_WORDS, ` · ${workflowReplayLabel(list[0])} · ${short} · ${list.length - 1} newer`);
     return of("replay", `Replay · ${workflowReplayLabel(list[index])}`, ` · ${list.length - 1 - index} newer`);
+}
+
+/** Review R3-1: the words of a Full rewind that stopped at the oldest visit loaded. */
+export const REWIND_SHORT_WORDS = "Replay · oldest loaded step — the start could not be loaded";
+
+/**
+ * Review R3-1: why a Full rewind stopped short of the run's start, from its last read's reason ("cap": it read
+ * TIMELINE_OLDER_PAGES_MAX pages; "evicted": the timeline keeps WORKFLOW_TIMELINE_VISITS_KEPT visits). Press it again to
+ * go on. Pure.
+ */
+export function workflowRewindShort(reason, error = null) {
+    if (reason === "cap") return `it read ${TIMELINE_OLDER_PAGES_MAX} pages of older steps; press Full rewind to read more`;
+    if (reason === "evicted") return `the timeline keeps the newest ${WORKFLOW_TIMELINE_VISITS_KEPT.toLocaleString("en-US")} steps`;
+    if (reason === "discarded") return "a newer read replaced the older steps read; press Full rewind to try again";
+    if (reason === "pending") return "another read of older steps did not finish; press Full rewind to try again";
+    return `older steps could not be read${error ? `: ${error}` : ""}; press Full rewind to try again`;
 }
 
 /**

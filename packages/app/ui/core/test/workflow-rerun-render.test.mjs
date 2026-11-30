@@ -322,5 +322,3 @@ test("Step re-run is off without a step selected (the failure banner keeps its o
     assert.match(unsupported, /data-action="run-again-dialog"/);
     assert.doesNotMatch(unsupported, /data-action="rerun-step"/);
 });
-
-

@@ -769,25 +769,76 @@ test("the picker card's safety words are wholly visible as the details open, at 
 });
 
 // Review S2UI-F8: on a phone a package definition's Make a copy and Use it for the next Workflow are 44 px targets.
-test("S2UI-F8: at 390 px the locked definition's Make a copy and Use it for the next Workflow are 44 px targets", async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
-    const errors = [];
-    page.on("pageerror", collectPageErrors(errors));
-    const state = await routePackages(page);
-    state.made = true;
-    await page.goto(`http://127.0.0.1:${stub.port}/?session=${COORD_ID}`);
-    const main = await showPanel(page);
-    const banner = main.locator('[data-session-definition="locked"]');
-    await expect(banner.locator('[data-field="package"]')).toHaveText("from release-tools 1.2.0 · locked");
-    for (const action of ["copy", "use-newer"]) {
-        const box = await banner.locator(`[data-action="${action}"]`).boundingBox();
-        expect(box.width, action).toBeGreaterThanOrEqual(44 - 0.01);
-        expect(box.height, action).toBeGreaterThanOrEqual(44 - 0.01);
-    }
-    expect(errors).toEqual([]);
-});
-
-
+// Review header-two-rows R3-4: a phone's Definition view has Rev in row one, and a package with a newer version, which the
+// person may change, has one Package icon in row two for Make a copy and Use it for the next Workflow (YAML, Compare,
+// Start…, Package, Delete… and Panes: six 44 px targets fit a 320 px phone's row). Package opens both, two taps away;
+// Escape returns to it.
+// Selector: npx playwright test test/e2e/workflow-session-definitions.spec.mjs -g "R3-4" (from packages/app/web, after build).
+for (const [width, height] of [[320, 640], [390, 844], [844, 390]]) {
+    test.describe(`R3-4: a phone (${width} x ${height}, touch)`, () => {
+        test.use({ hasTouch: true, isMobile: true });
+        test(`R3-4: at ${width} px a locked package with a newer version keeps every action reachable at 44 px, in two rows`, async ({ page }) => {
+            await page.setViewportSize({ width, height });
+            const errors = [];
+            page.on("pageerror", collectPageErrors(errors));
+            const state = await routePackages(page);
+            state.made = true;
+            await page.goto(`http://127.0.0.1:${stub.port}/?session=${COORD_ID}`);
+            const main = await showPanel(page);
+            const row = main.locator('.ps-wf-bar.is-def-actions[data-session-definition="locked"]');
+            await expect(row.locator('[data-field="package"]')).toHaveText("from release-tools 1.2.0 · locked");
+            // Rev is in row one, beside the Definition picker.
+            const rev = main.getByRole("combobox", { name: "Revision", exact: true });
+            await expect(rev).toHaveCount(1);
+            expect(await rev.evaluate((element) => element.closest(".ps-wf-tab-head, .ps-wf-bar")?.classList.contains("ps-wf-tab-head"))).toBe(true);
+            const pack = row.locator('[data-action="package"]');
+            await expect(pack).toBeVisible();
+            await expect(pack).toHaveAccessibleName("Package");
+            await expect(pack).toHaveAttribute("aria-expanded", "false");
+            // Row two: one line, nothing sideways, every action whole, in view and 44 px.
+            const measured = await main.evaluate((tab) => {
+                const out = [];
+                const tabBox = tab.getBoundingClientRect();
+                for (const row of tab.querySelectorAll(":scope > header.ps-wf-tab-head, .ps-wf-body > .ps-wf-bar.is-def-actions")) {
+                    for (const element of row.querySelectorAll("button, select")) {
+                        if (!element.getClientRects().length || element.closest("[hidden]")) continue;
+                        const box = element.getBoundingClientRect();
+                        const target = element.tagName === "SELECT" ? element.closest(".ps-wf-picker")?.getBoundingClientRect() ?? box : box;
+                        out.push({ name: element.getAttribute("aria-label") ?? element.dataset.action ?? element.textContent.trim(),
+                            small: target.width < 43.5 || target.height < 43.5, outside: box.left < tabBox.left - 0.5 || box.right > tabBox.right + 0.5 });
+                    }
+                }
+                return { controls: out, sideways: tab.scrollWidth > tab.clientWidth + 1 || document.documentElement.scrollWidth > window.innerWidth + 1 };
+            });
+            expect(measured.sideways, "no sideways overflow").toBe(false);
+            expect(measured.controls.filter((item) => item.small || item.outside), JSON.stringify(measured.controls)).toEqual([]);
+            for (const name of ["YAML", "Compare", "Start…", "Delete…"]) await expect(row.getByRole("button", { name, exact: true })).toBeVisible();
+            await expect(row.locator('[data-action="panes"], .ps-wf-panes')).toBeVisible();
+            // Package opens both, each a 44 px target in view; Escape closes it and returns to Package.
+            await pack.click();
+            await expect(pack).toHaveAttribute("aria-expanded", "true");
+            const group = row.getByRole("group", { name: "Package" });
+            for (const action of ["copy", "use-newer"]) {
+                const item = group.locator(`[data-action="${action}"]`);
+                await expect(item).toBeVisible();
+                const box = await item.boundingBox();
+                expect(box.width, action).toBeGreaterThanOrEqual(44 - 0.01);
+                expect(box.height, action).toBeGreaterThanOrEqual(44 - 0.01);
+                expect(box.x + box.width, `${action} in view`).toBeLessThanOrEqual(width + 0.5);
+            }
+            await expect(group.locator('[data-action="copy"]')).toBeFocused();
+            await shot(page, `r3-4-package-${width}`);
+            await page.keyboard.press("Escape");
+            await expect(group).toBeHidden();
+            await expect(pack).toBeFocused();
+            // Use it for the next Workflow, two taps away, takes the newer version.
+            await pack.click();
+            await group.locator('[data-action="use-newer"]').click();
+            await expect.poll(() => state.updates.length).toBe(1);
+            expect(errors).toEqual([]);
+        });
+    });
+}
 
 // Final review FUI-F1: on a phone held sideways (844 x 390, a touch screen) a session's definition keeps its 44 px targets as at
 // 390 px: the Start dialog's controls (portalled out of the tab), the Delete… at the end of the line under the pickers, and a
@@ -824,19 +875,7 @@ test.describe("FUI-F1: a session's definition on a phone held sideways (844 x 39
         expect(errors).toEqual([]);
     });
 
-    test("FUI-F1 sideways: a locked definition's Make a copy and Use it for the next Workflow are 44 px targets", async ({ page }) => {
-        await page.setViewportSize({ width: 844, height: 390 });
-        const errors = [];
-        page.on("pageerror", collectPageErrors(errors));
-        const state = await routePackages(page);
-        state.made = true;
-        await page.goto(`http://127.0.0.1:${stub.port}/?session=${COORD_ID}`);
-        const main = await showPanel(page);
-        const banner = main.locator('[data-session-definition="locked"]');
-        await expect(banner.locator('[data-field="package"]')).toHaveText("from release-tools 1.2.0 · locked");
-        for (const action of ["copy", "use-newer"]) await target(banner.locator(`[data-action="${action}"]`), action);
-        expect(errors).toEqual([]);
-    });
+    // A locked definition's Make a copy and Use it for the next Workflow sideways: the R3-4 tests at 844 x 390.
 });
 
 // UX2D-F6: a revision saved from another page (the session's row and its Workflows do not change) was not known here until
@@ -1017,8 +1056,9 @@ test("OF-S2-8: at 1440 px Definition, the view icons and full screen are one lab
 });
 
 // Owner 2026-11-29: a phone's compact header replaces the two wrapped lines: the pickers (their words are their names), the
-// view icons and full screen in one row; YAML, Compare, Start…, Delete… and Panes in the row under it.
-test("OF-S2-8: at 390 px the compact header: Definition, the icons and full screen; then Rev and Start… in the row under it; not valid stays in view", async ({ page }) => {
+// view icons and full screen in one row; YAML, Compare, Start…, Delete… and Panes in the row under it. Review header-two-rows
+// R3-4: Rev is in row one, after the Definition picker (as a Workflow's "#2/2").
+test("OF-S2-8: at 390 px the compact header: Definition, Rev, the icons and full screen; then Start… in the row under it; not valid stays in view", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const errors = [];
     page.on("pageerror", collectPageErrors(errors));
@@ -1026,22 +1066,23 @@ test("OF-S2-8: at 390 px the compact header: Definition, the icons and full scre
     const main = await openTab(page);
     const parts = await headParts(main, { phone: true });
     parts.start = main.locator('.ps-wf-bar.is-def-actions [data-action="start"]');
+    parts.revisionFace = parts.head.locator(".ps-wf-picker.is-revision .ps-wf-picker-face");
+    parts.revLabel = parts.head.locator("label", { hasText: /^Rev$/ });
+    await expect(parts.row.locator(".ps-wf-picker.is-revision")).toHaveCount(0);
     await expect(parts.revisionFace).toHaveText("3");
     // The labels are the pickers' names, not shown.
     await expect(parts.definitionLabel).toHaveCSS("position", "absolute");
     await expect(parts.revLabel).toHaveCSS("position", "absolute");
     const boxes = {};
     for (const name of ["definitionFace", "maximize", "revisionFace", "icons", "start"]) boxes[name] = await parts[name].boundingBox();
-    // First row: Definition, the icons and full screen, in that order; Rev starts the row under it.
-    const order = ["definitionFace", "icons", "maximize"];
+    // First row: Definition, Rev, the icons and full screen, in that order; Start… in the row under it.
+    const order = ["definitionFace", "revisionFace", "icons", "maximize"];
     for (let index = 1; index < order.length; index += 1) {
         expect(boxes[order[index]].x, `${order[index]} after ${order[index - 1]}`).toBeGreaterThan(boxes[order[index - 1]].x);
         expect(Math.abs(centerY(boxes[order[index]]) - centerY(boxes.definitionFace)), `${order[index]} on the first row`).toBeLessThanOrEqual(4);
     }
-    // Rev and Start… in the row under it.
+    // Start… in the row under it.
     expect(boxes.start.y).toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
-    expect(boxes.revisionFace.y).toBeGreaterThanOrEqual(boxes.definitionFace.y + boxes.definitionFace.height - 1);
-    expect(boxes.start.x).toBeGreaterThan(boxes.revisionFace.x);
     for (const name of ["definitionFace", "revisionFace", "start", "maximize"]) expect(boxes[name].height, name).toBeGreaterThanOrEqual(44 - 0.01);
     for (const box of Object.values(boxes)) expect(box.x + box.width).toBeLessThanOrEqual(390);
     // One row each.

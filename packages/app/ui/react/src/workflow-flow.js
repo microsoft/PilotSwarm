@@ -54,16 +54,16 @@ const h = React.createElement;
  * one branch box that moved only as a whole keeps its route, moved with the box.
  */
 
-const MIN_ZOOM = 0.2;
+/** Review header-two-rows R3-5: the zoom floor is low, so a fit that keeps every overlay clear can always zoom out to fit. */
+const FIT_MIN_ZOOM = 0.05;
 const MAX_ZOOM = 2;
 /** F8: how long after a change of display mode the area's new size (measured as it settles) fits the view again. */
 const MODE_REFIT_MS = 1000;
 /** The fitted view never enlarges the steps past their own size, and leaves this share of the area around the graph. */
 const FIT_MAX_ZOOM = 1;
 const FIT_PADDING = 0.06;
-/** UXP-TL-02: on a phone, the room kept between a fitted graph and its controls, and the least height left to fit it in. */
+/** UXP-TL-02: the room kept between a fitted graph and its controls (and its status). */
 const FIT_CONTROLS_GAP_PX = 4;
-const FIT_MIN_CLEAR_HEIGHT_PX = 120;
 const COARSE_POINTER_QUERY = "(pointer: coarse)";
 const PHONE_PRO_OPTIONS = Object.freeze({ hideAttribution: true });
 const FIT_DURATION_MS = 200;
@@ -97,35 +97,27 @@ export function workflowGraphBounds(layout, moved = null) {
 
 /** The view that shows the whole graph (`bounds`, from workflowGraphBounds) centred in an area of `area` pixels. */
 export function workflowFitViewport(bounds, area) {
-    return getViewportForBounds(bounds, area.width, area.height, MIN_ZOOM, FIT_MAX_ZOOM, FIT_PADDING);
+    return getViewportForBounds(bounds, area.width, area.height, FIT_MIN_ZOOM, FIT_MAX_ZOOM, FIT_PADDING);
 }
 
 /**
- * UXP-TL-02 (owner, TEST at 390 x 844): on a phone the graph is fitted above the strip its controls take at the bottom
- * (`reserve` pixels from the area's bottom to the controls' top, and a small gap), so no step sits under them after a fit.
- * An area too short to give the strip up keeps its whole height. Pure.
+ * UXP-TL-02 (owner, TEST at 390 x 844) and owner 2026-11-30T04:30Z: a fit keeps the graph clear of what lies over it: the
+ * run's status at the top (Live, Latest, Replay) and the controls at the bottom. `inset` is the pixels each takes from that
+ * edge of the area (gap included). Review R3-5: every inset is kept, however short the area: the graph is fitted in the
+ * room left (at least a pixel), zoomed out as far as FIT_MIN_ZOOM if it must be. Pure.
  */
-export function workflowFitArea(area, reserve) {
-    const height = area.height - Math.max(0, reserve) - FIT_CONTROLS_GAP_PX;
-    return Number.isFinite(reserve) && reserve > 0 && height >= FIT_MIN_CLEAR_HEIGHT_PX ? { width: area.width, height } : area;
-}
-
-/**
- * Owner 2026-11-30T04:30Z: the run's status (Live, Latest, Replay) sits on the graph's top-left; a fit keeps the graph below
- * it (`top` pixels from the area's top), as the phone's fit keeps it above its controls. A viewport fitted in the area
- * below `top` is moved down by `top`; an area too short to give it up is used whole. Pure.
- */
-export function workflowFitBelow(fit, area, top) {
-    if (!Number.isFinite(top) || top <= 0 || area.height - top < FIT_MIN_CLEAR_HEIGHT_PX) return fit(area);
-    const viewport = fit({ width: area.width, height: area.height - top });
-    return { ...viewport, y: viewport.y + top };
+export function workflowFitInset(fit, area, inset = {}) {
+    const side = value => (Number.isFinite(value) && value > 0 ? value : 0);
+    const top = side(inset.top), bottom = side(inset.bottom), left = side(inset.left), right = side(inset.right);
+    const viewport = fit({ width: Math.max(1, area.width - left - right), height: Math.max(1, area.height - top - bottom) });
+    return { ...viewport, x: viewport.x + left, y: viewport.y + top };
 }
 
 /** A remembered view React Flow can start from: finite x and y, and a zoom it allows. */
 export function workflowViewportOf(value) {
     if (!value || typeof value !== "object") return null;
     const { x, y, zoom } = value;
-    return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(zoom) && zoom >= MIN_ZOOM && zoom <= MAX_ZOOM ? { x, y, zoom } : null;
+    return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(zoom) && zoom >= FIT_MIN_ZOOM && zoom <= MAX_ZOOM ? { x, y, zoom } : null;
 }
 
 /** The place keys of every box this layout lets a person move: its steps (workflowPlaceKey) and its branch boxes (H2). */
@@ -237,15 +229,15 @@ function GraphView({ bounds, area, fitted, touched, modeChanged, hand, onHand, o
     const fit = React.useCallback(options => {
         if (!area) return;
         touched.current = false;
-        let shown = area;
-        if (phone && host?.current && panel.current) {
-            shown = workflowFitArea(area, host.current.getBoundingClientRect().bottom - panel.current.getBoundingClientRect().top);
-        }
-        // The status on the graph's top-left (Live, Latest, Replay): the fitted graph starts below it.
+        // Review R3-5: the status on the graph's top-left (Live, Latest, Replay) and the controls along its bottom (the
+        // phone's strip at the right, the desktop's box at the left) are both kept clear.
+        const box = host?.current?.getBoundingClientRect?.() ?? null;
+        const inset = {};
+        if (box && panel.current) inset.bottom = box.bottom - panel.current.getBoundingClientRect().top + FIT_CONTROLS_GAP_PX;
         const status = host?.current?.closest?.(".ps-workflow-graph")?.querySelector?.(":scope > .ps-wf-graph-status");
-        const top = status && host.current ? status.getBoundingClientRect().bottom - host.current.getBoundingClientRect().top + FIT_CONTROLS_GAP_PX : 0;
-        flow.setViewport(workflowFitBelow(room => workflowFitViewport(bounds, room), shown, top), options);
-    }, [flow, bounds, area, touched, phone, host]);
+        if (box && status) inset.top = status.getBoundingClientRect().bottom - box.top + FIT_CONTROLS_GAP_PX;
+        flow.setViewport(workflowFitInset(room => workflowFitViewport(bounds, room), area, inset), options);
+    }, [flow, bounds, area, touched, host]);
     React.useEffect(() => {
         if (!ready || !area || fitted.current) return;
         fitted.current = true;
@@ -473,7 +465,7 @@ export function WorkflowFlow({ layout, nodes, selected, select, viewport = null,
         // A short press is a click (it selects the step and is not swallowed); past this distance it drags the box.
         nodeDragThreshold: DRAG_THRESHOLD_PX, nodeClickDistance: DRAG_THRESHOLD_PX,
         panOnDrag: hand, zoomOnScroll: hand, zoomOnPinch: hand, panOnScroll: false, zoomOnDoubleClick: false, preventScrolling: hand,
-        minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM,
+        minZoom: FIT_MIN_ZOOM, maxZoom: MAX_ZOOM,
         ...(start ? { defaultViewport: start } : {}),
         // Every settled view, the person's or a button's, so it can be restored exactly. A move the person starts (it has
         // an event) or a box they drag counts as touching the view (UI-6).

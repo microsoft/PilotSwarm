@@ -541,6 +541,56 @@ test("entry points (phone): the failure banner and the Node panel open a bottom 
     expect(errors).toEqual([]);
 });
 
+// Review header-two-rows R3-3: the person's selection wins over the replay. The replay shows plan; the person selects
+// validate: Step re-run re-runs validate, and says so. The timeline never selects a node: moving it keeps validate selected,
+// and Full forward (Latest) keeps it too. With no node selected (a fresh page), Step re-run re-runs the visit the replay shows.
+// Selector: npx playwright test test/e2e/workflow-rerun.spec.mjs -g "R3-3" (from packages/app/web, after build).
+for (const [name, size, touch] of [["1440", { width: 1440, height: 900 }, false], ["390", PHONE, true]]) {
+    test(`R3-3 (${name}): Step re-run uses the node the person selected over the visit a replay shows`, async ({ browser }) => {
+        const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch });
+        const page = await context.newPage();
+        const errors = watchErrors(page);
+        const state = await routeRerun(page);
+        const main = await openWorkflow(page, 2);
+        const timeline = main.getByRole("group", { name: "Timeline" });
+        const status = graphOf(main).locator(".ps-wf-graph-status");
+        const stepRerun = main.locator('.ps-wf-bar.is-run [data-action="rerun-step"]');
+        // No node selected: the replay's visit (plan).
+        await timeline.locator('[data-action="replay-back"]').click();
+        await expect(status).toHaveText(/^Replay · \d{2}:\d{2}:\d{2} · plan visit 1/);
+        await expect(stepRerun).toHaveAttribute("data-execution", "nx-plan-1");
+        await expect(stepRerun).toHaveAccessibleDescription("Re-run from plan (visit 1)…");
+        // The person selects validate while the replay still shows plan: validate wins.
+        const validate = graphOf(main).getByRole("button", { name: "Inspect validate", exact: true });
+        await validate.click();
+        await expect(validate).toHaveAttribute("aria-pressed", "true");
+        await expect(status).toHaveText(/^Replay · \d{2}:\d{2}:\d{2} · plan visit 1/);
+        await expect(stepRerun).toHaveAttribute("data-execution", "nx-validate-1");
+        await expect(stepRerun).toHaveAccessibleDescription("Re-run from validate (visit 1)…");
+        // The timeline moves; the selection stays (it never writes the selection).
+        await timeline.locator('[data-action="replay-back"]').click();
+        await expect(status).toHaveText(/^Replay · \d{2}:\d{2}:\d{2} · validate visit 1/);
+        await timeline.locator('[data-action="replay-on"]').click();
+        await expect(status).toHaveText(/plan visit 1/);
+        await expect(validate).toHaveAttribute("aria-pressed", "true");
+        await expect(stepRerun).toHaveAttribute("data-execution", "nx-validate-1");
+        await stepRerun.click();
+        await expect.poll(() => state.plans.at(-1)?.query?.executionId).toBe("nx-validate-1");
+        const sheet = sheetOf(page);
+        await expect(sheet.locator('[data-field="rerun-from"]')).toHaveText("validate · visit 1");
+        await page.keyboard.press("Escape");
+        await expect(sheet).toHaveCount(0);
+        // Back at the end (Latest): validate is still the one selected.
+        await timeline.locator('[data-action="replay-live"]').click();
+        await expect(timeline).toHaveAttribute("data-mode", "live");
+        await expect(validate).toHaveAttribute("aria-pressed", "true");
+        await expect(stepRerun).toHaveAttribute("data-execution", "nx-validate-1");
+        expect(state.starts).toEqual([]);
+        expect(errors).toEqual([]);
+        await context.close();
+    });
+}
+
 // Owner 2026-11-28: the mobile layout (920 px or less), not only a phone, re-runs from the header. Owner 2026-11-30T04:30Z:
 // its Step re-run offers the visit the timeline shows.
 test("entry points (mobile layout, 800 px): the timeline offers no Re-run from here…; the header's Step re-run offers the visit shown", async ({ page }) => {
@@ -1146,7 +1196,8 @@ for (const maximized of [false, true]) {
         // The timeline: no words beside the slider; the graph's status says Latest, then Replay with the time and visit.
         const timeline = main.getByRole("group", { name: "Timeline" });
         await expect(timeline.locator(".ps-wf-replay-label")).toHaveCount(0);
-        const status = graph.getByRole("status");
+        // Review R3-7: the badge is shown; what is read aloud is its own status line.
+        const status = graph.locator(".ps-wf-graph-status");
         await expect(status).toHaveText(/^Latest · /);
         await timeline.locator('[data-action="replay-back"]').click();
         await expect(timeline).toHaveAttribute("data-mode", "history");
@@ -1295,9 +1346,9 @@ test("phone compact Definition view and list (390 x 844): YAML, Compare, Start�
     await expect(graphOf(main)).toHaveAttribute("data-renderer", "flow");
     const head = main.locator(".ps-wf-tab-head");
     const actions = main.locator(".ps-wf-bar.is-def-actions");
-    // Owner 2026-11-30T03:17Z: the Rev picker is on row two with the Definition view's actions.
-    await expect(actions.getByRole("combobox", { name: "Revision", exact: true })).toBeVisible();
-    await expect(head.getByRole("combobox", { name: "Revision", exact: true })).toHaveCount(0);
+    // Review header-two-rows R3-4: a phone's Rev picker is in row one (as a Workflow's "#2/2"); row two has the actions.
+    await expect(head.getByRole("combobox", { name: "Revision", exact: true })).toBeVisible();
+    await expect(actions.getByRole("combobox", { name: "Revision", exact: true })).toHaveCount(0);
     for (const name of ["YAML", "Compare", "Start…", "Delete…", "Panes"]) await expect(actions.getByRole("button", { name, exact: true })).toBeVisible();
     await expect(main.locator('[data-field="revision-info"] [data-action="delete"], [data-field="latest-workflow"] [data-action="delete"]')).toHaveCount(0);
     await expect(main.getByRole("tablist", { name: "Workflow panel" })).toHaveCount(0);
@@ -1944,6 +1995,16 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
                 .toMatchObject({ headOneLine: true, secondOneLine: true, secondUnderHead: true, sideways: false, backLink: 0 });
             expect(inRun.second).toContain("is-run");
             if (touch) expect(inRun.small, "44 px targets on touch").toEqual([]);
+            // Review header-two-rows R3-6: the timeline's buttons are 44 px targets on any touch screen (a tablet too).
+            if (touch) {
+                const timeline = body.getByRole("group", { name: "Timeline" });
+                await expect(timeline).toBeVisible();
+                const small = await timeline.locator("button").evaluateAll((list) => list.filter((button) => button.getClientRects().length).map((button) => {
+                    const box = button.getBoundingClientRect();
+                    return box.width < 43.5 || box.height < 43.5 ? `${button.dataset.action} ${Math.round(box.width)}x${Math.round(box.height)}` : null;
+                }).filter(Boolean));
+                expect(small, `${sizeName}: the timeline's 44 px targets`).toEqual([]);
+            }
             const switchInRun = await switchBox();
             // The Workflow picker: in row one on a phone (its row two is full at 320 px), in the Workflow's row elsewhere.
             const numberPicker = main.getByRole("combobox", { name: "Workflow", exact: true });
@@ -2021,10 +2082,14 @@ for (const [sizeName, size, touch] of HEADER_SIZES) {
             await shot(page, `header-${sizeName}${maximized ? "-max" : ""}-list`);
             await run.click();
             await expect(body).toBeVisible();
-            // The Definition view: its Rev picker, YAML, Compare, Start… and Delete… are its second row.
+            // The Definition view: its Rev picker, YAML, Compare, Start… and Delete… are its second row. Review R3-4: a phone has
+            // Rev in row one (as a Workflow has "#2/2"), so its second row keeps every action at 44 px.
             await views.locator('[data-action="show-definition"]').click();
             const actions = main.locator(".ps-wf-body > .ps-wf-bar.is-def-actions");
-            await expect(actions.getByRole("combobox", { name: "Revision" })).toBeVisible();
+            const revision = main.getByRole("combobox", { name: "Revision" });
+            await expect(revision).toBeVisible();
+            expect(await revision.evaluate((element) => element.closest(".ps-wf-tab-head, .ps-wf-bar")?.classList.contains("ps-wf-tab-head")),
+                `${sizeName}: Rev's row`).toBe(compact);
             for (const name of ["YAML", "Compare", "Start…", "Delete…"]) await expect(actions.getByRole("button", { name, exact: true })).toBeVisible();
             await page.waitForTimeout(300);
             const inDefinition = await headerRows(main);
@@ -2258,7 +2323,8 @@ for (const [sizeName, size, touch] of [["1440x900", { width: 1440, height: 900 }
         const rects = async () => timeline.getByRole("button").evaluateAll((list) => list.map((button) => { const r = button.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y)]; }));
         const atLatest = await rects();
         for (const name of ["Step forward", "Full forward"]) await expect(timeline.getByRole("button", { name, exact: true })).toBeDisabled();
-        const status = graph.getByRole("status");
+        // Review R3-7: the badge is shown; what is read aloud is its own status line.
+        const status = graph.locator(".ps-wf-graph-status");
         await expect(status).toHaveText(/^Latest · /);
         const range = await timeline.locator('input[type="range"]').boundingBox();
         expect(range.width, "the slider keeps 60 px or more").toBeGreaterThanOrEqual(60);
