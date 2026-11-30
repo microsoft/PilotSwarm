@@ -17,8 +17,22 @@ const workspacePackageAlias = {
   "pilotswarm-sdk/api": fileURLToPath(new URL("../../sdk/api/index.js", import.meta.url)),
 };
 
+const lazySurfacesBrowserPath = fileURLToPath(new URL("../ui/react/src/lazy-surfaces.browser.js", import.meta.url));
+
+const lazySurfacesBrowserPlugin = {
+  name: "pilotswarm-lazy-surfaces-browser",
+  enforce: "pre",
+  resolveId(source, importer) {
+    if (source === "./lazy-surfaces.js" && importer && importer.replace(/\\/g, "/").includes("/ui/react/src/")) {
+      return lazySurfacesBrowserPath;
+    }
+    return null;
+  },
+};
+
 export default defineConfig({
   plugins: [
+    lazySurfacesBrowserPlugin,
     react(),
     license({
       // The portal's package.json is one level up (packages/app).
@@ -55,10 +69,16 @@ export default defineConfig({
     outDir: "dist",
     rollupOptions: {
       output: {
-        manualChunks: {
-          react: ["react", "react-dom"],
-          msal: ["@azure/msal-browser"],
-          pilotswarm: ["pilotswarm/ui-core", "pilotswarm/ui-react"],
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, "/");
+          if (
+            normalized.includes("/node_modules/react/")
+            || normalized.includes("/node_modules/react-dom/")
+            || normalized.includes("/node_modules/scheduler/")
+          ) {
+            return "react";
+          }
+          return undefined;
         },
       },
     },

@@ -1258,7 +1258,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Keyset-paginated session listing, optionally restricted to the authenticated viewer and to system or regular sessions.
+     * Keyset-paginated session listing, optionally restricted to the authenticated viewer, incremental updatedAfter cutoff, and system or regular sessions.
      * @remarks `GET /management/sessions` — access: `session:list`
      */
     listSessionsPage(params: {
@@ -1267,6 +1267,7 @@ export interface ManagementOps {
         includeDeleted?: boolean;
         systemFilter?: string;
         viewerOnly?: boolean;
+        updatedAfter?: number;
     }): Promise<any>;
 
     /**

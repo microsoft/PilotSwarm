@@ -7,7 +7,7 @@
  * workflowLitTransitions: the last four of them up to the visit shown, by edge and by step, each with how often it was
  * taken among the four and how long ago (0 the newest).
  */
-import { workflowGraphBodies, workflowGraphEdgeKey, workflowGraphEdgeKeys, workflowGroupId, workflowJoinId } from "./workflow-graph-layout.js";
+import { workflowGraphBodies, workflowGraphEdgeKey, workflowGraphEdgeKeys, workflowGroupId, workflowJoinId } from "./workflow-graph-ids.js";
 import { workflowReplayFrames, workflowVisitScope } from "./workflow-view.js";
 
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);

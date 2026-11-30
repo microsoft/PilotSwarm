@@ -18,6 +18,8 @@ export function createLivePlane({
     schema = process.env.PILOTSWARM_CMS_SCHEMA || "copilot_sessions",
     channel = "pilotswarm_live",
     getLive = null,
+    onSessionEventWake = null,
+    onConnectionStateChange = null,
     createClient = (options) => new pg.Client(options),
 } = {}) {
     if (!/^[a-z_][a-z0-9_]{0,62}$/i.test(channel)) {
@@ -25,9 +27,12 @@ export function createLivePlane({
     }
     const subscribers = new Map();
     let client = null;
+    let connected = false;
     let started = false;
     let stopped = false;
     let probeTimer = null;
+    let probing = null;
+    const drops = new WeakMap();
     let reconnectTimer = null;
     let reconnectDelay = 1_000;
     let connecting = false;
@@ -41,9 +46,28 @@ export function createLivePlane({
 
     const keyFor = (sessionId, topic) => `${sessionId}\u0000${topic}`;
 
+    function setConnected(nextConnected) {
+        const normalized = Boolean(nextConnected);
+        if (connected === normalized) return;
+        connected = normalized;
+        if (typeof onConnectionStateChange === "function") {
+            try { onConnectionStateChange(normalized); } catch { /* isolate listener */ }
+        }
+    }
+
     async function deliver(payload) {
         if (!payload?.sessionId || !payload?.topic) return;
         if (payload.schema !== schema || stopped) return;
+        if (payload.topic === "session.events" && typeof onSessionEventWake === "function") {
+            const rawMaxSeq = payload.data?.maxSeq;
+            const maxSeq = rawMaxSeq == null ? null : Number(rawMaxSeq);
+            try {
+                onSessionEventWake({
+                    sessionId: String(payload.sessionId),
+                    maxSeq: Number.isFinite(maxSeq) ? maxSeq : null,
+                });
+            } catch { /* isolate wake bridge */ }
+        }
         const key = keyFor(payload.sessionId, payload.topic);
         const handlers = subscribers.get(key);
         if (!handlers || handlers.size === 0) return;
@@ -97,12 +121,15 @@ export function createLivePlane({
         const next = createClient({ ...clientConfig, keepAlive: true, connectionTimeoutMillis: 5_000, query_timeout: 5_000 });
         // Error listeners must exist while connect/LISTEN are still pending.
         const onGone = () => {
+            if (probing === next) probing = null;
             if (client === next) {
                 client = null;
+                setConnected(false);
                 void next.end().catch(() => {});
             }
             scheduleReconnect();
         };
+        drops.set(next, onGone);
         next.on("error", onGone);
         next.on("end", onGone);
         try {
@@ -117,6 +144,7 @@ export function createLivePlane({
             // one line per 15 s.
             console.warn(`[live-plane] LISTEN connect failed (${pgErrorCode(error)}); retrying`);
             try { await next.end(); } catch {}
+            setConnected(false);
             scheduleReconnect();
             return;
         } finally {
@@ -132,9 +160,11 @@ export function createLivePlane({
             try { payload = JSON.parse(message.payload || ""); } catch { return; }
             void deliver(payload);
         });
+        setConnected(true);
         if (isReconnect) {
             for (const [key, handlers] of subscribers) {
                 const [sessionId, topic] = key.split("\u0000");
+                if (topic === "session.events") continue;
                 // Release stale previews even when an UNLOGGED table was
                 // emptied by restart, then refresh events missed by LISTEN.
                 for (const callback of handlers) {
@@ -155,17 +185,27 @@ export function createLivePlane({
 
     return {
         available,
+        isConnected() {
+            return connected;
+        },
         async start() {
             if (!available || stopped || started) return;
             started = true;
             await connect();
             probeTimer = setInterval(() => {
                 const current = client;
-                if (current) current.query("SELECT 1").catch(() => {
+                if (!current) return;
+                if (probing === current) {
+                    probing = null;
+                    drops.get(current)?.();
+                    return;
+                }
+                probing = current;
+                const answered = () => { if (probing === current) probing = null; };
+                current.query("SELECT 1").then(answered, () => {
+                    answered();
                     if (client !== current) return;
-                    client = null;
-                    void current.end().catch(() => {});
-                    scheduleReconnect();
+                    drops.get(current)?.();
                 });
             }, 30_000);
             probeTimer.unref?.();
@@ -195,6 +235,8 @@ export function createLivePlane({
         },
         async stop() {
             stopped = true;
+            probing = null;
+            setConnected(false);
             if (probeTimer) clearInterval(probeTimer);
             if (reconnectTimer) clearTimeout(reconnectTimer);
             subscribers.clear();

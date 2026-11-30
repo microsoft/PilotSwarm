@@ -41,6 +41,7 @@
         "web/auth/**/*",
         "web/api/**/*",
         "web/bin/**/*",
+        "web/compression.js",
         "web/config.js",
         "web/dist/**/*",
         "web/runtime.js",

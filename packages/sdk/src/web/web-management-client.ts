@@ -88,13 +88,14 @@ export class WebPilotSwarmManagementClient {
         return this._api.call("listSessions");
     }
 
-    async listSessionsPage(opts: { limit?: number; cursor?: { updatedAt: number; sessionId: string } | null; includeDeleted?: boolean; systemFilter?: "all" | "only" | "exclude"; viewerOnly?: boolean } = {}): Promise<any> {
+    async listSessionsPage(opts: { limit?: number; cursor?: { updatedAt: number; sessionId: string } | null; includeDeleted?: boolean; systemFilter?: "all" | "only" | "exclude"; viewerOnly?: boolean; updatedAfter?: number | null } = {}): Promise<any> {
         return this._api.call("listSessionsPage", {
             limit: opts.limit,
             cursor: opts.cursor ?? undefined,
             includeDeleted: opts.includeDeleted,
             systemFilter: opts.systemFilter,
             viewerOnly: opts.viewerOnly,
+            updatedAfter: opts.updatedAfter ?? undefined,
         });
     }
 
@@ -208,6 +209,11 @@ export class WebPilotSwarmManagementClient {
 
     listGroupSessions(): never {
         throw webModeUnsupported("listGroupSessions", "filter listSessions/listSessionsPage by viewerGroupId instead");
+    }
+
+    /** @internal */
+    _sharedClientStorage(): never {
+        throw webModeUnsupported("_sharedClientStorage", "internal datastore pool sharing is only available in direct mode");
     }
 
     // ── Child contracts ─────────────────────────────────────────────────

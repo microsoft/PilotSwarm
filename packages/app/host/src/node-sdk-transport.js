@@ -23,6 +23,8 @@ import {
     workspaceFilesConfigFromEnv,
     canvasCommandsConfigFromEnv,
     workflowScriptsOptionFromEnv,
+    isRetiredSessionOrchestrationVersion,
+    retiredSessionOrchestrationError,
 } from "pilotswarm-sdk";
 import { startEmbeddedWorkers, stopEmbeddedWorkers } from "./embedded-workers.js";
 import { getPluginDirsFromEnv } from "./plugin-config.js";
@@ -541,6 +543,7 @@ export class NodeSdkTransport {
             ...workflowScriptsOptionFromEnv(),
         });
         this.sessionHandles = new Map();
+        this._liveEventWakeConnected = false;
         this.workers = [];
         this.sessionPolicy = null;
         this.allowedAgentNames = [];
@@ -578,6 +581,19 @@ export class NodeSdkTransport {
         return { ...this.currentUser };
     }
 
+    _createClientInstance(options) {
+        return new PilotSwarmClient(options);
+    }
+
+    notifySessionEventWake(sessionId, maxSeq = null) {
+        this.client?._notifySessionEvent?.(sessionId, maxSeq);
+    }
+
+    setLiveEventWakeConnected(connected) {
+        this._liveEventWakeConnected = Boolean(connected);
+        this.client?._setLiveEventWakeConnected?.(this._liveEventWakeConnected);
+    }
+
     async start() {
         const workerCount = this.mode === "remote" ? 0 : parseInt(process.env.WORKERS || "4", 10);
         if (workerCount > 0) {
@@ -590,7 +606,8 @@ export class NodeSdkTransport {
         this.sessionPolicy = sessionCreationMetadata.sessionPolicy;
         this.allowedAgentNames = sessionCreationMetadata.allowedAgentNames;
         this.creatableAgents = sessionCreationMetadata.creatableAgents;
-        this.client = new PilotSwarmClient({
+        await this.mgmt.start();
+        this.client = this._createClientInstance({
             store: this.store,
             ...(this.useManagedIdentity !== undefined ? { useManagedIdentity: this.useManagedIdentity } : {}),
             ...(this.cmsFactsDatabaseUrl ? { cmsFactsDatabaseUrl: this.cmsFactsDatabaseUrl } : {}),
@@ -599,19 +616,26 @@ export class NodeSdkTransport {
             ...(this.sessionPolicy ? { sessionPolicy: this.sessionPolicy } : {}),
             ...(this.allowedAgentNames.length > 0 ? { allowedAgentNames: this.allowedAgentNames } : {}),
         });
-        await this.client.start();
-        await this.mgmt.start();
+        if (typeof this.mgmt._sharedClientStorage === "function" && typeof this.client._startOnShared === "function") {
+            await this.client._startOnShared(this.mgmt._sharedClientStorage());
+        } else {
+            await this.client.start();
+        }
+        this.client._setLiveEventWakeConnected?.(this._liveEventWakeConnected);
     }
 
     async stop() {
         this.sessionHandles.clear();
         await this.stopLogTail();
+        // Stop client BEFORE mgmt so borrowed PG pools remain open while client drains active waits.
+        if (this.client) {
+            await this.client.stop().catch(() => {});
+            this.client = null;
+        }
         await Promise.allSettled([
-            this.client ? this.client.stop() : Promise.resolve(),
             this.mgmt.stop(),
             stopEmbeddedWorkers(this.workers),
         ]);
-        this.client = null;
     }
 
     resolveSessionCreationMetadata() {
@@ -1558,6 +1582,12 @@ export class NodeSdkTransport {
         const session = await this.mgmt.getSession(sessionId);
         if (!session) {
             throw new Error(`Session ${sessionId.slice(0, 8)} was not found.`);
+        }
+        if (isRetiredSessionOrchestrationVersion(session.orchestrationVersion)) {
+            throw retiredSessionOrchestrationError(session.orchestrationVersion, {
+                sessionId,
+                operation: "sendMessage",
+            });
         }
         if (session.status === "failed" || session.status === "cancelled" || session.orchestrationStatus === "Failed") {
             throw new Error(buildTerminalSendError(sessionId, session));

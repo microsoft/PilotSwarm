@@ -1,0 +1,49 @@
+import React from "react";
+import { WorkflowTab } from "./workflow-tab.js";
+import { WorkspacePane } from "./workspace-pane.js";
+import { MotdSplash, MotdAdminPanel } from "./motd.js";
+import { FeatureFlagsPanel } from "./feature-flags-panel.js";
+
+export class LazySurfaceErrorBoundary extends React.Component {
+    constructor(props) {
+        super(props);
+        this.state = { error: null };
+    }
+
+    static getDerivedStateFromError(error) {
+        return { error: error || new Error("Failed to load view") };
+    }
+
+    render() {
+        if (this.state.error) {
+            const label = this.props.label || "view";
+            return React.createElement(
+                "div",
+                { className: "ps-lazy-error-banner", role: "alert" },
+                React.createElement(
+                    "span",
+                    null,
+                    `Unable to load ${label}. A newer portal build may be available.`,
+                ),
+                React.createElement(
+                    "button",
+                    {
+                        type: "button",
+                        className: "ps-btn",
+                        onClick: () => {
+                            if (typeof window !== "undefined" && window.location) {
+                                window.location.reload();
+                            }
+                        },
+                    },
+                    "Reload",
+                ),
+            );
+        }
+        return this.props.children;
+    }
+}
+
+// Synchronous Node/SSR entry: keeps renderToStaticMarkup unit tests deterministic.
+// Vite browser builds alias this module to ./lazy-surfaces.browser.js.
+export { WorkflowTab, WorkspacePane, MotdSplash, MotdAdminPanel, FeatureFlagsPanel };

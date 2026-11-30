@@ -1062,9 +1062,17 @@ export function parseMarkdownLines(input, options = {}) {
         const trimmed = rawLine.trim();
         if (trimmed.startsWith("```")) {
             if (inCodeFence) {
-                lines.push(buildCodeFenceHeader(codeFenceLanguage, Math.max(8, maxWidth)));
-                lines.push(...buildCodeFenceBodyLines(codeFenceLines, Math.max(8, maxWidth)));
-                lines.push(buildCodeFenceFooter(Math.max(8, maxWidth)));
+                if (tableMode === "sentinel") {
+                    lines.push({
+                        kind: "codeFence",
+                        language: codeFenceLanguage || "text",
+                        content: codeFenceLines.join("\n"),
+                    });
+                } else {
+                    lines.push(buildCodeFenceHeader(codeFenceLanguage, Math.max(8, maxWidth)));
+                    lines.push(...buildCodeFenceBodyLines(codeFenceLines, Math.max(8, maxWidth)));
+                    lines.push(buildCodeFenceFooter(Math.max(8, maxWidth)));
+                }
                 inCodeFence = false;
                 codeFenceLanguage = "";
                 codeFenceLines = [];
@@ -1159,9 +1167,17 @@ export function parseMarkdownLines(input, options = {}) {
     }
 
     if (inCodeFence) {
-        lines.push(buildCodeFenceHeader(codeFenceLanguage, Math.max(8, maxWidth)));
-        lines.push(...buildCodeFenceBodyLines(codeFenceLines, Math.max(8, maxWidth)));
-        lines.push(buildCodeFenceFooter(Math.max(8, maxWidth)));
+        if (tableMode === "sentinel") {
+            lines.push({
+                kind: "codeFence",
+                language: codeFenceLanguage || "text",
+                content: codeFenceLines.join("\n"),
+            });
+        } else {
+            lines.push(buildCodeFenceHeader(codeFenceLanguage, Math.max(8, maxWidth)));
+            lines.push(...buildCodeFenceBodyLines(codeFenceLines, Math.max(8, maxWidth)));
+            lines.push(buildCodeFenceFooter(Math.max(8, maxWidth)));
+        }
     }
 
     return lines;
