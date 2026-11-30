@@ -1143,8 +1143,23 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     // page after page older than the oldest page read (continueOlder), until one began before it, or none is left. Stale
     // history is read again from its start first, as Load older visits does (a narrow timeline shows no Load older visits).
     const [stepBackFrom, setStepBackFrom] = React.useState(null);
+    // Review header-two-rows R4-1: the run shown (its session and run) scopes the older reads: when the view leaves it (a
+    // run switch, the view closed), `life` changes, every intent is void and a rewind's wait ends, so a page already asked
+    // for may still arrive but no further page is asked for that run.
+    const runKey = projection?.runId ?? null;
+    const life = React.useRef(0);
+    const waiting = React.useRef(null);
+    React.useEffect(() => () => {
+        life.current += 1;
+        intent.current += 1;
+        const pending = waiting.current;
+        waiting.current = null;
+        if (pending) { clearTimeout(pending.timer); pending.resolve(); }
+    }, [sessionId, runKey]);
     const loadBefore = React.useCallback(async (beforeMs, stale = false) => {
+        const at = life.current;
         for (let page = 0; page < TIMELINE_OLDER_PAGES_MAX; page += 1) {
+            if (life.current !== at) return;
             const result = await controller.loadOlderWorkflowHistory(sessionId, stale && page === 0 ? { restart: true } : { continueOlder: true })
                 .catch(() => null);
             const rows = controller.getState().ui.workflowViews?.[sessionId]?.olderHistory?.sections?.executions?.items;
@@ -1166,13 +1181,20 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
             const result = await controller.loadOlderWorkflowHistory(sessionId, stale && page === 0 ? { restart: true } : { continueOlder: true })
                 .catch(() => null);
             if (intent.current !== token) return { outcome: "cancelled" };
-            if (result?.ok) continue;
+            if (result?.ok) {
+                // R4-2: the page just read was the last (no section has an older page): the start, even on the last page allowed.
+                const sections = controller.getState().ui.workflowViews?.[sessionId]?.olderHistory?.sections;
+                if (sections && typeof sections === "object" && Object.values(sections).every(section => !section?.nextCursor)) return { outcome: "start" };
+                continue;
+            }
             if (result?.reason === "none") return { outcome: "start" };
             // Another read of this run's older visits (a Step back's) is still loading: wait for it, then go on.
             if (result?.reason === "pending" && waits < TIMELINE_PENDING_WAITS_MAX) {
                 waits += 1;
                 page -= 1;
-                await new Promise(resolve => setTimeout(resolve, TIMELINE_PENDING_WAIT_MS));
+                await new Promise(resolve => {
+                    waiting.current = { resolve, timer: setTimeout(() => { waiting.current = null; resolve(); }, TIMELINE_PENDING_WAIT_MS) };
+                });
                 continue;
             }
             return { outcome: "short", reason: result?.reason ?? "failed", error: result?.error ?? null };
@@ -1242,7 +1264,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
     const graphStatus = replay ? workflowReplayStatus(frames, replay.index, ended, replay.short) : null;
     // Review R3-7: the status read aloud changes on a change of mode (Live, Latest, Replay) and after a step the person moved
     // to; Play's steps and new live visits change only what is shown.
-    const [announced, setAnnounced] = React.useState("");
+    const [announced, setAnnounced] = React.useState(null);
     const announcedFor = React.useRef({ mode: null, deliberate: 0 });
     React.useEffect(() => {
         if (!graphStatus) return;
@@ -1250,7 +1272,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         // The first visits arriving (no steps yet to Live) are not a change of mode to read aloud.
         const changed = (last.mode !== null && last.mode !== "empty" && last.mode !== graphStatus.mode) || last.deliberate !== deliberate;
         announcedFor.current = { mode: graphStatus.mode, deliberate };
-        if (changed) setAnnounced(graphStatus.title);
+        if (changed) setAnnounced(last => ({ text: graphStatus.title, seq: (last?.seq ?? 0) + 1 }));
     }, [graphStatus?.mode, graphStatus?.title, deliberate]);
     // The last four transitions up to the visit shown (Live: up to the newest), drawn on the graph.
     const shownIndex = replayIndex ?? newest;

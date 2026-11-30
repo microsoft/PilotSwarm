@@ -17,8 +17,8 @@
   graph. Full rewind reaches the start only when every older page is read; if
   a page fails or it stops after 25 pages, it shows the oldest step loaded and
   says "the start could not be loaded" (press it again to go on). A newer
-  timeline control, a node selected or Full forward cancels a rewind still
-  loading.
+  timeline control, a node selected, Full forward, another Workflow or
+  leaving the view cancels a rewind still loading; it reads no further page.
 - Portal: a Workflow's Re-run split (⟳ ▾) is two icons at the end of its
   second header row, in the style of VS Code's debug toolbar: Step re-run
   ("Re-run from <node> (visit n)…") and Full re-run (Run again…, Restart in

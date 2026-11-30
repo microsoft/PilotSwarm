@@ -831,10 +831,13 @@ for (const [width, height] of [[320, 640], [390, 844], [844, 390]]) {
             await page.keyboard.press("Escape");
             await expect(group).toBeHidden();
             await expect(pack).toBeFocused();
-            // Use it for the next Workflow, two taps away, takes the newer version.
+            // Use it for the next Workflow, two taps away, takes the newer version. Review R4-3: the newer version shown has no
+            // newer one, so Package gives way to Make a copy, which takes the focus.
             await pack.click();
             await group.locator('[data-action="use-newer"]').click();
             await expect.poll(() => state.updates.length).toBe(1);
+            await expect(row.locator('[data-action="package"]')).toHaveCount(0);
+            await expect(row.locator('[data-action="copy"]')).toBeFocused();
             expect(errors).toEqual([]);
         });
     });
