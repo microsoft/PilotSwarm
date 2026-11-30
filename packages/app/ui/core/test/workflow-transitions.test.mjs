@@ -168,7 +168,8 @@ test("both renderers draw the lit parts: data-lit, data-lit-age and the current 
 // ─── The timeline bar (workflow-tab.js ReplayBar, timelineVisitAt) ───
 
 import {
-    ReplayBar, TIMELINE_PLAY_LIVE_TITLE, timelineIndexAt, timelineScale, timelineVisitAt, workflowReplayStatus, workflowTimelineVisits,
+    ReplayBar, REWIND_SHORT_WORDS, TIMELINE_PLAY_LIVE_TITLE, WORKFLOW_TIMELINE_VISITS_KEPT, timelineIndexAt, timelineScale, timelineVisitAt,
+    workflowReplayStatus, workflowRewindShort, workflowTimelineVisits,
 } from "../../react/src/workflow-tab.js";
 
 const FRAMES = workflowReplayFrames(loopVisits(["check", "wait", "check", "done"]));
@@ -230,6 +231,34 @@ test("the bar: five icons in order, then the slider; off, never gone, where they
     assert.equal(replay.more, " · 3 newer");
     assert.equal(replay.title, `${replay.text} · 3 newer`);
     assert.equal(workflowReplayStatus([], null, false).mode, "empty");
+    // Review header-two-rows R3-1: a Full rewind that stopped short says so at the oldest visit loaded, and why; Full rewind
+    // then offers to try again.
+    const short = workflowReplayStatus(FRAMES, 0, false, workflowRewindShort("cap"));
+    assert.equal(short.mode, "replay");
+    assert.equal(short.text, REWIND_SHORT_WORDS);
+    assert.match(short.title, /· check visit 1 · it read 25 pages of older steps; press Full rewind to read more · 3 newer$/);
+    assert.equal(workflowReplayStatus(FRAMES, 1, false, "x").text.startsWith("Replay · "), true, "only at the oldest visit loaded");
+    assert.match(workflowRewindShort("failed", "HTTP 500"), /^older steps could not be read: HTTP 500; press Full rewind to try again$/);
+    assert.match(workflowRewindShort("evicted"), /keeps the newest 20,000 steps/);
+    const again = render({ index: 0, canOlder: true, short: "x" });
+    assert.ok(again.includes('data-title="Try again to show the first step"'));
+    const busy = button(render({ index: 2, canOlder: true, rewinding: true }), "Full rewind");
+    assert.match(busy, /aria-busy="true"/);
+    assert.match(busy, /data-pending="true"/);
+});
+
+// Review header-two-rows R3-1: the timeline says when it let a visit go (it keeps WORKFLOW_TIMELINE_VISITS_KEPT), so a Full
+// rewind knows its oldest visit may not be the run's first.
+test("R3-1: the timeline marks itself evicted once it lets a visit go", () => {
+    const at = i => new Date(Date.parse("2026-11-09T05:00:00Z") + i * 1_000).toISOString();
+    const many = Array.from({ length: WORKFLOW_TIMELINE_VISITS_KEPT + 1 }, (_, i) => ({ id: `nx-${i}`, enteredAt: at(i) }));
+    const small = workflowTimelineVisits(null, "run-1", many.slice(0, 3));
+    assert.equal(small.evicted, false);
+    const full = workflowTimelineVisits(null, "run-1", many);
+    assert.equal(full.evicted, true);
+    assert.equal(full.list.length, WORKFLOW_TIMELINE_VISITS_KEPT);
+    assert.ok(!full.list.some(item => item.id === "nx-0"));
+    assert.equal(workflowTimelineVisits(full, "run-1", [{ id: "nx-new", enteredAt: at(WORKFLOW_TIMELINE_VISITS_KEPT + 5) }]).evicted, true);
 });
 
 // UXP-TL-04 (owner, TEST at 09d98247): the thumb jittered on a long running run, as the loaded visits changed at both ends.

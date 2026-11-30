@@ -570,8 +570,12 @@ lists them; a connection without them keeps the stage 1 grouping above):
   forward**, **Full forward**), then a slider over its visits (arrow keys, Page
   Up and Page Down by ten, Home, End). A control that cannot act is off, not
   hidden. A status on the graph's top-left says **● Live**, **Latest** (an
-  ended run at its end) or **Replay · time · step visit n**; a fit keeps the
-  graph below it. With no visit yet the controls are off and the slider's
+  ended run at its end) or **Replay · time · step visit n**. Its words are read
+  aloud from a separate status line that changes only when the mode changes
+  (Live, Latest, Replay) or after a step the person moved to, not on Play's
+  steps or new live visits. A fit keeps the graph clear of the status and of
+  the zoom controls in any graph height; to do so it may zoom out as far as
+  0.05. With no visit yet the controls are off and the slider's
   value says "No steps yet". The slider's scale is time: each visit sits at the moment
   it began, between the run's start (its session's creation) and the newest
   visit (UXP-TL-04). A visit therefore keeps its place while older visits
@@ -584,7 +588,17 @@ lists them; a connection without them keeps the stage 1 grouping above):
     **Step back** and **Step forward** move one visit, and the slider any.
     **Step forward** from the visit before the newest, the slider at its right
     end, End, or **Full forward** returns to Live. **Full rewind** shows the
-    first visit, loading older ones first. At a visit the graph shows each step as it stood
+    first visit, loading older ones first (at most 25 pages per press). It
+    reaches the start only when the server says no older page is left and the
+    timeline still keeps the first visit (it keeps 20,000). Otherwise (a page
+    failed, a newer read replaced it, the 25 pages ran out, or the start was
+    let go) it shows the oldest visit loaded, and the status says "Replay ·
+    oldest loaded step — the start could not be loaded", with the reason in its
+    tooltip; another press goes on. Each navigation (a timeline control, a node
+    selected) takes a new intent: a rewind still loading then stops moving the
+    view, and presses while it loads are one rewind. The timeline never
+    selects a node: the Node panel and **Step re-run** use the node the person
+    selected, and only without one the visit shown. At a visit the graph shows each step as it stood
     when that visit began (a visit that ended later is shown running, one that
     began later is not reached, and a send's delivery and the recipient's check
     show only from when they happened), and the Node panel follows that visit:

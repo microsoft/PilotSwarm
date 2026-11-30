@@ -154,6 +154,10 @@ export function SessionWorkflowTab({ controller, mobile = false, modeButtons = n
         h("header", { className: `ps-wf-tab-head is-pickers${compact ? " is-compact" : ""}` },
             h(SessionDefinitionPicker, { definitions, chosen: definition, onChoose: chooseDefinition, compact }),
             compact && runShown ? h(WorkflowNumberPicker, { controller, definition, chosen: workflow.sessionId, onOpen: openWorkflow, onAll: showList, phone, compact: true }) : null,
+            // Review header-two-rows R3-4: a phone's Definition view has its Rev picker in row one, where a Workflow has its
+            // picker ("#2/2"), so row two keeps every action at 44 px.
+            compact && view === "definition" ? h(SessionRevisionPicker, { definition, revision,
+                onChoose: number => setTab({ sessionRevision: number === definition.currentRevision ? "newest" : number }) }) : null,
             rest,
             modes),
         listLine,
@@ -316,6 +320,13 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
         if (result?.ok) setTab({ sessionRevision: "newest" });
         else setPackageNotice(sessionRefusal("Update refused", result, "the newer version was not taken."));
     };
+    const packageActions = [
+        packageWords && mayChange ? { action: "copy", label: "Make a copy", glyph: "copy", disabled: packageBusy !== null, onClick: copy,
+            title: packageBusy === "copy" ? "Making a copy…" : `make an editable copy of ${definition.name} in this session, at revision 1` } : null,
+        packageWords?.update && mayChange ? { action: "use-newer", label: "Use it for the next Workflow", glyph: "use-newer", disabled: packageBusy !== null,
+            onClick: useNewer, title: packageBusy === "update" ? "Taking it…"
+                : `${packageWords.update}: Workflows already started keep the version they started with` } : null,
+    ].filter(Boolean);
     const removeButton = commands ? h(WorkflowToolButton, { label: "Delete…", glyph: "delete", "data-action": "delete", disabled: !deleteEnabled, title: deleteTitle,
         onClick: () => setDeleting(true) }) : null;
     return h("div", { className: "ps-wf-body", "data-session-revision": revision ?? undefined },
@@ -324,17 +335,16 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
         // Owner, 2026-11-30T03:17Z: every layout's second row: the Rev picker, YAML, Compare, Start… and Delete….
         // Stage 2.3: a package's locked definition marks its row (its words, Make a copy, Use it for the next Workflow).
         h("div", { className: "ps-wf-bar is-def-actions", "data-session-definition": packageWords ? "locked" : undefined },
-            h(SessionRevisionPicker, { definition, revision,
+            // Review R3-4: a phone has it in row one.
+            compact ? null : h(SessionRevisionPicker, { definition, revision,
                 onChoose: number => setTab({ sessionRevision: number === definition.currentRevision ? "newest" : number }) }),
             // Owner 2026-11-30T04:30Z: the old info line's links are icons here, shown only when they apply: Make a copy (a
-            // package's locked definition) and Use it for the next Workflow (its newer version).
+            // package's locked definition) and Use it for the next Workflow (its newer version). Review R3-4: a phone with
+            // both has one Package icon that opens them (seven 44 px targets do not fit a 320 px phone's row).
             h(DefinitionActions, { definition, revision, read, decisionBlocked, tab, setTab },
-                packageWords && mayChange ? h(WorkflowToolButton, { label: "Make a copy", glyph: "copy", "data-action": "copy", disabled: packageBusy !== null,
-                    title: packageBusy === "copy" ? "Making a copy…" : `make an editable copy of ${definition.name} in this session, at revision 1`,
-                    onClick: copy }) : null,
-                packageWords?.update && mayChange ? h(WorkflowToolButton, { label: "Use it for the next Workflow", glyph: "use-newer", "data-action": "use-newer",
-                    disabled: packageBusy !== null, title: packageBusy === "update" ? "Taking it…"
-                        : `${packageWords.update}: Workflows already started keep the version they started with`, onClick: useNewer }) : null,
+                compact && packageActions.length > 1 ? h(PackageMenu, { items: packageActions })
+                    : packageActions.map(item => h(WorkflowToolButton, { key: item.action, label: item.label, glyph: item.glyph, "data-action": item.action,
+                        disabled: item.disabled, title: item.title, onClick: item.onClick })),
                 removeButton),
             // OF-S2-8: who saved the revision shown, when, its version, newest; a package's words, a copy's origin, its last test.
             h(SessionRevisionInfo, { definition, revision, lastTest: lastTest ? { words: lastTest, verdict: shownRevision.lastTest.verdict } : null,
@@ -382,6 +392,34 @@ function SessionDefinitionView({ controller, ownerId, definition, revision, tab,
             onStarted: result => { setStarting(false); onStarted(result?.receipt?.workflowId ?? null); } }) : null,
         deleting ? h(SessionDeleteDialog, { controller, ownerId, definition, onClose: () => setDeleting(false), onDeleted: () => { setDeleting(false); onDeleted(); } })
             : null);
+}
+
+/**
+ * Review header-two-rows R3-4: a phone's Package icon, for a package's locked definition with a newer version: it opens a
+ * small group under the row with Make a copy and Use it for the next Workflow (`items`: { action, label, glyph, title,
+ * disabled, onClick }), each two taps away. Escape, a tap outside or a choice closes it; Escape returns to the icon.
+ */
+function PackageMenu({ items }) {
+    const [open, setOpen] = React.useState(false);
+    const id = `wf-package-${React.useId().replace(/:/g, "")}`;
+    const wrap = React.useRef(null);
+    const pop = React.useRef(null);
+    React.useEffect(() => {
+        if (!open || typeof document === "undefined") return undefined;
+        pop.current?.querySelector("button:not([disabled])")?.focus();
+        const dismiss = event => { if (!wrap.current?.contains(event.target)) setOpen(false); };
+        document.addEventListener("pointerdown", dismiss, true);
+        return () => document.removeEventListener("pointerdown", dismiss, true);
+    }, [open]);
+    const close = () => { setOpen(false); wrap.current?.querySelector("[data-action='package']")?.focus(); };
+    return h("span", { ref: wrap, className: "ps-wf-package",
+        onKeyDown: event => { if (open && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); } } },
+        h(WorkflowToolButton, { label: "Package", glyph: "package", "data-action": "package", "aria-expanded": open, "aria-controls": id,
+            title: items.map(item => item.label).join(" or "), onClick: () => setOpen(current => !current) }),
+        h("div", { ref: pop, id, className: "ps-wf-state-pop ps-wf-package-pop", role: "group", "aria-label": "Package", hidden: !open || undefined },
+            items.map(item => h("button", { key: item.action, type: "button", className: "ps-mini-button ps-wf-package-item", "data-action": item.action,
+                title: item.title ?? undefined, disabled: item.disabled || undefined,
+                onClick: () => { setOpen(false); item.onClick(); } }, item.label))));
 }
 
 /**

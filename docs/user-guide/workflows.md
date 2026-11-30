@@ -238,8 +238,9 @@ row goes back to the list, and **Run** returns to this Workflow):
   ![The Stop dialog](images/workflows/stop-dialog.jpg)
 
 - **Step re-run** (a curved arrow back to a dot) re-runs from the step you
-  selected on the graph; see [Go on from a step that failed](#go-on-from-a-step-that-failed). It is
-  off until you select a step.
+  selected on the graph; see [Go on from a step that failed](#go-on-from-a-step-that-failed).
+  The step you selected always wins. Only when no step is selected does it use
+  the step the timeline's replay shows. With neither, it is off.
 - **Run again…** (Restart, in green, at the right end) opens the Start form
   filled in with this Workflow's inputs and models. Change them if you like,
   then start a new Workflow from the same revision.
@@ -254,9 +255,13 @@ through the steps in the order they happened, and the Log follows. A status on
 the graph's top-left says **● Live** while it follows a running Workflow,
 **Latest** at the end of a finished one, and **Replay** with the moment shown
 anywhere earlier.
-Selecting a step's line in the Log shows that moment on the graph. The Node
-panel shows the selected step's visit with its **Input** and **Output**; as
-you move through the timeline it shows the visit of that moment. An output
+Selecting a step's line in the Log shows that moment on the graph. Moving the
+timeline never selects a step. The Node panel shows the step you selected
+(with none selected, the step the replay shows), with its **Input** and
+**Output** as they were at that moment.
+If **Full rewind** cannot load the run's start (a page failed, or it stopped
+after 25 pages), it stays at the oldest step loaded and the status says so;
+press it again to go on. An output
 that was recorded after that moment is still shown, with the time it was
 recorded.
 
@@ -372,9 +377,10 @@ on from the failed step without doing that work again.
 
 **Steps:**
 
-1. Open the Workflow that failed. Select the step on the graph (or move the
-   timeline to it), then use **Step re-run**, the icon just left of **Run
-   again…**. Its tooltip names the step and visit. You can also select
+1. Open the Workflow that failed. Select the step on the graph, then use
+   **Step re-run**, the icon just left of **Run again…**. Its tooltip names the
+   step and visit. If no step is selected, it uses the step the timeline shows,
+   so you can also move the timeline to that step. You can also select
    **Re-run from here…** in the failure line. Or ask the session "re-run it
    from the failed step".
 2. Choose how the step goes on (**Mode**):

@@ -7,16 +7,24 @@
 - Portal: the Workflow timeline is one row of five icons and the slider: Full
   rewind (the first step, loading older visits as needed), Step back, Play or
   Pause, Step forward and Full forward (the newest). The icons never move; one
-  that cannot act is off. The words beside the slider, Latest, Load older
-  visits and the timeline's Re-run from here… are gone. A status on the graph's
-  top-left says "● Live" (a running Workflow following new steps), "Latest"
-  (an ended run at its end) or "Replay · 19:11:51 · pr_ready visit 1", and a
-  fit keeps the graph below it.
+  that cannot act is off. On a touch screen (a tablet too) they are 44 px. The
+  words beside the slider, Latest, Load older visits and the timeline's Re-run
+  from here… are gone. A status on the graph's top-left says "● Live" (a
+  running Workflow following new steps), "Latest" (an ended run at its end) or
+  "Replay · 19:11:51 · pr_ready visit 1". A screen reader hears it when the
+  mode changes or after a step you moved to, not on each step Play shows. Fit
+  keeps the graph clear of the status and of the zoom controls, even in a short
+  graph. Full rewind reaches the start only when every older page is read; if
+  a page fails or it stops after 25 pages, it shows the oldest step loaded and
+  says "the start could not be loaded" (press it again to go on). A newer
+  timeline control, a node selected or Full forward cancels a rewind still
+  loading.
 - Portal: a Workflow's Re-run split (⟳ ▾) is two icons at the end of its
   second header row, in the style of VS Code's debug toolbar: Step re-run
-  ("Re-run from <node> (visit n)…" for the step selected, or the step a replay
-  shows; off until a step is selected) and Full re-run (Run again…, Restart in
-  the success colour) at the right end. The Node panel no longer has Re-run
+  ("Re-run from <node> (visit n)…") and Full re-run (Run again…, Restart in
+  the success colour) at the right end. Step re-run uses the node you selected;
+  only with no node selected does it use the step a replay shows. It is off
+  when neither applies. The timeline no longer selects a node. The Node panel no longer has Re-run
   from here…; the failure banner keeps its own.
 - Portal: selecting a node (a click, a tap, a second tap or the keyboard) only
   selects it. The Node, Log and Variables panel opens only from its tabs (Panes
@@ -42,7 +50,9 @@
   shape, so colour is never the only cue. Panes opens the bottom sheet at the pane shown
   last and moves the focus to its tab; Node, Log and Variables are tabs inside
   it, and the row of tabs under the graph is gone. The Definition view has the
-  same two rows (Rev, YAML, Compare, Start…, Delete… and Panes in the second), and
+  same two rows (Rev in the first, next to the Definition picker; YAML,
+  Compare, Start…, Delete… and Panes in the second; a package's Make a copy and
+  Use it for the next Workflow, when both apply, behind one Package icon), and
   the Workflows list has Start… in its header. The graph's controls are one
   strip at its bottom-right corner: Zoom out, Zoom in, Fit and ⓘ for the
   definition's notes, without the React Flow label. At 390 × 844, maximized, the graph of a running Workflow grows from

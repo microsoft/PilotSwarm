@@ -13346,6 +13346,11 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-wf-tab .ps-wf-body > .ps-wf-bar .ps-mini-button { min-height: 44px; }
   .ps-wf-tab .ps-wf-bar.is-run > .ps-wf-rerun-chip,
   .ps-wf-tab .ps-wf-bar.is-run > [data-field="spawned-by"] { line-height: 42px; padding-block: 0; }
+  /* Review header-two-rows R3-6: the timeline's buttons and slider are 44 px targets on any touch screen (a tablet in the
+     desktop layout too). */
+  .ps-wf-tab .ps-wf-replay .ps-mini-button,
+  .ps-wf-tab .ps-wf-replay .ps-mini-button.ps-workflow-tool-button { min-width: 44px; min-height: 44px; }
+  .ps-wf-tab .ps-wf-replay .ps-wf-replay-range { min-height: 44px; }
   /* A 511 px pane of a 1024 px touch tablet: the bigger targets fit one row when the gaps narrow. */
   @container wf-tab (max-width: 599.98px) {
     .ps-wf-body > .ps-wf-bar.is-run:not(.is-compact) { gap: 4px; padding-inline: 2px; }
@@ -13884,6 +13889,10 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
 .ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-picker-group > .ps-wf-picker.is-faced { flex: 1 1 auto; min-width: 44px; max-width: 100%; }
 .ps-wf-tab.is-compact .ps-wf-bar.is-def-actions .ps-wf-picker-face { width: 100%; min-width: 0; padding-inline: 8px; gap: 4px; }
 .ps-wf-tab.is-compact .ps-wf-bar.is-def-actions > .ps-wf-panes { margin-left: auto; }
+/* Review header-two-rows R3-4: a phone's Package icon opens Make a copy and Use it for the next Workflow under the row. */
+.ps-wf-tab.is-compact .ps-wf-bar.is-def-actions { position: relative; }
+.ps-wf-package { display: inline-flex; }
+.ps-wf-package-pop .ps-wf-package-item { min-height: 44px; min-width: 44px; max-width: 100%; text-align: left; white-space: normal; }
 /* Review header-two-rows F1: a phone's row shows "Rev 3" after the state while it has the room; a narrower phone keeps it in
    the state's details. */
 .ps-wf-tab.is-compact .ps-wf-bar.is-run.is-compact > .ps-wf-bar-lead {
