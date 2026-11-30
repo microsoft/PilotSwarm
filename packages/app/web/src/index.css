@@ -13885,6 +13885,17 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-modal .ps-wf-label,
   .ps-modal .ps-wf-field > label { font-size: calc((1em + 1px) * 0.92 - 1px); }
   .ps-modal .ps-modal-field-label { font-size: 11px; }
+  /* 0.9em of the text before the 1 px came off, less 1 px (review D12). */
+  .ps-modal .ps-wf-rerun-schema > pre { font-size: calc((1em + 1px) * 0.9 - 1px); }
+}
+/* Review D8 (round 6): on ANY touch screen (a tablet too), every dialog field is 16 px or more, so iOS does not zoom
+   when it takes focus. Separate from the phone's type scale: tablet text keeps its size. Specific enough to beat a
+   field's own class (.ps-canvas-slot-select at 0.82rem, .ps-budget-input at 13 px). */
+@media (pointer: coarse) {
+  :is(.ps-modal, .ps-link-modal, .ps-share-modal, .ps-canvas-share-dialog, .ps-budget-sheet, .ps-moa-dialog, .ps-motd-dialog)
+    :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+    font-size: max(16px, 1em);
+  }
 }
 /* Ruling 2026-11-30 01:07Z: the other dialog shells (Link copied, Manage session, Share canvas, the budget sheets; MoA's in
    moa.css) are 1 px smaller on phones too. One token, --ps-dialog-shrink (1 px on a phone, absent elsewhere), takes the
@@ -13904,12 +13915,12 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   /* Link copied and Manage session (rem sizes). */
   :is(.ps-link-modal, .ps-share-modal) .ps-share-modal-head { font-size: calc(1.25rem - var(--ps-dialog-shrink)); }
   :is(.ps-link-modal, .ps-share-modal) .ps-link-warn { font-size: calc(0.96rem - var(--ps-dialog-shrink)); }
-  :is(.ps-link-modal, .ps-share-modal) :is(.ps-share-section-sub, .ps-share-section-label, .ps-share-radio-hint, .ps-share-grant-access, .ps-share-foot-hint) {
+  :is(.ps-link-modal, .ps-share-modal) :is(.ps-share-section-sub, .ps-share-section-label, .ps-share-radio-hint, .ps-share-grant-access, .ps-share-foot-hint, .ps-share-suggestion-email) {
     font-size: calc(0.89rem - var(--ps-dialog-shrink));
   }
   :is(.ps-link-modal, .ps-share-modal) .ps-link-origin-label { font-size: calc(0.82rem - var(--ps-dialog-shrink)); }
   :is(.ps-share-modal, .ps-canvas-share-dialog) .ps-manage-tab,
-  .ps-share-modal :is(.ps-manage-model-current, .ps-share-grant-name, .ps-share-radio) { font-size: calc(1.04rem - var(--ps-dialog-shrink)); }
+  .ps-share-modal :is(.ps-manage-model-current, .ps-share-grant-name, .ps-share-radio, .ps-share-suggestion) { font-size: calc(1.04rem - var(--ps-dialog-shrink)); }
   .ps-share-modal :is(.ps-share-empty, .ps-share-error) { font-size: calc(0.96rem - var(--ps-dialog-shrink)); }
   /* Share canvas (its own scale). */
   .ps-canvas-share-dialog :is(.ps-canvas-share-sub, .ps-canvas-share-check, .ps-canvas-share-error) { font-size: calc(0.84rem - var(--ps-dialog-shrink)); }
@@ -13923,6 +13934,13 @@ select.ps-workflow-input optgroup { background: var(--ps-background); color: var
   .ps-budget-sheet .ps-budget-note { font-size: calc(11.5px - var(--ps-dialog-shrink)); }
   .ps-budget-sheet :is(.ps-budget-sheet-sub, .ps-budget-sub, .ps-budget-field-hint, .ps-budget-sheet-note) { font-size: calc(11px - var(--ps-dialog-shrink)); }
   .ps-budget-sheet .ps-budget-label { font-size: calc(10.5px - var(--ps-dialog-shrink)); }
+  /* Message of the day (review D12): its own px scale, from its phone sizes (20 px heading and 15 px button above). */
+  .ps-motd-dialog { --ps-dialog-shrink: 1px; font-size: calc(14px - var(--ps-dialog-shrink)); }
+  .ps-motd-dialog .ps-motd-markdown :is(h1, h2) { font-size: calc(20px - var(--ps-dialog-shrink)); }
+  .ps-motd-dialog .ps-motd-markdown h3 { font-size: calc((1em + var(--ps-dialog-shrink)) * 1.17 - var(--ps-dialog-shrink)); }
+  .ps-motd-dialog .ps-motd-kicker { font-size: calc(11px - var(--ps-dialog-shrink)); }
+  .ps-motd-dialog .ps-motd-window { font-size: calc(12px - var(--ps-dialog-shrink)); }
+  .ps-motd-dialog .ps-motd-button { font-size: calc(15px - var(--ps-dialog-shrink)); }
   /* A field keeps 16 px, so iOS does not zoom (review D8: Share canvas's 0.82rem policy select and the budget sheet's
      13 px inputs sat under it). */
   :is(.ps-link-modal, .ps-share-modal, .ps-canvas-share-dialog, .ps-budget-sheet) :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
