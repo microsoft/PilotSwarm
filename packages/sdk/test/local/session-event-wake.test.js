@@ -8,6 +8,7 @@ import pg from "pg";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { assert, assertEqual, assertNotNull } from "../helpers/assertions.js";
 import {
+    buildSessionCatalogPgClientConfig,
     PgSessionCatalogProvider,
     PilotSwarmClient,
     PilotSwarmManagementClient,
@@ -21,8 +22,8 @@ describe("Migration 0105 and SessionEventWake", () => {
     it("creates UTC-ms catalog index, 11-arg cms_list_sessions_page updatedAfter filter, and statement-level session_events notify trigger", async () => {
         const env = getEnv();
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
-        const listener = new pg.Client({ connectionString: env.store });
-        const probe = new pg.Client({ connectionString: env.store });
+        const listener = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
+        const probe = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
         let mgmt = null;
 
         try {
@@ -135,7 +136,7 @@ describe("Migration 0105 and SessionEventWake", () => {
             duroxideSchema: env.duroxideSchema,
             factsSchema: env.factsSchema,
         });
-        const listener = new pg.Client({ connectionString: env.store });
+        const listener = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
 
         try {
             await mgmt.start();
@@ -291,9 +292,9 @@ describe("Migration 0105 and SessionEventWake", () => {
             duroxideSchema: env.duroxideSchema,
             factsSchema: env.factsSchema,
         });
-        const listener = new pg.Client({ connectionString: env.store });
-        const connA = new pg.Client({ connectionString: env.store });
-        const connB = new pg.Client({ connectionString: env.store });
+        const listener = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
+        const connA = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
+        const connB = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
 
         try {
             await mgmt.start();
@@ -389,7 +390,7 @@ describe("Migration 0105 and SessionEventWake", () => {
             duroxideSchema: env.duroxideSchema,
             factsSchema: env.factsSchema,
         });
-        const listener = new pg.Client({ connectionString: env.store });
+        const listener = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
 
         try {
             await mgmt.start();
@@ -589,13 +590,18 @@ describe("Migration 0105 and SessionEventWake", () => {
         await poisonBatcher.flush();
         assertEqual(persistedIds.join(","), "1,2,4,5", "valid neighbors of a poison event must be preserved via per-event replay");
 
-        // M5: close() flushes and prevents late enqueues from re-arming timer or writing after close
+        // M5 & M-B3: close() flushes, prevents late enqueues from re-arming timer or writing after close,
+        // and reports late dropped events via onError instead of silently swallowing them.
         const lateWrites = [];
+        const lateErrors = [];
         const closeBatcher = new TurnEventBatcher({
             windowMs: 10,
             maxBatchSize: 32,
             writeBatch: async (events) => {
                 lateWrites.push(...events.map((e) => e.eventType));
+            },
+            onError: (err, events) => {
+                lateErrors.push({ message: err.message, types: events.map((e) => e.eventType) });
             },
         });
         closeBatcher.enqueue({ eventType: "before.close", data: {} });
@@ -604,5 +610,114 @@ describe("Migration 0105 and SessionEventWake", () => {
         closeBatcher.enqueue({ eventType: "after.close.straggler", data: {} });
         await new Promise((r) => setTimeout(r, 40));
         assertEqual(lateWrites.join(","), "before.close", "enqueue after close() must not re-arm timer or write late events");
+        assertEqual(lateErrors.length, 1, "enqueue after close() must invoke onError trace");
+        assertEqual(lateErrors[0].types.join(","), "after.close.straggler");
+
+        // I-B2: transient failure skips per-event replay and bounded flushTimeoutMs prevents hangs.
+        let singleFallbacks = 0;
+        const transientDrops = [];
+        const transientBatcher = new TurnEventBatcher({
+            windowMs: 10,
+            maxBatchSize: 32,
+            writeBatch: async () => {
+                const err = new Error("connection terminated unexpectedly");
+                err.code = "57P01";
+                throw err;
+            },
+            writeSingle: async () => {
+                singleFallbacks += 1;
+            },
+            onError: (_err, events) => {
+                transientDrops.push(events.length);
+            },
+        });
+        transientBatcher.enqueue({ eventType: "tool.execution_start", data: { id: 1 } });
+        transientBatcher.enqueue({ eventType: "tool.execution_start", data: { id: 2 } });
+        transientBatcher.enqueue({ eventType: "tool.execution_start", data: { id: 3 } });
+        await transientBatcher.flush();
+        assertEqual(singleFallbacks, 0, "transient batch error must NOT replay per-event");
+        assertEqual(transientDrops.join(","), "3", "transient batch error must report dropped slice once");
+
+        const timeoutErrors = [];
+        let releaseHang;
+        const hangPromise = new Promise((r) => { releaseHang = r; });
+        const hungBatcher = new TurnEventBatcher({
+            windowMs: 5,
+            maxBatchSize: 32,
+            flushTimeoutMs: 60,
+            writeBatch: () => hangPromise,
+            onError: (err) => { timeoutErrors.push(err.message); },
+        });
+        hungBatcher.enqueue({ eventType: "tool.execution_start", data: { id: 1 } });
+        const t0 = Date.now();
+        await hungBatcher.close();
+        const elapsedMs = Date.now() - t0;
+        releaseHang();
+        assert(elapsedMs < 500, `bounded close() must return after flushTimeoutMs (took ${elapsedMs}ms)`);
+        assert(timeoutErrors.some((m) => m.includes("timed out")), "timed-out flush must report via onError");
     });
+
+    it("I-B1: cms_record_epoch_committed and cms_record_regenerated uphold sessions->advisory lock order with zero 40P01 deadlock", async () => {
+        const env = getEnv();
+        const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);
+        const connA = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
+        const connB = new pg.Client(buildSessionCatalogPgClientConfig({ store: env.store }));
+        const s = `"${env.cmsSchema.replace(/"/g, '""')}"`;
+
+        try {
+            await catalog.initialize();
+            await connA.connect();
+            await connB.connect();
+
+            const sid = `i-b1-lock-order-${Date.now()}`;
+            await catalog.createSession(sid, { title: "Lock order test" });
+
+            // Verify both functions exist with FOR UPDATE lock before INSERT in pg_proc.
+            const { rows: defs } = await connA.query(
+                `SELECT p.proname, pg_get_functiondef(p.oid) AS def
+                   FROM pg_proc p
+                   JOIN pg_namespace n ON n.oid = p.pronamespace
+                  WHERE n.nspname = $1
+                    AND p.proname IN ('cms_record_epoch_committed', 'cms_record_regenerated')`,
+                [env.cmsSchema],
+            );
+            assertEqual(defs.length, 2);
+            for (const row of defs) {
+                const forUpdateIdx = row.def.indexOf("FOR UPDATE");
+                const insertIdx = row.def.indexOf("INSERT INTO");
+                assert(forUpdateIdx > 0 && forUpdateIdx < insertIdx, `${row.proname} must lock sessions FOR UPDATE before INSERT`);
+            }
+
+            // Concurrency stress: run row->event writers against cms_record_epoch_committed and cms_record_regenerated.
+            await Promise.all([
+                (async () => {
+                    for (let i = 0; i < 8; i++) {
+                        await connA.query("BEGIN");
+                        await connA.query(`SELECT 1 FROM ${s}.sessions WHERE session_id = $1 FOR UPDATE`, [sid]);
+                        await connA.query(
+                            `INSERT INTO ${s}.session_events (session_id, event_type, data) VALUES ($1, 'assistant.message', $2::jsonb)`,
+                            [sid, JSON.stringify({ step: i })],
+                        );
+                        await connA.query("COMMIT");
+                    }
+                })(),
+                (async () => {
+                    for (let i = 0; i < 4; i++) {
+                        await connB.query(
+                            `SELECT ${s}.cms_record_epoch_committed($1, $2::jsonb)`,
+                            [sid, JSON.stringify({ attemptId: `att-e-${i}`, toEpoch: i + 1 })],
+                        );
+                        await connB.query(
+                            `SELECT ${s}.cms_record_regenerated($1, $2::jsonb)`,
+                            [sid, JSON.stringify({ attemptId: `att-r-${i}`, stats: { iter: i } })],
+                        );
+                    }
+                })(),
+            ]);
+        } finally {
+            await connA.end().catch(() => {});
+            await connB.end().catch(() => {});
+            await catalog.close().catch(() => {});
+        }
+    }, TIMEOUT);
 });

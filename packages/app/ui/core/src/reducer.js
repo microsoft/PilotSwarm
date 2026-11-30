@@ -2438,7 +2438,9 @@ function baseReducer(state, action) {
             const countedById = applyActiveDescendantCounts(byId);
             const rowStatusById = applyRowVisualStatuses(state.sessions.byId, countedById, nowMs);
             const mergedSessions = Object.values(rowStatusById);
-            const hasExistingOrder = Object.keys(state.sessions.orderById || {}).length > 0;
+            const hasExistingOrder = Object.keys(state.sessions.orderById || {}).length > 0
+                && state.sessions.listingSeen === true
+                && !state.sessions.orderProvisional;
             const initialCollapsedIds = collectDefaultCollapsedSessionIds(mergedSessions);
             const previousCollapsedIdsExplicit = Boolean(state.sessions.collapsedIdsExplicit);
             const {
@@ -2469,6 +2471,7 @@ function baseReducer(state, action) {
                 flat,
                 orderById,
                 nextOrderOrdinal,
+                orderProvisional: state.sessions.listingSeen !== true,
             };
             const selection = applyVisibleSessionSelection(state, nextSessions);
             return {
@@ -2705,9 +2708,11 @@ function baseReducer(state, action) {
                     if (!state.sessions.byId[id]) { anyChanged = true; break; }
                 }
             }
-            if (!anyChanged) return state;
+            if (!anyChanged && state.sessions.listingSeen === true && !state.sessions.orderProvisional) return state;
             const mergedSessions = Object.values(rowStatusById);
-            const hasExistingOrder = Object.keys(state.sessions.orderById || {}).length > 0;
+            const hasExistingOrder = Object.keys(state.sessions.orderById || {}).length > 0
+                && state.sessions.listingSeen === true
+                && !state.sessions.orderProvisional;
             const initialCollapsedIds = collectDefaultCollapsedSessionIds(mergedSessions);
             const previousCollapsedIdsExplicit = Boolean(state.sessions.collapsedIdsExplicit);
             const {
@@ -2777,6 +2782,7 @@ function baseReducer(state, action) {
                 collapsedIdsExplicit,
                 openTerminatedIds,
                 listingSeen: true,
+                orderProvisional: false,
                 pinnedIds: survivingPins,
                 selectedIds: survivingSelected,
                 selectMode: state.sessions.selectMode && survivingSelected.length > 0,

@@ -50,7 +50,7 @@ import { mergePromptSections } from "./prompt-layering.js";
 import { approvePermissionForSession } from "./permissions.js";
 import { formatSessionTimestamp, sessionTimestampMillis } from "./session-list-timestamps.js";
 import { formatSessionOwnerLabel, getSessionOwnerKind, matchesSessionOwnerFilters } from "./session-owner-utils.js";
-import { cmsRetryBestEffort, cmsRetryCritical } from "./cms-retry.js";
+import { cmsRetryBestEffort, cmsRetryCritical, isTransientCmsError } from "./cms-retry.js";
 import {
     archiveName,
     artifactExists,
@@ -114,6 +114,7 @@ const SYSTEM_AGENT_IDS = new Set(["pilotswarm", "sweeper", "resourcemgr", "facts
 const TURN_EVENT_BATCH_WINDOW_MS = 12;
 const TURN_EVENT_BATCH_MAX_SIZE = 32;
 const TURN_EVENT_BATCH_MAX_SLICE_SIZE = 128;
+const TURN_EVENT_BATCH_FLUSH_TIMEOUT_MS = 10_000;
 const TURN_EVENT_IMMEDIATE_FLUSH_TYPES = new Set([
     "session.wait_started",
     "session.input_required_started",
@@ -139,6 +140,8 @@ export interface TurnEventBatcherOptions {
     windowMs?: number;
     maxBatchSize?: number;
     maxWriteSliceSize?: number;
+    flushTimeoutMs?: number;
+    isTransientError?: (err: unknown) => boolean;
     writeBatch: (events: { eventType: string; data: unknown }[]) => Promise<unknown>;
     writeSingle?: (event: { eventType: string; data: unknown }) => Promise<unknown>;
     onError?: (err: unknown, events: { eventType: string; data: unknown }[]) => void;
@@ -152,16 +155,20 @@ export interface TurnEventBatcherOptions {
  * within `windowMs` (default 12 ms), and drives a single-pump writer loop so
  * events arriving while a DB write or retry is in flight accumulate into one
  * bounded follow-up slice (up to `maxWriteSliceSize`, default 128) instead of
- * multiplying serial retry windows. On batch failure with `slice.length > 1`,
- * replays the slice event-by-event so one invalid payload cannot drop valid
- * neighbors. Call `await flush()` before recovery-path direct writes and
- * `await close()` before `completeTurnWriteback` so no late straggler re-arms
- * a timer or lands after `session.turn_completed`.
+ * multiplying serial retry windows. On non-transient batch failure with
+ * `slice.length > 1`, replays the slice event-by-event so one invalid payload
+ * cannot drop valid neighbors; on transient exhaustion, drops and reports the
+ * slice once instead of serializing 128 single timeouts. Call `await flush()`
+ * before recovery-path direct writes and `await close()` before
+ * `completeTurnWriteback` so no late straggler re-arms a timer or lands after
+ * `session.turn_completed`.
  */
 export class TurnEventBatcher {
     private readonly windowMs: number;
     private readonly maxBatchSize: number;
     private readonly maxWriteSliceSize: number;
+    private readonly flushTimeoutMs: number;
+    private readonly isTransientError: (err: unknown) => boolean;
     private readonly writeBatch: (events: { eventType: string; data: unknown }[]) => Promise<unknown>;
     private readonly writeSingle?: (event: { eventType: string; data: unknown }) => Promise<unknown>;
     private readonly onError?: (err: unknown, events: { eventType: string; data: unknown }[]) => void;
@@ -180,6 +187,8 @@ export class TurnEventBatcher {
             this.maxBatchSize,
             options.maxWriteSliceSize ?? TURN_EVENT_BATCH_MAX_SLICE_SIZE,
         );
+        this.flushTimeoutMs = Math.max(1, options.flushTimeoutMs ?? TURN_EVENT_BATCH_FLUSH_TIMEOUT_MS);
+        this.isTransientError = options.isTransientError ?? isTransientCmsError;
         this.writeBatch = options.writeBatch;
         this.writeSingle = options.writeSingle;
         this.onError = options.onError;
@@ -187,11 +196,14 @@ export class TurnEventBatcher {
     }
 
     enqueue(event: { eventType: string; data: unknown }): void {
-        if (this.closed) return;
         const snapshot = {
             eventType: event.eventType,
             data: snapshotEventData(event.data),
         };
+        if (this.closed) {
+            this.onError?.(new Error("TurnEventBatcher is closed; late event dropped"), [snapshot]);
+            return;
+        }
         this.pendingBuffer.push(snapshot);
         const isImmediate = TURN_EVENT_IMMEDIATE_FLUSH_TYPES.has(snapshot.eventType);
         if (isImmediate) {
@@ -256,7 +268,10 @@ export class TurnEventBatcher {
         try {
             await this.writeBatch(slice);
         } catch (batchErr) {
-            if (slice.length <= 1) {
+            // Only replay event-by-event for non-transient errors (e.g. invalid
+            // payload/constraint). On transient outage exhaustion, report once
+            // and drop the slice instead of serializing up to 128 timeouts.
+            if (slice.length <= 1 || this.isTransientError(batchErr)) {
                 this.onError?.(batchErr, slice);
                 return;
             }
@@ -274,15 +289,46 @@ export class TurnEventBatcher {
         }
     }
 
-    async flush(): Promise<void> {
+    async flush(timeoutMs: number = this.flushTimeoutMs): Promise<void> {
         this.flushRequested = true;
+        const deadline = Date.now() + Math.max(1, timeoutMs);
         try {
             while (this.pendingBuffer.length > 0 || this.pumpPromise) {
                 if (!this.pumpPromise && this.pendingBuffer.length > 0) {
                     this._startPump();
                 }
-                if (this.pumpPromise) {
-                    await this.pumpPromise;
+                const activePump = this.pumpPromise;
+                if (!activePump) break;
+                const remainingMs = deadline - Date.now();
+                if (remainingMs <= 0) {
+                    this.onError?.(
+                        new Error(`TurnEventBatcher flush timed out after ${timeoutMs}ms`),
+                        this.pendingBuffer.slice(),
+                    );
+                    break;
+                }
+                let timedOut = false;
+                let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+                try {
+                    await Promise.race([
+                        activePump,
+                        new Promise<void>((resolve) => {
+                            timeoutHandle = setTimeout(() => {
+                                timedOut = true;
+                                resolve();
+                            }, remainingMs);
+                            (timeoutHandle as any).unref?.();
+                        }),
+                    ]);
+                } finally {
+                    if (timeoutHandle) clearTimeout(timeoutHandle);
+                }
+                if (timedOut) {
+                    this.onError?.(
+                        new Error(`TurnEventBatcher flush timed out after ${timeoutMs}ms`),
+                        this.pendingBuffer.slice(),
+                    );
+                    break;
                 }
             }
         } finally {
@@ -290,13 +336,13 @@ export class TurnEventBatcher {
         }
     }
 
-    async close(): Promise<void> {
+    async close(timeoutMs: number = this.flushTimeoutMs): Promise<void> {
         this.closed = true;
         if (this.timer) {
             clearTimeout(this.timer);
             this.timer = null;
         }
-        await this.flush();
+        await this.flush(timeoutMs);
     }
 
     dispose(): void {
@@ -4811,7 +4857,6 @@ export function registerActivities(
                             `[runTurn.onEvent] dropped ${events.length} event(s) (${events.map((e) => e.eventType).join(",")}) for session=${input.sessionId}: ${(err as any)?.message ?? err}`,
                         );
                     },
-                    onFlushPromise: trackEventWrite,
                 })
                 : null;
             const drainPendingEventWrites = async () => {

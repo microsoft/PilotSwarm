@@ -171,6 +171,8 @@ PERFORM pg_notify(
 | `polling = true` (query in flight) | `wake(maxSeq)` arrives mid-query | Set `pollPending = true`; before clearing `polling`, loop and re-query `afterSeq = lastSeenSeq` so zero wakes drop. |
 | `liveWakeConnected = true` | Periodic safety timer | Poll every `5,000 ms` (`FALLBACK_POLL_INTERVAL_MS`); revert immediately to `500 ms` if `LISTEN` disconnects. |
 | `livePlane` reconnects (`epoch > 1`) | Socket re-established after drop | Invoke `wake(null)` on all subscribed session handles to replay any events committed while disconnected. |
+| `lastSeenSeq = 0` (initial tail) | First non-empty poll (`> 200` rows) | Deliver the latest `200`-event tail snapshot; older rows remain available via history pagination. |
+| `getSessionEvents` throws | Transient DB read error | Log and retain `lastSeenSeq`; the next wake or fallback timer retries the same cursor cleanly. |
 
 - **Shared Portal PG Pools & Retired-Version Send Guard (`NodeSdkTransport`):**
   - `PilotSwarmManagementClient` stores `_provider` on `start()` and exposes `_sharedClientStorage()`.

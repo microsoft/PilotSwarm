@@ -140,7 +140,27 @@ export function usePortalAuth(authConfig) {
                 return;
             }
 
-            const provider = await createBrowserAuthProvider(authConfig);
+            let provider;
+            try {
+                provider = await createBrowserAuthProvider(authConfig);
+            } catch (error) {
+                if (!active) return;
+                providerRef.current = null;
+                setState({
+                    loading: false,
+                    provider: authConfig.provider,
+                    authEnabled: Boolean(authConfig.enabled),
+                    signedIn: false,
+                    forbidden: false,
+                    account: null,
+                    accessToken: null,
+                    principal: null,
+                    authorization: null,
+                    error: error?.message || String(error),
+                    config: authConfig,
+                });
+                return;
+            }
             if (!active) return;
             if (!provider) {
                 providerRef.current = null;

@@ -4366,12 +4366,23 @@ function workflowOwnerMarkRun() {
     return { text: ` ${WORKFLOW_SESSION_GLYPH}`, color: "gray", role: "workflowOwner", title: WORKFLOW_OWNER_MARK_TITLE };
 }
 
-export function selectChatPaneChrome(state, options = {}) {
-    const session = selectActiveSession(state);
+export function selectSessionCollapseBadgeCount(state, sessionId) {
+    if (!sessionId) return 0;
     const sessionsById = state.sessions?.byId || {};
     const sessionsFlat = Array.isArray(state.sessions?.flat) ? state.sessions.flat : [];
     const totalDescendantCounts = getTotalDescendantCounts(sessionsById);
     const visibleDescendantCounts = getVisibleDescendantCounts(sessionsFlat, sessionsById);
+    const entry = sessionsFlat.find((item) => item.sessionId === sessionId);
+    const totalDescendants = totalDescendantCounts.get(sessionId) || 0;
+    const visibleDescendants = visibleDescendantCounts.get(sessionId) || 0;
+    const hiddenDescendants = Math.max(0, totalDescendants - visibleDescendants);
+    return entry?.collapsed ? totalDescendants : hiddenDescendants;
+}
+
+export function selectChatPaneChrome(state, options = {}) {
+    const session = selectActiveSession(state);
+    const sessionsById = state.sessions?.byId || {};
+    const sessionsFlat = Array.isArray(state.sessions?.flat) ? state.sessions.flat : [];
     const compactSecondaryMeta = shouldCompactPaneTitleMetadata(options?.width);
 
     if (!session) {
@@ -4393,10 +4404,19 @@ export function selectChatPaneChrome(state, options = {}) {
     );
 
     // OF-S2-5: the session's title says it has grown Workflows, as its list row does.
-    if (!session.isSystem && sessionGrowsWorkflows(state, session.sessionId)) title.push(workflowOwnerMarkRun());
+    const growsWorkflows = typeof options?.growsWorkflows === "boolean"
+        ? options.growsWorkflows
+        : sessionGrowsWorkflows(state, session.sessionId);
+    if (!session.isSystem && growsWorkflows) title.push(workflowOwnerMarkRun());
 
-    const activeEntry = sessionsFlat.find((entry) => entry.sessionId === session.sessionId);
-    const collapseBadge = getCollapseBadge(session.sessionId, activeEntry, totalDescendantCounts, visibleDescendantCounts);
+    const collapseBadge = Number.isFinite(options?.collapseBadgeCount)
+        ? (options.collapseBadgeCount > 0 ? { text: `[+${options.collapseBadgeCount}]`, color: "cyan" } : null)
+        : (() => {
+            const totalDescendantCounts = getTotalDescendantCounts(sessionsById);
+            const visibleDescendantCounts = getVisibleDescendantCounts(sessionsFlat, sessionsById);
+            const activeEntry = sessionsFlat.find((entry) => entry.sessionId === session.sessionId);
+            return getCollapseBadge(session.sessionId, activeEntry, totalDescendantCounts, visibleDescendantCounts);
+        })();
     if (collapseBadge) {
         title.push({ text: ` ${collapseBadge.text}`, color: collapseBadge.color });
     }

@@ -464,3 +464,17 @@ test("honors res.flushHeaders immediately (M1) and sets Vary / preserves Cache-C
         await srv.close();
     }
 });
+
+test("packages/app/package.json files and deploy/Dockerfile.portal both ship web/compression.js", () => {
+    const testDir = path.dirname(new URL(import.meta.url).pathname);
+    const appPkg = JSON.parse(fs.readFileSync(path.resolve(testDir, "../../package.json"), "utf8"));
+    assert.ok(
+        Array.isArray(appPkg.files) && appPkg.files.includes("web/compression.js"),
+        "packages/app/package.json files must include web/compression.js",
+    );
+    const dockerfilePortal = fs.readFileSync(path.resolve(testDir, "../../../../deploy/Dockerfile.portal"), "utf8");
+    assert.ok(
+        dockerfilePortal.includes("packages/app/web/compression.js"),
+        "deploy/Dockerfile.portal COPY must include packages/app/web/compression.js",
+    );
+});

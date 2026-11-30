@@ -1,5 +1,61 @@
 import React from "react";
 
+export class LazySurfaceErrorBoundary extends React.Component {
+    constructor(props) {
+        super(props);
+        this.state = { error: null };
+    }
+
+    static getDerivedStateFromError(error) {
+        return { error: error || new Error("Failed to load view") };
+    }
+
+    render() {
+        if (this.state.error) {
+            const label = this.props.label || "view";
+            return React.createElement(
+                "div",
+                {
+                    className: "ps-lazy-error-banner",
+                    role: "alert",
+                    style: {
+                        padding: "12px 16px",
+                        margin: "8px",
+                        borderRadius: "6px",
+                        border: "1px solid var(--ps-border, #444)",
+                        background: "var(--ps-panel-bg, #161b22)",
+                        color: "var(--ps-text, #e6edf3)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "12px",
+                        fontSize: "13px",
+                    },
+                },
+                React.createElement(
+                    "span",
+                    null,
+                    `Unable to load ${label}. A newer portal build may be available.`,
+                ),
+                React.createElement(
+                    "button",
+                    {
+                        type: "button",
+                        className: "ps-btn",
+                        onClick: () => {
+                            if (typeof window !== "undefined" && window.location) {
+                                window.location.reload();
+                            }
+                        },
+                    },
+                    "Reload",
+                ),
+            );
+        }
+        return this.props.children;
+    }
+}
+
 const RemoteWorkflowTab = React.lazy(() => import("./workflow-tab.js").then((m) => ({ default: m.WorkflowTab })));
 const RemoteWorkspacePane = React.lazy(() => import("./workspace-pane.js").then((m) => ({ default: m.WorkspacePane })));
 const RemoteMotdSplash = React.lazy(() => import("./motd.js").then((m) => ({ default: m.MotdSplash })));
@@ -7,21 +63,41 @@ const RemoteMotdAdminPanel = React.lazy(() => import("./motd.js").then((m) => ({
 const RemoteFeatureFlagsPanel = React.lazy(() => import("./feature-flags-panel.js").then((m) => ({ default: m.FeatureFlagsPanel })));
 
 export function WorkflowTab(props) {
-    return React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteWorkflowTab, props));
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Workflow view" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteWorkflowTab, props)),
+    );
 }
 
 export function WorkspacePane(props) {
-    return React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteWorkspacePane, props));
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Workspace view" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteWorkspacePane, props)),
+    );
 }
 
 export function MotdSplash(props) {
-    return React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteMotdSplash, props));
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Announcement view" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteMotdSplash, props)),
+    );
 }
 
 export function MotdAdminPanel(props) {
-    return React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteMotdAdminPanel, props));
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Announcement settings" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteMotdAdminPanel, props)),
+    );
 }
 
 export function FeatureFlagsPanel(props) {
-    return React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteFeatureFlagsPanel, props));
+    return React.createElement(
+        LazySurfaceErrorBoundary,
+        { label: "Feature flags" },
+        React.createElement(React.Suspense, { fallback: null }, React.createElement(RemoteFeatureFlagsPanel, props)),
+    );
 }

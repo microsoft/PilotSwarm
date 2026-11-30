@@ -6,7 +6,7 @@ import React from "react";
 const LazyMoaWorkspace = React.lazy(() => import("./moa/MoaWorkspace.jsx").then((m) => ({ default: m.MoaWorkspace })));
 const LazyMobileZen = React.lazy(() => import("./moa/MoaWorkspace.jsx").then((m) => ({ default: m.MobileZen })));
 import { createPortal } from "react-dom";
-import { createWebPilotSwarmController, PilotSwarmWebApp, CogGlyph, setPortalLinkOrigins, setPortalWorkspaceFiles, themeSoundPlayer } from "pilotswarm/ui-react";
+import { createWebPilotSwarmController, PilotSwarmWebApp, LazySurfaceErrorBoundary, CogGlyph, setPortalLinkOrigins, setPortalWorkspaceFiles, themeSoundPlayer } from "pilotswarm/ui-react";
 import { jsonMergePatch } from "pilotswarm-sdk/api";
 import { getTheme, matchesMobileViewport } from "pilotswarm/ui-core";
 import { selectSessionFilterExceptionNotice, selectStatusBar } from "pilotswarm/ui-core";
@@ -829,8 +829,20 @@ function PortalWorkspace({ auth, portal, shellStyle }) {
             }),
         React.createElement("main", { className: "portal-main" },
             React.createElement(PilotSwarmWebApp, { controller, suspended: moa.active || moa.mobileZen, moa, viewNavigation }),
-            moa.mobileZen ? React.createElement(React.Suspense, { fallback: null }, React.createElement(LazyMobileZen, { controller, onClose: moa.closeMobileZen, drafts: moa.zenDrafts, createTransport: createPanelTransport })) : null,
-            moa.loaded ? React.createElement(React.Suspense, { fallback: null }, React.createElement(LazyMoaWorkspace, { controller, moa, viewNavigation, visible: moa.active, createTransport: createPanelTransport })) : null),
+            moa.mobileZen
+                ? React.createElement(
+                    LazySurfaceErrorBoundary,
+                    { label: "Zen view" },
+                    React.createElement(React.Suspense, { fallback: null }, React.createElement(LazyMobileZen, { controller, onClose: moa.closeMobileZen, drafts: moa.zenDrafts, createTransport: createPanelTransport })),
+                )
+                : null,
+            moa.loaded
+                ? React.createElement(
+                    LazySurfaceErrorBoundary,
+                    { label: "Master of Agents" },
+                    React.createElement(React.Suspense, { fallback: null }, React.createElement(LazyMoaWorkspace, { controller, moa, viewNavigation, visible: moa.active, createTransport: createPanelTransport })),
+                )
+                : null),
     );
 }
 

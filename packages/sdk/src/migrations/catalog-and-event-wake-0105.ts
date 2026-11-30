@@ -12,6 +12,12 @@
  *    allocating `NEW.seq` from the sequence so concurrent writers for the same
  *    `session_id` always commit in strictly monotonic `seq` order (eliminating
  *    out-of-order commit gaps behind `lastSeenSeq`).
+ *    Global lock-ordering invariant across all CMS writers: acquire the
+ *    `sessions` row lock (`FOR UPDATE`) BEFORE inserting into `session_events`
+ *    (which acquires the per-session advisory lock in this trigger), and before
+ *    updating `session_metrics`. Replaces `cms_record_epoch_committed` and
+ *    `cms_record_regenerated` to uphold this exact lock order and prevent
+ *    `40P01` lock-order deadlocks with concurrent turn-control/session writers.
  * 4. Installs a statement-level `AFTER INSERT` trigger on `session_events`
  *    (`REFERENCING NEW TABLE AS inserted_rows FOR EACH STATEMENT`) so every
  *    writer (`cms_record_events`, `cms_turn_start`, `cms_complete_turn_writeback`,
@@ -221,5 +227,82 @@ CREATE TRIGGER trg_session_events_notify
     REFERENCING NEW TABLE AS inserted_rows
     FOR EACH STATEMENT
     EXECUTE FUNCTION ${s}.cms_notify_session_events();
+
+-- Lock-order invariant: take sessions row FOR UPDATE before INSERT INTO session_events
+-- (which takes the per-session advisory lock in trg_session_events_seq_order).
+CREATE OR REPLACE FUNCTION ${s}.cms_record_epoch_committed(
+    p_session_id TEXT,
+    p_payload    JSONB
+) RETURNS BIGINT AS $$
+DECLARE
+    v_existing BIGINT;
+    v_seq      BIGINT;
+BEGIN
+    PERFORM 1 FROM ${s}.sessions WHERE session_id = p_session_id FOR UPDATE;
+
+    SELECT e.seq INTO v_existing
+    FROM ${s}.session_events e
+    WHERE e.session_id = p_session_id
+      AND e.event_type = 'session.epoch_committed'
+      AND e.data->>'attemptId' = p_payload->>'attemptId'
+    ORDER BY e.seq DESC
+    LIMIT 1;
+    IF v_existing IS NOT NULL THEN
+        RETURN v_existing;
+    END IF;
+
+    INSERT INTO ${s}.session_events (session_id, event_type, data)
+    VALUES (p_session_id, 'session.epoch_committed', p_payload)
+    RETURNING seq INTO v_seq;
+
+    UPDATE ${s}.sessions
+    SET transcript_epoch = COALESCE(NULLIF(p_payload->>'toEpoch', ''), '0')::int,
+        last_regenerated_at = NOW(),
+        updated_at = NOW()
+    WHERE session_id = p_session_id;
+
+    INSERT INTO ${s}.session_metrics (session_id, regen_count)
+    VALUES (p_session_id, 1)
+    ON CONFLICT (session_id) DO UPDATE
+    SET regen_count = COALESCE(${s}.session_metrics.regen_count, 0) + 1,
+        updated_at = NOW();
+
+    RETURN v_seq;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ${s}.cms_record_regenerated(
+    p_session_id TEXT,
+    p_payload    JSONB
+) RETURNS BIGINT AS $$
+DECLARE
+    v_existing BIGINT;
+    v_seq      BIGINT;
+BEGIN
+    PERFORM 1 FROM ${s}.sessions WHERE session_id = p_session_id FOR UPDATE;
+
+    SELECT e.seq INTO v_existing
+    FROM ${s}.session_events e
+    WHERE e.session_id = p_session_id
+      AND e.event_type = 'session.regenerated'
+      AND e.data->>'attemptId' = p_payload->>'attemptId'
+    ORDER BY e.seq DESC
+    LIMIT 1;
+    IF v_existing IS NOT NULL THEN
+        RETURN v_existing;
+    END IF;
+
+    INSERT INTO ${s}.session_events (session_id, event_type, data)
+    VALUES (p_session_id, 'session.regenerated', p_payload)
+    RETURNING seq INTO v_seq;
+
+    UPDATE ${s}.session_metrics
+    SET last_regen_stats = p_payload->'stats',
+        updated_at = NOW()
+    WHERE session_id = p_session_id;
+
+    RETURN v_seq;
+END;
+$$ LANGUAGE plpgsql;
 `;
 }

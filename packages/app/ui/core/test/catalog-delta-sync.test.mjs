@@ -138,12 +138,13 @@ test("incremental updatedAfter delta sync upserts changes, prunes deletedAt rows
     assert.ok(store.getState().sessions.byId["s-1"]);
     assert.ok(store.getState().sessions.byId["s-2"]);
 
-    // Delta poll (ticks 1..5): sends updatedAfter + includeDeleted: true.
+    // Delta poll (ticks 1..5): sends updatedAfter (15s overlap) + includeDeleted: true
+    // and also refreshes session groups in parallel.
     calls.length = 0;
     tickMode = "delta-update-and-delete";
     await controller.pollCatalogTick();
     assert.ok(calls.length >= 2);
-    assert.ok(calls.every((c) => c.includeDeleted === true && Number.isFinite(c.updatedAfter) && c.updatedAfter === 18_000));
+    assert.ok(calls.every((c) => c.includeDeleted === true && Number.isFinite(c.updatedAfter) && c.updatedAfter === 5_000));
 
     const afterDelta = store.getState();
     assert.equal(afterDelta.sessions.byId["s-1"]?.title, "Session 1 Updated");
@@ -254,4 +255,181 @@ test("transport without listSessionsPage falls back cleanly to listSessions()", 
     await controller.refreshSessions();
     assert.equal(legacyCalls, 1);
     assert.ok(store.getState().sessions.byId["legacy-1"]);
+});
+
+test("C-A1: in-flight cold-boot backfill survives competing pollCatalogTick and user refreshSessions calls", async () => {
+    const page2Gate = deferred();
+    let page2Calls = 0;
+    let groupCalls = 0;
+
+    const page1Sessions = [
+        { sessionId: "s-1", title: "Session 1", status: "idle", updatedAt: 10_000 },
+        { sessionId: "s-2", title: "Session 2", status: "idle", updatedAt: 9_000 },
+    ];
+    const page2Sessions = [
+        { sessionId: "s-3", title: "Session 3", status: "idle", updatedAt: 8_000 },
+        { sessionId: "s-4", title: "Session 4", status: "idle", updatedAt: 7_000 },
+    ];
+
+    const transport = {
+        async start() {},
+        async stop() {},
+        async listSessionGroups() {
+            groupCalls += 1;
+            return [{ groupId: "g-1", title: "Folder 1" }];
+        },
+        async listSessionsPage({ cursor, systemFilter }) {
+            if (systemFilter === "only") return { sessions: [], hasMore: false, nextCursor: null };
+            if (!cursor) {
+                return {
+                    sessions: page1Sessions,
+                    hasMore: true,
+                    nextCursor: { updatedAt: 9_000, sessionId: "s-2" },
+                };
+            }
+            page2Calls += 1;
+            await page2Gate.promise;
+            return { sessions: page2Sessions, hasMore: false, nextCursor: null };
+        },
+        async getSession() { return null; },
+        async getSessionEvents() { return []; },
+        subscribeSession: () => () => {},
+    };
+
+    const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+    const controller = new PilotSwarmUiController({ store, transport });
+
+    // 1. Cold boot returns after page 1 while page 2 is held.
+    await controller.refreshSessions();
+    assert.equal(store.getState().sessions.listingSeen, false);
+    assert.ok(controller._catalogBackfillPromise, "backfill should be in flight");
+
+    // 2. While page 2 is still in flight, a periodic tick and a user auto-refresh
+    //    arrive, plus a brand-new session is merged locally.
+    await controller.pollCatalogTick();
+    store.dispatch({
+        type: "sessions/merged",
+        session: { sessionId: "s-created-mid-boot", title: "Created Mid Boot", status: "running", updatedAt: 11_000 },
+    });
+    await controller.refreshSessions({ mode: "auto" });
+
+    // Backfill must NOT have been cancelled or restarted.
+    assert.equal(page2Calls, 1, "background backfill must not be restarted by competing refreshes");
+    assert.ok(controller._catalogBackfillPromise, "original backfill must remain in flight");
+
+    // 3. Release page 2 and await backfill completion.
+    const backfill = controller._catalogBackfillPromise;
+    page2Gate.resolve();
+    await backfill;
+
+    const finalState = store.getState();
+    assert.equal(controller._catalogBackfillPromise, null, "backfill handle cleared on completion");
+    assert.equal(finalState.sessions.listingSeen, true, "listingSeen must flip true deterministically");
+    assert.ok(finalState.sessions.byId["s-3"], "page 2 session s-3 must be present");
+    assert.ok(finalState.sessions.byId["s-4"], "page 2 session s-4 must be present");
+    assert.ok(finalState.sessions.byId["s-created-mid-boot"], "session created mid-backfill must be preserved");
+    assert.ok(groupCalls >= 1);
+});
+
+test("I-A2: initialPageSeed followed by full sessions/loaded yields identical orderById to direct sessions/loaded", () => {
+    const allSessions = Array.from({ length: 8 }, (_, idx) => ({
+        sessionId: `s-${idx}`,
+        title: `Session ${idx}`,
+        status: "idle",
+        createdAt: (idx + 1) * 1000,
+        updatedAt: (idx + 1) * 1000,
+    }));
+    // Page 1 is the newest 4 sessions (s-7..s-4); full load has s-7..s-0.
+    const descSessions = [...allSessions].reverse();
+    const page1 = descSessions.slice(0, 4);
+
+    const directState = appReducer(createInitialState({ mode: "remote" }), {
+        type: "sessions/loaded",
+        sessions: descSessions,
+    });
+
+    let seededState = createInitialState({ mode: "remote" });
+    seededState = appReducer(seededState, {
+        type: "sessions/initialPageSeed",
+        sessions: page1,
+    });
+    assert.equal(seededState.sessions.listingSeen, false);
+    assert.equal(seededState.sessions.orderProvisional, true);
+
+    seededState = appReducer(seededState, {
+        type: "sessions/loaded",
+        sessions: descSessions,
+    });
+    assert.equal(seededState.sessions.listingSeen, true);
+    assert.equal(seededState.sessions.orderProvisional, false);
+    assert.deepEqual(
+        seededState.sessions.orderById,
+        directState.sessions.orderById,
+        "orderById after initialPageSeed -> sessions/loaded must match direct sessions/loaded",
+    );
+});
+
+test("delta ticks refresh session groups and tick 6 full reconcile forces active session detail sync (M-A9)", async () => {
+    let groupFetches = 0;
+    let detailFetches = [];
+    let currentGroups = [{ groupId: "g-1", title: "Alpha" }];
+
+    const transport = {
+        async start() {},
+        async stop() {},
+        async listSessionGroups() {
+            groupFetches += 1;
+            return currentGroups;
+        },
+        async listSessionsPage({ systemFilter, updatedAfter }) {
+            if (systemFilter === "only") return { sessions: [], hasMore: false, nextCursor: null };
+            if (updatedAfter != null) return { sessions: [], hasMore: false, nextCursor: null };
+            return {
+                sessions: [
+                    { sessionId: "s-active", title: "Active Idle", status: "idle", updatedAt: 50_000 },
+                    { sessionId: "s-other", title: "Other Idle", status: "idle", updatedAt: 49_000 },
+                ],
+                hasMore: false,
+                nextCursor: null,
+            };
+        },
+        async getSession(id) {
+            detailFetches.push(id);
+            return { sessionId: id, title: id, status: "idle", updatedAt: id === "s-active" ? 50_000 : 49_000 };
+        },
+        async getSessionEvents() { return []; },
+        subscribeSession: () => () => {},
+    };
+
+    const store = createStore(appReducer, createInitialState({ mode: "remote" }));
+    const controller = new PilotSwarmUiController({ store, transport });
+    await controller.refreshSessions();
+    store.dispatch({ type: "sessions/selected", sessionId: "s-active" });
+    store.dispatch({
+        type: "history/set",
+        sessionId: "s-active",
+        history: { chat: [], activity: [], events: [], lastSeq: 0 },
+    });
+    await controller.syncSessionDetail("s-active");
+    await controller.syncSessionDetail("s-other");
+    controller.attachActiveSession("s-active");
+    await Promise.resolve();
+
+    // Delta tick 1: updates folder list in parallel and skips idle detail sync.
+    groupFetches = 0;
+    detailFetches = [];
+    currentGroups = [{ groupId: "g-1", title: "Alpha" }, { groupId: "g-2", title: "Beta" }];
+    await controller.pollCatalogTick();
+    assert.equal(groupFetches, 1, "delta tick must refresh session groups");
+    assert.ok(store.getState().sessions.byId["group:g-2"], "new folder must appear on delta tick");
+    assert.ok(!detailFetches.includes("s-active"), "delta tick skips unchanged idle active detail");
+
+    // Ticks 2..5 stay delta; tick 6 runs full reconciliation and forces active detail sync.
+    for (let t = 2; t <= 5; t += 1) {
+        await controller.pollCatalogTick();
+    }
+    detailFetches = [];
+    await controller.pollCatalogTick(); // tick 6 (mode === "full")
+    assert.ok(detailFetches.includes("s-active"), "tick 6 full reconcile must force selected session detail sync");
+    assert.ok(!detailFetches.includes("s-other"), "tick 6 still skips unchanged idle non-active sidebar rows");
 });

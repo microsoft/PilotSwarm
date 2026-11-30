@@ -72,6 +72,8 @@ import {
     selectChatLines,
     selectTranscriptBlocks,
     selectChatPaneChrome,
+    selectSessionCollapseBadgeCount,
+    sessionGrowsWorkflows,
     selectOutboxOverlayBlocks,
     selectCanvasView,
     selectFileBrowserItems,
@@ -2387,6 +2389,17 @@ const Line = React.memo(function Line({ line, theme, className = "" }) {
     if (line.canvasAction) {
         return React.createElement(CanvasActionLine, { line, theme });
     }
+    if (line.kind === "codeFence") {
+        const isDiff = isDiffLanguage(line.language);
+        return React.createElement("section", {
+            className: `ps-md-code-block ps-chat-code-block${isDiff ? " is-diff" : ""}`,
+        },
+            React.createElement("div", { className: "ps-md-code-header" }, line.language || "text"),
+            React.createElement("pre", { className: "ps-md-code-pre" },
+                React.createElement("code", null, isDiff
+                    ? renderDiffCode(line.content || "", theme)
+                    : renderHighlightedCode(line.content || "", line.language, theme))));
+    }
     if (line.kind === "runs") {
         return React.createElement("div", { className: lineClassName },
             React.createElement(Runs, { runs: line.runs, theme }));
@@ -2405,6 +2418,7 @@ const Line = React.memo(function Line({ line, theme, className = "" }) {
 function lineText(line) {
     if (!line) return "";
     if (line.kind === "runs") return runsToText(line.runs);
+    if (line.kind === "codeFence") return String(line.content || "");
     return String(line.text || "");
 }
 
@@ -8439,48 +8453,6 @@ const LiveActivityStickyStrip = React.memo(function LiveActivityStickyStrip({ co
         lines.map((line, index) => React.createElement(Line, { key: `bottom-sticky:${index}`, line, theme })));
 });
 
-const chatCatalogIndexCache = new WeakMap();
-function getChatCatalogIndex(byId) {
-    if (!byId || typeof byId !== "object") {
-        return { workflowParents: null, descendantCounts: null };
-    }
-    const cached = chatCatalogIndexCache.get(byId);
-    if (cached) return cached;
-    const workflowParents = new Set();
-    const descendantCounts = new Map();
-    for (const candidate of Object.values(byId)) {
-        if (!candidate) continue;
-        if (candidate.sessionKind === "workflow" && candidate.parentSessionId) {
-            workflowParents.add(candidate.parentSessionId);
-        }
-        if (candidate.parentSessionId) {
-            let cur = candidate;
-            const seen = new Set();
-            while (cur?.parentSessionId && !seen.has(cur.sessionId)) {
-                seen.add(cur.sessionId);
-                descendantCounts.set(cur.parentSessionId, (descendantCounts.get(cur.parentSessionId) || 0) + 1);
-                cur = byId[cur.parentSessionId];
-            }
-        }
-    }
-    const entry = { workflowParents, descendantCounts };
-    chatCatalogIndexCache.set(byId, entry);
-    return entry;
-}
-
-const flatEntryMapCache = new WeakMap();
-function getFlatEntryMap(flat) {
-    if (!Array.isArray(flat)) return null;
-    const cached = flatEntryMapCache.get(flat);
-    if (cached) return cached;
-    const map = new Map();
-    for (const entry of flat) {
-        if (entry?.sessionId) map.set(entry.sessionId, entry);
-    }
-    flatEntryMapCache.set(flat, map);
-    return map;
-}
-
 function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, showComposer = true, onEnterZen = null, activityInHeader = false, readingColumn = false, workflowLog = false }) {
     const themeId = useControllerSelector(controller, (state) => state.ui.themeId);
     const theme = getTheme(themeId);
@@ -8499,17 +8471,20 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
             ? layout.totalWidth
             : layout.leftWidth;
         const contentWidth = Math.max(20, paneWidth - 4);
-        let activeCollapsed = false;
-        let activeHiddenDescendantCount = 0;
-        let activeHasWorkflowChild = false;
-        if (activeSessionId && activeSession && !activeSessionIsGroup) {
-            const index = getChatCatalogIndex(state.sessions.byId);
-            const flatMap = getFlatEntryMap(state.sessions.flat);
-            const activeEntry = flatMap?.get(activeSessionId);
-            activeCollapsed = Boolean(activeEntry?.collapsed);
-            activeHasWorkflowChild = Boolean(index.workflowParents?.has(activeSessionId));
-            activeHiddenDescendantCount = activeCollapsed ? (index.descendantCounts?.get(activeSessionId) || 0) : 0;
-        }
+        const activeCollapseBadgeCount = activeSessionId && activeSession && !activeSessionIsGroup
+            ? selectSessionCollapseBadgeCount(state, activeSessionId)
+            : 0;
+        const activeGrowsWorkflows = Boolean(
+            activeSessionId
+            && activeSession
+            && !activeSessionIsGroup
+            && !activeSession.isSystem
+            && sessionGrowsWorkflows(state, activeSessionId),
+        );
+        const activeInputPolicy = activeSessionId ? state.ui.workflowInputPolicies?.[activeSessionId] || null : null;
+        const activeControllingSession = activeInputPolicy?.controllingSessionId
+            ? state.sessions.byId[activeInputPolicy.controllingSessionId] || null
+            : null;
         return {
             activeSessionId,
             activeSession,
@@ -8534,12 +8509,12 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
             // so background updates to other sessions never re-render the transcript.
             sessionsById: activeSessionIsGroup ? state.sessions.byId : null,
             sessionsFlat: activeSessionIsGroup ? state.sessions.flat : null,
-            activeCollapsed,
-            activeHiddenDescendantCount,
-            activeHasWorkflowChild,
+            activeCollapseBadgeCount,
+            activeGrowsWorkflows,
+            activeControllingSession,
             inspectorTab: state.ui.inspectorTab,
             // The session's recorded input policy: its question card says whether people may answer (T116).
-            activeInputPolicy: activeSessionId ? state.ui.workflowInputPolicies?.[activeSessionId] || null : null,
+            activeInputPolicy,
             // Review SF-D5: stored workflow test notices show only while the server says test mode is on.
             workflowTestMode: state.ui.workflowTestMode === true,
             // OF-S2-5: the session's title says when it has grown Workflows (its definitions read here).
@@ -8570,20 +8545,9 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
             flat = [];
             if (viewState.activeSessionId && viewState.activeSession) {
                 byId[viewState.activeSessionId] = viewState.activeSession;
-                if (viewState.activeHasWorkflowChild) {
-                    byId[`__wf_marker__:${viewState.activeSessionId}`] = {
-                        sessionId: `__wf_marker__:${viewState.activeSessionId}`,
-                        parentSessionId: viewState.activeSessionId,
-                        sessionKind: "workflow",
-                    };
-                }
-                if (viewState.activeCollapsed) {
-                    flat.push({ sessionId: viewState.activeSessionId, collapsed: true });
-                    for (let i = 0; i < viewState.activeHiddenDescendantCount; i += 1) {
-                        const stubId = `__collapsed_child__:${i}`;
-                        byId[stubId] = { sessionId: stubId, parentSessionId: viewState.activeSessionId };
-                    }
-                }
+            }
+            if (viewState.activeControllingSession?.sessionId) {
+                byId[viewState.activeControllingSession.sessionId] = viewState.activeControllingSession;
             }
         }
         return {
@@ -8617,9 +8581,7 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
         };
     }, [
         logHistory,
-        viewState.activeCollapsed,
-        viewState.activeHasWorkflowChild,
-        viewState.activeHiddenDescendantCount,
+        viewState.activeControllingSession,
         viewState.activeInputPolicy,
         viewState.activeOutbox,
         viewState.activeSession,
@@ -8641,8 +8603,22 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
     const [measuredCols, panelRef] = useMeasuredPaneColumns();
     const contentWidth = measuredCols ?? viewState.contentWidth;
     const chrome = React.useMemo(
-        () => selectChatPaneChrome(selectorState, { width: contentWidth }),
-        [selectorState, contentWidth],
+        () => selectChatPaneChrome(selectorState, {
+            width: contentWidth,
+            ...(viewState.activeSessionIsGroup
+                ? {}
+                : {
+                    collapseBadgeCount: viewState.activeCollapseBadgeCount,
+                    growsWorkflows: viewState.activeGrowsWorkflows,
+                }),
+        }),
+        [
+            selectorState,
+            contentWidth,
+            viewState.activeSessionIsGroup,
+            viewState.activeCollapseBadgeCount,
+            viewState.activeGrowsWorkflows,
+        ],
     );
     const titleRight = !workflowLog && chrome.titleRight
         ? React.createElement(AnimatedTitleRight, {
@@ -8682,6 +8658,7 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
         : null;
     const liveActivityFooter = !activityInHeader && !workflowLog
         ? React.createElement(LiveActivityStickyStrip, {
+            key: viewState.activeSessionId || "none",
             controller,
             sessionId: viewState.activeSessionId,
             theme,

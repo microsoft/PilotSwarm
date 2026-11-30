@@ -3030,6 +3030,9 @@ export class PilotSwarmUiController {
     async stop() {
         this._featureRefreshSerial = (this._featureRefreshSerial || 0) + 1;
         this._featureUserSerial = (this._featureUserSerial || 0) + 1;
+        this._catalogBackfillSeq = (this._catalogBackfillSeq || 0) + 1;
+        this._catalogBackfillPromise = null;
+        this._backfillGoneIds = null;
         for (const timer of this._liveTurnIdleTimers?.values() || []) clearTimeout(timer);
         this._liveTurnIdleTimers?.clear();
         for (const timer of this._outboxRecheckTimers || []) clearTimeout(timer);
@@ -3085,6 +3088,7 @@ export class PilotSwarmUiController {
         if (isVirtualSessionRowId(sessionId)) return;
         // An older in-flight catalog read must not undo an access revocation.
         this.sessionRefreshSeq = (this.sessionRefreshSeq || 0) + 1;
+        if (this._backfillGoneIds) this._backfillGoneIds.add(sessionId);
         if (this.activeSessionSubscriptionId === sessionId) {
             this.detachActiveSession();
         }
@@ -3139,8 +3143,9 @@ export class PilotSwarmUiController {
 
     async pollCatalogTick() {
         if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-        // Do not queue more catalog traffic behind a slow periodic read.
-        if (this.catalogPollInFlight) return;
+        // Do not queue more catalog traffic behind a slow periodic read or an
+        // in-flight cold-boot background backfill.
+        if (this.catalogPollInFlight || this._catalogBackfillPromise) return;
         this.catalogPollInFlight = true;
         try {
             this.catalogPollTickCount = (this.catalogPollTickCount || 0) + 1;
@@ -3171,6 +3176,10 @@ export class PilotSwarmUiController {
         // its members reflow to the top level, and the next tick puts it back.
         // That is the flicker. Stamp each run and let only the newest apply.
         const refreshSeq = (this.sessionRefreshSeq = (this.sessionRefreshSeq || 0) + 1);
+        if (mode === "full") {
+            // An explicit full refresh supersedes any in-flight cold-boot backfill.
+            this._catalogBackfillSeq = (this._catalogBackfillSeq || 0) + 1;
+        }
         const preRefreshState = this.getState();
         const recoveringConnection = !preRefreshState.connection.connected || Boolean(preRefreshState.connection.error);
         const shouldClearRefreshFailureBanner = preRefreshState.ui.statusText === SESSION_REFRESH_FAILED_STATUS;
@@ -3179,7 +3188,7 @@ export class PilotSwarmUiController {
         const pendingIntent = preRefreshState.sessions.navigationIntent;
 
         // Incremental delta path: steady-state ticks 1..5 of every 6 ticks fetch
-        // only rows updated since catalogHighWaterMs (with a 2s safety overlap)
+        // only rows updated since catalogHighWaterMs (with a 15s safety overlap)
         // plus soft-deleted tombstones (includeDeleted: true). Tick 6 runs a full
         // catalog reconciliation to prune revoked shares or side-table changes.
         const canDeltaSync = mode === "delta"
@@ -3189,11 +3198,22 @@ export class PilotSwarmUiController {
             && pendingIntent?.status !== "pending";
 
         if (canDeltaSync) {
-            const updatedAfter = Math.max(1, Number(this.catalogHighWaterMs) - 2000);
-            const deltaRaw = await loadSessionCatalog(this.transport, {
-                includeDeleted: true,
-                updatedAfter,
-            });
+            const updatedAfter = Math.max(1, Number(this.catalogHighWaterMs) - 15_000);
+            const deltaGroupRowsPromise = typeof this.transport.listSessionGroups === "function"
+                ? Promise.resolve().then(() => this.transport.listSessionGroups())
+                    .then(groups => (Array.isArray(groups) ? groups : []).map(sessionGroupToRow).filter(Boolean))
+                    .catch(error => {
+                        console.warn(`[PilotSwarmUi] session-group fetch failed, keeping the known folders: ${error?.message || error}`);
+                        return null;
+                    })
+                : Promise.resolve(null);
+            const [deltaRaw, pendingGroupRows] = await Promise.all([
+                loadSessionCatalog(this.transport, {
+                    includeDeleted: true,
+                    updatedAfter,
+                }),
+                deltaGroupRowsPromise,
+            ]);
             const deltaSessions = deltaRaw.map(normalizeSessionListRow);
             if (refreshSeq !== this.sessionRefreshSeq) return;
             this.recordCatalogHighWater(deltaSessions);
@@ -3219,6 +3239,10 @@ export class PilotSwarmUiController {
                 if (deltaSessions.length > 0) {
                     this.dispatch({ type: "sessions/deltaLoaded", sessions: deltaSessions });
                 }
+                if (pendingGroupRows) {
+                    const nextSessions = Object.values(this.getState().sessions.byId);
+                    this.dispatch({ type: "sessions/groupsLoaded", groups: pendingGroupRows, sessions: nextSessions });
+                }
             });
             if (deletedActive) {
                 this.handleSessionGone(previousActive);
@@ -3231,6 +3255,7 @@ export class PilotSwarmUiController {
                 previousActive,
                 previousNavigationGeneration,
                 isSteadyPoll: true,
+                forceActiveDetailSync: false,
             });
             return;
         }
@@ -3249,6 +3274,7 @@ export class PilotSwarmUiController {
         // render page 1 + any deep-link target immediately while draining pages
         // 2..N in the background without flipping listingSeen prematurely.
         const canFastColdBoot = !preRefreshState.sessions.listingSeen
+            && mode !== "full"
             && typeof this.transport.listSessionsPage === "function";
 
         let sessions = null;
@@ -3282,45 +3308,76 @@ export class PilotSwarmUiController {
                     this.dispatch({ type: "sessions/initialPageSeed", sessions: seedSessions });
                 });
 
-                const seedExtraRows = seedSessions.filter((row) => !page1.sessions.some((p) => p?.sessionId === row?.sessionId));
-                this._catalogBackfillPromise = (async () => {
-                    const [moreOnly, moreExclude] = await Promise.all([
-                        page1.hasMoreOnly
-                            ? loadSessionCatalogPages(this.transport, "only", { startCursor: page1.nextCursorOnly })
-                            : Promise.resolve([]),
-                        page1.hasMoreExclude
-                            ? loadSessionCatalogPages(this.transport, "exclude", { startCursor: page1.nextCursorExclude })
-                            : Promise.resolve([]),
-                    ]);
-                    if (refreshSeq !== this.sessionRefreshSeq) return;
-                    const fullSessions = dedupeCatalogRows([
-                        ...page1.onlySessions,
-                        ...moreOnly,
-                        ...page1.excludeSessions,
-                        ...moreExclude,
-                        ...seedExtraRows,
-                    ]).map(normalizeSessionListRow);
-                    this.recordCatalogHighWater(fullSessions);
-                    this.batch(() => {
-                        const canvasSeed = [];
-                        for (const row of fullSessions) {
-                            for (const c of Array.isArray(row?.canvases) ? row.canvases : []) {
-                                canvasSeed.push({ sessionId: row.sessionId, slot: c.slot, name: c.name, latestRev: c.latestRev, sizeBytes: c.sizeBytes });
-                            }
+                // Start a single background backfill with its own sequence so
+                // concurrent auto-refreshes (e.g. user actions) cannot cancel
+                // or restart the drain. Only mode === "full" or stop() cancels it.
+                if (!this._catalogBackfillPromise) {
+                    const backfillSeq = (this._catalogBackfillSeq = (this._catalogBackfillSeq || 0) + 1);
+                    const backfillGoneIds = new Set();
+                    this._backfillGoneIds = backfillGoneIds;
+                    const seedExtraRows = seedSessions.filter((row) => !page1.sessions.some((p) => p?.sessionId === row?.sessionId));
+                    const backfillPromise = (async () => {
+                        const [moreOnly, moreExclude] = await Promise.all([
+                            page1.hasMoreOnly
+                                ? loadSessionCatalogPages(this.transport, "only", { startCursor: page1.nextCursorOnly })
+                                : Promise.resolve([]),
+                            page1.hasMoreExclude
+                                ? loadSessionCatalogPages(this.transport, "exclude", { startCursor: page1.nextCursorExclude })
+                                : Promise.resolve([]),
+                        ]);
+                        if (backfillSeq !== this._catalogBackfillSeq) return;
+                        const currentById = this.getState().sessions.byId || {};
+                        const fetched = dedupeCatalogRows([
+                            ...page1.onlySessions,
+                            ...moreOnly,
+                            ...page1.excludeSessions,
+                            ...moreExclude,
+                            ...seedExtraRows,
+                        ]).map(normalizeSessionListRow);
+                        const fetchedIds = new Set(fetched.map((row) => row?.sessionId).filter(Boolean));
+                        // Preserve any sessions created or fetched into the store while
+                        // the background backfill was draining, while respecting deletions.
+                        const concurrentlyAdded = [];
+                        for (const row of Object.values(currentById)) {
+                            if (!row?.sessionId || row.isGroup || isVirtualSessionRowId(row.sessionId)) continue;
+                            if (backfillGoneIds.has(row.sessionId) || fetchedIds.has(row.sessionId)) continue;
+                            concurrentlyAdded.push(row);
                         }
-                        if (canvasSeed.length) this.dispatch({ type: "canvas/seed", entries: canvasSeed });
-                        this.dispatch({ type: "sessions/loaded", sessions: fullSessions });
-                    });
-                    this.refreshBudgetPausesIfStale(fullSessions).catch(() => {});
-                    this.refreshOpenSessionOwnerFilterModal();
-                })().catch((error) => {
-                    console.warn(`[PilotSwarmUi] background catalog backfill failed: ${error?.message || error}`);
-                });
+                        const fullSessions = [
+                            ...fetched.filter((row) => row?.sessionId && !backfillGoneIds.has(row.sessionId)),
+                            ...concurrentlyAdded,
+                        ];
+                        this.recordCatalogHighWater(fullSessions);
+                        this.batch(() => {
+                            const canvasSeed = [];
+                            for (const row of fullSessions) {
+                                for (const c of Array.isArray(row?.canvases) ? row.canvases : []) {
+                                    canvasSeed.push({ sessionId: row.sessionId, slot: c.slot, name: c.name, latestRev: c.latestRev, sizeBytes: c.sizeBytes });
+                                }
+                            }
+                            if (canvasSeed.length) this.dispatch({ type: "canvas/seed", entries: canvasSeed });
+                            this.dispatch({ type: "sessions/loaded", sessions: fullSessions });
+                        });
+                        this.refreshBudgetPausesIfStale(fullSessions).catch(() => {});
+                        this.refreshOpenSessionOwnerFilterModal();
+                    })()
+                        .catch((error) => {
+                            console.warn(`[PilotSwarmUi] background catalog backfill failed: ${error?.message || error}`);
+                        })
+                        .finally(() => {
+                            if (this._catalogBackfillSeq === backfillSeq) {
+                                this._catalogBackfillPromise = null;
+                                this._backfillGoneIds = null;
+                            }
+                        });
+                    this._catalogBackfillPromise = backfillPromise;
+                }
 
                 await this._finalizePostCatalogRefresh({
                     previousActive,
                     previousNavigationGeneration,
                     isSteadyPoll: false,
+                    forceActiveDetailSync: false,
                 });
                 return;
             }
@@ -3370,6 +3427,7 @@ export class PilotSwarmUiController {
             previousActive,
             previousNavigationGeneration,
             isSteadyPoll: mode === "full",
+            forceActiveDetailSync: mode === "full",
         });
     }
 
@@ -3424,7 +3482,7 @@ export class PilotSwarmUiController {
         return resolved;
     }
 
-    async _finalizePostCatalogRefresh({ previousActive, previousNavigationGeneration, isSteadyPoll = false }) {
+    async _finalizePostCatalogRefresh({ previousActive, previousNavigationGeneration, isSteadyPoll = false, forceActiveDetailSync = false }) {
         const selected = this.getState().sessions.activeSessionId;
         const syncedIds = new Set();
         if (selected) {
@@ -3465,7 +3523,7 @@ export class PilotSwarmUiController {
             if (!hasLiveSub) {
                 this.attachActiveSession(selected);
             }
-            if (!isSteadyPoll || this.shouldSyncSessionDetail(selected)) {
+            if (!isSteadyPoll || forceActiveDetailSync || this.shouldSyncSessionDetail(selected)) {
                 await this.syncSessionDetail(selected).catch(() => {});
             }
             if (!hasLiveSub || !this.isLiveSessionStreamOpen()) {
