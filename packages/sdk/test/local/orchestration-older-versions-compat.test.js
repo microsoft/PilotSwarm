@@ -16,34 +16,57 @@
  * Run: npx vitest run test/local/orchestration-older-versions-compat.test.js
  */
 import { describe, expect, it } from "vitest";
-import { useSuiteEnv } from "../helpers/local-env.js";
+import { testTime, useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
 import { PilotSwarmManagementClient, defineTool } from "../helpers/local-workers.js";
 import { FIXTURE_PROVIDER, withScriptedModel } from "../helpers/scripted-workers.js";
 import { sessionOrchestrationVersion } from "../helpers/pinned-start.mjs";
 import { DURABLE_SESSION_LATEST_VERSION } from "../../src/index.ts";
+import { RESPONSE_LATEST_KEY } from "../../src/types.ts";
 
-const TIMEOUT = 300_000;
-const TURN_TIMEOUT = 120_000;
+const TIMEOUT = testTime.ms(300_000);
+const TURN_TIMEOUT = testTime.ms(120_000);
+const SWITCH_TIMEOUT = testTime.ms(90_000);
 const getEnv = useSuiteEnv(import.meta.url);
 const RETAINED_OLDER_VERSIONS = ["1.0.82", "1.0.83", "1.0.84", "1.0.85"];
 const UPGRADED_MODEL_NAME = "fixture-model-v2";
 const UPGRADED_QUALIFIED_MODEL = `${FIXTURE_PROVIDER}:${UPGRADED_MODEL_NAME}`;
 
-async function waitForCondition(check, timeoutMs = 60_000, intervalMs = 250) {
+async function waitForCondition(check, timeoutMs = 60_000, intervalMs = 250, describeLastPoll = () => "") {
     const deadline = Date.now() + timeoutMs;
     let lastError;
     while (Date.now() < deadline) {
         try {
             const value = await check();
             if (value) return value;
+            lastError = undefined;
         } catch (err) {
             lastError = err;
         }
         await new Promise((resolve) => setTimeout(resolve, intervalMs));
     }
-    if (lastError) throw lastError;
-    throw new Error(`Condition did not become truthy within ${timeoutMs}ms`);
+    const lastPoll = describeLastPoll();
+    throw new Error(
+        `Condition did not become truthy within ${timeoutMs}ms`
+            + (lastPoll ? `; last poll: ${lastPoll}` : "")
+            + (lastError ? `; last error: ${lastError.message}` : ""),
+    );
+}
+
+function parseJsonValue(raw) {
+    if (!raw) return null;
+    return typeof raw === "string" ? JSON.parse(raw) : raw;
+}
+
+/** The session's latest committed reply, read from the orchestration's KV store. */
+async function readLatestResponse(duroxideClient, orchId) {
+    return parseJsonValue(await duroxideClient.getValue(orchId, RESPONSE_LATEST_KEY));
+}
+
+/** The orchestration's published status and reply cursor. Read errors propagate; they never count as idle. */
+async function readPublishedStatus(duroxideClient, orchId) {
+    const customStatus = parseJsonValue((await duroxideClient.getStatus(orchId))?.customStatus);
+    return { status: customStatus?.status ?? null, responseVersion: Number(customStatus?.responseVersion) || 0 };
 }
 
 describe("retained older orchestration versions (1.0.82..1.0.85 -> 1.0.86)", () => {
@@ -173,16 +196,32 @@ describe("retained older orchestration versions (1.0.82..1.0.85 -> 1.0.86)", () 
                             `${version} still on ${version} after Turn 2`,
                         ).toBe(version);
 
-                        // Upgrade handoff: setSessionModel triggers versionedContinueAsNew -> 1.0.86
+                        // Upgrade handoff: setSessionModel triggers versionedContinueAsNew -> 1.0.86.
+                        // The new execution first runs a "Continue on <model>." turn. Wait until its
+                        // reply is published, or Turn 3's sendAndWait takes that reply as its own.
+                        const turn2Response = await readLatestResponse(duroxideClient, orchId);
+                        expect(turn2Response?.content, `${version} Turn 2 reply is the latest response`).toBe(turn2);
+                        const turn2ResponseVersion = turn2Response?.version;
+                        expect(Number.isInteger(turn2ResponseVersion) && turn2ResponseVersion > 0).toBe(true);
+
                         await mgmt.setSessionModel(session.sessionId, UPGRADED_QUALIFIED_MODEL);
 
+                        // The switch's own idle keeps Turn 2's response version, so only the idle published
+                        // after the "Continue on" reply has a greater one. The reply must carry that version.
+                        let lastPoll = {};
                         await waitForCondition(async () => {
-                            const currentVersion = await sessionOrchestrationVersion(client, session.sessionId);
-                            const row = await catalog.getSession(session.sessionId);
-                            return currentVersion === DURABLE_SESSION_LATEST_VERSION
-                                && row?.model === UPGRADED_QUALIFIED_MODEL
-                                && row?.state === "idle";
-                        }, 90_000, 300);
+                            lastPoll = { version: await sessionOrchestrationVersion(client, session.sessionId) };
+                            if (lastPoll.version !== DURABLE_SESSION_LATEST_VERSION) return false;
+                            Object.assign(lastPoll, await readPublishedStatus(duroxideClient, orchId));
+                            if (lastPoll.status !== "idle" || lastPoll.responseVersion <= turn2ResponseVersion) return false;
+                            const latest = await readLatestResponse(duroxideClient, orchId);
+                            lastPoll.latest = latest
+                                ? { version: latest.version, type: latest.type, content: String(latest.content ?? "").slice(0, 80) }
+                                : null;
+                            return latest?.version === lastPoll.responseVersion
+                                && latest.type === "completed"
+                                && String(latest.content ?? "").includes(`MODEL_SWITCH_ACK:${UPGRADED_MODEL_NAME}`);
+                        }, SWITCH_TIMEOUT, 300, () => JSON.stringify({ turn2ResponseVersion, ...lastPoll }));
 
                         const executions = await duroxideClient.listExecutions(orchId);
                         expect(executions.length, `${version} crossed continue-as-new boundary`).toBeGreaterThanOrEqual(2);
