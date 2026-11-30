@@ -606,17 +606,6 @@ function UnderPanel({ controller, panels, panel, onPanel, mobile, children, extr
             if (!closedByBack && window.history.state?.psWorkflowSheet) window.history.back();
         };
     }, [mobile, Boolean(panel)]);
-    // Review F5: on a phone the open sheet covers the graph and the timeline; they leave the Tab order (inert) while it is open.
-    const sheetOpen = mobile && Boolean(panel);
-    React.useLayoutEffect(() => {
-        const sheet = sheetRef.current;
-        if (!sheetOpen || !sheet?.parentElement) return undefined;
-        const covered = [...sheet.parentElement.children].filter(element => element !== sheet && element.matches(".ps-wf-main, .ps-wf-replay"));
-        const focused = typeof document !== "undefined" ? document.activeElement : null;
-        for (const element of covered) element.inert = true;
-        if (focused && covered.some(element => element.contains(focused))) sheet.querySelector('[role="tab"][aria-selected="true"]')?.focus();
-        return () => { for (const element of covered) element.inert = false; };
-    }, [sheetOpen]);
     const opened = React.useRef(false);
     React.useLayoutEffect(() => {
         if (!panes) return;
@@ -749,9 +738,13 @@ function SidePanel({ controller, panels, panel, onPanel, children, extra = null 
  * bars to the bottom; the graph's own column keeps what goes with it (the YAML view, the replay timeline). Otherwise the
  * panel follows the graph, under it, exactly as before.
  */
-export function WorkflowStage({ side, panel, children }) {
+export function WorkflowStage({ side, panel, children, sheet = false, covered = false }) {
     // Spread, not passed as one list, so the graph's parts keep their places (and need no keys) as before.
     const parts = Array.isArray(children) ? children : [children];
+    // Review F5, D3: on a compact phone (`sheet`) the open sheet (`covered`: a pane is shown) covers the graph and the
+    // timeline; one stable wrapper (no box of its own) takes them out of the Tab order while it is open, parts that mount
+    // later too. Elsewhere (a desktop, a tablet) the panel covers nothing, and the parts are as before.
+    if (sheet) return h(React.Fragment, null, h("div", { className: "ps-wf-stage", inert: covered || undefined }, ...parts), panel);
     if (!side) return h(React.Fragment, null, ...parts, panel);
     return h("div", { className: "ps-wf-split", "data-panel-place": "side" }, h("div", { className: "ps-wf-split-graph" }, ...parts), panel);
 }
@@ -861,7 +854,7 @@ function DefinitionView({ controller, definition, tab, setTab, mobile, onStarted
             line.text) : null,
         h(DecisionAvailabilityNotice, { states: graph?.states, decision }),
         notice ? h(WorkflowRunCommandNotice, { controller, sessionId, notice }) : null,
-        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels, panel, mobile, side,
+        h(WorkflowStage, { side, sheet: compact, covered: Boolean(panel), panel: h(BottomPanel, { controller, panels, panel, mobile, side,
             panes: compact ? { id: sheetId, returnRef: panesRef } : null, onPanel },
             panel === "node" ? h(NodeFacts, { node: selected, ...nodeCode, decision })
                 : panel === "test" ? h(TestPanel, { controller, child, runCommand })
@@ -1319,7 +1312,9 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
                     title: stop?.enabled || cancel?.enabled ? workflowTabButtonTip("stop") : (stop?.title ?? cancel?.title ?? null),
                     onClick: () => setStopping(true) }) : null,
                 rerunnable || splitPending ? h(RunAgainSplit, { key: sessionId, start: extraActions, startItem: compact ? runAgain : null, visit: menuVisit,
-                    state: rerunnable ? menuState : { enabled: false, title: "Reading this Workflow…" },
+                    // Review D4: off, and why: still reading, the read failed, or the Workflow has no run to re-run.
+                    state: rerunnable ? menuState : { enabled: false, title: readError ? `This Workflow could not be read: ${readError}`
+                        : readModel ? "This Workflow has no run to re-run." : "Reading this Workflow…" },
                     onRerun: openRerun,
                     action: menuFailure ? "run-again-rerun-failure" : "run-again-rerun",
                     label: menuVisit ? `Re-run from ${frame?.stateId ?? menuNode.id} · visit ${menuVisit.ordinal}…`
@@ -1340,7 +1335,7 @@ export function WorkflowRunView({ controller, definition, workflow, tab, setTab,
         readError ? h("p", { className: "ps-wf-line is-error", role: "alert" }, `This Workflow could not be read: ${readError} `,
             h("button", { type: "button", className: "ps-mini-button", onClick: () => controller.ensureWorkflowReadModel(sessionId, { force: true }) }, "Retry")) : null,
         notice ? h(WorkflowRunCommandNotice, { controller, sessionId, notice }) : null,
-        h(WorkflowStage, { side, panel: h(BottomPanel, { controller, panels: runPanels, panel, mobile, side,
+        h(WorkflowStage, { side, sheet: compact, covered: Boolean(panel), panel: h(BottomPanel, { controller, panels: runPanels, panel, mobile, side,
             panes: compact ? { id: sheetId, returnRef: panesRef } : null, onPanel },
             panel === "node" ? h(RunNodePanel, { controller, child: replayed ? { ...child, nodes } : child, selected, replayFrame: replayed ? frame : null,
                 liveBranchIndex: branchIndex, onLiveBranch: index => setBranchPick({ key: branchKey, index }),
