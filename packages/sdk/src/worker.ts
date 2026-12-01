@@ -323,8 +323,8 @@ export class PilotSwarmWorker {
     private toolRegistry = new Map<string, Tool<any>>();
     /** Worker-level remote compute targets and providers (opt-in, compute-target.ts). */
     private _computeRegistry: ComputeRegistry | null = null;
-    /** stop() disposed the compute providers: this worker cannot start again. */
-    private _computeProvidersDisposed = false;
+    /** The one disposal of the compute providers that stop() started; later and overlapping stops await it. Set: this worker cannot start again. */
+    private _computeProvidersDisposal: Promise<void> | null = null;
     /** Loaded skill directories from plugins + direct config. */
     private _loadedSkillDirs: string[] = [];
     /** Loaded skills by name for agent-declared eager prompt injection. */
@@ -848,7 +848,7 @@ export class PilotSwarmWorker {
     }
 
     private async _start(): Promise<void> {
-        if (this._computeProvidersDisposed) {
+        if (this._computeProvidersDisposal) {
             throw new ComputeTargetError("compute providers were disposed by stop(); create a new worker to start again");
         }
         this._stopRequested = false;
@@ -1458,6 +1458,24 @@ export class PilotSwarmWorker {
         await this._teardown(true);
     }
 
+    /** Disposes the compute providers within a deadline; never rejects. */
+    private async _disposeComputeProviders(registry: ComputeRegistry): Promise<void> {
+        let disposeTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            await Promise.race([
+                registry.disposeAll(),
+                new Promise<void>((_, reject) => {
+                    disposeTimer = setTimeout(() => reject(new Error("compute provider dispose timed out after 10000ms")), 10_000);
+                    disposeTimer.unref?.();
+                }),
+            ]);
+        } catch (err: any) {
+            console.warn(`[PilotSwarmWorker] compute provider dispose failed: ${err?.message ?? err}`);
+        } finally {
+            if (disposeTimer) clearTimeout(disposeTimer);
+        }
+    }
+
     /**
      * Stops the runtime and closes what start() opened. `disposeComputeProviders` is false only for the cleanup of a start that failed: a stop()
      * disposes the providers, and the worker cannot start again.
@@ -1505,23 +1523,10 @@ export class PilotSwarmWorker {
         // while the catalog/provider it uses are still open.
         await this._providerReconciliation;
         await this.sessionManager.shutdown();
-        if (disposeComputeProviders && this._computeRegistry) {
+        if (disposeComputeProviders && this._computeRegistry?.hasProviders()) {
             // A disposed provider is never used again: a later start() of this worker is refused.
-            if (this._computeRegistry.hasProviders()) this._computeProvidersDisposed = true;
-            let disposeTimer: ReturnType<typeof setTimeout> | undefined;
-            try {
-                await Promise.race([
-                    this._computeRegistry.disposeAll(),
-                    new Promise<void>((_, reject) => {
-                        disposeTimer = setTimeout(() => reject(new Error("compute provider dispose timed out after 10000ms")), 10_000);
-                        disposeTimer.unref?.();
-                    }),
-                ]);
-            } catch (err: any) {
-                console.warn(`[PilotSwarmWorker] compute provider dispose failed: ${err?.message ?? err}`);
-            } finally {
-                if (disposeTimer) clearTimeout(disposeTimer);
-            }
+            this._computeProvidersDisposal ??= this._disposeComputeProviders(this._computeRegistry);
+            await this._computeProvidersDisposal;
         }
         // After the runtime drained its activities, so a Stop that arrives
         // during a graceful drain still reaches running turns.

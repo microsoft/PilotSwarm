@@ -1073,6 +1073,36 @@ test("PilotSwarmWorker: a start whose runtime fails to start keeps its compute p
     );
 });
 
+test("PilotSwarmWorker: repeated and overlapping stop() calls dispose the compute providers once", async () => {
+    let disposed = 0;
+    let finishDispose;
+    const disposeGate = new Promise((resolve) => { finishDispose = resolve; });
+    const worker = new PilotSwarmWorker({
+        store: "sqlite::memory:",
+        computeTargets: [sampleTarget({ enabled: false })],
+        computeProviders: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"], async dispose() { disposed += 1; await disposeGate; } }],
+    });
+    worker._buildRuntime = async function () { this.runtime = { async start() {}, async shutdown() {} }; };
+    await worker.start();
+
+    let firstDone = false;
+    const first = worker.stop().then(() => { firstDone = true; });
+    const second = worker.stop();
+    for (let i = 0; i < 20 && disposed === 0; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(disposed, 1, "the first stop is disposing");
+    let secondDone = false;
+    second.then(() => { secondDone = true; });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(firstDone || secondDone, false, "an overlapping stop waits for the disposal in progress");
+    finishDispose();
+    await Promise.all([first, second]);
+    assert.equal(disposed, 1, "overlapping stops dispose once");
+
+    await worker.stop();
+    await worker.stop();
+    assert.equal(disposed, 1, "later stops dispose nothing again");
+});
+
 test("destroySession: a provider is told only about a deleted session, with the target its stored creation config names", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-del-"));
     try {
