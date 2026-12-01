@@ -26,6 +26,11 @@ interface GrantEntry {
 /** How long a deleted session's provider release may hold the delete. */
 const PROVIDER_RELEASE_DEADLINE_MS = 5_000;
 
+/** A turn whose binding was released, or cleared by a shutdown, while it was opening: refused for a retry. */
+export function remoteBindingEnded(): RemoteRuntimeError {
+    return new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE", "the remote runtime this turn was bound to is no longer bound", { terminal: false });
+}
+
 export class RemoteRuntimeHost {
     private readonly bindings = new Map<string, RemoteRuntimeEntry>();
     private readonly grants = new Map<string, GrantEntry>();
@@ -96,6 +101,11 @@ export class RemoteRuntimeHost {
         return this.bindings.has(sessionId);
     }
 
+    /** Whether `token` is still the session's binding: not released, and not cleared by a shutdown. */
+    isBound(sessionId: string, token: RemoteRuntimeBindingToken): boolean {
+        return this.bindings.get(sessionId)?.token === token;
+    }
+
     /** True when the session had a binding or a grant. */
     holds(sessionId: string): boolean {
         return this.bindings.has(sessionId) || this.grants.has(sessionId);
@@ -121,9 +131,7 @@ export class RemoteRuntimeHost {
      * broker (a GitHub Copilot model, or a base URL that is not https or loopback).
      */
     grantModel(sessionId: string, token: RemoteRuntimeBindingToken, providerConfig: Record<string, any>): Record<string, any> {
-        if (this.bindings.get(sessionId)?.token !== token) {
-            throw new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE", "the remote runtime this turn was bound to is no longer bound", { terminal: false });
-        }
+        if (!this.isBound(sessionId, token)) throw remoteBindingEnded();
         const provider = providerConfig.provider as Record<string, any> | undefined;
         const redacted = provider ? redactProviderSecrets(provider, sessionId) : undefined;
         const grant = redacted ? remoteSessionGrant(provider!.baseUrl, redacted.secrets) : null;
