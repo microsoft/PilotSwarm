@@ -7,8 +7,9 @@
  *     workspace, default folders or working directory (createSessionForAgent included); computeTarget null names none, as absent does;
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
  *     scopes remote model grants per session, clears bindings on shutdown(), and never tells a compute provider about a destroy;
- *   - a release forgets only its own turn's warm session and waits for a hung disconnect no longer than its deadline; a model grant ends with
- *     its binding and with an open that fails after it; a binding opened for one compute target is refused to a session on another;
+ *   - a release forgets only its own turn's warm session and waits for a hung disconnect no longer than its deadline, as a later open, a destroy
+ *     and an invalidation do; an open whose binding ends (a shutdown, a release) while it opens publishes no warm session; a model grant ends
+ *     with its binding and with an open that fails after it; a binding opened for one compute target is refused to a session on another;
  *   - a compute provider is told about a deleted session only, with the target its stored creation config names;
  *   - spawn-tool capture and the external workspace check refuse a session on a compute target before any local work, and the workspace
  *     check on a worker with compute targets or providers refuses a session whose placement cannot be read;
@@ -535,6 +536,92 @@ test("SessionManager: a release forgets only its own turn's warm session, and a 
         assert.equal(manager.get("s-race"), null);
         assert.equal(await grantState(manager, "s-race"), "none");
         assert.deepEqual(log, ["disconnect:c1", "disconnect:c2"]);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("SessionManager: an open whose binding ends while its native session opens (a shutdown, a release) publishes no warm session", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-late-"));
+    try {
+        const unavailable = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false;
+        /** A remote client whose native create waits until the test lets it answer. */
+        const pendingClient = (tag, log) => {
+            let started;
+            let finish;
+            const createStarted = new Promise((resolve) => { started = resolve; });
+            const gate = new Promise((resolve) => { finish = resolve; });
+            const client = fakeRemoteClient(tag, log, { createSession: async () => { started(); await gate; } });
+            return { client, createStarted, finish };
+        };
+
+        // A shutdown clears the bindings and the warm sessions without the session lock.
+        const log = [];
+        const stopped = remoteManager(tmpDir);
+        const first = pendingClient("c1", log);
+        stopped.bindRemoteRuntime("s-late", { client: first.client }, { targetId: "target-remote-1" });
+        const opening = stopped.getOrCreate("s-late", REMOTE_TARGET, { turnIndex: 0 });
+        await first.createStarted;
+        await stopped.shutdown();
+        first.finish();
+        await assert.rejects(opening, unavailable);
+        assert.equal(stopped.get("s-late"), null, "no warm handle outlives the shutdown");
+        assert.deepEqual(stopped.activeSessionIds(), []);
+        assert.deepEqual(log, ["disconnect:c1"], "what the open made is disconnected");
+        assert.equal(await grantState(stopped, "s-late"), "none");
+
+        // A release, then the next turn's binding, while the open is in flight: the old open takes nothing of the new turn's.
+        const manager = remoteManager(tmpDir);
+        const second = pendingClient("c2", log);
+        const token = manager.bindRemoteRuntime("s-late", { client: second.client }, { targetId: "target-remote-1" });
+        const released = manager.getOrCreate("s-late", REMOTE_TARGET, { turnIndex: 0 });
+        await second.createStarted;
+        await manager.releaseRemoteRuntime("s-late", token);
+        const next = manager.bindRemoteRuntime("s-late", { client: fakeRemoteClient("c3", log) }, { targetId: "target-remote-1" });
+        second.finish();
+        await assert.rejects(released, unavailable);
+        assert.equal(manager.get("s-late"), null);
+        assert.equal(manager.hasRemoteRuntime("s-late"), true, "the next turn's binding stays");
+        assert.deepEqual(log, ["disconnect:c1", "disconnect:c2"]);
+        const nextWarm = await manager.getOrCreate("s-late", REMOTE_TARGET, { turnIndex: 0 });
+        assert.equal(manager.get("s-late"), nextWarm);
+        assert.equal(await grantState(manager, "s-late"), "granted");
+        await manager.releaseRemoteRuntime("s-late", next);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("SessionManager: a remote handle whose disconnect hangs holds a later open, a destroy or an invalidation no longer than its deadline", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-stale-"));
+    try {
+        const manager = remoteManager(tmpDir);
+        manager.remoteReleaseDeadlineMs = 50;
+        const log = [];
+        const hung = new Promise(() => {});
+        const within = (promise) => Promise.race([promise.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 2_000))]);
+
+        // The same turn opens again: the handle its first open left is stale, and its disconnect never answers.
+        manager.bindRemoteRuntime("s-stale", { client: fakeRemoteClient("c1", log, { disconnect: hung }) }, { targetId: "target-remote-1" });
+        const firstWarm = await manager.getOrCreate("s-stale", REMOTE_TARGET, { turnIndex: 0 });
+        const reopening = manager.getOrCreate("s-stale", REMOTE_TARGET, { turnIndex: 1 });
+        assert.equal(await within(reopening), true, "a stale handle's hung disconnect does not hold the next open");
+        const secondWarm = await reopening;
+        assert.notEqual(secondWarm, firstWarm);
+        assert.equal(manager.get("s-stale"), secondWarm);
+
+        // A destroy ends the binding and its grant, and waits for the hung disconnect no longer than the deadline.
+        assert.equal(await within(manager.destroySession("s-stale")), true, "a hung disconnect does not hold a destroy");
+        assert.equal(manager.get("s-stale"), null);
+        assert.equal(manager.hasRemoteRuntime("s-stale"), false);
+        assert.equal(await grantState(manager, "s-stale"), "none");
+
+        // An invalidation with no deadline of its own gets the remote one.
+        manager.bindRemoteRuntime("s-stale", { client: fakeRemoteClient("c2", log, { disconnect: hung }) }, { targetId: "target-remote-1" });
+        await manager.getOrCreate("s-stale", REMOTE_TARGET, { turnIndex: 2 });
+        assert.equal(await within(manager.invalidateWarmSession("s-stale")), true, "a hung disconnect does not hold an invalidation");
+        assert.equal(manager.get("s-stale"), null);
+        assert.deepEqual(log, ["disconnect:c1", "disconnect:c1", "disconnect:c2"]);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }

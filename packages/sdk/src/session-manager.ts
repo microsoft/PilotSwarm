@@ -22,7 +22,7 @@ import { runtimeMetrics } from "./runtime-metrics.js";
 import type { RemoteRuntimeRequestHandler } from "./compute-runtime.js";
 import { ComputeTargetError, parseSessionComputeTargetRef, type ComputeRegistry, type SessionComputeTargetRef } from "./compute-target.js";
 import { RemoteRuntimeError, type RemoteRuntimeBindOptions, type RemoteRuntimeBinding, type RemoteRuntimeBindingToken } from "./remote-runtime.js";
-import { RemoteRuntimeHost } from "./remote-runtime-host.js";
+import { RemoteRuntimeHost, remoteBindingEnded } from "./remote-runtime-host.js";
 import { REMOTE_CAPTURE_REFUSAL, REMOTE_WORKFLOW_REFUSAL, remoteSessionTools } from "./remote-tool-policy.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
 import { killListedShells, REMOTE_PROCESS_HOST, type ListedShell } from "./process-tree.js";
@@ -100,8 +100,8 @@ const COPILOT_CLIENT_SHUTDOWN_TIMEOUT_MS = 10_000;
 // The wait for a dropped handle's disconnect when its local files are not published (its runtime may be gone).
 const UNPUBLISHED_DESTROY_DEADLINE_MS = 5_000;
 /**
- * How long a remote runtime's release waits for its warm session's disconnect, and a fresh remote open for the delete of the native session the
- * remote held; past it the call settles in the background.
+ * How long the worker waits for a remote runtime's disconnect (a release, a destroy, an invalidation, a stale handle) and for the delete of the native
+ * session the remote held before a fresh one; past it the call settles in the background.
  */
 const REMOTE_RELEASE_DISCONNECT_DEADLINE_MS = 5_000;
 /** The once-per-process warning that a stdio client started with no runtime bound to it (review S7). */
@@ -1297,7 +1297,7 @@ export class SessionManager {
     private workflowToolsClosing = false;
     private workflowToolGeneration = 0;
     private workflowToolSetupDeadlineMs = WORKFLOW_TOOL_SETUP_DEADLINE_MS;
-    /** releaseRemoteRuntime's wait for the disconnect, and a fresh remote open's for its delete (REMOTE_RELEASE_DISCONNECT_DEADLINE_MS). Tests shorten it. */
+    /** The wait for a remote runtime's disconnect or delete (REMOTE_RELEASE_DISCONNECT_DEADLINE_MS). Tests shorten it. */
     private remoteReleaseDeadlineMs = REMOTE_RELEASE_DISCONNECT_DEADLINE_MS;
     /** Per workflow session, the lease that holds its native tool session from its setup until its teardown succeeded (E1b-R1). */
     private workflowToolHolders = new Map<string, WorkflowToolLease>();
@@ -3965,12 +3965,9 @@ export class SessionManager {
         let copilotSession: CopilotSession;
 
         if (remoteRuntime) {
-            // The remote runtime owns the native session; this worker has no copy of it. A handle left from an earlier turn went with that turn's runtime.
-            const stale = this.sessions.get(sessionId);
-            if (stale) {
-                try { await stale.destroy(); } catch { /* its runtime may already be gone */ }
-                this._forgetWarmSession(sessionId);
-            }
+            // The remote runtime owns the native session; this worker has no copy of it. A handle left from an earlier open is forgotten, and its
+            // disconnect is bounded: its runtime may be gone or hung.
+            await this._forgetRemoteWarmSession(sessionId, "a new remote open");
         }
         // 1. Check if already in memory (warm) — update config in case
         //    tools were registered after the session was first created.
@@ -4186,6 +4183,12 @@ export class SessionManager {
             rootSessionId: catalogRow?.rootSessionId ?? null,
             agentId: effectiveSerializableConfig.agentIdentity ?? null,
         }));
+        if (remoteRuntime && !this.remote.isBound(sessionId, remoteRuntime.token)) {
+            // The binding this open started with was released, or cleared by a shutdown, while the native session opened: no turn owns the new
+            // handle, so it is never published. It is disconnected, bounded, and the turn is retried.
+            await this._disconnectWithin(sessionId, managed, "an open whose binding ended", this.remoteReleaseDeadlineMs);
+            throw remoteBindingEnded();
+        }
         this._setWarmSession(sessionId, managed, client);
         if (bindingRecord) this.workflowBindingRecords.set(sessionId, bindingRecord);
         if (snapshotRecord) this.workflowSnapshots.set(sessionId, snapshotRecord);
@@ -4215,10 +4218,11 @@ export class SessionManager {
     }
 
     /**
-     * @internal End the binding and the session's model grant, then its warm session on the remote client: forgotten before anything is awaited, so a
-     * later turn's handle is never the one removed, then disconnected within a deadline, past which the disconnect settles in the background (the remote
-     * may be gone or hung). When `token` is not the active binding's, this call is a no-op. Called under the session's run-turn lock, as
-     * bindRemoteRuntime is; it stays safe without it. Nothing on this worker's disk or in the session store changes.
+     * @internal End the binding and the session's model grant, then its warm session on the remote client: forgotten before anything is awaited, then
+     * disconnected within a deadline, past which the disconnect settles in the background (the remote may be gone or hung). When `token` is not the
+     * active binding's, this call is a no-op. Called under the session's run-turn lock, as bindRemoteRuntime is. Without the lock, an open of this
+     * binding still in flight publishes no warm session: it disconnects what it opened and fails for a retry. Nothing on this worker's disk or in
+     * the session store changes.
      */
     async releaseRemoteRuntime(sessionId: string, token: RemoteRuntimeBindingToken): Promise<void> {
         if (!this.remote.detach(sessionId, token)) return;
@@ -4914,9 +4918,15 @@ export class SessionManager {
         }
         try {
             const existing = this.sessions.get(sessionId);
-            // Tool shells outlive disconnect() and the runtime (#331).
-            await this._cancelSessionShells(sessionId, existing, "a destroy");
-            await existing?.destroy();
+            if (existing?.remoteRuntime) {
+                // A remote runtime may be gone or hung: its binding and model grant end first, and its cancel and disconnect are bounded.
+                this.remote.end(sessionId);
+                await this._cancelAndDisconnect(sessionId, existing, "a destroy", this.remoteReleaseDeadlineMs);
+            } else {
+                // Tool shells outlive disconnect() and the runtime (#331).
+                await this._cancelSessionShells(sessionId, existing, "a destroy");
+                await existing?.destroy();
+            }
         } finally {
             this.remote.end(sessionId);
             this._forgetWarmSession(sessionId);
@@ -4975,8 +4985,8 @@ export class SessionManager {
         // Review RT-F1-L1: an invalidated handle is forgotten whatever fails on the way, so it is never reused.
         try {
             // A runtime that is gone answers the cancel at once ("Session is disconnected"); the deadline bounds the rest.
-            // One deadline covers the cancel and the disconnect together (review 377 C-4).
-            const deadlineMs = options?.destroyDeadlineMs;
+            // One deadline covers the cancel and the disconnect together (review 377 C-4). A remote runtime's always has one.
+            const deadlineMs = options?.destroyDeadlineMs ?? (session.remoteRuntime ? this.remoteReleaseDeadlineMs : undefined);
             if (deadlineMs && deadlineMs > 0) {
                 await this._cancelAndDisconnect(sessionId, session, "an invalidation", deadlineMs);
             } else {
@@ -5119,7 +5129,7 @@ export class SessionManager {
         // detaches (SDK 1.0.34), and the aborted run then returns as if the turn had finished. runTurn saves no such run.
         this.shutdownsBegun += 1;
         // Drop any active remote runtime bindings and credential grants so a subsequent start() never inherits stale bindings or secrets. An open
-        // still in flight then gets no grant (grantModel refuses a session with no binding).
+        // still in flight then gets no grant (grantModel refuses a session with no binding) and publishes no warm session (_getOrCreateUnlocked).
         this.remote.clear();
         // An opening, waiting or setting up, takes nothing after this (M-08, E1-R4). The open executors are closed as this
         // generation's, so their teardowns still release their folders; then a new generation begins (E1b-R1), and any
