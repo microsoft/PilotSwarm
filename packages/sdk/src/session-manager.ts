@@ -104,6 +104,13 @@ const UNPUBLISHED_DESTROY_DEADLINE_MS = 5_000;
  * session the remote held before a fresh one; past it the call settles in the background.
  */
 const REMOTE_RELEASE_DISCONNECT_DEADLINE_MS = 5_000;
+/**
+ * How long a remote runtime's native create or resume may take while the turn holds the session lock. Past it the turn fails for a retry and a
+ * handle that opens later is disconnected, never published. The same as a workflow tool session's setup (WORKFLOW_TOOL_SETUP_DEADLINE_MS): enough
+ * for a remote resume to replay a long conversation, and half of what a caller waits for the session lock (SESSION_LOCK_MAX_WAIT_MS), so a retry
+ * queued behind a hung open still gets the lock.
+ */
+const REMOTE_OPEN_DEADLINE_MS = 60_000;
 /** The once-per-process warning that a stdio client started with no runtime bound to it (review S7). */
 let runtimeUnclaimedWarned = false;
 /**
@@ -1324,6 +1331,8 @@ export class SessionManager {
     private workflowToolSetupDeadlineMs = WORKFLOW_TOOL_SETUP_DEADLINE_MS;
     /** The wait for a remote runtime's disconnect or delete (REMOTE_RELEASE_DISCONNECT_DEADLINE_MS). Tests shorten it. */
     private remoteReleaseDeadlineMs = REMOTE_RELEASE_DISCONNECT_DEADLINE_MS;
+    /** The wait for a remote runtime's native create or resume (REMOTE_OPEN_DEADLINE_MS). Tests shorten it. */
+    private remoteOpenDeadlineMs = REMOTE_OPEN_DEADLINE_MS;
     /** Per workflow session, the lease that holds its native tool session from its setup until its teardown succeeded (E1b-R1). */
     private workflowToolHolders = new Map<string, WorkflowToolLease>();
     /** Per workflow session, a failure that may have left native work or folders behind: its tools wait for recovery. */
@@ -4098,9 +4107,14 @@ export class SessionManager {
             if (freshStart && remoteRuntime.resume === true) await this._deleteRemoteNativeSession(sessionId, remoteRuntime.binding.client, trace);
             emitSessionManagerTrace(sessionId, `remote runtime: ${resumeRemote ? "native resume" : "native create"} turnIndex=${turnIndex ?? "unknown"} epoch=${transcriptEpoch}`, { trace });
             try {
-                copilotSession = resumeRemote
-                    ? await remoteRuntime.binding.client.resumeSession(sessionId, sessionConfig)
-                    : await remoteRuntime.binding.client.createSession(sessionConfig);
+                const opening = Promise.resolve(resumeRemote
+                    ? remoteRuntime.binding.client.resumeSession(sessionId, sessionConfig)
+                    : remoteRuntime.binding.client.createSession(sessionConfig));
+                // Bounded: the session lock is held. A handle that opens past the deadline belongs to no turn: it is disconnected, never published.
+                copilotSession = await withinDeadline(opening, `remote ${resumeRemote ? "resume" : "create"}`, this.remoteOpenDeadlineMs, late => {
+                    void late.then(session => this._disconnectWithin(sessionId, { destroy: () => session.disconnect() }, "a remote open past its deadline",
+                        this.remoteReleaseDeadlineMs), () => undefined);
+                });
             } catch (error: unknown) {
                 // The remote's own words stay out of the error: a "Session not found" there would start this worker's local recovery. A new
                 // binding may serve the turn, so it is retried.
@@ -4405,7 +4419,7 @@ export class SessionManager {
     }
 
     /** The handle's disconnect, waited for at most `ms`: past it the disconnect settles in the background. Never throws. */
-    private async _disconnectWithin(sessionId: string, managed: ManagedSession, reason: string, ms: number): Promise<void> {
+    private async _disconnectWithin(sessionId: string, managed: Pick<ManagedSession, "destroy">, reason: string, ms: number): Promise<void> {
         const disconnecting = Promise.resolve().then(() => managed.destroy());
         try {
             await withWorkspaceDeadline(disconnecting, "disconnect", ms);

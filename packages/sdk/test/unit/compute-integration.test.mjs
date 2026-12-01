@@ -10,7 +10,8 @@
  *     scopes remote model grants per session, clears bindings on shutdown(), and never tells a compute provider about a destroy;
  *   - a release forgets only its own turn's warm session and waits for a hung disconnect no longer than its deadline, as a later open, a destroy
  *     and an invalidation do; an open whose binding ends (a shutdown, a release) while it opens publishes no warm session; a model grant ends
- *     with its binding and with an open that fails after it; a binding opened for one compute target is refused to a session on another;
+ *     with its binding and with an open that fails after it; a native create or resume that does not answer within its deadline fails for a
+ *     retry, frees the session and never publishes what it opens later; a binding opened for one compute target is refused to a session on another;
  *   - a model grant holds the model the worker resolved for the turn and its provider's API version, and a session that names no model gets none;
  *   - a compute provider is told about a deleted session only, with the target its stored creation config names, also for a delete the fast
  *     paths make (delete_agent, manage_agent_session, a retired session's delete command);
@@ -637,6 +638,49 @@ test("SessionManager: a remote handle whose disconnect hangs holds a later open,
         assert.equal(await within(manager.invalidateWarmSession("s-stale")), true, "a hung disconnect does not hold an invalidation");
         assert.equal(manager.get("s-stale"), null);
         assert.deepEqual(log, ["disconnect:c1", "disconnect:c1", "disconnect:c2"]);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("SessionManager: a remote open that does not answer within its deadline fails for a retry and frees the session; a late handle is never published", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-open-deadline-"));
+    try {
+        const manager = remoteManager(tmpDir);
+        manager.remoteOpenDeadlineMs = 50;
+        manager.remoteReleaseDeadlineMs = 50;
+        const log = [];
+        const unavailable = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false;
+        const settled = (promise) => Promise.race([promise.then(() => true, () => true), new Promise((resolve) => setTimeout(() => resolve(false), 2_000))]);
+        const bind = (client) => manager.bindRemoteRuntime("s-open-deadline", { client }, { targetId: "target-remote-1", resume: false });
+
+        // An open that never answers.
+        const hung = bind(fakeRemoteClient("c1", log, { createSession: () => new Promise(() => {}) }));
+        const opening = manager.getOrCreate("s-open-deadline", REMOTE_TARGET, { turnIndex: 0 });
+        assert.equal(await settled(opening), true, "a hung open does not hold the turn past its deadline");
+        await assert.rejects(opening, unavailable);
+        assert.equal(manager.get("s-open-deadline"), null);
+        assert.equal(await grantState(manager, "s-open-deadline"), "none");
+        await manager.releaseRemoteRuntime("s-open-deadline", hung);
+        // The next binding opens: the session lock is free.
+        const next = bind(fakeRemoteClient("c2", log));
+        const nextWarm = await manager.getOrCreate("s-open-deadline", REMOTE_TARGET, { turnIndex: 0 });
+        assert.equal(manager.get("s-open-deadline"), nextWarm);
+        await manager.releaseRemoteRuntime("s-open-deadline", next);
+
+        // An open that answers after its deadline, once the next binding has opened.
+        let answer;
+        const late = bind(fakeRemoteClient("c3", log, { createSession: () => new Promise((resolve) => { answer = resolve; }) }));
+        await assert.rejects(manager.getOrCreate("s-open-deadline", REMOTE_TARGET, { turnIndex: 0 }), unavailable);
+        await manager.releaseRemoteRuntime("s-open-deadline", late);
+        const after = bind(fakeRemoteClient("c4", log));
+        const afterWarm = await manager.getOrCreate("s-open-deadline", REMOTE_TARGET, { turnIndex: 0 });
+        answer();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.equal(manager.get("s-open-deadline"), afterWarm, "the late handle is never published");
+        assert.deepEqual(log, ["disconnect:c2", "disconnect:c3"], "the late handle is disconnected");
+        assert.equal(await grantState(manager, "s-open-deadline"), "granted");
+        await manager.releaseRemoteRuntime("s-open-deadline", after);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
