@@ -434,7 +434,3 @@ export class ComputeRegistry {
         }
     }
 }
-
-export function createComputeRegistry(options: ComputeRegistryOptions = {}): ComputeRegistry {
-    return new ComputeRegistry(options);
-}
