@@ -20,7 +20,7 @@ import { BYOK_CLIENT_PREFIX, createCopilotClient, needsByokRequestCompatibility,
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
 import type { RemoteRuntimeRequestHandler } from "./compute-runtime.js";
-import { parseSessionComputeTargetRef, type ComputeRegistry } from "./compute-target.js";
+import { parseSessionComputeTargetRef, type ComputeRegistry, type SessionComputeTargetRef } from "./compute-target.js";
 import type { RemoteRuntimeBinding, RemoteRuntimeBindingToken } from "./remote-runtime.js";
 import { RemoteRuntimeHost } from "./remote-runtime-host.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
@@ -4150,6 +4150,14 @@ export class SessionManager {
     /** @internal */
     hasRemoteRuntime(sessionId: string): boolean {
         return this.remote.has(sessionId);
+    }
+
+    /**
+     * @internal Throws unless a turn of a session that names `computeTarget` can run on this worker now (RemoteRuntimeHost.requireBinding): a
+     * ComputeTargetError when the target is not one of this worker's enabled ones, a retryable RemoteRuntimeError when no remote runtime is bound.
+     */
+    requireRemoteRuntime(sessionId: string, computeTarget: SessionComputeTargetRef): void {
+        this.remote.requireBinding(sessionId, computeTarget);
     }
 
     /** @internal The worker's compute registry (set by PilotSwarmWorker at start). */

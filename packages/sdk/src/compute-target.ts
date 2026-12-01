@@ -20,7 +20,8 @@ export type ComputeStatePolicy = (typeof COMPUTE_STATE_POLICIES)[number];
 
 /**
  * The key of each state policy's own settings block on a target (`storeOwned` for `store-owned`). A target may carry the block of its own policy only. This module
- * checks that the block is plain JSON and freezes it; the policy's module validates what is in it when the worker starts.
+ * checks that the block is plain JSON and freezes it; the policy's module validates what is in it when the worker starts, and a worker without that module
+ * refuses to start with an enabled target of the policy.
  */
 export const COMPUTE_POLICY_SETTINGS_KEYS: Readonly<Record<ComputeStatePolicy, "storeOwned">> = Object.freeze({ "store-owned": "storeOwned" });
 

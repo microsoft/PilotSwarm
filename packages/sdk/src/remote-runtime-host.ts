@@ -4,7 +4,7 @@
  * forwards its public remote-runtime methods here; it keeps only the warm session handles, which it owns for local and remote sessions alike.
  */
 import { RemoteRuntimeRequestHandler, redactProviderSecrets, remoteSessionGrant, type RemoteSessionGrant } from "./compute-runtime.js";
-import type { ComputeRegistry, SessionComputeTargetRef } from "./compute-target.js";
+import { ComputeTargetError, type ComputeRegistry, type SessionComputeTargetRef } from "./compute-target.js";
 import { RemoteRuntimeError, assertRemoteRuntimeBinding, type RemoteRuntimeBinding, type RemoteRuntimeBindingToken } from "./remote-runtime.js";
 
 /** A session's binding for its turn. `resume`: the remote already holds the native session. */
@@ -35,14 +35,27 @@ export class RemoteRuntimeHost {
     }
 
     /**
-     * The binding a session's turn runs on, checked against its config before any local effect: a session that names a compute target runs only on a bound
-     * remote runtime, a session that names none is never offered one, and a remote runtime never takes a session workspace. Undefined for a local session.
+     * The binding the turn of a session that names `computeTarget` runs on. Refused for good when this worker has compute targets and the session's is not
+     * one of its enabled ones; refused for a retry when no remote runtime is bound for the turn, as a later turn or another worker may serve it.
      */
-    admit(sessionId: string, computeTarget: SessionComputeTargetRef | undefined, hasWorkspace: boolean): RemoteRuntimeEntry | undefined {
+    requireBinding(sessionId: string, computeTarget: SessionComputeTargetRef): RemoteRuntimeEntry {
+        if (this.registry && !this.registry.getTarget(computeTarget.targetId)?.enabled) {
+            throw new ComputeTargetError(`compute target ${computeTarget.targetId} is not an enabled compute target of this worker`);
+        }
         const entry = this.bindings.get(sessionId);
-        if (computeTarget && !entry) {
+        if (!entry) {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE", "this session runs on a compute target and no remote runtime is bound for it on this worker", { terminal: false });
         }
+        return entry;
+    }
+
+    /**
+     * The binding a session's turn runs on, checked against its config before any local effect: a session that names a compute target runs only on a bound
+     * remote runtime (requireBinding), a session that names none is never offered one, and a remote runtime never takes a session workspace. Undefined for a
+     * local session.
+     */
+    admit(sessionId: string, computeTarget: SessionComputeTargetRef | undefined, hasWorkspace: boolean): RemoteRuntimeEntry | undefined {
+        const entry = computeTarget ? this.requireBinding(sessionId, computeTarget) : this.bindings.get(sessionId);
         if (entry && !computeTarget) {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", "a remote runtime is bound for a session that names no compute target");
         }

@@ -5,7 +5,8 @@
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
  *     scopes remote model grants per session, clears bindings on shutdown(), and never broadcasts plain local destroys to compute providers;
  *   - a remote session's task pids never select or signal a process of this worker (teardown cancel and shutdown);
- *   - PilotSwarmWorker fails closed at start() on missing provider and refuses late registerComputeProvider() after start();
+ *   - runTurn refuses a session whose compute target this worker does not have enabled for good, and for a retry on a worker with no targets;
+ *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
  *     a start that fails after validation can be retried, and concurrent starts share one outcome; a worker whose compute providers
  *     stop() disposed does not start again.
  *
@@ -27,6 +28,7 @@ import {
     SessionManager,
     isRemoteRuntimeError,
 } from "../../dist/index.js";
+import { registerActivities } from "../../dist/session-proxy.js";
 
 function sampleTarget(overrides = {}) {
     return {
@@ -292,11 +294,13 @@ test("SessionManager: a remote session's task pids never select or signal a proc
     }
 });
 
-test("PilotSwarmWorker: start() fails closed on missing compute provider before duroxide starts, and seals registration", async () => {
+test("PilotSwarmWorker: start() fails closed before duroxide starts on a missing compute provider or a state policy it does not implement", async () => {
     const worker = new PilotSwarmWorker({
         store: "sqlite::memory:",
         computeTargets: [sampleTarget()],
     });
+    let calls = 0;
+    worker._createProvider = async () => { calls += 1; throw new Error("store unavailable"); };
     await assert.rejects(() => worker.start(), /unregistered provider kind provider-alpha/);
 
     // After a failed start(), the worker is not stuck in _starting and can still accept provider registration.
@@ -309,6 +313,70 @@ test("PilotSwarmWorker: start() fails closed on missing compute provider before 
         () => worker.registerComputeProvider({ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }),
         ComputeTargetError,
     );
+    // This worker implements no state policy: an enabled target is refused, its settings never left unchecked.
+    await assert.rejects(
+        () => worker.start(),
+        (err) => err instanceof ComputeTargetError
+            && /compute target target-remote-1 uses statePolicy store-owned, which this worker does not implement/.test(err.message),
+    );
+    assert.equal(calls, 0, "nothing starts after either refusal");
+});
+
+test("PilotSwarmWorker: a disabled compute target passes the start check and the registry is sealed", async () => {
+    const worker = new PilotSwarmWorker({
+        store: "sqlite::memory:",
+        computeTargets: [sampleTarget({ enabled: false })],
+        computeProviders: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }],
+    });
+    let calls = 0;
+    worker._createProvider = async () => { calls += 1; throw new Error("store unavailable"); };
+    await assert.rejects(() => worker.start(), /store unavailable/);
+    assert.equal(calls, 1, "the start went on past the compute check");
+    assert.throws(
+        () => worker.registerComputeProvider({ kind: "provider-beta", supportedStatePolicies: ["store-owned"] }),
+        (err) => err instanceof ComputeTargetError && /sealed/.test(err.message),
+    );
+});
+
+test("runTurn: a session whose compute target is not an enabled target of this worker is refused for good; a worker with no targets refuses for a retry", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-gate-"));
+    const runTurnOn = (registry) => {
+        const manager = new SessionManager(undefined, null, {}, tmpDir);
+        if (registry) manager.setComputeRegistry(registry);
+        const handlers = new Map();
+        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, null);
+        const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => false };
+        return {
+            manager,
+            run: (targetId) => handlers.get("runTurn")(ctx, { sessionId: "s-gate", prompt: "hello", config: { computeTarget: { targetId } } }),
+        };
+    };
+    try {
+        const registry = new ComputeRegistry({
+            targets: [sampleTarget({ enabled: false })],
+            providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }],
+        });
+        const withTargets = runTurnOn(registry);
+        for (const targetId of ["target-remote-1", "target-unknown"]) {
+            const result = await withTargets.run(targetId);
+            assert.equal(result.type, "error");
+            assert.equal(result.retryable, false);
+            assert.match(result.message, new RegExp(`COMPUTE_TARGET_INVALID: compute target ${targetId} is not an enabled compute target of this worker`));
+        }
+        // The session manager refuses with the same words.
+        await assert.rejects(
+            () => withTargets.manager.getOrCreate("s-gate", { computeTarget: { targetId: "target-unknown" } }, { turnIndex: 0 }),
+            (err) => err instanceof ComputeTargetError && /target-unknown is not an enabled compute target/.test(err.message),
+        );
+
+        await assert.rejects(
+            () => runTurnOn(null).run("target-remote-1"),
+            (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false,
+        );
+        assert.equal(fs.existsSync(path.join(tmpDir, "s-gate")), false, "nothing local was made for the session");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
 });
 
 test("PilotSwarmWorker: a start that fails after validation can be retried, and concurrent starts share one outcome", async () => {
