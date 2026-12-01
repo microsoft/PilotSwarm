@@ -5267,7 +5267,7 @@ export class SessionManager {
      * target (bound for this turn, or naming one in its config) delegates no tools, to a Workflow or to a child.
      */
     private _refuseRemoteDelegation(sessionId: string, forSpawn: boolean): void {
-        if (!this.remote.has(sessionId) && this.sessionConfigs.get(sessionId)?.computeTarget === undefined) return;
+        if (!this._onComputeTarget(sessionId)) return;
         throw new ComputeTargetError(forSpawn ? REMOTE_CAPTURE_REFUSAL : REMOTE_WORKFLOW_REFUSAL);
     }
 

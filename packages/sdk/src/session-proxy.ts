@@ -1710,8 +1710,9 @@ const COMPUTE_RELEASE_READ_DEADLINE_MS = 5_000;
 
 /**
  * @internal After a session's local destroy or delete on this worker: when this worker has compute providers and the catalog shows the session
- * deleted (soft-deleted or gone), the provider of the target its durable creation config names is told, so a session this worker does not hold
- * in memory is released too. A session that is only completed, cancelled or failed is not. Best effort and bounded: never throws.
+ * deleted (its row soft-deleted, which getSession reports with its deletion time or as no row), the provider of the target its durable creation
+ * config names is told, so a session this worker does not hold in memory is released too. A row removed outright has no creation config left,
+ * so it is never released. A session that is only completed, cancelled or failed is not. Best effort and bounded: never throws.
  */
 export async function releaseComputeSessionIfDeleted(
     sessionManager: Pick<SessionManager, "getComputeRegistry" | "releaseDeletedSession">,
