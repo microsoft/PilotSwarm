@@ -31,8 +31,9 @@
  *     answer in time fails the turn for a retry and sends no create), and only resumed later (a remote that lost it refuses the turn for a retry), a remote open that fails is a retryable REMOTE_RUNTIME_UNAVAILABLE, and
  *     neither runTurn's lossy replay, its connection-closed retry of a lost transport and its failure for missing state nor a state reset
  *     touches anything local for a session on a compute target;
- *   - a child spawned by a session on a compute target is created on that target, through spawnChildSession and through the turn's spawn_agent
- *     (for an ownerless lineage or the deprecated tool_names form; an owned lineage's tool capture is refused);
+ *   - a child spawned by a session on a compute target is created on that target, through spawnChildSession and through the turn's spawn_agent:
+ *     a custom child in every lineage, with the parent's ceiling and no capture of its tools, and a named agent only in an ownerless lineage (an
+ *     owned lineage's is refused up front); spawn_agent is declared to it without grant, tools or workspace, which its handler refuses;
  *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
  *     a start that fails after validation can be retried, and concurrent starts share one outcome; a start whose runtime fails to start
  *     keeps its compute providers and can be retried; a worker whose compute providers stop() disposed does not start again.
@@ -60,7 +61,8 @@ import {
 import { ComputeRegistry } from "../../dist/compute-target.js";
 import { registerActivities } from "../../dist/session-proxy.js";
 import { createArtifactTools } from "../../dist/artifact-tools.js";
-import { REMOTE_FILES_NOTE, REMOTE_TOOL_POLICY, REMOTE_WORKFLOW_REFUSAL, REMOTE_WORKFLOW_TOOLS, remoteSessionTools } from "../../dist/remote-tool-policy.js";
+import { REMOTE_FILES_NOTE, REMOTE_NAMED_AGENT_REFUSAL, REMOTE_SPAWN_FORM, REMOTE_TOOL_POLICY, REMOTE_WORKFLOW_REFUSAL, REMOTE_WORKFLOW_TOOLS,
+    remoteSessionTools } from "../../dist/remote-tool-policy.js";
 import { withRemoteFilesNote } from "../../dist/session-manager.js";
 import { PgSessionCatalog, createChangesComputePlacement } from "../../dist/cms.js";
 import { ModelProviderRegistry } from "../../dist/model-providers.js";
@@ -1707,7 +1709,7 @@ test("Workflow start: a session on a compute target starts none through the mana
     await assert.rejects(mgmt.startSessionWorkflowDefinition("s-local", { name: "w", operationId: "op-4" }), /^Error: store\.\w+ was used$/);
 });
 
-test("runTurn: spawn_agent of a session on a compute target creates a child there for an ownerless lineage or tool_names, and is refused a capture for an owned one", async () => {
+test("runTurn: spawn_agent of a session on a compute target creates a custom child there with the parent's ceiling and no capture; an owned lineage's named agent is refused up front", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-spawn-turn-"));
     const created = [];
     const saved = {
@@ -1724,10 +1726,15 @@ test("runTurn: spawn_agent of a session on a compute target creates a child ther
     try {
         const manager = remoteManager(tmpDir);
         let owner = null;
+        // The parent's ceiling, which the owner's session holds.
+        const ceiling = ["read_facts", "write_artifact"];
         manager.setSessionCatalog({
             async getSession(id) { return { sessionId: id, owner, isSystem: false, parentSessionId: null }; },
-            async getSessionCreationConfig() { return { computeTarget: REMOTE_TARGET.computeTarget }; },
+            async getSessionCreationConfig() { return { computeTarget: REMOTE_TARGET.computeTarget, toolCeiling: ceiling }; },
         });
+        const captures = [];
+        const captureBinding = manager.captureWorkflowToolBinding.bind(manager);
+        manager.captureWorkflowToolBinding = async (...args) => { captures.push(args[0]); return captureBinding(...args); };
         manager.bindRemoteRuntime("s-spawn", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
         const answers = [];
         let spawn = [];
@@ -1738,26 +1745,89 @@ test("runTurn: spawn_agent of a session on a compute target creates a child ther
             },
         });
         const handlers = new Map();
-        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, null, undefined, "sqlite::memory:");
-        // The current orchestration's turn: its spawn_agent captures the child's tools (tool composition).
+        const userAgents = [{ name: "researcher", prompt: "You research.", tools: ["read_facts"] }];
+        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, null, undefined, "sqlite::memory:",
+            undefined, undefined, undefined, undefined, undefined, userAgents);
+        // The current orchestration's turn: its spawn_agent composes the child's tools (tool composition).
         const turn = () => assert.rejects(handlers.get("runTurnV6")({ traceInfo() {}, traceWarn() {}, isCancelled: () => false },
             { sessionId: "s-spawn", prompt: "hello", config: { computeTarget: REMOTE_TARGET.computeTarget }, turnIndex: 1 }), /the test ends the turn here/);
+        const namedRefusal = `[SYSTEM: spawn_agent failed — ${REMOTE_NAMED_AGENT_REFUSAL}]`;
 
-        // An ownerless lineage: no tools are captured, and the child is created on the parent's compute target.
-        spawn = [{ task: "look into it" }];
-        await turn();
-        assert.match(answers[0], /Sub-agent spawned successfully/);
-        assert.deepEqual(created.map((opts) => opts.computeTarget), [REMOTE_TARGET.computeTarget]);
-
-        // An owned lineage: the capture is refused and no child is created, unless the call takes the deprecated tool_names form.
+        // An owned lineage: every custom form spawns on the parent's compute target, within the parent's ceiling, with nothing captured.
         owner = { provider: "test", subject: "alice" };
         spawn = [{ task: "look into it" }, { task: "look into it", tool_names: ["read_facts"] }];
         await turn();
-        assert.match(answers[1], /spawn_agent failed: .*capturing the tools of a session on a compute target is not supported/);
-        assert.match(answers[2], /Sub-agent spawned successfully/);
+        assert.match(answers[0], /Sub-agent spawned successfully/);
+        assert.match(answers[1], /Sub-agent spawned successfully/);
         assert.deepEqual(created.map((opts) => opts.computeTarget), [REMOTE_TARGET.computeTarget, REMOTE_TARGET.computeTarget]);
+        assert.deepEqual(created.map((opts) => opts.toolCeiling), [ceiling, ceiling]);
+        assert.deepEqual(created.map((opts) => opts.toolGrant), [undefined, undefined]);
+        assert.deepEqual(created[1].toolNames, ["read_facts"]);
+        // A named agent, with or without tool_names, is refused before it is read, in words that name the form that works.
+        spawn = [{ agent_name: "researcher", task: "look into it" }, { agent_name: "researcher", task: "look into it", tool_names: ["read_facts"] },
+            { agent_name: "no-such-agent", task: "look into it" }];
+        await turn();
+        assert.deepEqual(answers.slice(2), [namedRefusal, namedRefusal, namedRefusal]);
+        assert.match(REMOTE_NAMED_AGENT_REFUSAL, /pass task .* without agent_name/);
+        // A grant that reaches the bridge (the declaration and the handler leave it out) is refused, and nothing is created.
+        spawn = [{ task: "look into it", grant: "all" }];
+        await turn();
+        assert.match(answers[5], /spawn_agent failed: .*capturing the tools of a session on a compute target is not supported/);
+        assert.equal(created.length, 2);
+        assert.deepEqual(captures, [], "no tool of the remote parent is captured");
+
+        // An ownerless lineage: a custom child and a named agent are both created on the parent's compute target.
+        owner = null;
+        spawn = [{ task: "look into it" }, { agent_name: "researcher", task: "look into it" }];
+        await turn();
+        assert.match(answers[6], /Sub-agent spawned successfully/);
+        assert.match(answers[7], /Sub-agent spawned successfully/);
+        assert.deepEqual(created.slice(2).map((opts) => [opts.computeTarget, opts.boundAgentName]),
+            [[REMOTE_TARGET.computeTarget, undefined], [REMOTE_TARGET.computeTarget, "researcher"]]);
+        assert.deepEqual(captures, []);
     } finally {
         Object.assign(PilotSwarmClient.prototype, saved);
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("remote tool policy: spawn_agent is declared to a remote session without grant, tools or workspace, in words that name the form that works", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-spawn-decl-"));
+    try {
+        const manager = remoteManager(tmpDir);
+        const created = [];
+        const client = { async createSession(cfg) { created.push(cfg); return remoteHandle(cfg.sessionId); }, async resumeSession() { throw new Error("unexpected resume"); } };
+        manager.bindRemoteRuntime("s-decl", { client }, { targetId: "target-remote-1", resume: false });
+        // The current orchestration's turn, whose local declaration offers grant and tools.
+        const managed = await manager.getOrCreate("s-decl", { ...REMOTE_TARGET, toolCompositionTurn: true }, { turnIndex: 0 });
+        const local = ManagedSession.subAgentToolDefs({ toolComposition: true }).find((tool) => tool.name === "spawn_agent");
+        assert.ok(local.parameters.properties.grant && local.parameters.properties.tools, "a local session is still offered grant and tools");
+        const declared = created[0].tools.find((tool) => tool.name === "spawn_agent");
+        const properties = declared.parameters.properties;
+        for (const arg of ["grant", "tools", "workspace"]) assert.equal(properties[arg], undefined, arg);
+        for (const arg of ["task", "agent_name", "tool_names", "system_message", "model"]) assert.ok(properties[arg], arg);
+        assert.doesNotMatch(declared.description, /grant|deprecated/i);
+        assert.match(declared.description, /omit agent_name and pass task/);
+        assert.match(declared.description, /refused when this session's lineage has an owner/);
+        assert.doesNotMatch(properties.tool_names.description, /Deprecated|grant/);
+        assert.doesNotMatch(properties.agent_name.description, /grant/);
+        assert.match(properties.agent_name.description, /Refused when this session's lineage has an owner/);
+        assert.equal(properties.task.description, local.parameters.properties.task.description);
+
+        // Its handler refuses grant and tools, naming the form that works; nothing reaches the bridge.
+        const bridgeCalls = [];
+        const turnHandlers = managed.buildToolHandlers({ pendingActions: [], queuedActions: [], session: null, waitThreshold: 30 },
+            { controlToolBridge: { async spawnAgent(args) { bridgeCalls.push(args); return "spawned"; } } });
+        const handler = turnHandlers.find((tool) => tool.name === "spawn_agent").handler;
+        for (const [arg, value] of [["grant", "all"], ["tools", ["read_facts"]]]) {
+            const answer = await handler({ task: "look into it", [arg]: value });
+            assert.ok(answer.startsWith(`Error: spawn_agent does not take ${arg} in a session on a compute target: `), answer);
+            assert.ok(answer.endsWith(REMOTE_SPAWN_FORM), answer);
+        }
+        assert.deepEqual(bridgeCalls, []);
+        assert.equal(await handler({ task: "look into it", tool_names: ["read_facts"] }), "spawned");
+        assert.deepEqual(bridgeCalls.map((args) => args.tool_names), [["read_facts"]]);
+    } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });

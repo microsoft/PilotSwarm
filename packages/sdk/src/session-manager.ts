@@ -23,7 +23,7 @@ import type { RemoteRuntimeRequestHandler } from "./compute-runtime.js";
 import { ComputeTargetError, parseSessionComputeTargetRef, type ComputeRegistry, type SessionComputeTargetRef } from "./compute-target.js";
 import { RemoteRuntimeError, type RemoteRuntimeBindOptions, type RemoteRuntimeBinding, type RemoteRuntimeBindingToken } from "./remote-runtime.js";
 import { RemoteRuntimeHost, remoteBindingEnded } from "./remote-runtime-host.js";
-import { REMOTE_CAPTURE_REFUSAL, REMOTE_FILES_NOTE, REMOTE_WORKFLOW_REFUSAL, remoteSessionTools } from "./remote-tool-policy.js";
+import { REMOTE_CAPTURE_REFUSAL, REMOTE_FILES_NOTE, REMOTE_NAMED_AGENT_REFUSAL, REMOTE_WORKFLOW_REFUSAL, remoteSessionTools } from "./remote-tool-policy.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
 import { killListedShells, REMOTE_PROCESS_HOST, type ListedShell } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
@@ -5384,6 +5384,12 @@ export class SessionManager {
         return { parent, owner };
     }
 
+    /** Whether a spawn by this session captures its tools for the child (captureSpawnTools): its lineage has an owner and it is no system session. */
+    async spawnCapturesTools(parentSessionId: string): Promise<boolean> {
+        const { parent, owner } = await this.readSpawnToolAuthority(parentSessionId);
+        return !(parent && (parent.isSystem || !owner));
+    }
+
     async captureSpawnTools(parentSessionId: string, childConfig: SerializableSessionConfig,
         grant: import("./tool-grant.js").CapabilityToolGrant | undefined, ceiling: import("./tool-grant.js").ToolCeiling | undefined,
         agent: WorkflowAgentDefinition | null, legacyToolNames = false,
@@ -5418,6 +5424,14 @@ export class SessionManager {
                 && !effectiveCeiling.includes(agent.initialRequiredTool) && !effectiveCeiling.includes(`custom:${agent.initialRequiredTool}`)) {
                 throw new WorkflowToolAuthorityError(`tools leaves out required tool '${agent.initialRequiredTool}'. No child was created.`);
             }
+            return effectiveCeiling ? { toolCeiling: [...effectiveCeiling] } : {};
+        }
+        // A session on a compute target never has its tools captured (_refuseRemoteDelegation). Its child takes the ceiling only, as the
+        // tool_names form does, and is owned by the lineage's owner, under whom its own turns resolve its tools. A grant or a named agent needs
+        // the capture.
+        if (this._onComputeTarget(parentSessionId) || childConfig.computeTarget != null) {
+            if (agent) throw new ComputeTargetError(REMOTE_NAMED_AGENT_REFUSAL);
+            if (grant !== undefined) throw new ComputeTargetError(REMOTE_CAPTURE_REFUSAL);
             return effectiveCeiling ? { toolCeiling: [...effectiveCeiling] } : {};
         }
         const binding = await this.captureWorkflowToolBinding(parentSessionId, true, authority);
