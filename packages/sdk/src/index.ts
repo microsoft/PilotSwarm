@@ -36,24 +36,20 @@ export {
     COMPUTE_POLICY_SETTINGS_KEYS,
     COMPUTE_STATE_POLICIES,
     COMPUTE_TARGET_ID_PATTERN,
-    ComputeRegistry,
     ComputeTargetError,
     parseComputeTarget,
     parseSessionComputeTargetRef,
 } from "./compute-target.js";
 export type {
     ComputeProvider,
-    ComputeRegistryOptions,
     ComputeSessionReleaseReason,
     ComputeSessionReleaseRequest,
     ComputeStatePolicy,
     ComputeTarget,
-    ResolvedComputeTarget,
     SessionComputeTargetRef,
 } from "./compute-target.js";
 export { REMOTE_RUNTIME_ERROR_CODES, RemoteRuntimeError, isRemoteRuntimeError } from "./remote-runtime.js";
-export type { RemoteRuntimeBinding, RemoteRuntimeBindingToken, RemoteRuntimeErrorCode } from "./remote-runtime.js";
-export type { RemoteRuntimeRequestHandler } from "./compute-runtime.js";
+export type { RemoteRuntimeErrorCode } from "./remote-runtime.js";
 export type { SessionEventHandler } from "./client.js";
 export { PilotSwarmWorker } from "./worker.js";
 export {

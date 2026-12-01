@@ -34,7 +34,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-    ComputeRegistry,
     ComputeTargetError,
     ManagedSession,
     PilotSwarmClient,
@@ -43,6 +42,7 @@ import {
     SessionManager,
     isRemoteRuntimeError,
 } from "../../dist/index.js";
+import { ComputeRegistry } from "../../dist/compute-target.js";
 import { registerActivities } from "../../dist/session-proxy.js";
 import { createArtifactTools } from "../../dist/artifact-tools.js";
 import { REMOTE_TOOL_POLICY, REMOTE_WORKFLOW_REFUSAL, REMOTE_WORKFLOW_TOOLS } from "../../dist/remote-tool-policy.js";
