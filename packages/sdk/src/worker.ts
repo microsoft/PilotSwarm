@@ -277,6 +277,8 @@ export class PilotSwarmWorker {
     private _turnControlHub: TurnControlHub | null = null;
     private _started = false;
     private _starting = false;
+    /** The start in progress: concurrent start() calls share it. Cleared when it settles, so a failed start can be retried. */
+    private _startPromise: Promise<void> | null = null;
     private _runtimeStartup: Promise<void> | null = null;
     private _stopRequested = false;
     private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionCapability(): any; _workflowDecisionProviderBindings(): any }> | null = null;
@@ -792,18 +794,23 @@ export class PilotSwarmWorker {
 
     // ─── Lifecycle ───────────────────────────────────────────
 
-    async start(): Promise<void> {
-        if (this._started || this._starting) return;
+    start(): Promise<void> {
+        if (this._started) return Promise.resolve();
+        if (this._startPromise) return this._startPromise;
         this._starting = true;
-        this._stopRequested = false;
-        try {
-            // Remote compute: fail closed synchronously before starting duroxide if any enabled target lacks a compatible provider.
-            this._computeRegistry?.validateForStart();
-            this._computeRegistry?.seal();
-        } catch (err) {
+        const startup = this._start().finally(() => {
             this._starting = false;
-            throw err;
-        }
+            this._startPromise = null;
+        });
+        this._startPromise = startup;
+        return startup;
+    }
+
+    private async _start(): Promise<void> {
+        this._stopRequested = false;
+        // Remote compute: fail closed synchronously, at the call and before starting duroxide, if any enabled target lacks a compatible provider.
+        this._computeRegistry?.validateForStart();
+        this._computeRegistry?.seal();
         // Workflow tools are available again after a stop of this worker (E1-R4).
         this.sessionManager.startWorkflowTools();
         this.sessionManager.startGeneration();
@@ -1340,11 +1347,9 @@ export class PilotSwarmWorker {
         try {
             await this._runtimeStartup;
         } catch (err) {
-            this._starting = false;
             if (!this._stopRequested) await this.stop();
             throw err;
         }
-        this._starting = false;
         if (this._stopRequested) return;
         this._started = true;
         this._startProviderPolling();
@@ -1468,7 +1473,6 @@ export class PilotSwarmWorker {
             this.graphStore = null;
         }
         this._provider = null;
-        this._starting = false;
         this._started = false;
     }
 
