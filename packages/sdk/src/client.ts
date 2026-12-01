@@ -142,6 +142,15 @@ export function projectSerializableSessionConfig(
     };
 }
 
+/** A caller's config without `computeTarget: null`: null, as a JSON caller sends it, names no compute target, as absent does. */
+function withoutNullComputeTarget<T extends { computeTarget?: SessionComputeTargetRef | null }>(
+    config: T,
+): Omit<T, "computeTarget"> & { computeTarget?: SessionComputeTargetRef } {
+    if (config.computeTarget !== null) return config as Omit<T, "computeTarget"> & { computeTarget?: SessionComputeTargetRef };
+    const { computeTarget: _none, ...rest } = config;
+    return rest as Omit<T, "computeTarget"> & { computeTarget?: SessionComputeTargetRef };
+}
+
 export class PilotSwarmClient {
     private config!: PilotSwarmClientOptions & { waitThreshold: number };
     private _catalog!: SessionCatalog;
@@ -198,9 +207,11 @@ export class PilotSwarmClient {
 
     // ─── Session Management ──────────────────────────────────
 
-    async createSession(config?: Omit<ManagedSessionConfig, "workspace"> & {
+    async createSession(config?: Omit<ManagedSessionConfig, "workspace" | "computeTarget"> & {
         /** Session workspaces: the working folder. `schema` may be left out; the folder-text check normalizes it. */
         workspace?: SessionWorkspace | { root: string; folder?: string } | null;
+        /** The compute target the session runs on, by id; fixed at creation. null or absent: none, and the session runs on the worker. */
+        computeTarget?: SessionComputeTargetRef | null;
         sessionId?: string;
         onUserInputRequest?: UserInputHandler;
         /** Names of tools registered on the worker via worker.registerTools(). */
@@ -267,7 +278,8 @@ export class PilotSwarmClient {
         }
 
         // Compute targets: validate before any CMS write and reject a worker workspace, default folders or working directory up front.
-        const computeTarget = parseSessionComputeTargetRef(config?.computeTarget);
+        // null names none, as absent does.
+        const computeTarget = parseSessionComputeTargetRef(config?.computeTarget ?? undefined);
         assertComputeTargetPlacement({ computeTarget, workspace, workspaceDefaults: config?.workspaceDefaults, workingDirectory: config?.workingDirectory });
         // The target lives only in the durable creation config: a catalog that cannot store one refuses it here. A database that predates the
         // creation config refuses it in its createSession, before the insert.
@@ -279,7 +291,7 @@ export class PilotSwarmClient {
         const resolved = await this._resolveCreationModel(config ?? {}, false, {
             strictExplicitSettings: !isSubAgent,
         });
-        const { workspace: _rawWorkspace, ...configWithoutWorkspace } = config ?? {};
+        const { workspace: _rawWorkspace, computeTarget: _rawComputeTarget, ...configWithoutWorkspace } = config ?? {};
         const resolvedConfig = {
             ...configWithoutWorkspace,
             ...(resolved ? {
@@ -408,8 +420,8 @@ export class PilotSwarmClient {
         visibility?: SessionVisibility | null;
         /** Session workspaces: the working folder, { root, folder? }. */
         workspace?: SessionWorkspace | { root: string; folder?: string } | null;
-        /** The compute target the session runs on, as createSession takes it (no workspace with it). */
-        computeTarget?: SessionComputeTargetRef;
+        /** The compute target the session runs on, as createSession takes it (no workspace with it). null or absent: none. */
+        computeTarget?: SessionComputeTargetRef | null;
     }): Promise<PilotSwarmSession> {
         // Validate the agent exists and is non-system
         const allowed = this._allowedAgentNames;
@@ -432,7 +444,7 @@ export class PilotSwarmClient {
             groupId: opts?.groupId ?? null,
             visibility: opts?.visibility ?? null,
             ...(opts?.workspace != null ? { workspace: opts.workspace } : {}),
-            ...(opts?.computeTarget !== undefined ? { computeTarget: opts.computeTarget } : {}),
+            ...(opts?.computeTarget != null ? { computeTarget: opts.computeTarget } : {}),
         });
 
         // Set agent metadata in CMS (agentId + prefixed title)
@@ -568,9 +580,12 @@ export class PilotSwarmClient {
         }
     }
 
-    async resumeSession(sessionId: string, config?: ManagedSessionConfig & {
+    async resumeSession(sessionId: string, options?: Omit<ManagedSessionConfig, "computeTarget"> & {
+        /** The session's compute target, which a resume may only repeat. null or absent: none named, and the session keeps its placement. */
+        computeTarget?: SessionComputeTargetRef | null;
         onUserInputRequest?: UserInputHandler;
     }): Promise<PilotSwarmSession> {
+        const config = options && withoutNullComputeTarget(options);
         const persisted = await this._catalog.getSession(sessionId).catch(() => null);
         if (persisted?.sessionKind === "workflow") {
             throw Object.assign(
