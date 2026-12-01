@@ -21,7 +21,7 @@ import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRunt
 import { runtimeMetrics } from "./runtime-metrics.js";
 import type { RemoteRuntimeRequestHandler } from "./compute-runtime.js";
 import { parseSessionComputeTargetRef, type ComputeRegistry, type SessionComputeTargetRef } from "./compute-target.js";
-import type { RemoteRuntimeBinding, RemoteRuntimeBindingToken } from "./remote-runtime.js";
+import type { RemoteRuntimeBindOptions, RemoteRuntimeBinding, RemoteRuntimeBindingToken } from "./remote-runtime.js";
 import { RemoteRuntimeHost } from "./remote-runtime-host.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
 import { killListedShells, REMOTE_PROCESS_HOST, type ListedShell } from "./process-tree.js";
@@ -4137,20 +4137,21 @@ export class SessionManager {
     }
 
     /**
-     * @internal Bind a started remote Copilot client to a session for the turn in progress (the caller holds the session's run-turn lock). `resume`: the remote already
-     * holds the native session. Returns an opaque token; pass it to `releaseRemoteRuntime` before closing the client so a late release cannot detach a newer turn.
+     * @internal Bind a started remote Copilot client to a session for the turn in progress (the caller holds the session's run-turn lock). `targetId`: the
+     * compute target the client was opened for; a session that names another target is refused on it. `resume`: the remote already holds the native
+     * session. Returns an opaque token; pass it to `releaseRemoteRuntime` before closing the client so a late release cannot detach a newer turn.
      */
-    bindRemoteRuntime(sessionId: string, binding: RemoteRuntimeBinding, options?: { resume?: boolean }): RemoteRuntimeBindingToken {
+    bindRemoteRuntime(sessionId: string, binding: RemoteRuntimeBinding, options: RemoteRuntimeBindOptions): RemoteRuntimeBindingToken {
         return this.remote.bind(sessionId, binding, options);
     }
 
     /**
      * @internal End the binding and the session's model grant, then its warm session on the remote client: forgotten before anything is awaited, so a
      * later turn's handle is never the one removed, then disconnected within a deadline, past which the disconnect settles in the background (the remote
-     * may be gone or hung). When `token` is supplied and no longer matches the active binding, this call is a no-op. Called under the session's run-turn
-     * lock, as bindRemoteRuntime is; it stays safe without it. Nothing on this worker's disk or in the session store changes.
+     * may be gone or hung). When `token` is not the active binding's, this call is a no-op. Called under the session's run-turn lock, as
+     * bindRemoteRuntime is; it stays safe without it. Nothing on this worker's disk or in the session store changes.
      */
-    async releaseRemoteRuntime(sessionId: string, token?: RemoteRuntimeBindingToken): Promise<void> {
+    async releaseRemoteRuntime(sessionId: string, token: RemoteRuntimeBindingToken): Promise<void> {
         if (!this.remote.detach(sessionId, token)) return;
         const warm = this.sessions.get(sessionId);
         if (!warm) return;
@@ -4182,11 +4183,11 @@ export class SessionManager {
     }
 
     /**
-     * @internal The request handler a remote runtime's Copilot client must be created with: every model request the remote makes returns through this worker, which checks it
-     * against the session's grant and adds the real credentials. Pass `sessionId` to bind the handler strictly to one session so a shared remote host cannot use
-     * another bound session's grant.
+     * @internal The request handler the remote Copilot client of session `sessionId` must be created with: every model request the remote makes returns
+     * through this worker, which checks it against that session's current grant and adds the real credentials. A request that names another session is
+     * refused, so a shared remote host cannot use another bound session's grant.
      */
-    createRemoteModelRequestHandler(sessionId?: string): RemoteRuntimeRequestHandler {
+    createRemoteModelRequestHandler(sessionId: string): RemoteRuntimeRequestHandler {
         return this.remote.requestHandler(sessionId, (request, context, model) => this._byokToolCatalog(request, context, model));
     }
 
@@ -4850,7 +4851,7 @@ export class SessionManager {
             await this._cancelSessionShells(sessionId, existing, "a destroy");
             await existing?.destroy();
         } finally {
-            this.remote.detach(sessionId);
+            this.remote.end(sessionId);
             this._forgetWarmSession(sessionId);
             this.sessionApplicationTools.delete(sessionId);
             this.clientSessionConfigs.delete(sessionId);
