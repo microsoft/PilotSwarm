@@ -597,12 +597,15 @@ export class PilotSwarmClient {
         // target takes no worker workspace, default folders or working directory.
         if (config && (config.computeTarget !== undefined || config.workspace || config.workspaceDefaults != null || config.workingDirectory)) {
             const requestedTarget = parseSessionComputeTargetRef(config.computeTarget);
+            // A stored config that cannot be read is not "no target": the add/change check is left to the send, which reads it again
+            // and refuses to start a session whose stored config it cannot read.
+            let storedUnreadable = false;
             const storedCreation = this._catalog.getSessionCreationConfig
-                ? await this._catalog.getSessionCreationConfig(sessionId).catch(() => null)
+                ? await this._catalog.getSessionCreationConfig(sessionId).catch(() => { storedUnreadable = true; return null; })
                 : null;
             const existingTargetId = (storedCreation as SerializableSessionConfig | null)?.computeTarget?.targetId
                 ?? this.sessionConfigs.get(sessionId)?.computeTarget?.targetId;
-            if (requestedTarget && persisted && existingTargetId !== requestedTarget.targetId) {
+            if (requestedTarget && persisted && !storedUnreadable && existingTargetId !== requestedTarget.targetId) {
                 throw new ComputeTargetError(`session ${sessionId} cannot change or add a compute target after it is created`);
             }
             assertComputeTargetPlacement({
