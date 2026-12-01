@@ -138,7 +138,7 @@ export class RemoteRuntimeHost {
         if (!redacted || !grant) {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", "the session's model has no model provider the worker can broker to a remote runtime (an https base URL is required)");
         }
-        this.grants.set(sessionId, { token, grant });
+        this.grants.set(sessionId, { token, grant: { ...grant, binding: token } });
         return { provider: redacted.provider };
     }
 
@@ -155,7 +155,7 @@ export class RemoteRuntimeHost {
 
     /**
      * The handler a remote client of the session `sessionId` must be created with: each model request is checked against that session's current grant
-     * and gets the real credentials here.
+     * and gets the real credentials here. A handler serves the binding whose grant it first uses, so each binding needs one of its own.
      */
     requestHandler(sessionId: string, toolCatalog: ConstructorParameters<typeof RemoteRuntimeRequestHandler>[2]): RemoteRuntimeRequestHandler {
         return new RemoteRuntimeRequestHandler(sessionId, (requested) => this.currentGrant(requested), toolCatalog);

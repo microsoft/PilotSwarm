@@ -1,7 +1,7 @@
 /**
  * Remote runtime credential brokerage unit tests: the provider config sent to a remote runtime holds placeholders only, the worker's request handler enforces the
- * session's grant, a binding is used only for a target the worker has enabled, and a compute target reference is exactly an opaque id. No network beyond a
- * loopback server, no cloud services.
+ * session's grant (for the one binding it serves, current up to the send), a binding is used only for a target the worker has enabled, and a compute target
+ * reference is exactly an opaque id. No network beyond a loopback server, no cloud services.
  *
  * Run: node --test test/unit/compute-runtime.test.mjs   (requires a prior build)
  */
@@ -268,23 +268,24 @@ test("RemoteRuntimeRequestHandler: a request whose grant ends while its token is
     const base = `http://127.0.0.1:${server.address().port}/v1`;
     const host = new RemoteRuntimeHost();
     const client = { createSession() {}, resumeSession() {} };
-    const handler = host.requestHandler("s1", undefined);
     // Each token fetch waits until the test lets it answer.
     const fetches = [];
     const tokenProvider = () => new Promise((resolve) => fetches.push(resolve));
+    // A turn: its handler, made before its binding, then its binding and grant.
     const open = () => {
+        const handler = host.requestHandler("s1", undefined);
         const token = host.bind("s1", { client }, { targetId: "t1" });
         const { provider: redacted } = host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base, bearerTokenProvider: tokenProvider } });
-        return { token, redacted };
+        return { handler, token, redacted };
     };
-    const send = async (redacted) => handler.sendRequest(new Request(`${base}/chat/completions`, {
+    const send = async ({ handler, redacted }) => handler.sendRequest(new Request(`${base}/chat/completions`, {
         method: "POST", body: "{}", headers: { authorization: `Bearer ${await redacted.bearerTokenProvider()}`, "content-type": "application/json" },
     }), context("s1"));
     const fetchStarted = async (count) => { while (fetches.length < count) await new Promise((resolve) => setImmediate(resolve)); };
 
     // Released while the token is fetched.
     const first = open();
-    const released = send(first.redacted);
+    const released = send(first);
     await fetchStarted(1);
     assert.equal(host.detach("s1", first.token), true);
     fetches[0]("real-token-1");
@@ -292,7 +293,7 @@ test("RemoteRuntimeRequestHandler: a request whose grant ends while its token is
 
     // Released and bound again for the next turn, with a grant of its own, while the token is fetched.
     const second = open();
-    const replaced = send(second.redacted);
+    const replaced = send(second);
     await fetchStarted(2);
     host.detach("s1", second.token);
     const third = open();
@@ -301,9 +302,108 @@ test("RemoteRuntimeRequestHandler: a request whose grant ends while its token is
     assert.deepEqual(hits, [], "nothing reached the model provider");
 
     // The current grant still sends.
-    const sent = send(third.redacted);
+    const sent = send(third);
     await fetchStarted(3);
     fetches[2]("real-token-3");
+    assert.equal((await sent).status, 200);
+    assert.deepEqual(hits, ["/v1/chat/completions"]);
+});
+
+test("RemoteRuntimeRequestHandler: a handler serves the binding whose grant it first used; a later turn's grant is refused, credentials or not", async (t) => {
+    const hits = [];
+    const server = http.createServer((req, res) => {
+        hits.push(req.url);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const base = `http://127.0.0.1:${server.address().port}/v1`;
+    const host = new RemoteRuntimeHost();
+    const client = { createSession() {}, resumeSession() {} };
+    // A model provider on the worker's own host that needs no credential: the grant alone admits a request.
+    const grant = (token) => host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base } });
+    const listModels = (handler) => handler.sendRequest(new Request(`${base}/models`), context("s1"));
+
+    const firstHandler = host.requestHandler("s1", undefined);
+    const first = host.bind("s1", { client }, { targetId: "t1" });
+    grant(first);
+    assert.equal((await listModels(firstHandler)).status, 200);
+    // The same binding granted again, as an open retried on it is, is still the handler's.
+    host.dropGrant("s1", first);
+    grant(first);
+    assert.equal((await listModels(firstHandler)).status, 200);
+    assert.equal(hits.length, 2);
+
+    // The next turn: the first turn's handler is refused its grant, and nothing is sent.
+    host.detach("s1", first);
+    const secondHandler = host.requestHandler("s1", undefined);
+    const second = host.bind("s1", { client }, { targetId: "t1" });
+    grant(second);
+    await assert.rejects(listModels(firstHandler), /bound for an earlier turn of this session/);
+    assert.equal(hits.length, 2, "an earlier turn's handler sends nothing on a later turn's grant");
+    assert.equal((await listModels(secondHandler)).status, 200);
+    assert.equal(hits.length, 3);
+});
+
+test("RemoteRuntimeRequestHandler: a binding released while the request body is read sends nothing", async (t) => {
+    const hits = [];
+    const server = http.createServer((req, res) => {
+        hits.push(req.url);
+        req.resume();
+        req.on("end", () => {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end("{}");
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const base = `http://127.0.0.1:${server.address().port}/v1`;
+    const host = new RemoteRuntimeHost();
+    const client = { createSession() {}, resumeSession() {} };
+    /** A chat request whose body arrives only when the test lets it: the handler reads it (tool-catalog adaptation) after the grant checks. */
+    const slowRequest = (apiKey) => {
+        let pulled;
+        let finish;
+        const bodyRequested = new Promise((resolve) => { pulled = resolve; });
+        const gate = new Promise((resolve) => { finish = resolve; });
+        const body = new ReadableStream({
+            async pull(controller) {
+                pulled();
+                await gate;
+                controller.enqueue(new TextEncoder().encode(JSON.stringify({ model: "m", messages: [] })));
+                controller.close();
+            },
+        }, { highWaterMark: 0 });
+        const request = new Request(`${base}/chat/completions`, {
+            method: "POST", body, duplex: "half", headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+        });
+        return { request, bodyRequested, finish };
+    };
+    const turn = () => {
+        const handler = host.requestHandler("s1", undefined);
+        const token = host.bind("s1", { client }, { targetId: "t1" });
+        const { provider: redacted } = host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base, apiKey: REAL_KEY } });
+        return { handler, token, apiKey: redacted.apiKey };
+    };
+
+    // Released while the body is read: every check before it passed, and nothing is sent.
+    const first = turn();
+    const slow = slowRequest(first.apiKey);
+    const sending = first.handler.sendRequest(slow.request, context("s1"));
+    await slow.bodyRequested;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(host.detach("s1", first.token), true);
+    slow.finish();
+    await assert.rejects(sending, /model grant ended before the request was sent/);
+    assert.deepEqual(hits, [], "nothing reached the model provider");
+
+    // Not released: the same slow request is sent.
+    const second = turn();
+    const kept = slowRequest(second.apiKey);
+    const sent = second.handler.sendRequest(kept.request, context("s1"));
+    await kept.bodyRequested;
+    kept.finish();
     assert.equal((await sent).status, 200);
     assert.deepEqual(hits, ["/v1/chat/completions"]);
 });
@@ -510,9 +610,10 @@ test("RemoteRuntimeHost: a model grant belongs to one binding: refused without i
     const host = new RemoteRuntimeHost();
     const client = { createSession() {}, resumeSession() {} };
     const unavailable = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false;
-    const handler = host.requestHandler("s1", undefined);
-    // A request to another origin is refused by the grant check when a grant exists, and before it when none does: no network either way.
-    const grantState = () => handler.sendRequest(new Request("https://elsewhere.example.test/v1/chat/completions", { method: "POST", body: "{}" }), context("s1"))
+    // A request to another origin is refused by the grant check when a grant exists, and before it when none does: no network either way. A new
+    // handler each time, as each binding has its own.
+    const grantState = () => host.requestHandler("s1", undefined)
+        .sendRequest(new Request("https://elsewhere.example.test/v1/chat/completions", { method: "POST", body: "{}" }), context("s1"))
         .then(() => "sent", (err) => (/refusing a model request to/.test(err.message) ? "granted" : "none"));
 
     // No binding: never bound, or cleared by a shutdown while an open was in flight.
