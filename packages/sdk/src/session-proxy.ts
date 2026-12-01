@@ -1690,6 +1690,44 @@ export function createSessionManagerProxy(
     };
 }
 
+/** How long the catalog reads that decide a deleted session's compute release may take. */
+const COMPUTE_RELEASE_READ_DEADLINE_MS = 5_000;
+
+/**
+ * @internal After a session's local destroy or delete on this worker: when this worker has compute providers and the catalog shows the session
+ * deleted (soft-deleted or gone), the provider of the target its durable creation config names is told, so a session this worker does not hold
+ * in memory is released too. A session that is only completed, cancelled or failed is not. Best effort and bounded: never throws.
+ */
+export async function releaseComputeSessionIfDeleted(
+    sessionManager: Pick<SessionManager, "getComputeRegistry" | "releaseDeletedSession">,
+    catalog: Pick<SessionCatalog, "getSession" | "getSessionCreationConfig"> | null | undefined,
+    sessionId: string,
+    log: (message: string) => void = () => {},
+): Promise<void> {
+    if (!catalog?.getSessionCreationConfig || !sessionManager.getComputeRegistry?.()?.hasProviders()) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        const read = Promise.all([catalog.getSession(sessionId), catalog.getSessionCreationConfig(sessionId)]);
+        const outcome = await Promise.race([read, new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), COMPUTE_RELEASE_READ_DEADLINE_MS);
+            timer.unref?.();
+        })]);
+        if (!outcome) {
+            log(`[compute] session=${sessionId}: the deletion check did not finish in ${COMPUTE_RELEASE_READ_DEADLINE_MS}ms; its compute provider is not told`);
+            return;
+        }
+        const [row, creationConfig] = outcome;
+        if (row && !row.deletedAt) return;
+        const targetId = parseSessionComputeTargetRef(creationConfig?.computeTarget)?.targetId;
+        if (!targetId) return;
+        await sessionManager.releaseDeletedSession(sessionId, targetId);
+    } catch (err: any) {
+        log(`[compute] session=${sessionId}: the release of a deleted session failed: ${err?.message ?? err}`);
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
 // ─── Activity Registration ───────────────────────────────────────
 // Thin dispatchers — each is a one-liner that calls the corresponding
 // SessionManager or ManagedSession method.
@@ -6642,6 +6680,8 @@ export function registerActivities(
             }
         }
         await sessionManager.destroySession(input.sessionId);
+        // Completion, cancellation and failure end here too: the compute provider is told only when the session is deleted.
+        await releaseComputeSessionIfDeleted(sessionManager, catalog, input.sessionId, (msg) => activityCtx.traceInfo?.(msg));
     });
 
     // ── checkWorkspace (session workspaces, orchestration 1.0.80) ──
@@ -7575,6 +7615,8 @@ export function registerActivities(
         } finally {
             await sdkClient.stop();
         }
+        // A delete command destroys the session before this soft-delete, so its compute provider is told here.
+        await releaseComputeSessionIfDeleted(sessionManager, catalog, input.sessionId, (msg) => activityCtx.traceInfo(msg));
     });
 
     // ── updateCmsState ─────────────────────────────────────

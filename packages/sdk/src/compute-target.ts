@@ -51,7 +51,8 @@ export type ComputeSessionReleaseReason = "deleted";
 
 export interface ComputeSessionReleaseRequest {
     readonly sessionId: string;
-    readonly targetId?: string;
+    /** The target the session's creation config names; the request goes to that target's provider only. */
+    readonly targetId: string;
     readonly reason: ComputeSessionReleaseReason;
 }
 
@@ -64,7 +65,12 @@ export interface ComputeSessionReleaseRequest {
 export interface ComputeProvider {
     readonly kind: string;
     readonly supportedStatePolicies: readonly ComputeStatePolicy[];
-    /** Best-effort cleanup when a session on one of the provider's targets is deleted. */
+    /**
+     * A session on one of this provider's targets was deleted. Best effort: sent when a worker that has this provider sees the deletion, never for a
+     * session that only completed, was cancelled or failed. Some deletions run no worker activity at all (a delete through PilotSwarmClient.deleteSession,
+     * or of a session with no live orchestration), and then nothing is sent, so a provider must also expire a session's resources on its own. May be
+     * sent more than once for one session.
+     */
     releaseSession?(request: ComputeSessionReleaseRequest): Promise<void> | void;
     /** Called when the worker stops to release provider-owned resources (slots, listeners, caches). */
     dispose?(): Promise<void> | void;
@@ -347,18 +353,12 @@ export class ComputeRegistry {
         }
     }
 
-    /** Best-effort session release notification to the matching provider (or all providers when targetId is absent). */
+    /** Best-effort session release notification to the provider of the request's target (enabled or not). A target this registry does not hold reaches none. */
     async releaseSession(request: ComputeSessionReleaseRequest): Promise<void> {
         const entries: RegisteredProviderEntry[] = [];
-        if (request.targetId) {
-            const target = this.targets.get(request.targetId);
-            const entry = target ? this.providers.get(target.kind) : undefined;
-            if (entry && typeof entry.provider.releaseSession === "function") entries.push(entry);
-        } else {
-            for (const entry of this.providers.values()) {
-                if (typeof entry.provider.releaseSession === "function") entries.push(entry);
-            }
-        }
+        const target = typeof request.targetId === "string" ? this.targets.get(request.targetId) : undefined;
+        const entry = target ? this.providers.get(target.kind) : undefined;
+        if (entry && typeof entry.provider.releaseSession === "function") entries.push(entry);
         const results = await Promise.allSettled(
             entries.map((entry) => Promise.resolve().then(() => entry.provider.releaseSession!(request))),
         );
