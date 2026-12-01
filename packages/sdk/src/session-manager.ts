@@ -4280,7 +4280,8 @@ export class SessionManager {
 
     /**
      * @internal Throws unless a turn of a session that names `computeTarget` can run on this worker now (RemoteRuntimeHost.requireBinding): a
-     * ComputeTargetError when the target is not one of this worker's enabled ones, a retryable RemoteRuntimeError when no remote runtime is bound.
+     * ComputeTargetError when this worker has compute targets and the session's is not one of its enabled ones, a retryable RemoteRuntimeError when
+     * this worker has no targets or no remote runtime is bound.
      */
     requireRemoteRuntime(sessionId: string, computeTarget: SessionComputeTargetRef): void {
         this.remote.requireBinding(sessionId, computeTarget);
