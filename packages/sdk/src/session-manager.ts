@@ -23,7 +23,7 @@ import type { RemoteRuntimeRequestHandler } from "./compute-runtime.js";
 import { ComputeTargetError, parseSessionComputeTargetRef, type ComputeRegistry, type SessionComputeTargetRef } from "./compute-target.js";
 import { RemoteRuntimeError, type RemoteRuntimeBindOptions, type RemoteRuntimeBinding, type RemoteRuntimeBindingToken } from "./remote-runtime.js";
 import { RemoteRuntimeHost, remoteBindingEnded } from "./remote-runtime-host.js";
-import { REMOTE_CAPTURE_REFUSAL, REMOTE_WORKFLOW_REFUSAL, remoteSessionTools } from "./remote-tool-policy.js";
+import { REMOTE_CAPTURE_REFUSAL, REMOTE_FILES_NOTE, REMOTE_WORKFLOW_REFUSAL, remoteSessionTools } from "./remote-tool-policy.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
 import { killListedShells, REMOTE_PROCESS_HOST, type ListedShell } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
@@ -698,6 +698,31 @@ export function withDurableFoldersNote(message: SystemMessageConfig | undefined,
     }
     if (typeof (message as any).content === "string") return { ...(message as any), content: `${(message as any).content}\n\n${DURABLE_FOLDERS_NOTE}` } as SystemMessageConfig;
     return message;
+}
+
+/**
+ * A session on a remote runtime is never declared `fromFile` or `toFile` (the remote tool policy): it gets REMOTE_FILES_NOTE after PilotSwarm's
+ * base instructions, which tell it to use them. Every other session's message is unchanged.
+ */
+export function withRemoteFilesNote(message: SystemMessageConfig | undefined, onRemoteRuntime: boolean): SystemMessageConfig | undefined {
+    if (!onRemoteRuntime) return message;
+    if (!message) return { content: REMOTE_FILES_NOTE };
+    if (typeof message !== "object") return message;
+    if ((message as any).mode === "customize") {
+        const sections = (message as any).sections ?? {};
+        const custom = sections.custom_instructions;
+        return {
+            ...(message as any),
+            sections: {
+                ...sections,
+                custom_instructions: custom
+                    ? { ...custom, content: `${custom.content ?? ""}\n\n${REMOTE_FILES_NOTE}` }
+                    : { action: "append", content: REMOTE_FILES_NOTE },
+            },
+        } as SystemMessageConfig;
+    }
+    if (typeof (message as any).content === "string") return { ...(message as any), content: `${(message as any).content}\n\n${REMOTE_FILES_NOTE}` } as SystemMessageConfig;
+    return { ...(message as any), content: REMOTE_FILES_NOTE } as SystemMessageConfig;
 }
 
 export function withPersonalInstructions(
@@ -3673,11 +3698,13 @@ export class SessionManager {
         // a session with folders is told they are durable; the person's own
         // instructions, when their folder is an extra folder (the CLI reads
         // instruction files only from its working folder), follow PilotSwarm's
-        // base and come before the repo's.
-        const systemMessage = withPersonalInstructions(withDurableFoldersNote(keepAdoptedRepoInstructions(
+        // base and come before the repo's. A session on a remote runtime is
+        // told it passes files to artifacts inline (it has no folders).
+        const systemMessage = withRemoteFilesNote(withPersonalInstructions(withDurableFoldersNote(keepAdoptedRepoInstructions(
             this._buildSystemMessage(sessionId, config, sessionOwnerKey, boundAgentCopy ?? null),
             workspaceAttach?.adopt?.instructions === true,
-        ), Boolean(workspaceAttach)), workspaceAttach?.home?.adopt?.instructions ? workspaceAttach.home.repo?.instructionText ?? [] : [], workspaceAttach?.home?.path);
+        ), Boolean(workspaceAttach)), workspaceAttach?.home?.adopt?.instructions ? workspaceAttach.home.repo?.instructionText ?? [] : [], workspaceAttach?.home?.path),
+        Boolean(remoteRuntime));
 
         // Handler changes use updateConfig; declaration, MCP and authored prompt
         // changes need a fresh CLI handle at this turn boundary. Do not include

@@ -3,8 +3,8 @@
  *
  * A remote session's tool calls come from an untrusted host. The remote runtime decides when a tool of the session is called and with which
  * arguments, and the handler runs here, on the worker. So no argument may name a worker path, and a tool whose work is this worker's own (its
- * folders, its processes, a Workflow whose steps run here) is never declared to a remote session. Every other PilotSwarm tool keeps its
- * declaration: none of its arguments names a path on this worker or a process to start here.
+ * folders, its processes, a Workflow whose steps run here) is never declared to a remote session. A tool with such an argument is declared
+ * without it. Every other PilotSwarm tool keeps its declaration: none of its arguments names a path on this worker or a process to start here.
  */
 
 /** `"exclude"`: never declared to a remote session, and refused if called anyway. A list: declared, and a call that carries one of these arguments is refused. */
@@ -15,6 +15,17 @@ export const REMOTE_WORKFLOW_REFUSAL = "Workflows are not available to a session
 
 /** The answer to a capture of a child's tools from a session on a compute target: the grant would be built from what its remote runtime reports. */
 export const REMOTE_CAPTURE_REFUSAL = "capturing the tools of a session on a compute target is not supported; no child was created";
+
+/**
+ * What a remote session's prompt adds after PilotSwarm's base instructions (SessionManager, withRemoteFilesNote): the base prompt and a sub-agent's
+ * preamble tell the model to move files with `fromFile` and `toFile`, which a remote session is neither declared nor allowed.
+ */
+export const REMOTE_FILES_NOTE = [
+    "## This session runs on a remote host",
+    "Your tools and files are on a remote host, not on a PilotSwarm worker. Pass a file to an artifact as inline content, never by file path: "
+        + "write_artifact takes `content` (with encoding \"base64\" for a small binary file), and read_artifact returns the content inline. "
+        + "`fromFile` and `toFile` are not available in this session; this replaces any instruction to use them.",
+].join("\n\n");
 
 /** The Workflow tools. */
 export const REMOTE_WORKFLOW_TOOLS: readonly string[] = Object.freeze([
@@ -54,7 +65,7 @@ export function remoteToolRefusal(name: string, args: unknown): string | null {
         : `Error: ${name} does not take ${named.join(", ")} in a session on a compute target: no tool call of a remote runtime may name a path on this worker.`;
 }
 
-type PolicyTool = { name: string; handler?: (args: any, invocation: any) => unknown };
+type PolicyTool = { name: string; handler?: (args: any, invocation: any) => unknown; parameters?: unknown };
 
 /** A remote session's handlers: each one the policy names answers a refused call itself, so that call never reaches the tool. */
 export function guardRemoteToolHandlers<T extends PolicyTool>(tools: readonly T[]): T[] {
@@ -65,7 +76,32 @@ export function guardRemoteToolHandlers<T extends PolicyTool>(tools: readonly T[
     });
 }
 
-/** The tools a remote session is declared: none the policy excludes, the others with their handlers guarded. */
+function isSchemaObject(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * A tool's declaration without the arguments the policy refuses for it (`fromFile`, `toFile`, a skill's path, a sub-agent's workspace), so a remote
+ * runtime is never offered them; its handler still refuses them. Only a JSON schema's `properties` and `required` change, on a copy: the tool, which
+ * local sessions are declared too, is not touched.
+ */
+function withoutRefusedArguments<T extends PolicyTool>(tool: T): T {
+    const rule = REMOTE_TOOL_POLICY.get(tool.name);
+    const schema = tool.parameters;
+    if (rule === undefined || rule === "exclude" || !isSchemaObject(schema) || !isSchemaObject(schema.properties)) return tool;
+    const properties = schema.properties;
+    if (!rule.some((arg) => Object.hasOwn(properties, arg))) return tool;
+    return {
+        ...tool,
+        parameters: {
+            ...schema,
+            properties: Object.fromEntries(Object.entries(properties).filter(([arg]) => !rule.includes(arg))),
+            ...(Array.isArray(schema.required) ? { required: schema.required.filter((arg) => !rule.includes(arg)) } : {}),
+        },
+    };
+}
+
+/** The tools a remote session is declared: none the policy excludes, the others without the arguments it refuses and with their handlers guarded. */
 export function remoteSessionTools<T extends PolicyTool>(tools: readonly T[]): T[] {
-    return guardRemoteToolHandlers(tools.filter((tool) => REMOTE_TOOL_POLICY.get(tool.name) !== "exclude"));
+    return guardRemoteToolHandlers(tools.filter((tool) => REMOTE_TOOL_POLICY.get(tool.name) !== "exclude").map(withoutRefusedArguments));
 }
