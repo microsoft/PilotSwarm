@@ -5760,10 +5760,11 @@ export function registerActivities(
 
             if (tc) await faultPointAsync("turn.control.before-send", { sessionId: input.sessionId });
             let result = await runTurnWithPrompt(session, effectivePrompt);
-            // A session on a compute target takes none of the recoveries below (a resume or fresh replay here, a reset of local state): its
-            // conversation is on the remote runtime. The turn fails for a retry, which binds a runtime again from the state its target holds.
-            if (onComputeTarget && result.type === "error"
-                && (isLiveSessionLostErrorMessage((result as any).message) || isToolCallTranscriptCorruptionErrorMessage((result as any).message))) {
+            // A session on a compute target takes none of the recoveries below (a resume or fresh replay here, a reset of local state, the
+            // connection-closed retry of a lost transport): its conversation is on the remote runtime. The turn fails for a retry, which binds a
+            // runtime again from the state its target holds.
+            if (onComputeTarget && result.type === "error" && ((result as any).transportLoss === true
+                || isLiveSessionLostErrorMessage((result as any).message) || isToolCallTranscriptCorruptionErrorMessage((result as any).message))) {
                 throw remoteConversationUnavailable((result as any).message);
             }
 
@@ -6160,6 +6161,13 @@ export function registerActivities(
                 const lost = sessionManager.get?.(input.sessionId)?.runtimeLost === true
                     || isCopilotTransportLossMessage(message);
                 if (!lost) throw error;
+                // A remote runtime's lost transport fails for a retry like its other losses (a refusal keeps its own kind), never with the
+                // connection-closed wording, whose retry recovers a local runtime.
+                if (onComputeTarget) {
+                    if (isRemoteRuntimeError(error) || error instanceof ComputeTargetError) throw error;
+                    traceWarn(`[runTurn] session=${input.sessionId}: the turn threw after its remote runtime connection was lost; the turn is retried`);
+                    throw remoteConversationUnavailable(error);
+                }
                 traceWarn(`[runTurn] session=${input.sessionId}: the turn threw after its Copilot runtime connection was lost; dropping the warm session (${message})`);
                 await sessionManager.invalidateWarmSession(input.sessionId, {
                     lockHeld: true,
