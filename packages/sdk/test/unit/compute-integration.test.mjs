@@ -4,7 +4,8 @@
  *     target, and the catalog refuses a target it cannot store and any change of placement once a row exists, even a row a create
  *     without a target inserted while it ran;
  *   - resumeSession and the send's merge refuse changing or adding computeTarget, and every path refuses a target with a worker
- *     workspace, default folders or working directory (createSessionForAgent included); computeTarget null names none, as absent does;
+ *     workspace, default folders or working directory (createSessionForAgent included); computeTarget null names none, as absent does, also in a
+ *     config stored on the worker (its reset, image check, delegation and workspace check are local);
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
  *     scopes remote model grants per session, clears bindings on shutdown(), and never tells a compute provider about a destroy;
  *   - a release forgets only its own turn's warm session and waits for a hung disconnect no longer than its deadline, as a later open, a destroy
@@ -1182,7 +1183,7 @@ test("captureSpawnToolsV1: a parent on a compute target is refused before any fo
 
 test("checkWorkspace: a session on a compute target is refused before the workspace provider is called", async () => {
     const calls = [];
-    const configs = new Map([["s-remote", { computeTarget: { targetId: "target-remote-1" } }], ["s-local", { model: "m" }]]);
+    const configs = new Map([["s-remote", { computeTarget: { targetId: "target-remote-1" } }], ["s-local", { model: "m" }], ["s-null", { computeTarget: null }]]);
     const fakeManager = {
         getWorkspaceProvider() { calls.push("workspace provider"); return null; },
         async settleCheckAttaches() {},
@@ -1200,9 +1201,11 @@ test("checkWorkspace: a session on a compute target is refused before the worksp
     const refused = await check("s-remote");
     assert.deepEqual(refused, { ok: false, code: "COMPUTE_TARGET_INVALID", message: "this session runs on a compute target and cannot take a local session workspace" });
     assert.deepEqual(calls, []);
-    // A session without a target is checked as before.
+    // A session without a target, or whose config holds null for it, is checked as before.
     await check("s-local");
     assert.deepEqual(calls, ["workspace provider"]);
+    await check("s-null");
+    assert.deepEqual(calls, ["workspace provider", "workspace provider"]);
 });
 
 test("checkWorkspace: a placement that cannot be read is refused on a worker with compute targets; a worker without them goes on as before", async () => {
@@ -1784,6 +1787,35 @@ test("resetSessionState: a session on a compute target only forgets its warm han
         assert.equal(localClients, 0, "no local client is started or leased");
         assert.deepEqual(storeCalls, [], "the session store is not touched");
         assert.equal(fs.readFileSync(path.join(dir, "marker"), "utf8"), "kept");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("SessionManager: a config stored with computeTarget null names no compute target: its reset, image check and delegation are local", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-null-"));
+    try {
+        const manager = new SessionManager(undefined, null, {}, tmpDir);
+        manager.setConfig("s-null", { computeTarget: null });
+        manager.ensureClient = async () => { throw new Error("no local client in this test"); };
+        manager.ensureClientForKey = async () => ({
+            async listModels() { return [{ id: "catalog-model", capabilities: { supports: { vision: true } } }]; },
+        });
+
+        // A state reset removes the session's local directory.
+        const dir = path.join(tmpDir, "s-null");
+        fs.mkdirSync(dir);
+        fs.writeFileSync(path.join(dir, "marker"), "local");
+        await manager.resetSessionState("s-null");
+        assert.equal(fs.existsSync(dir), false);
+
+        // Its images follow the local model catalog.
+        assert.deepEqual(await manager.getModelVisionInfo("catalog-model", { sessionId: "s-null" }), { modelId: "catalog-model", known: true, vision: true });
+
+        // Its tools are not refused to a Workflow or a child for a compute target.
+        for (const forSpawn of [false, true]) {
+            await assert.rejects(manager.captureWorkflowToolBinding("s-null", forSpawn), (err) => !(err instanceof ComputeTargetError));
+        }
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }

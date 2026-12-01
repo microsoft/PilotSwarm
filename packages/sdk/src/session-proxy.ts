@@ -4140,7 +4140,7 @@ export function registerActivities(
                     // on the child's first turn. The child id is assigned
                     // first because the provider attaches per session.
                     let childSessionIdForWorkspace: string | undefined;
-                    if (args.workspace && args.workspace !== "none" && input.config?.computeTarget !== undefined) {
+                    if (args.workspace && args.workspace !== "none" && input.config?.computeTarget != null) {
                         return `[SYSTEM: spawn_agent failed — this session runs on a compute target; its sub-agents run there too and cannot take a local workspace.]`;
                     }
                     if (args.workspace && args.workspace !== "none") {
@@ -6493,7 +6493,7 @@ export function registerActivities(
     }) => {
         // A session on a compute target runs on a remote runtime: this worker never attaches its folders or reconciles its stored
         // state to capture its tools. Refused before any folder, store or snapshot work (again below for a config read from the catalog).
-        if (input.parentConfig?.computeTarget !== undefined) throw computeTargetCaptureRefusal();
+        if (input.parentConfig?.computeTarget != null) throw computeTargetCaptureRefusal();
         // I9 Check 4: enforce stored-chain effectiveLevel at the top of the capture activity (covering warm and cold
         // parents alike) so orchestration/agents.ts stays byte-identical with no orchestration version bump.
         const store = catalog?.workflowStore?.();
@@ -6516,7 +6516,7 @@ export function registerActivities(
                 // Older scheduled captures lack parentConfig; never substitute the child's config or an unrestricted default.
                 const config = input.parentConfig ?? await catalog?.getSessionCreationConfig?.(input.parentSessionId);
                 if (!config) throw new CapabilityGrantError("The parent's configuration is unavailable. No child was created.");
-                if ((config as { computeTarget?: unknown }).computeTarget !== undefined) throw computeTargetCaptureRefusal();
+                if ((config as { computeTarget?: unknown }).computeTarget != null) throw computeTargetCaptureRefusal();
                 const turnIndex = input.parentContext?.turnIndex ?? parent.currentIteration ?? 0;
                 const transcriptEpoch = input.parentContext?.transcriptEpoch ?? parent.transcriptEpoch ?? 0;
                 if (turnIndex <= 0 && (fs.existsSync(path.join(sessionManager.getSessionStateDir(), input.parentSessionId))
@@ -6751,7 +6751,7 @@ export function registerActivities(
                 : null,
         ]);
         // A session on a compute target takes no folder of this worker: refused before the workspace provider is called.
-        if (creationConfig?.computeTarget !== undefined) {
+        if (creationConfig?.computeTarget != null) {
             activityCtx.traceInfo?.(`[checkWorkspace] session=${input.sessionId} refused: it runs on a compute target`);
             return { ok: false, code: "COMPUTE_TARGET_INVALID", message: "this session runs on a compute target and cannot take a local session workspace" };
         }
