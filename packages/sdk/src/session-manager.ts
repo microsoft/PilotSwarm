@@ -23,7 +23,7 @@ import { RemoteRuntimeRequestHandler, redactProviderSecrets, remoteSessionGrant,
 import { parseSessionComputeTargetRef, type ComputeRegistry } from "./compute-target.js";
 import { RemoteRuntimeError, assertRemoteRuntimeBinding, type RemoteRuntimeBinding, type RemoteRuntimeBindingToken } from "./remote-runtime.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
-import { killListedShells, type ListedShell } from "./process-tree.js";
+import { killListedShells, REMOTE_PROCESS_HOST, type ListedShell } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
 import { readWorkflowPackagePins, refuseLostWorkflowTool, retryWorkflowPackageCheck, withoutWorkflowPackageCheck, workflowUnavailableToolMessages, WorkflowPackageCheckError, type WorkflowCapabilitySnapshot, type WorkflowToolLabels } from "./workflow/package-pins.js";
 import type { SessionStateStore } from "./session-store.js";
@@ -4146,6 +4146,8 @@ export class SessionManager {
         if (nativeTaskAccess) copilotSession.on(event => nativeTaskAccess.observe(event));
         if (repoAgentAccess) copilotSession.on(event => repoAgentAccess.observe(event));
         const managed = new ManagedSession(sessionId, copilotSession, config);
+        // A remote runtime's task pids name processes on its own machine: its shell cancels and kills never touch this worker.
+        if (remoteRuntime) managed.processHost = REMOTE_PROCESS_HOST;
         this._bindRuntimeWatch(managed, client);
         managed.setWorkflowDelegationRefusal(agentBindingRefusal);
         if (agentBindingRefusal) managed.closeWorkflowTools();
