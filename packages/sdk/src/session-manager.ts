@@ -2845,6 +2845,13 @@ export class SessionManager {
         // A session that names a compute target runs only on a remote runtime this turn bound for it; a worker that cannot serve the target refuses
         // before any local effect (no reset, no hydrate, no client). A session with no target is never offered one.
         const remoteRuntime = this.remote.admit(sessionId, parseSessionComputeTargetRef(serializableConfig.computeTarget), Boolean(serializableConfig.workspace));
+        // Past turn 0 and outside an epoch start the conversation is resumed. A remote that does not hold it (`resume: false`) lost it, and a new
+        // one would drop the session's history without a word: refused for a retry, so the state policy restores the remote and binds again.
+        if (remoteRuntime?.resume === false && !epochStart && turnIndex != null && turnIndex > 0) {
+            emitSessionManagerTrace(sessionId, `remote runtime: the bound remote does not hold the conversation at turn ${turnIndex}`, { trace, level: "warn" });
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE",
+                "the remote runtime bound for this turn does not hold this session's conversation; the turn is retried", { terminal: false });
+        }
         // Which copy of the bound agent does this session get? Owner-aware:
         // the session owner's own user-scope package copy shadows the shared
         // one, the same rule the registry resolver applies at create time.
@@ -4026,7 +4033,8 @@ export class SessionManager {
 
         if (remoteRuntime) {
             // Create or resume on the bound client, which is already started. Nothing here touches this worker's session directory or the session store.
-            // Turn 0 and the first turn of an epoch always start a fresh conversation, whatever the binding says the remote holds.
+            // Turn 0 and the first turn of an epoch always start a fresh conversation, whatever the binding says the remote holds. A later turn
+            // resumes (a binding that says the remote lost the conversation was refused above).
             const resumeRemote = (turnIndex === 0 || epochStart) ? false : (remoteRuntime.resume ?? (turnIndex != null && turnIndex > 0));
             emitSessionManagerTrace(sessionId, `remote runtime: ${resumeRemote ? "native resume" : "native create"} turnIndex=${turnIndex ?? "unknown"} epoch=${transcriptEpoch}`, { trace });
             try {
@@ -4175,8 +4183,9 @@ export class SessionManager {
 
     /**
      * @internal Bind a started remote Copilot client to a session for the turn in progress (the caller holds the session's run-turn lock). `targetId`: the
-     * compute target the client was opened for; a session that names another target is refused on it. `resume`: the remote already holds the native
-     * session. Returns an opaque token; pass it to `releaseRemoteRuntime` before closing the client so a late release cannot detach a newer turn.
+     * compute target the client was opened for; a session that names another target is refused on it. `resume`: whether the remote holds the native
+     * session (RemoteRuntimeBindOptions has the contract: past turn 0 and outside an epoch start, `false` refuses the turn for a retry). Returns an
+     * opaque token; pass it to `releaseRemoteRuntime` before closing the client so a late release cannot detach a newer turn.
      */
     bindRemoteRuntime(sessionId: string, binding: RemoteRuntimeBinding, options: RemoteRuntimeBindOptions): RemoteRuntimeBindingToken {
         return this.remote.bind(sessionId, binding, options);

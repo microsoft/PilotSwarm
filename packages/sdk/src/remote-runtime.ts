@@ -16,6 +16,11 @@ export interface RemoteRuntimeBinding {
 /** What a binding records besides its client: the compute target the client was opened for, and whether the remote already holds the native session. */
 export interface RemoteRuntimeBindOptions {
     readonly targetId: string;
+    /**
+     * Whether the remote holds the session's native session. Turn 0 and the first turn of an epoch always start a fresh conversation. Any later
+     * turn resumes it: `false` there means the remote lost the conversation, and the turn is refused with a retryable REMOTE_RUNTIME_UNAVAILABLE
+     * (nothing is opened), so the state policy restores the remote's state and binds again. Absent: resume after turn 0.
+     */
     readonly resume?: boolean;
 }
 
