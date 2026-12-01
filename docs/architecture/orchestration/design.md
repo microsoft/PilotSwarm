@@ -491,11 +491,10 @@ before the exit keeps its type. Before it returns, the worker:
   `session.snapshot_unpublished { reason: "transport_loss" }`.
 
 Other warm sessions on the same runtime are dropped when they are next used, by
-a turn or by a spawn or workflow capture. The legacy publish paths (dehydrate,
-the safety checkpoint and the idle eviction sweep) never write a local dir whose
-turn sentinel is dirty: the last committed snapshot stays authoritative. A
-refused dehydrate reports `session.snapshot_unpublished { reason: "dirty_turn" }`
-and the lifecycle counter's `unpublished` result; the sweep deletes such a dir.
+a turn or by a spawn or workflow capture. The idle eviction sweep, the one
+live legacy publish path, never publishes a local dir whose turn sentinel is
+dirty or whose turn was cut: it deletes the dir with a warning trace, and the
+last committed snapshot stays authoritative.
 
 With a versioned session store, the retry starts a fresh runtime and its
 preamble resumes from the last committed snapshot on whichever worker takes
@@ -538,7 +537,7 @@ The big switch on `result.type`. Two pre-passes:
 | `cron` | `applyCronAction` — set or cancel `cronSchedule` in state |
 | `cron_at` | `applyCronAtAction` — set or cancel the wall-clock schedule (`cronAtSchedule`) in state |
 | `input_required` | write the question and set `pendingInputQuestion`; with persistence, arm input grace when positive or the idle hold directly when zero; no timer without persistence or with a negative grace; an answer within the hold lands warm |
-| `cancelled` | trace and return |
+| `cancelled` | trace and return. The worker saved nothing; the duroxide retry runs the turn again from the last saved snapshot, except a Workflow agent turn whose visit was already reported, which is not run and whose conversation is recorded as lost |
 | `stopped` | record `session.turn_stopped` with the turn index and client message ids, write idle, reset retry count, and resume timers/cron; no automatic turn retry and no legacy system Stop message |
 | `spawn_agent` / `message_agent` / `check_agents` / `list_sessions` / `wait_for_agents` / `complete_agent` / `cancel_agent` / `delete_agent` | `handleSubAgentAction(runtime, result)` |
 | `error` | retry classifier (above) |
@@ -613,6 +612,13 @@ duplicate window, when its prompt is dropped. Before this, a retry's
 continue-as-new lost the set, so a replaced or cancelled message could run.
 
 ### Rolling deployment and rollback
+
+A turn cut by a lost activity lock is never saved, and a saved `cancelled`
+result (from a build before this rule) is run again rather than adopted. If
+an older worker saves a `cancelled` attempt after a newer one started the same
+turn, the newer one returns its result unpublished
+(`foreign_cancelled_winner`) and the retry runs on top of the older commit.
+Stop every worker before an upgrade to rule this out.
 
 The frozen 1.0.80 tree keeps its literal version and original Stop race. New
 sessions use 1.0.81; old sessions move to the latest version only through the
