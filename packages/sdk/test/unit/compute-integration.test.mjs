@@ -1,7 +1,7 @@
 /**
  * Focused integration unit tests for PR 1 compute wiring across PilotSwarmClient, SessionManager, and PilotSwarmWorker:
  *   - createSession validates & persists computeTarget in creationConfig, rejects computeTarget + workspace and a catalog that drops the
- *     target, and the catalog refuses a target it cannot store and any change of placement once a row exists, even a row a create
+ *     target (deleting the row that create wrote, so no later send runs it), and the catalog refuses a target it cannot store and any change of placement once a row exists, even a row a create
  *     without a target inserted while it ran;
  *   - resumeSession and the send's merge refuse changing or adding computeTarget (a stored config resume cannot read leaves it to the
  *     send, which refuses to start what it cannot read), and every path refuses a target with a worker
@@ -99,6 +99,10 @@ function fakeCatalog() {
         async getSessionCreationConfig(sessionId) {
             return creationConfigs.get(sessionId) ?? null;
         },
+        // As the real catalog: a deleted row is no longer read; its creation config stays.
+        async softDeleteSession(sessionId) {
+            rows.delete(sessionId);
+        },
         async recordEvents() {},
         async updateSession() {},
     };
@@ -160,7 +164,7 @@ test("PilotSwarmClient.createSession persists computeTarget and resumeSession en
     assert.equal(withoutCreationConfig.rows.has("sess-no-config-store"), false);
 });
 
-test("PilotSwarmClient.createSession: a catalog that does not store the compute target is refused, and no local config is kept", async () => {
+test("PilotSwarmClient.createSession: a catalog that does not store the compute target is refused, its new row is deleted, and no local config is kept", async () => {
     const catalog = fakeCatalog();
     const store = catalog.createSession;
     // A custom catalog that drops a field it does not know.
@@ -168,14 +172,47 @@ test("PilotSwarmClient.createSession: a catalog that does not store the compute 
         const { computeTarget: _dropped, ...kept } = opts.creationConfig ?? {};
         return store(sessionId, { ...opts, creationConfig: kept });
     };
+    const starts = [];
+    const duroxideClient = {
+        async getInstanceInfo() { return { status: "Unknown" }; },
+        async getStatus() { return {}; },
+        async startOrchestrationVersioned(id) { starts.push(id); },
+        async enqueueEvent() {},
+    };
     const client = new PilotSwarmClient({ store: "sqlite::memory:" });
     client._catalog = catalog;
+    client.duroxideClient = duroxideClient;
+    const refusal = (id) => (err) => err instanceof ComputeTargetError
+        && err.message === `COMPUTE_TARGET_INVALID: the session catalog did not store the compute target of session ${id}; the session is not started`;
     await assert.rejects(
         () => client.createSession({ sessionId: "s-dropped", computeTarget: { targetId: "target-remote-1" } }),
-        (err) => err instanceof ComputeTargetError
-            && err.message === "COMPUTE_TARGET_INVALID: the session catalog did not store the compute target of session s-dropped; the session is not started",
+        refusal("s-dropped"),
     );
     assert.equal(client.sessionConfigs.has("s-dropped"), false);
+    assert.equal(catalog.rows.has("s-dropped"), false, "the refused create's row is deleted");
+    // Another client's resume and send of that id start nothing.
+    const other = new PilotSwarmClient({ store: "sqlite::memory:" });
+    other._catalog = catalog;
+    other.duroxideClient = duroxideClient;
+    await other.resumeSession("s-dropped");
+    await assert.rejects(() => other._ensureOrchestrationAndSend("s-dropped", "hello"), /missing from the catalog/);
+    assert.deepEqual(starts, []);
+
+    // A delete that fails does not hide the refusal.
+    const softDelete = catalog.softDeleteSession;
+    catalog.softDeleteSession = async () => { throw new Error("delete failed"); };
+    await assert.rejects(
+        () => client.createSession({ sessionId: "s-dropped-2", computeTarget: { targetId: "target-remote-1" } }),
+        refusal("s-dropped-2"),
+    );
+    catalog.softDeleteSession = softDelete;
+    // A row that was there before the refused create is not deleted.
+    await client.createSession({ sessionId: "s-existing" });
+    await assert.rejects(
+        () => client.createSession({ sessionId: "s-existing", computeTarget: { targetId: "target-remote-1" } }),
+        refusal("s-existing"),
+    );
+    assert.ok(catalog.rows.has("s-existing"));
     // The same catalog still creates a session without a target.
     const local = await client.createSession({});
     assert.ok(catalog.rows.has(local.sessionId));
