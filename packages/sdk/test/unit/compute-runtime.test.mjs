@@ -502,6 +502,55 @@ test("RemoteRuntimeRequestHandler: a binding released while the request body is 
     assert.deepEqual(hits, ["/v1/chat/completions"]);
 });
 
+test("RemoteRuntimeRequestHandler: a request the tool-catalog adaptation groups is sent only on a current grant, and for the session's model", async (t) => {
+    const received = [];
+    const server = http.createServer((req, res) => {
+        let body = "";
+        req.on("data", (chunk) => { body += chunk; });
+        req.on("end", () => {
+            received.push({ url: req.url, body: JSON.parse(body) });
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end("{}");
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const base = `http://127.0.0.1:${server.address().port}/v1`;
+    const host = new RemoteRuntimeHost();
+    const client = { createSession() {}, resumeSession() {} };
+    const tool = (name) => ({ type: "function", function: { name, description: name, parameters: { type: "object", properties: {} } } });
+    const body = JSON.stringify({ model: MODEL, messages: [{ role: "user", content: "hi" }], tools: [tool("a"), tool("b"), tool("c")] });
+    /** A turn whose handler groups the tools past one declaration. `onPolicy` runs when the adaptation asks for the policy, after it read the body again. */
+    const turn = (onPolicy) => {
+        const asked = [];
+        const handler = host.requestHandler("s1", (_request, _context, model) => {
+            asked.push(model);
+            onPolicy?.();
+            return { maxDeclarations: 1, overflowStrategy: "typed-dispatch" };
+        });
+        const token = host.bind("s1", { client }, { targetId: "t1" });
+        const { provider: redacted } = host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base, apiKey: REAL_KEY } }, MODEL);
+        const send = () => handler.sendRequest(new Request(`${base}/chat/completions`, {
+            method: "POST", body, headers: { authorization: `Bearer ${redacted.apiKey}`, "content-type": "application/json" },
+        }), context("s1"));
+        return { token, asked, send };
+    };
+
+    // Released during the adaptation: nothing is sent.
+    const released = turn(() => assert.equal(host.detach("s1", released.token), true));
+    await assert.rejects(released.send(), /model grant ended before the request was sent/);
+    assert.deepEqual(released.asked, [MODEL], "the adaptation ran");
+    assert.deepEqual(received, [], "nothing reached the model provider");
+
+    // Not released: the provider gets the grouped body, for the session's model.
+    const kept = turn();
+    assert.equal((await kept.send()).status, 200);
+    assert.deepEqual(kept.asked, [MODEL]);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].body.model, MODEL);
+    assert.deepEqual(received[0].body.tools.map((declared) => declared.function.name), ["pilotswarm_tool_dispatch"], "the tools went out grouped");
+});
+
 test("RemoteRuntimeRequestHandler: a request is for the session's model; another model, none, or a body that is not JSON sends nothing", async (t) => {
     const received = [];
     const server = http.createServer((req, res) => {
