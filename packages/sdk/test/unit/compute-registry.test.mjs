@@ -1,6 +1,6 @@
 /**
  * Compute target, provider and registry unit tests: validates neutral target parsing, provider registration,
- * multi-provider routing by kind, fail-closed startup checks, session release and disposal.
+ * multi-provider routing by kind, fail-closed startup checks, session release and disposal, and the placement a new session inherits.
  *
  * Run: node --test test/unit/compute-registry.test.mjs   (requires a prior build)
  */
@@ -13,6 +13,7 @@ import {
     ComputeTargetError,
     STORE_OWNED_DEFAULT_DEADLINES_MS,
     createComputeRegistry,
+    inheritedPlacementOptions,
     parseComputeTarget,
 } from "../../dist/compute-target.js";
 
@@ -187,4 +188,18 @@ test("ComputeRegistry: snapshots provider metadata and refuses mutations once se
     assert.equal(registry.isSealed(), true);
     assert.throws(() => registry.registerProvider(sampleProvider({ kind: "provider-beta" })), /sealed/);
     assert.throws(() => registry.addTarget(sampleTarget({ id: "t2" })), /sealed/);
+});
+
+test("inheritedPlacementOptions: a compute target is passed on alone; folders pass only without one; a workspace with a target is refused", () => {
+    const folders = { workspace: { root: "git", folder: "repo" }, workspaceDefaults: null, workingDirectory: "/work" };
+    assert.deepEqual(inheritedPlacementOptions(folders), folders);
+    assert.deepEqual(inheritedPlacementOptions({}), {});
+    assert.deepEqual(
+        inheritedPlacementOptions({ computeTarget: { targetId: "target-alpha-1" }, workspaceDefaults: null, workingDirectory: "/work" }),
+        { computeTarget: { targetId: "target-alpha-1" } },
+    );
+    assert.throws(
+        () => inheritedPlacementOptions({ computeTarget: { targetId: "target-alpha-1" }, workspace: { root: "git", folder: "repo" } }),
+        ComputeTargetError,
+    );
 });

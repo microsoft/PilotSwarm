@@ -75,7 +75,7 @@ import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { ComputeTargetError, parseSessionComputeTargetRef } from "./compute-target.js";
+import { ComputeTargetError, inheritedPlacementOptions, parseSessionComputeTargetRef } from "./compute-target.js";
 import { RemoteRuntimeError, isRemoteRuntimeError } from "./remote-runtime.js";
 import { attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
 import { readTurnCommitFile, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
@@ -3877,7 +3877,7 @@ export function registerActivities(
                         namedAgentToolAdditions: [],
                         promptLayering: { kind: "app-agent" as const },
                         ...(agentDef.tools ? { toolNames: agentDef.tools } : {}),
-                        ...(input.config?.computeTarget !== undefined ? { computeTarget: input.config.computeTarget } : {}),
+                        ...inheritedPlacementOptions({ computeTarget: input.config?.computeTarget }),
                         agentId: agentDef.id ?? agentDef.name,
                         ...(owner ? { owner } : {}),
                     });
@@ -4075,6 +4075,9 @@ export function registerActivities(
                     // on the child's first turn. The child id is assigned
                     // first because the provider attaches per session.
                     let childSessionIdForWorkspace: string | undefined;
+                    if (args.workspace && args.workspace !== "none" && input.config?.computeTarget !== undefined) {
+                        return `[SYSTEM: spawn_agent failed — this session runs on a compute target; its sub-agents run there too and cannot take a local workspace.]`;
+                    }
                     if (args.workspace && args.workspace !== "none") {
                         childSessionIdForWorkspace = randomUUID();
                         const checked = await checkWorkspaceForSpawn(sessionManager.getWorkspaceProvider(), {
@@ -4187,10 +4190,7 @@ export function registerActivities(
                         // S2RT-F3: the budget is counted again, atomically with the creation (child-budget.ts).
                         ...spawnAgentCreationBudget(agentIsSystem, MAX_SUB_AGENTS),
                         ...childModelCreationOptions(childConfig),
-                        ...(childConfig.computeTarget !== undefined ? { computeTarget: childConfig.computeTarget } : {}),
-                        ...(childConfig.workspace && childConfig.computeTarget === undefined ? { workspace: childConfig.workspace } : {}),
-                        ...(childConfig.workspaceDefaults !== undefined && childConfig.computeTarget === undefined ? { workspaceDefaults: childConfig.workspaceDefaults } : {}),
-                        ...(childConfig.workingDirectory && childConfig.computeTarget === undefined ? { workingDirectory: childConfig.workingDirectory } : {}),
+                        ...inheritedPlacementOptions(childConfig),
                         systemMessage: childConfig.systemMessage,
                         boundAgentName: childConfig.boundAgentName,
                         boundAgentPackageId: childConfig.boundAgentPackageId,
@@ -7083,6 +7083,9 @@ export function registerActivities(
                 trace(`owner inheritance lookup done (${Date.now() - ownerLookupAt}ms; ${inheritedOwner ? "found" : "none"})`);
             }
 
+            // A child of a session on a compute target runs there: a workspace is refused before any folder is checked or attached.
+            const placement = inheritedPlacementOptions(input.config);
+
             // Session workspaces: a record the parent chose is checked here,
             // so a bad folder fails at spawn. An inherited one is not: the
             // parent is already using it.
@@ -7111,10 +7114,7 @@ export function registerActivities(
                 // S2RT-F3: a sub-agent counts toward its parent's budget, checked atomically with its creation (child-budget.ts).
                 ...spawnAgentCreationBudget(input.isSystem === true, WORKFLOW_CHILD_BUDGET_MAX),
                 ...childModelCreationOptions(childConfig),
-                ...(input.config.computeTarget !== undefined ? { computeTarget: input.config.computeTarget } : {}),
-                ...(input.config.workspace && input.config.computeTarget === undefined ? { workspace: input.config.workspace } : {}),
-                ...(input.config.workspaceDefaults !== undefined && input.config.computeTarget === undefined ? { workspaceDefaults: input.config.workspaceDefaults } : {}),
-                ...(input.config.workingDirectory && input.config.computeTarget === undefined ? { workingDirectory: input.config.workingDirectory } : {}),
+                ...placement,
                 systemMessage: input.config.systemMessage,
                 boundAgentName: input.config.boundAgentName,
                 boundAgentPackageId: input.config.boundAgentPackageId,
