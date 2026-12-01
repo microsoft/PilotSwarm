@@ -93,8 +93,15 @@ function mockRuntimes(t) {
     const bound = new Map();
     const open = (client, kind, config, home) => {
         const tasks = new Map();
+        const listeners = new Set();
         const handle = {
             tasks,
+            on: (type, callback) => {
+                const entry = { type, callback };
+                listeners.add(entry);
+                return () => { listeners.delete(entry); };
+            },
+            emit: (type) => { for (const entry of [...listeners]) if (entry.type === type) entry.callback({ type, data: {} }); },
             disconnect: async () => {
                 log.push(`disconnect:${config.sessionId}`);
                 if (hooks.disconnect) await hooks.disconnect(config.sessionId);
@@ -639,6 +646,49 @@ test("a worker shutdown kills each runtime's shells once that runtime has stoppe
     }
     await shutdown;
     assert.deepEqual(host.kills.sort(), [500, 501]);
+});
+
+test("a runtime that exits takes its session's shells with it: those listed while it ran are killed at the exit, with no request to the dead runtime (#385)", async (t) => {
+    const h = fixture(t);
+    await h.manager.getOrCreate("lost", {}, { turnIndex: 0 });
+    const managed = h.manager.sessions.get("lost");
+    const handle = h.handles.get("lost");
+    const client = h.runtimeOf("lost").client;
+    // A shell below the CLI, leading its own session, and a daemon it started that left the shell's tree.
+    const startedAt = Date.now();
+    const host = shellHost([{ cli: 900, pid: 500, startedAt }]);
+    host.add({ pid: 600, ppid: 1, pgid: 600, sid: 500, start: startedAt });
+    managed.processHost = host;
+    let exited = null;
+    const exitListeners = new Set();
+    managed.bindRuntimeWatch({
+        bound: true,
+        exit: () => exited,
+        onExit(listener) { exitListeners.add(listener); return () => { exitListeners.delete(listener); }; },
+    });
+    handle.tasks.set("shell-1", { id: "shell-1", type: "shell", status: "running", pid: 500, startedAt: new Date(startedAt).toISOString() });
+    handle.emit("session.background_tasks_changed");
+    await waitFor(() => h.sequence("lost").includes("list"), "the shell listing");
+    await flush();
+    const snapshots = host.snapshots;
+    handle.emit("session.background_tasks_changed");
+    await waitFor(() => h.sequence("lost").filter((e) => e === "list").length === 2, "the second listing");
+    await flush();
+    assert.equal(host.snapshots, snapshots, "a shell already bound is not looked up in the process table again");
+
+    // The runtime dies: the CLI is gone, the shell is re-parented, and every request to the runtime fails.
+    host.remove(900);
+    host.table.get(500).ppid = 1;
+    h.hooks.list = () => { throw new Error("Connection is closed."); };
+    exited = { pid: 900, code: null, signal: "SIGKILL", requested: false, duringStartup: false };
+    for (const listener of [...exitListeners]) listener(exited);
+    const listsBefore = h.sequence("lost").filter((e) => e === "list").length;
+    h.manager._onRuntimeLost(client, exited);
+    assert.deepEqual(host.kills.sort(), [500, 600], "the shell, then the daemon left in its session, are killed at the exit");
+
+    await h.manager.invalidateWarmSession("lost");
+    assert.equal(h.sequence("lost").filter((e) => e === "list").length, listsBefore, "the teardown sends the dead runtime no task list");
+    assert.equal(h.manager.sessions.has("lost"), false);
 });
 
 test("a one-shot prompt that never goes idle times out, aborts, and rejects", async () => {

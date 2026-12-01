@@ -8,7 +8,7 @@
  * snapshot. Separately, an eviction, a dehydrate (still run by frozen
  * orchestration versions), a worker shutdown or a cancel ends the session's
  * background shells, including a daemon the shell left behind, which
- * client.stop() never reaches.
+ * client.stop() never reaches. So does a runtime that is killed (issue 385).
  *
  * The sweep is called directly with a 1 ms age, as the worker's eviction clock
  * calls it; the live orchestration's hold window only rotates affinity and never
@@ -178,6 +178,32 @@ describe("issue 331: idle Copilot runtimes stop and teardown ends tool shells", 
                     } finally {
                         await mgmt.stop();
                     }
+                });
+            });
+        });
+
+        // Issue 385: no CLI is left to cancel the shells, and they are no longer below this worker in the process tree.
+        it("a runtime that is killed takes the shell and its daemon with it, and the next turn runs on a fresh runtime", { timeout: TIMEOUT }, async () => {
+            await withShellFiles("ps-runtime-lost-", async (heartbeat, daemon) => {
+                await withScriptedModel(getEnv(), {
+                    respond: startShells(heartbeat, daemon),
+                    worker: { copilotClientIdleStopMs: 0 },
+                }, async ({ client, worker, qualifiedModel }) => {
+                    const manager = worker.sessionManager;
+                    const sessionId = await startAndCheck(client, qualifiedModel, heartbeat, daemon);
+                    const [oldClient] = pooledClients(manager);
+                    const pid = manager.runtimeMonitor.pid(oldClient);
+                    expect(pid).toBeGreaterThan(0);
+                    process.kill(pid, "SIGKILL");
+                    // Nothing tears the session down here: the shells end at the runtime's exit.
+                    expect(await waitFor(async () => (await stoppedWriting(heartbeat)) && (await stoppedWriting(daemon)), 10_000, 100)).toBe(true);
+                    expect(manager.sessions.has(sessionId)).toBe(true);
+
+                    const session = await client.resumeSession(sessionId);
+                    expect(await session.sendAndWait("after the kill", WAIT)).toBe("ok");
+                    const [fresh] = pooledClients(manager);
+                    expect(fresh).not.toBe(oldClient);
+                    expect(await stoppedWriting(heartbeat)).toBe(true);
                 });
             });
         });

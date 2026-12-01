@@ -2030,6 +2030,8 @@ export class SessionManager {
         console.warn(`[SessionManager] Copilot runtime exited ${exit.duringStartup ? "during startup" : "after startup"} `
             + `(${describeCopilotRuntimeExit(exit)}); its client leaves the pool (${keys} key(s)) and is not reused. `
             + `In-flight turns: [${inFlight.join(", ")}]; idle warm sessions: [${idle.join(", ")}].`);
+        // Issue 385: the tool shells outlive their runtime. End them now, before a retry can run beside them.
+        for (const [sessionId, managed] of warm) this._killShellsOfLostRuntime(sessionId, managed);
         runtimeMetrics().copilotRuntime(exit.duringStartup ? "during_startup" : "after_startup");
         this._evictClient(client);
         // Out of the pool, it is never stopped for idleness: it is force-stopped here.
@@ -4153,12 +4155,30 @@ export class SessionManager {
         deadlineMs = WORKSPACE_RELEASE_DEADLINE_MS,
     ): Promise<number> {
         if (!managed || typeof managed.cancelBackgroundTasks !== "function") return 0;
+        // Issue 385: no CLI is left to cancel them. End the shells it last listed instead (usually done at the exit).
+        if (managed.runtimeLost) return this._killShellsOfLostRuntime(sessionId, managed);
         try {
             const cancelled = await cancelBackgroundTasksWithin(managed, "task cancel", deadlineMs);
             if (cancelled > 0) emitSessionManagerTrace(sessionId, `cancelled ${cancelled} background task(s) before ${reason}`);
             return cancelled;
         } catch (error: unknown) {
             emitSessionManagerTrace(sessionId, `background tasks not cancelled before ${reason}: ${normalizeError(error).message}`, { level: "warn" });
+            return 0;
+        }
+    }
+
+    /**
+     * Issue 385: SIGKILL the shells a session listed while its runtime ran, once that runtime exited
+     * (ManagedSession.killShellsOfLostRuntime). Never throws.
+     */
+    private _killShellsOfLostRuntime(sessionId: string, managed: ManagedSession): number {
+        if (typeof managed.killShellsOfLostRuntime !== "function") return 0;
+        try {
+            const ended = managed.killShellsOfLostRuntime();
+            if (ended > 0) emitSessionManagerTrace(sessionId, `ended ${ended} background shell(s) after its Copilot runtime exited`);
+            return ended;
+        } catch (error: unknown) {
+            emitSessionManagerTrace(sessionId, `background shells not ended after its Copilot runtime exited: ${normalizeError(error).message}`, { level: "warn" });
             return 0;
         }
     }

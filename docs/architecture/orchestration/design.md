@@ -496,6 +496,15 @@ live legacy publish path, never publishes a local dir whose turn sentinel is
 dirty or whose turn was cut: it deletes the dir with a warning trace, and the
 last committed snapshot stays authoritative.
 
+The tool shells of every session on that runtime are killed at the exit, with
+the daemons left in their session or process group (#385). They run in their
+own session, so they outlive the runtime, and no runtime is left to cancel
+them. The worker lists each session's shells while the runtime runs (on
+`session.background_tasks_changed`), because a shell's session can be told
+apart only while the runtime sits between it and the worker. A shell started
+just before the exit may be missed; ending the process tree on an exit
+belongs in the SDK. POSIX only.
+
 With a versioned session store, the retry starts a fresh runtime and its
 preamble resumes from the last committed snapshot on whichever worker takes
 it. When the lost turn was the session's first, nothing was committed, so the

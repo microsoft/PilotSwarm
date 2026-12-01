@@ -3,7 +3,7 @@ import { DURABLE_COMPOSITION_SPAWN_DESCRIPTION, DURABLE_SPAWN_DESCRIPTION } from
 import { isCapabilityToolGrant, isToolCeiling, TOOL_CEILING_PARAMETER, TOOL_GRANT_PARAMETER, type CapabilityToolGrant, type ToolCeiling } from "./tool-grant.js";
 import { isNativeChildEvent, settleNativeSubagents, guardNativeExternalTools } from "./native-subagents.js";
 import {
-    bindShellProcess, defaultProcessHost, killProcessTree, killShellProcessScopes, taskProcessAlive,
+    bindShellProcess, defaultProcessHost, killListedShells, killProcessTree, killShellProcessScopes, taskProcessAlive,
     type ListedShell, type ProcessHost, type ProcessIdentity, type ShellProcessScope,
 } from "./process-tree.js";
 import { fenceControlBridge } from "./control-bridge-fence.js";
@@ -1120,6 +1120,16 @@ export class ManagedSession {
      * exits, and a session whose runtime exited is never reused.
      */
     private runtimeWatch: CopilotRuntimeWatch | null = null;
+    /**
+     * Issue 385: this session's running shells, as last listed while its runtime ran. A tool shell runs in its own
+     * session and outlives its runtime, and its scope can be bound only while the runtime still sits between it and
+     * this process (shellProcessScope). So the list is kept current while the runtime runs, for a kill after it died.
+     */
+    private knownShells: ListedShell[] = [];
+    private shellListing: Promise<void> | null = null;
+    private shellListAgain = false;
+    private stopListingShells: (() => void) | null = null;
+    private lostRuntimeShellsEnded = false;
 
     constructor(
         sessionId: string,
@@ -1900,6 +1910,49 @@ export class ManagedSession {
     /** Issue 329: watch the runtime process this session runs on (SessionManager binds it when it opens the session). */
     bindRuntimeWatch(watch: CopilotRuntimeWatch): void {
         this.runtimeWatch = watch;
+        // Issue 385: the CLI sends this when a shell starts (sync or background) or ends, also between turns.
+        if (watch.bound && !watch.exit() && !this.stopListingShells) {
+            this.stopListingShells = this.copilotSession.on("session.background_tasks_changed", () => this.listKnownShells());
+        }
+    }
+
+    /** Issue 385: list this session's running shells again (knownShells). One listing runs at a time. */
+    private listKnownShells(): void {
+        if (this.shellListing) {
+            this.shellListAgain = true;
+            return;
+        }
+        this.shellListing = (async () => {
+            do {
+                this.shellListAgain = false;
+                if (this.runtimeLost || (this.processHost ?? defaultProcessHost()).platform === "win32") return;
+                let shells: ListedShell[];
+                try {
+                    shells = await this.listBackgroundShells(this.knownShells);
+                } catch {
+                    return; // the runtime may be gone: keep the last list
+                }
+                if (this.runtimeLost && this.lostRuntimeShellsEnded) {
+                    // The runtime exited while this list was read, and its shells were ended already: end these too.
+                    killListedShells(shells, { host: this.processHost });
+                    return;
+                }
+                this.knownShells = shells;
+            } while (this.shellListAgain && !this.runtimeLost);
+        })().finally(() => { this.shellListing = null; });
+    }
+
+    /**
+     * Issue 385: once this session's runtime has exited, SIGKILL the shells it last listed while the runtime ran, and
+     * what is left of their scopes (killListedShells). The CLI that would cancel them is gone. Returns how many had a
+     * process left to kill. Does nothing while the runtime runs.
+     */
+    killShellsOfLostRuntime(): number {
+        if (!this.runtimeLost) return 0;
+        this.lostRuntimeShellsEnded = true;
+        const shells = this.knownShells;
+        this.knownShells = [];
+        return killListedShells(shells, { host: this.processHost });
     }
 
     /** Issue 329: this session's runtime process exited, so the session can never run again. */
@@ -5327,6 +5380,8 @@ export class ManagedSession {
      */
     async destroy(): Promise<void> {
         this.closeWorkflowTools();
+        this.stopListingShells?.();
+        this.stopListingShells = null;
         await this.copilotSession.disconnect();
     }
 
@@ -5562,17 +5617,22 @@ export class ManagedSession {
     /**
      * This session's running background shells, read without stopping them. A worker shutdown lists them before
      * CopilotClient.stop, which must stay the first thing to end a running model turn, and kills them after the stop
-     * with killListedShells: a tool shell runs in its own session and outlives its runtime (#331).
+     * with killListedShells: a tool shell runs in its own session and outlives its runtime (#331). A shell in `known`
+     * (same pid and start) keeps its binding, so the process table is read only for new shells (#385).
      */
-    async listBackgroundShells(): Promise<ListedShell[]> {
+    async listBackgroundShells(known: ReadonlyArray<ListedShell> = []): Promise<ListedShell[]> {
         const host = this.processHost ?? defaultProcessHost();
         const tasks = ((await this.copilotSession.rpc.tasks.list()).tasks ?? []).filter((task) =>
             task.type === "shell" && typeof (task as { pid?: unknown }).pid === "number" && backgroundTaskRuns(task, host));
         if (tasks.length === 0) return [];
-        const snapshot = host.snapshot();
+        const pidOf = (task: object) => (task as { pid?: unknown }).pid as number;
+        const earlier = (task: { startedAt?: unknown }) =>
+            known.find((shell) => shell.identity && shell.pid === pidOf(task) && shell.startedAt === task.startedAt);
+        const snapshot = tasks.some((task) => !earlier(task)) ? host.snapshot() : undefined;
         return tasks.map((task) => {
-            const pid = (task as { pid?: unknown }).pid as number;
-            return { pid, startedAt: task.startedAt, ...bindShellProcess(pid, task.startedAt, { host, snapshot }) };
+            const pid = pidOf(task);
+            const bound = earlier(task) ?? bindShellProcess(pid, task.startedAt, { host, snapshot });
+            return { pid, startedAt: task.startedAt, identity: bound.identity, scope: bound.scope };
         });
     }
 
