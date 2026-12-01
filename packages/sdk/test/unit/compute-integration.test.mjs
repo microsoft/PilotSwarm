@@ -5,7 +5,8 @@
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
  *     scopes remote model grants per session, clears bindings on shutdown(), and never broadcasts plain local destroys to compute providers;
  *   - a remote session's task pids never select or signal a process of this worker (teardown cancel and shutdown);
- *   - PilotSwarmWorker fails closed at start() on missing provider and refuses late registerComputeProvider() after start().
+ *   - PilotSwarmWorker fails closed at start() on missing provider and refuses late registerComputeProvider() after start();
+ *     a start that fails after validation can be retried, and concurrent starts share one outcome.
  *
  * Run: node --test test/unit/compute-integration.test.mjs   (requires a prior build)
  */
@@ -307,4 +308,28 @@ test("PilotSwarmWorker: start() fails closed on missing compute provider before 
         () => worker.registerComputeProvider({ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }),
         ComputeTargetError,
     );
+});
+
+test("PilotSwarmWorker: a start that fails after validation can be retried, and concurrent starts share one outcome", async () => {
+    const worker = new PilotSwarmWorker({ store: "sqlite::memory:" });
+    // The first step start() awaits: a failure there leaves nothing started.
+    let calls = 0;
+    worker._createProvider = async () => { calls += 1; throw new Error(`store unavailable (${calls})`); };
+    await assert.rejects(() => worker.start(), /store unavailable \(1\)/);
+    await assert.rejects(() => worker.start(), /store unavailable \(2\)/, "a retried start runs again");
+    assert.equal(worker.isStarted, false);
+
+    let open;
+    const gate = new Promise((resolve) => { open = resolve; });
+    worker._createProvider = async () => { calls += 1; await gate; throw new Error("store unavailable (shared)"); };
+    const first = worker.start();
+    const second = worker.start();
+    assert.equal(second, first, "a concurrent start gets the start in progress");
+    assert.throws(
+        () => worker.registerComputeProvider({ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }),
+        /must be called before start\(\)/,
+    );
+    open();
+    await assert.rejects(first, /store unavailable \(shared\)/);
+    assert.equal(calls, 3, "the shared start ran its body once");
 });
