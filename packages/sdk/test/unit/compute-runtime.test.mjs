@@ -17,7 +17,7 @@ import {
     RemoteRuntimeRequestHandler,
     checkModelRequest,
     containsWorkerPlaceholder,
-    dropRemoteHeaders,
+    forwardedRemoteHeaders,
     injectSecrets,
     isDroppedRemoteHeader,
     redactProviderSecrets,
@@ -210,28 +210,35 @@ test("checkModelRequest: refuses double encoding and any encoded dot, slash or b
     }
 });
 
-test("dropRemoteHeaders: routing, connection and cookie headers a remote runtime sets are dropped; the provider config's own headers stay", () => {
+test("forwardedRemoteHeaders: only the allowed headers and the grant's credential and provider-config headers go on; routing headers never do", () => {
     for (const name of ["host", "Forwarded", "X-Forwarded-For", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "x-original-url",
         "X-Original-Host", "x-rewrite-url", "x-http-method-override", "via", "connection", "keep-alive", "te", "trailer", "upgrade",
         "proxy-authorization", "Proxy-Connection", "cookie"]) {
         assert.equal(isDroppedRemoteHeader(name), true, name);
     }
-    for (const name of ["authorization", "content-type", "accept", "x-api-key", "api-key", "user-agent", "x-request-id", "x-forwardedfor", "proxyish"]) {
+    // Not routing headers: a provider config may define one.
+    for (const name of ["authorization", "content-type", "x-api-key", "api-key", "x-route", "x-forwardedfor", "proxyish"]) {
         assert.equal(isDroppedRemoteHeader(name), false, name);
     }
-    // A dropped header goes whatever it holds, a worker placeholder too: the provider config never defines one.
-    const { provider: redacted } = redactProviderSecrets({ ...provider(), headers: { "x-route": "r1" } }, "s1");
-    const out = dropRemoteHeaders(new Request("https://models.example.test/v1/chat/completions", {
-        method: "POST",
-        body: "{}",
-        headers: {
-            "x-forwarded-host": `other.example.test ${redacted.apiKey}`, via: "1.1 remote", cookie: redacted.apiKey, host: redacted.headers["x-route"],
-            "x-request-id": "r1", "x-route": redacted.headers["x-route"],
-        },
-    }));
-    for (const name of ["x-forwarded-host", "via", "cookie", "host"]) assert.equal(out.headers.get(name), null, name);
-    assert.equal(out.headers.get("x-request-id"), "r1");
-    assert.equal(out.headers.get("x-route"), redacted.headers["x-route"], "a header the provider config set keeps its placeholder for injectSecrets");
+    const { provider: redacted, secrets } = redactProviderSecrets({ ...provider(), headers: { "x-route": "r1" } }, "s1");
+    const allowed = {
+        "content-type": "application/json", accept: "application/json", "user-agent": "client/1.0", "x-request-id": "r1",
+        "anthropic-version": "2023-06-01", "x-stainless-os": "Linux", "x-stainless-retry-count": "0",
+    };
+    const pinned = { authorization: `Bearer ${redacted.apiKey}`, "x-route": redacted.headers["x-route"] };
+    const out = forwardedRemoteHeaders(new Headers({
+        ...allowed,
+        ...pinned,
+        // Dropped whatever they hold, a worker placeholder too.
+        "x-forwarded-host": `other.example.test ${redacted.apiKey}`, via: "1.1 remote", cookie: redacted.apiKey, host: redacted.headers["x-route"],
+        "x-route-model": "m-expensive", "x-model-deployment": "other", organization: "org-other", project: "proj-other", "x-initiator": "agent", "anthropic-beta": "feature-1",
+        "x-forwardedfor": "10.0.0.1", proxyish: "1", "content-length": "2", "x-echo": redacted.apiKey,
+    }), secrets);
+    assert.deepEqual(Object.fromEntries(out), { ...allowed, ...pinned });
+    // A credential header of no credential the grant holds is dropped like any other.
+    const noKey = redactProviderSecrets({ type: "openai", baseUrl: "https://models.example.test/v1" }, "s1").secrets;
+    assert.deepEqual(Object.fromEntries(forwardedRemoteHeaders(new Headers({ authorization: "Bearer sk-runtime", "x-api-key": "k", accept: "*/*" }), noKey)),
+        { accept: "*/*" });
 });
 
 test("redactProviderSecrets: a provider config that defines a routing, connection or cookie header is refused", () => {
@@ -312,6 +319,12 @@ test("injectSecrets: a header holds exactly its placeholder, or exactly Bearer a
     // A known placeholder in a header it is not pinned to is refused as such, whatever text surrounds it.
     await assert.rejects(inject({ "x-api-token": key }), /not allowed in header/);
     await assert.rejects(inject({ authorization: `Bearer ${custom}` }), /not allowed in header/);
+    // A header a credential or provider-config value is pinned to holds its placeholder, never a value the runtime chose.
+    const own = /must hold exactly its credential placeholder, not a value of its own/;
+    for (const headers of [{ "x-api-token": "runtime-value" }, { "x-api-token": "" }, { authorization: "Bearer sk-runtime" },
+        { authorization: `Bearer ${key}`, "api-key": "sk-runtime" }, { "x-api-key": "sk-runtime" }]) {
+        await assert.rejects(inject(headers), own, JSON.stringify(headers));
+    }
 });
 
 test("RemoteRuntimeRequestHandler: serves the one session it was made for, refuses a request naming another, a missing grant and WebSocket", async () => {
@@ -725,6 +738,45 @@ test("RemoteRuntimeRequestHandler: routing and cookie headers the remote runtime
 
     // A query its provider does not take is refused, and nothing is sent.
     await assert.rejects(send("/chat/completions?api-key=other"), /its query is not exactly/);
+    assert.equal(received.length, 1);
+});
+
+test("RemoteRuntimeRequestHandler: the model provider receives only the allowed headers, and the configured ones hold the configured values", async (t) => {
+    const received = [];
+    const server = http.createServer((req, res) => {
+        received.push(req.headers);
+        req.resume();
+        req.on("end", () => {
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end("{}");
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const base = `http://127.0.0.1:${server.address().port}/v1`;
+    const { provider: redacted, secrets } = redactProviderSecrets({ type: "anthropic", baseUrl: base, apiKey: REAL_KEY, headers: { "x-api-token": REAL_HEADER } }, "s1");
+    const grant = remoteSessionGrant(base, secrets, { model: MODEL });
+    const handler = new RemoteRuntimeRequestHandler("s1", () => grant);
+    /** What a model client sends: its own headers and the placeholders of the provider config it was given. */
+    const client = {
+        accept: "application/json", "content-type": "application/json", "user-agent": "client/1.0", "anthropic-version": "2023-06-01",
+        "x-stainless-os": "Linux", "x-api-key": redacted.apiKey, "x-api-token": redacted.headers["x-api-token"],
+    };
+    const send = (headers) => handler.sendRequest(new Request(`${base}/messages`, { method: "POST", body: CHAT_BODY, headers }), context("s1"));
+
+    // Headers that could pick another model or deployment, or name another account or project, are dropped.
+    const extra = { "x-route-model": "m-expensive", "x-model-deployment": "other", organization: "org-other", project: "proj-other", "x-initiator": "agent" };
+    assert.equal((await send({ ...client, ...extra })).status, 200);
+    assert.equal(received.length, 1);
+    for (const name of Object.keys(extra)) assert.equal(received[0][name], undefined, name);
+    for (const name of ["accept", "content-type", "user-agent", "anthropic-version", "x-stainless-os"]) assert.equal(received[0][name], client[name], name);
+    assert.equal(received[0]["x-api-key"], REAL_KEY);
+    assert.equal(received[0]["x-api-token"], REAL_HEADER);
+
+    // The runtime's own value where a provider-config value or the credential goes is refused, and nothing is sent.
+    for (const override of [{ "x-api-token": "runtime-value" }, { "x-api-key": "sk-runtime" }, { authorization: "Bearer sk-runtime" }]) {
+        await assert.rejects(send({ ...client, ...override }), /must hold exactly its credential placeholder, not a value of its own/, JSON.stringify(override));
+    }
     assert.equal(received.length, 1);
 });
 

@@ -55,13 +55,25 @@ const REMOTE_MODEL_ENDPOINTS: Readonly<Record<string, readonly string[]>> = Obje
 
 /**
  * Request headers that are never forwarded from a remote runtime, whatever they hold: ones a proxy or gateway in front of the model provider may read as
- * the request's host, path, method or client, hop-by-hop connection headers, and cookies. A provider config that defines one is refused, so no
- * credential placeholder ever belongs in one. An entry ending in `*` covers every name with that prefix.
+ * the request's host, path, method or client, hop-by-hop connection headers, and cookies. A provider config that defines one is refused, so none is
+ * ever forwarded as a provider-config header and no credential placeholder belongs in one. An entry ending in `*` covers every name with that prefix.
  */
 const REMOTE_DROPPED_REQUEST_HEADERS = Object.freeze([
     "host", "forwarded", "x-forwarded-*", "x-real-ip", "x-original-*", "x-rewrite-url", "x-http-method-override", "via",
     "connection", "keep-alive", "te", "trailer", "upgrade", "proxy-*", "cookie",
 ] as const);
+
+/**
+ * The only request headers forwarded from a remote runtime besides those that carry its grant's credentials and provider-config values (each of which
+ * must hold exactly its placeholder): what a model client needs to describe its request (content type, accepted response, user agent, request id), the
+ * version header of the messages API, and the telemetry headers model client libraries send (every name with the prefix below). Every other header is
+ * dropped, whatever it holds, so none the runtime adds can route the request, pick a model or deployment, name an account or project, or turn on a
+ * beta feature (a provider config may still set such a header for every request).
+ */
+const REMOTE_FORWARDED_REQUEST_HEADERS: ReadonlySet<string> = new Set([
+    "content-type", "accept", "user-agent", "x-request-id", "anthropic-version",
+]);
+const REMOTE_FORWARDED_REQUEST_HEADER_PREFIX = "x-stainless-";
 
 /** What the worker keeps for one placeholder: how to resolve the real credential and which header names may carry it. */
 export interface RemoteSecretEntry {
@@ -343,23 +355,35 @@ export function isDroppedRemoteHeader(name: string): boolean {
     return REMOTE_DROPPED_REQUEST_HEADERS.some((entry) => (entry.endsWith("*") ? lower.startsWith(entry.slice(0, -1)) : lower === entry));
 }
 
+/** The header names that carry a credential or a provider-config value of `secrets`: each must hold exactly its placeholder (injectSecrets). */
+function credentialHeaderNames(secrets: RemoteSecretMap | undefined): Set<string> {
+    const names = new Set<string>();
+    for (const entry of secrets?.values() ?? []) for (const name of entry.allowedHeaders) names.add(name);
+    return names;
+}
+
 /**
- * @internal exported for tests. The request without the headers a remote runtime may not set (isDroppedRemoteHeader), whatever they hold: the provider
- * config never defines one (redactProviderSecrets refuses it), so a placeholder in one was put there by the remote runtime.
+ * @internal exported for tests. The headers of a remote runtime's request that are forwarded: those of REMOTE_FORWARDED_REQUEST_HEADERS and those that
+ * carry a credential or a provider-config value of `secrets`. Every other is dropped, whatever it holds, a placeholder too, and so is a routing,
+ * connection or cookie header (isDroppedRemoteHeader) in any case.
  */
-export function dropRemoteHeaders(request: Request): Request {
-    const dropped = [...request.headers.keys()].filter(isDroppedRemoteHeader);
-    if (dropped.length === 0) return request;
-    const headers = new Headers(request.headers);
-    for (const name of dropped) headers.delete(name);
-    return new Request(request, { headers });
+export function forwardedRemoteHeaders(headers: Headers, secrets: RemoteSecretMap | undefined): Headers {
+    const credentialHeaders = credentialHeaderNames(secrets);
+    const forwarded = new Headers();
+    for (const [name, value] of headers) {
+        if (isDroppedRemoteHeader(name)) continue;
+        if (REMOTE_FORWARDED_REQUEST_HEADERS.has(name) || name.startsWith(REMOTE_FORWARDED_REQUEST_HEADER_PREFIX) || credentialHeaders.has(name)) {
+            forwarded.set(name, value);
+        }
+    }
+    return forwarded;
 }
 
 /**
  * The request handler for a remote runtime, made for one session: a request whose runtime-reported `context.sessionId` names another session is refused
  * (so a shared host cannot use another bound session's grant), and one that names none is that session's. It serves one binding of that session, the
  * one whose grant it first uses: another binding's grant (a later turn's) is refused, with or without credentials. For each model request it checks the
- * destination, endpoint, query and model against the session's current grant, drops the routing and connection headers the remote runtime set, swaps
+ * destination, endpoint, query and model against the session's current grant, forwards only the allowed headers (forwardedRemoteHeaders), swaps
  * placeholders strictly in their permitted headers, and sends the grant's query and the checked body, with redirects refused, unless the grant ended or
  * was replaced before the send (while the body was read, the credentials were resolved or the body was read again for the tool-catalog adaptation).
  * WebSocket transports are refused.
@@ -394,12 +418,11 @@ export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
             throw new Error("refusing a model request: this runtime was bound for an earlier turn of this session");
         }
         checkModelRequest(request, grant);
-        // What was checked is what is sent: the grant's query and the checked body, whose length the send computes again.
+        // What was checked is what is sent: the grant's query, the checked body (its length computed again) and the allowed headers.
         const body = await checkRequestModel(request, grant);
-        const headers = new Headers(request.headers);
-        headers.delete("content-length");
+        const headers = forwardedRemoteHeaders(request.headers, grant.secrets);
         const checked = new Request(grantedRequestUrl(request, grant), { method: request.method, headers, body });
-        const injected = await injectSecrets(dropRemoteHeaders(checked), grant.secrets);
+        const injected = await injectSecrets(checked, grant.secrets);
         // The binding may be released, or a new turn granted, while the body is read or a token is fetched: checked with nothing awaited between
         // the check and the send, so nothing is sent on a grant that is no longer current.
         return this.sendAdapted(new Request(injected, { redirect: "error" }), context, () => {
@@ -417,13 +440,20 @@ export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
 /**
  * @internal exported for tests. The request with each placeholder swapped for its real credential. A header that holds one must be one of the header
  * names the credential is pinned to, and its value must be exactly the placeholder, or exactly `Bearer <placeholder>` in `authorization`: no text the
- * remote runtime chose goes out next to a credential. Anything else that holds a placeholder is refused.
+ * remote runtime chose goes out next to a credential. Anything else that holds a placeholder is refused, and so is a header that a credential or a
+ * provider-config value is pinned to but that holds none: the remote runtime cannot set its own value there.
  */
 export async function injectSecrets(request: Request, secrets: RemoteSecretMap | undefined): Promise<Request> {
+    const credentialHeaders = credentialHeaderNames(secrets);
     let headers: Headers | null = null;
     for (const [name, value] of request.headers) {
-        if (!containsWorkerPlaceholder(value)) continue;
         const lowerName = name.toLowerCase();
+        if (!containsWorkerPlaceholder(value)) {
+            if (credentialHeaders.has(lowerName)) {
+                throw new Error(`refusing a model request: header "${name}" must hold exactly its credential placeholder, not a value of its own`);
+            }
+            continue;
+        }
         const bearer = lowerName === "authorization" && value.startsWith(BEARER_PREFIX);
         const placeholder = bearer ? value.slice(BEARER_PREFIX.length) : value;
         const entry = secrets?.get(placeholder);
