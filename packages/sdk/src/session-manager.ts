@@ -4573,10 +4573,11 @@ export class SessionManager {
      * A worker shutdown's half of _cancelSessionShells: list a warm session's running shells without stopping them, so
      * that CopilotClient.stop stays the first thing to end a running model turn (shutdown). The caller kills them once
      * the runtime has stopped (killListedShells). Never throws: on an error or at the deadline it returns the shells
-     * the session last listed while its runtime ran (issue 385).
+     * the session last listed while its runtime ran (issue 385). A remote runtime's shells run on its own host, which
+     * this worker never signals (REMOTE_PROCESS_HOST): they are not listed.
      */
     private async _listSessionShells(sessionId: string, managed: ManagedSession, reason: string, deadlineMs: number): Promise<ListedShell[]> {
-        if (typeof managed.listBackgroundShells !== "function") return [];
+        if (managed.remoteRuntime || typeof managed.listBackgroundShells !== "function") return [];
         const listedEarlier = () => (typeof managed.listedShells === "function" ? managed.listedShells() : []);
         // Issue 385: no CLI is left to ask; its exit usually ended these already.
         if (managed.runtimeLost) return listedEarlier();

@@ -17,7 +17,8 @@
  *     paths make (delete_agent, manage_agent_session, a retired session's delete command);
  *   - spawn-tool capture and the external workspace check refuse a session on a compute target before any local work, and the workspace
  *     check on a worker with compute targets or providers refuses a session whose placement cannot be read;
- *   - a remote session's task pids never select or signal a process of this worker (teardown cancel and shutdown);
+ *   - a remote session's task pids never select or signal a process of this worker (teardown cancel and shutdown), and a shutdown never waits
+ *     for a remote session's shell list;
  *   - runTurn refuses a session whose compute target this worker does not have enabled for good, and for a retry on a worker with no targets;
  *   - the remote tool policy: a remote session is declared no workspace, load_agent or Workflow tool, no argument that names a worker path
  *     (fromFile, toFile), which its handlers refuse too, and its prompt says files go to artifacts inline; a local session's are unchanged;
@@ -879,13 +880,31 @@ test("SessionManager: a remote session's task pids never select or signal a proc
         assert.deepEqual(cancels, ["remote-shell"]);
         assert.equal(await alive(), true, "a remote task pid must never kill a process of this worker");
 
-        // Shutdown: shells are listed before the stop and killed after it; a remote session's are never killed here.
+        // Shutdown: a remote session's shells are never killed here.
         listed = true;
         await manager.getOrCreate("s-pid", { computeTarget: { targetId: "target-remote-1" } }, { turnIndex: 1 });
         await manager.shutdown();
         assert.equal(await alive(), true, "a worker shutdown must never kill a process a remote runtime names");
     } finally {
         local.kill("SIGKILL");
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("SessionManager: a worker shutdown does not wait for the shell list of a remote session", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-shells-"));
+    try {
+        const manager = remoteManager(tmpDir);
+        // A remote runtime that never answers its task list.
+        const handle = (sessionId) => ({ ...remoteHandle(sessionId), rpc: { tasks: { list: () => new Promise(() => {}) } } });
+        manager.bindRemoteRuntime("s-shells", { client: {
+            async createSession(cfg) { return handle(cfg.sessionId); },
+            async resumeSession(id) { return handle(id); },
+        } }, { targetId: "target-remote-1", resume: false });
+        await manager.getOrCreate("s-shells", REMOTE_TARGET, { turnIndex: 0 });
+        const stopped = await Promise.race([manager.shutdown().then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 2_000))]);
+        assert.equal(stopped, true, "a hung remote task list does not delay the stop");
+    } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });
