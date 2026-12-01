@@ -6,6 +6,8 @@
  *     workspace, default folders or working directory (createSessionForAgent included);
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
  *     scopes remote model grants per session, clears bindings on shutdown(), and never tells a compute provider about a destroy;
+ *   - a release forgets only its own turn's warm session and waits for a hung disconnect no longer than its deadline; a model grant ends with
+ *     its binding and with an open that fails after it; a binding opened for one compute target is refused to a session on another;
  *   - a compute provider is told about a deleted session only, with the target its stored creation config names;
  *   - spawn-tool capture and the external workspace check refuse a session on a compute target before any local work;
  *   - a remote session's task pids never select or signal a process of this worker (teardown cancel and shutdown);
@@ -323,10 +325,10 @@ test("SessionManager: remote binding strips worker paths/MCP/skills, enforces AB
         );
 
         // Bind turn 1 and verify isolation of the config sent to the remote CopilotClient.
-        const token1 = manager.bindRemoteRuntime("s-remote", { client: makeFakeClient("c1") }, { resume: false });
+        const token1 = manager.bindRemoteRuntime("s-remote", { client: makeFakeClient("c1") }, { targetId: "target-remote-1", resume: false });
         assert.equal(typeof token1, "symbol");
         assert.throws(
-            () => manager.bindRemoteRuntime("s-remote", { client: makeFakeClient("dup") }),
+            () => manager.bindRemoteRuntime("s-remote", { client: makeFakeClient("dup") }, { targetId: "target-remote-1" }),
             (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_BOUND" && err.terminal === false,
         );
 
@@ -360,15 +362,18 @@ test("SessionManager: remote binding strips worker paths/MCP/skills, enforces AB
             /does not match this runtime's bound session/,
         );
 
-        // Release with wrong token is a no-op; release with right token detaches cleanly.
+        // Release with a wrong token, or none, is a no-op; release with right token detaches cleanly.
         await manager.releaseRemoteRuntime("s-remote", Symbol("stale-token"));
+        await manager.releaseRemoteRuntime("s-remote", undefined);
         assert.equal(manager.hasRemoteRuntime("s-remote"), true);
+        assert.throws(() => manager.createRemoteModelRequestHandler(undefined),
+            (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_INVALID");
         await manager.releaseRemoteRuntime("s-remote", token1);
         assert.equal(manager.hasRemoteRuntime("s-remote"), false);
         assert.deepEqual(destroyedHandles, ["c1"]);
 
         // Re-bind and verify shutdown() clears bindings and grants.
-        manager.bindRemoteRuntime("s-remote", { client: makeFakeClient("c2") }, { resume: true });
+        manager.bindRemoteRuntime("s-remote", { client: makeFakeClient("c2") }, { targetId: "target-remote-1", resume: true });
         await manager.shutdown();
         assert.equal(manager.hasRemoteRuntime("s-remote"), false);
 
@@ -432,7 +437,7 @@ test("SessionManager: a release forgets only its own turn's warm session, and a 
         const log = [];
         let finishDisconnect;
         const held = new Promise((resolve) => { finishDisconnect = resolve; });
-        const first = manager.bindRemoteRuntime("s-race", { client: fakeRemoteClient("c1", log, { disconnect: held }) }, { resume: false });
+        const first = manager.bindRemoteRuntime("s-race", { client: fakeRemoteClient("c1", log, { disconnect: held }) }, { targetId: "target-remote-1", resume: false });
         const firstWarm = await manager.getOrCreate("s-race", REMOTE_TARGET, { turnIndex: 0 });
         assert.equal(await grantState(manager, "s-race"), "granted");
 
@@ -440,7 +445,7 @@ test("SessionManager: a release forgets only its own turn's warm session, and a 
         const releasing = manager.releaseRemoteRuntime("s-race", first);
         assert.equal(manager.hasRemoteRuntime("s-race"), false);
         assert.equal(await grantState(manager, "s-race"), "none");
-        const second = manager.bindRemoteRuntime("s-race", { client: fakeRemoteClient("c2", log) }, { resume: true });
+        const second = manager.bindRemoteRuntime("s-race", { client: fakeRemoteClient("c2", log) }, { targetId: "target-remote-1", resume: true });
         const secondWarm = await manager.getOrCreate("s-race", REMOTE_TARGET, { turnIndex: 1 });
         assert.notEqual(secondWarm, firstWarm);
 
@@ -469,7 +474,7 @@ test("SessionManager: a remote open that fails after its model grant drops the g
         const manager = remoteManager(tmpDir);
         const token = manager.bindRemoteRuntime("s-fail", {
             client: fakeRemoteClient("c1", log, { createSession: async () => { throw new Error("remote create failed"); } }),
-        }, { resume: false });
+        }, { targetId: "target-remote-1", resume: false });
         await assert.rejects(manager.getOrCreate("s-fail", REMOTE_TARGET, { turnIndex: 0 }), /remote create failed/);
         assert.equal(await grantState(manager, "s-fail"), "none");
         assert.equal(manager.get("s-fail"), null);
@@ -477,7 +482,7 @@ test("SessionManager: a remote open that fails after its model grant drops the g
         await manager.releaseRemoteRuntime("s-fail", token);
 
         // A step after the native create, before the warm session is stored, fails.
-        const later = manager.bindRemoteRuntime("s-fail", { client: fakeRemoteClient("c2", log) }, { resume: false });
+        const later = manager.bindRemoteRuntime("s-fail", { client: fakeRemoteClient("c2", log) }, { targetId: "target-remote-1", resume: false });
         const skillCatalog = manager._skillCatalogForSession;
         manager._skillCatalogForSession = async () => { throw new Error("skill catalog unavailable"); };
         await assert.rejects(manager.getOrCreate("s-fail", REMOTE_TARGET, { turnIndex: 0 }), /skill catalog unavailable/);
@@ -491,13 +496,13 @@ test("SessionManager: a remote open that fails after its model grant drops the g
 
         // A step between the grant and the native create fails (no fact store).
         const early = remoteManager(tmpDir, { factStore: false });
-        early.bindRemoteRuntime("s-early", { client: fakeRemoteClient("c3", log) }, { resume: false });
+        early.bindRemoteRuntime("s-early", { client: fakeRemoteClient("c3", log) }, { targetId: "target-remote-1", resume: false });
         await assert.rejects(early.getOrCreate("s-early", REMOTE_TARGET, { turnIndex: 0 }), /factStore must be initialized/);
         assert.equal(await grantState(early, "s-early"), "none");
 
         // The binding is cleared while the open is in flight, as a shutdown does: the open gets no grant and may be retried.
         const cleared = remoteManager(tmpDir);
-        cleared.bindRemoteRuntime("s-cleared", { client: fakeRemoteClient("c4", log) }, { resume: false });
+        cleared.bindRemoteRuntime("s-cleared", { client: fakeRemoteClient("c4", log) }, { targetId: "target-remote-1", resume: false });
         const resolveProvider = cleared._resolveProviderConfig;
         cleared._resolveProviderConfig = function (model) { this.remote.clear(); return resolveProvider.call(this, model); };
         await assert.rejects(cleared.getOrCreate("s-cleared", REMOTE_TARGET, { turnIndex: 0 }),
@@ -505,6 +510,31 @@ test("SessionManager: a remote open that fails after its model grant drops the g
         assert.equal(await grantState(cleared, "s-cleared"), "none");
         assert.equal(cleared.get("s-cleared"), null);
         assert.deepEqual(log, ["disconnect:c2"]);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("SessionManager: a remote runtime bound for one compute target is refused to a session on another, before any local effect", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-target-"));
+    try {
+        const manager = remoteManager(tmpDir);
+        const log = [];
+        const invalid = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_INVALID";
+        assert.throws(() => manager.bindRemoteRuntime("s-other", { client: fakeRemoteClient("c0", log) }), invalid);
+        assert.throws(() => manager.bindRemoteRuntime("s-other", { client: fakeRemoteClient("c0", log) }, { resume: false }), invalid);
+        assert.throws(() => manager.bindRemoteRuntime("s-other", { client: fakeRemoteClient("c0", log) }, { targetId: "not an id" }), invalid);
+        assert.equal(manager.hasRemoteRuntime("s-other"), false);
+
+        const token = manager.bindRemoteRuntime("s-other", { client: fakeRemoteClient("c1", log) }, { targetId: "target-other", resume: false });
+        await assert.rejects(manager.getOrCreate("s-other", REMOTE_TARGET, { turnIndex: 0 }),
+            (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED" && err.terminal === true && /another compute target/.test(err.message));
+        assert.throws(() => manager.requireRemoteRuntime("s-other", REMOTE_TARGET.computeTarget),
+            (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
+        assert.equal(await grantState(manager, "s-other"), "none");
+        assert.equal(fs.existsSync(path.join(tmpDir, "s-other")), false);
+        await manager.releaseRemoteRuntime("s-other", token);
+        assert.deepEqual(log, []);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -550,7 +580,7 @@ test("SessionManager: a remote session's task pids never select or signal a proc
             targets: [sampleTarget()],
             providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }],
         }));
-        manager.bindRemoteRuntime("s-pid", { client: remoteClient }, { resume: false });
+        manager.bindRemoteRuntime("s-pid", { client: remoteClient }, { targetId: "target-remote-1", resume: false });
         await manager.getOrCreate("s-pid", { computeTarget: { targetId: "target-remote-1" } }, { turnIndex: 0 });
 
         // Teardown cancel: the cancel reaches the remote runtime, and nothing on this worker is signalled.

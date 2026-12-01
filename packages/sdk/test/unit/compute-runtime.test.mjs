@@ -133,16 +133,79 @@ test("injectSecrets: swaps placeholders strictly in permitted headers and refuse
     assert.equal(await injectSecrets(plain, secrets), plain, "a request with no placeholder passes through untouched");
 });
 
-test("RemoteRuntimeRequestHandler: enforces expectedSessionId binding, missing grant refusal, and WebSocket refusal", async () => {
+test("RemoteRuntimeRequestHandler: serves the one session it was made for, refuses a request naming another, a missing grant and WebSocket", async () => {
+    const invalid = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_INVALID";
+    assert.throws(() => new RemoteRuntimeRequestHandler(undefined, () => undefined), invalid);
+    assert.throws(() => new RemoteRuntimeRequestHandler("", () => undefined), invalid);
+    assert.throws(() => new RemoteRuntimeHost().requestHandler("", undefined), invalid);
+
     const { secrets } = redactProviderSecrets(provider(), "s1");
     const grant = remoteSessionGrant("https://models.example.test/v1", secrets);
-    const scopedHandler = new RemoteRuntimeRequestHandler((sid) => (sid === "s1" ? grant : undefined), undefined, "s1");
+    const asked = [];
+    const scopedHandler = new RemoteRuntimeRequestHandler("s1", (sid) => { asked.push(sid); return sid === "s1" ? grant : undefined; });
     const request = new Request("https://models.example.test/v1/chat/completions", { method: "POST", body: "{}" });
     await assert.rejects(scopedHandler.sendRequest(request, context("s2")), /does not match this runtime's bound session/);
+    assert.deepEqual(asked, [], "a request naming another session never reaches a grant");
+    // A request that names no session is the bound session's: it reaches its grant (and is refused here for another origin, so nothing is sent).
+    const elsewhere = new Request("https://elsewhere.example.test/v1/chat/completions", { method: "POST", body: "{}" });
+    await assert.rejects(scopedHandler.sendRequest(elsewhere, { ...context(), sessionId: undefined }), /refusing a model request to/);
+    assert.deepEqual(asked, ["s1"]);
 
-    const emptyHandler = new RemoteRuntimeRequestHandler(() => undefined);
-    await assert.rejects(emptyHandler.sendRequest(request, context("nobody")), /no session on this runtime matches/);
+    const emptyHandler = new RemoteRuntimeRequestHandler("nobody", () => undefined);
+    await assert.rejects(emptyHandler.sendRequest(request, context("nobody")), /holds no model grant/);
     await assert.rejects(emptyHandler.openWebSocket(context()), /WebSocket/);
+});
+
+test("RemoteRuntimeRequestHandler: a request whose grant ends while its token is fetched is refused and nothing is sent", async (t) => {
+    const hits = [];
+    const server = http.createServer((req, res) => {
+        hits.push(req.url);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const base = `http://127.0.0.1:${server.address().port}/v1`;
+    const host = new RemoteRuntimeHost();
+    const client = { createSession() {}, resumeSession() {} };
+    const handler = host.requestHandler("s1", undefined);
+    // Each token fetch waits until the test lets it answer.
+    const fetches = [];
+    const tokenProvider = () => new Promise((resolve) => fetches.push(resolve));
+    const open = () => {
+        const token = host.bind("s1", { client }, { targetId: "t1" });
+        const { provider: redacted } = host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base, bearerTokenProvider: tokenProvider } });
+        return { token, redacted };
+    };
+    const send = async (redacted) => handler.sendRequest(new Request(`${base}/chat/completions`, {
+        method: "POST", body: "{}", headers: { authorization: `Bearer ${await redacted.bearerTokenProvider()}`, "content-type": "application/json" },
+    }), context("s1"));
+    const fetchStarted = async (count) => { while (fetches.length < count) await new Promise((resolve) => setImmediate(resolve)); };
+
+    // Released while the token is fetched.
+    const first = open();
+    const released = send(first.redacted);
+    await fetchStarted(1);
+    assert.equal(host.detach("s1", first.token), true);
+    fetches[0]("real-token-1");
+    await assert.rejects(released, /model grant ended before the request was sent/);
+
+    // Released and bound again for the next turn, with a grant of its own, while the token is fetched.
+    const second = open();
+    const replaced = send(second.redacted);
+    await fetchStarted(2);
+    host.detach("s1", second.token);
+    const third = open();
+    fetches[1]("real-token-2");
+    await assert.rejects(replaced, /model grant ended before the request was sent/);
+    assert.deepEqual(hits, [], "nothing reached the model provider");
+
+    // The current grant still sends.
+    const sent = send(third.redacted);
+    await fetchStarted(3);
+    fetches[2]("real-token-3");
+    assert.equal((await sent).status, 200);
+    assert.deepEqual(hits, ["/v1/chat/completions"]);
 });
 
 test("RemoteRuntimeRequestHandler: forwards inside the grant with the real credential and refuses a redirect to a live destination", async (t) => {
@@ -171,7 +234,7 @@ test("RemoteRuntimeRequestHandler: forwards inside the grant with the real crede
     const base = `http://127.0.0.1:${server.address().port}/v1`;
     const { provider: redacted, secrets } = redactProviderSecrets({ type: "openai", baseUrl: base, apiKey: REAL_KEY }, "s1");
     const grant = remoteSessionGrant(base, secrets);
-    const handler = new RemoteRuntimeRequestHandler((sessionId) => (sessionId === "s1" ? grant : undefined), undefined, "s1");
+    const handler = new RemoteRuntimeRequestHandler("s1", (sessionId) => (sessionId === "s1" ? grant : undefined));
     const send = (path) => handler.sendRequest(
         new Request(`${base}${path}`, { method: "POST", body: "{}", headers: { authorization: `Bearer ${redacted.apiKey}`, "content-type": "application/json" } }),
         context("s1"),
@@ -231,14 +294,24 @@ test("RemoteRuntimeHost: admits only matching placements and refuses a model it 
     const host = new RemoteRuntimeHost();
     assert.equal(host.admit("s-local", undefined, true), undefined);
     assert.throws(() => host.admit("s1", { targetId: "t1" }, false), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE");
-    const token = host.bind("s1", { client: { createSession() {}, resumeSession() {} } });
+    const client = { createSession() {}, resumeSession() {} };
+    const invalid = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_INVALID";
+    assert.throws(() => host.bind("s1", { client }), invalid);
+    assert.throws(() => host.bind("s1", { client }, { targetId: "has space" }), invalid);
+    assert.throws(() => host.bind("s1", { client }, { targetId: "t1", resume: "yes" }), invalid);
+    assert.throws(() => host.bind("", { client }, { targetId: "t1" }), invalid);
+    const token = host.bind("s1", { client }, { targetId: "t1" });
     assert.equal(host.admit("s1", { targetId: "t1" }, false)?.token, token);
+    // A binding opened for another target is refused for good.
+    assert.throws(() => host.admit("s1", { targetId: "t2" }, false),
+        (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED" && err.terminal === true);
     assert.throws(() => host.admit("s1", undefined, false), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
     assert.throws(() => host.admit("s1", { targetId: "t1" }, true), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
     assert.throws(() => host.grantModel("s1", token, { model: "gpt" }), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
     const granted = host.grantModel("s1", token, { provider: provider(), gitHubToken: "gh-token" });
     assert.ok(!JSON.stringify(granted).includes(REAL_KEY) && granted.gitHubToken === undefined);
     assert.equal(host.detach("s1", Symbol("stale")), false);
+    assert.equal(host.detach("s1", undefined), false, "a release needs the binding's token");
     assert.equal(host.holds("s1"), true);
     assert.equal(host.detach("s1", token), true);
     assert.equal(host.holds("s1"), false);
@@ -255,7 +328,7 @@ test("RemoteRuntimeHost: a model grant belongs to one binding: refused without i
 
     // No binding: never bound, or cleared by a shutdown while an open was in flight.
     assert.throws(() => host.grantModel("s1", Symbol("none"), { provider: provider() }), unavailable);
-    const first = host.bind("s1", { client });
+    const first = host.bind("s1", { client }, { targetId: "t1" });
     host.grantModel("s1", first, { provider: provider() });
     assert.equal(await grantState(), "granted");
     host.clear();
@@ -263,7 +336,7 @@ test("RemoteRuntimeHost: a model grant belongs to one binding: refused without i
     assert.throws(() => host.grantModel("s1", first, { provider: provider() }), unavailable);
 
     // An open of a released binding gets no grant on the next binding, and a drop for another binding leaves the grant.
-    const second = host.bind("s1", { client });
+    const second = host.bind("s1", { client }, { targetId: "t1" });
     assert.throws(() => host.grantModel("s1", first, { provider: provider() }), unavailable);
     assert.equal(await grantState(), "none");
     host.grantModel("s1", second, { provider: provider() });

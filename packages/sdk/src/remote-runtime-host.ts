@@ -4,13 +4,16 @@
  * forwards its public remote-runtime methods here; it keeps only the warm session handles, which it owns for local and remote sessions alike.
  */
 import { RemoteRuntimeRequestHandler, redactProviderSecrets, remoteSessionGrant, type RemoteSessionGrant } from "./compute-runtime.js";
-import { ComputeTargetError, type ComputeRegistry, type SessionComputeTargetRef } from "./compute-target.js";
-import { RemoteRuntimeError, assertRemoteRuntimeBinding, type RemoteRuntimeBinding, type RemoteRuntimeBindingToken } from "./remote-runtime.js";
+import { COMPUTE_TARGET_ID_PATTERN, ComputeTargetError, type ComputeRegistry, type SessionComputeTargetRef } from "./compute-target.js";
+import {
+    RemoteRuntimeError, assertRemoteRuntimeBinding, type RemoteRuntimeBindOptions, type RemoteRuntimeBinding, type RemoteRuntimeBindingToken,
+} from "./remote-runtime.js";
 
-/** A session's binding for its turn. `resume`: the remote already holds the native session. */
+/** A session's binding for its turn, on the compute target `targetId`. `resume`: the remote already holds the native session. */
 export interface RemoteRuntimeEntry {
     readonly binding: RemoteRuntimeBinding;
     readonly token: RemoteRuntimeBindingToken;
+    readonly targetId: string;
     readonly resume?: boolean;
 }
 
@@ -29,20 +32,30 @@ export class RemoteRuntimeHost {
     /** Worker-scoped compute targets and providers (opt-in). Null when unset. */
     registry: ComputeRegistry | null = null;
 
-    /** Bind a started remote client to a session for its turn. Returns the token that alone may release this binding. */
-    bind(sessionId: string, binding: RemoteRuntimeBinding, options?: { resume?: boolean }): RemoteRuntimeBindingToken {
+    /**
+     * Bind a started remote client to a session for its turn on the compute target `options.targetId`. Returns the token that alone may release this
+     * binding.
+     */
+    bind(sessionId: string, binding: RemoteRuntimeBinding, options: RemoteRuntimeBindOptions): RemoteRuntimeBindingToken {
         assertRemoteRuntimeBinding(binding);
+        const targetId = options?.targetId;
+        const resume = options?.resume;
+        if (typeof sessionId !== "string" || !sessionId || typeof targetId !== "string" || !COMPUTE_TARGET_ID_PATTERN.test(targetId)
+            || (resume !== undefined && typeof resume !== "boolean")) {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_INVALID", "a remote runtime binding needs a session id and the opaque id of its compute target");
+        }
         if (this.bindings.has(sessionId)) {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_BOUND", "a remote runtime is already bound for this session", { terminal: false });
         }
         const token: RemoteRuntimeBindingToken = Symbol(`remote-runtime:${sessionId}`);
-        this.bindings.set(sessionId, { binding, token, ...(options?.resume !== undefined ? { resume: options.resume } : {}) });
+        this.bindings.set(sessionId, { binding, token, targetId, ...(resume !== undefined ? { resume } : {}) });
         return token;
     }
 
     /**
      * The binding the turn of a session that names `computeTarget` runs on. Refused for good when this worker has compute targets and the session's is not
-     * one of its enabled ones; refused for a retry when no remote runtime is bound for the turn, as a later turn or another worker may serve it.
+     * one of its enabled ones, or when the bound remote runtime was opened for another target; refused for a retry when no remote runtime is bound for
+     * the turn, as a later turn or another worker may serve it.
      */
     requireBinding(sessionId: string, computeTarget: SessionComputeTargetRef): RemoteRuntimeEntry {
         if (this.registry && !this.registry.getTarget(computeTarget.targetId)?.enabled) {
@@ -51,6 +64,9 @@ export class RemoteRuntimeHost {
         const entry = this.bindings.get(sessionId);
         if (!entry) {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE", "this session runs on a compute target and no remote runtime is bound for it on this worker", { terminal: false });
+        }
+        if (entry.targetId !== computeTarget.targetId) {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", "the remote runtime bound for this session was opened for another compute target");
         }
         return entry;
     }
@@ -80,13 +96,17 @@ export class RemoteRuntimeHost {
         return this.bindings.has(sessionId) || this.grants.has(sessionId);
     }
 
-    /** End a binding and its grant. With a `token` that no longer matches the active binding, nothing changes and the answer is false. */
-    detach(sessionId: string, token?: RemoteRuntimeBindingToken): boolean {
-        const active = this.bindings.get(sessionId);
-        if (token !== undefined && (!active || active.token !== token)) return false;
+    /** End the binding `token` and its grant. When `token` is not the session's active binding, nothing changes and the answer is false. */
+    detach(sessionId: string, token: RemoteRuntimeBindingToken): boolean {
+        if (token === undefined || this.bindings.get(sessionId)?.token !== token) return false;
+        this.end(sessionId);
+        return true;
+    }
+
+    /** End the session's binding and grant, whichever turn bound it: the session is destroyed. */
+    end(sessionId: string): void {
         this.bindings.delete(sessionId);
         this.grants.delete(sessionId);
-        return true;
     }
 
     /**
@@ -121,9 +141,12 @@ export class RemoteRuntimeHost {
         return entry && this.bindings.get(sessionId)?.token === entry.token ? entry.grant : undefined;
     }
 
-    /** The handler a remote client must be created with: each model request is checked against its session's grant and gets the real credentials here. */
-    requestHandler(sessionId: string | undefined, toolCatalog: ConstructorParameters<typeof RemoteRuntimeRequestHandler>[1]): RemoteRuntimeRequestHandler {
-        return new RemoteRuntimeRequestHandler((requested) => requested ? this.currentGrant(requested) : undefined, toolCatalog, sessionId);
+    /**
+     * The handler a remote client of the session `sessionId` must be created with: each model request is checked against that session's current grant
+     * and gets the real credentials here.
+     */
+    requestHandler(sessionId: string, toolCatalog: ConstructorParameters<typeof RemoteRuntimeRequestHandler>[2]): RemoteRuntimeRequestHandler {
+        return new RemoteRuntimeRequestHandler(sessionId, (requested) => this.currentGrant(requested), toolCatalog);
     }
 
     /** Drop the worker's folders from a turn's config: a remote runtime never receives a worker workspace or path. */

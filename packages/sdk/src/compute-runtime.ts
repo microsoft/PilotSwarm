@@ -221,28 +221,36 @@ export function checkModelRequest(request: Request, grant: RemoteSessionGrant): 
 }
 
 /**
- * The request handler for a remote runtime. When constructed with `expectedSessionId`, it refuses any request whose runtime-reported `context.sessionId`
- * differs from the bound session (so a shared host cannot cross-access another bound session's grant). For each model request it checks the destination
- * against the session's grant, swaps placeholders strictly in their permitted headers, and forwards with redirects refused. WebSocket transports are refused.
+ * The request handler for a remote runtime, made for one session: a request whose runtime-reported `context.sessionId` names another session is refused
+ * (so a shared host cannot use another bound session's grant), and one that names none is that session's. For each model request it checks the
+ * destination against the session's current grant, swaps placeholders strictly in their permitted headers, and forwards with redirects refused, unless
+ * the grant ended or was replaced while the credentials were resolved. WebSocket transports are refused.
  */
 export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
     constructor(
-        private readonly grantFor: (sessionId: string | undefined) => RemoteSessionGrant | undefined,
+        private readonly expectedSessionId: string,
+        private readonly grantFor: (sessionId: string) => RemoteSessionGrant | undefined,
         toolCatalog?: ConstructorParameters<typeof ByokRequestCompatibility>[0],
-        private readonly expectedSessionId?: string,
     ) {
         super(toolCatalog);
+        if (typeof expectedSessionId !== "string" || !expectedSessionId) {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_INVALID", "a remote model request handler serves one session and needs its id");
+        }
     }
 
     protected override async sendRequest(request: Request, context: CopilotRequestContext): Promise<Response> {
-        if (this.expectedSessionId !== undefined && context.sessionId !== this.expectedSessionId) {
+        const sessionId = this.expectedSessionId;
+        if (context.sessionId && context.sessionId !== sessionId) {
             throw new Error("refusing a model request: session does not match this runtime's bound session");
         }
-        const sessionId = this.expectedSessionId ?? context.sessionId;
         const grant = this.grantFor(sessionId);
-        if (!grant) throw new Error("refusing a model request: no session on this runtime matches it");
+        if (!grant) throw new Error("refusing a model request: this session holds no model grant on this worker");
         checkModelRequest(request, grant);
         const injected = await injectSecrets(request, grant.secrets);
+        // The binding may have been released, or a new turn granted, while a token was fetched: send nothing on a grant that is no longer current.
+        if (this.grantFor(sessionId) !== grant) {
+            throw new Error("refusing a model request: this session's model grant ended before the request was sent");
+        }
         return super.sendRequest(new Request(injected, { redirect: "error" }), context);
     }
 

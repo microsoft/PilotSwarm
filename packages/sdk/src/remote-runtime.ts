@@ -12,6 +12,12 @@ export interface RemoteRuntimeBinding {
     readonly client: CopilotClient;
 }
 
+/** What a binding records besides its client: the compute target the client was opened for, and whether the remote already holds the native session. */
+export interface RemoteRuntimeBindOptions {
+    readonly targetId: string;
+    readonly resume?: boolean;
+}
+
 /** Opaque handle returned by `bindRemoteRuntime`; pass back to `releaseRemoteRuntime` to prevent ABA release of a later turn's binding. */
 export type RemoteRuntimeBindingToken = symbol;
 
