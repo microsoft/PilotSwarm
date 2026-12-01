@@ -1,0 +1,154 @@
+/**
+ * @internal The worker's side of every remote runtime, in one place: which session is bound to which remote Copilot client for the turn in progress, the
+ * model grant each bound session may use, the compute registry, and everything a remote runtime must not receive. SessionManager owns one instance and
+ * forwards its public remote-runtime methods here; it keeps only the warm session handles, which it owns for local and remote sessions alike.
+ */
+import { RemoteRuntimeRequestHandler, redactProviderSecrets, remoteSessionGrant, type RemoteSessionGrant } from "./compute-runtime.js";
+import type { ComputeRegistry, SessionComputeTargetRef } from "./compute-target.js";
+import { RemoteRuntimeError, assertRemoteRuntimeBinding, type RemoteRuntimeBinding, type RemoteRuntimeBindingToken } from "./remote-runtime.js";
+
+/** A session's binding for its turn. `resume`: the remote already holds the native session. */
+export interface RemoteRuntimeEntry {
+    readonly binding: RemoteRuntimeBinding;
+    readonly token: RemoteRuntimeBindingToken;
+    readonly resume?: boolean;
+}
+
+/** How long a deleted session's provider release may hold the delete. */
+const PROVIDER_RELEASE_DEADLINE_MS = 5_000;
+
+export class RemoteRuntimeHost {
+    private readonly bindings = new Map<string, RemoteRuntimeEntry>();
+    private readonly grants = new Map<string, RemoteSessionGrant>();
+    /** Worker-scoped compute targets and providers (opt-in). Null when unset. */
+    registry: ComputeRegistry | null = null;
+
+    /** Bind a started remote client to a session for its turn. Returns the token that alone may release this binding. */
+    bind(sessionId: string, binding: RemoteRuntimeBinding, options?: { resume?: boolean }): RemoteRuntimeBindingToken {
+        assertRemoteRuntimeBinding(binding);
+        if (this.bindings.has(sessionId)) {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_BOUND", "a remote runtime is already bound for this session", { terminal: false });
+        }
+        const token: RemoteRuntimeBindingToken = Symbol(`remote-runtime:${sessionId}`);
+        this.bindings.set(sessionId, { binding, token, ...(options?.resume !== undefined ? { resume: options.resume } : {}) });
+        return token;
+    }
+
+    /**
+     * The binding a session's turn runs on, checked against its config before any local effect: a session that names a compute target runs only on a bound
+     * remote runtime, a session that names none is never offered one, and a remote runtime never takes a session workspace. Undefined for a local session.
+     */
+    admit(sessionId: string, computeTarget: SessionComputeTargetRef | undefined, hasWorkspace: boolean): RemoteRuntimeEntry | undefined {
+        const entry = this.bindings.get(sessionId);
+        if (computeTarget && !entry) {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE", "this session runs on a compute target and no remote runtime is bound for it on this worker", { terminal: false });
+        }
+        if (entry && !computeTarget) {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", "a remote runtime is bound for a session that names no compute target");
+        }
+        if (entry && hasWorkspace) {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", "a session workspace is not available on a remote runtime");
+        }
+        return entry;
+    }
+
+    has(sessionId: string): boolean {
+        return this.bindings.has(sessionId);
+    }
+
+    /** True when the session had a binding or a grant. */
+    holds(sessionId: string): boolean {
+        return this.bindings.has(sessionId) || this.grants.has(sessionId);
+    }
+
+    /** End a binding and its grant. With a `token` that no longer matches the active binding, nothing changes and the answer is false. */
+    detach(sessionId: string, token?: RemoteRuntimeBindingToken): boolean {
+        const active = this.bindings.get(sessionId);
+        if (token !== undefined && (!active || active.token !== token)) return false;
+        this.bindings.delete(sessionId);
+        this.grants.delete(sessionId);
+        return true;
+    }
+
+    /**
+     * The model provider config a remote runtime gets: the session's provider with its credentials swapped for placeholders. Records the grant the request
+     * handler enforces. Refused when the model has no provider the worker can broker (a GitHub Copilot model, or a base URL that is not https or loopback).
+     */
+    grantModel(sessionId: string, providerConfig: Record<string, any>): Record<string, any> {
+        const provider = providerConfig.provider as Record<string, any> | undefined;
+        const redacted = provider ? redactProviderSecrets(provider, sessionId) : undefined;
+        const grant = redacted ? remoteSessionGrant(provider!.baseUrl, redacted.secrets) : null;
+        if (!redacted || !grant) {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", "the session's model has no model provider the worker can broker to a remote runtime (an https base URL is required)");
+        }
+        this.grants.set(sessionId, grant);
+        const { gitHubToken: _token, ...rest } = providerConfig;
+        return { ...rest, provider: redacted.provider };
+    }
+
+    dropGrant(sessionId: string): void {
+        this.grants.delete(sessionId);
+    }
+
+    /** The handler a remote client must be created with: each model request is checked against its session's grant and gets the real credentials here. */
+    requestHandler(sessionId: string | undefined, toolCatalog: ConstructorParameters<typeof RemoteRuntimeRequestHandler>[1]): RemoteRuntimeRequestHandler {
+        return new RemoteRuntimeRequestHandler((requested) => requested ? this.grants.get(requested) : undefined, toolCatalog, sessionId);
+    }
+
+    /** Drop the worker's folders from a turn's config: a remote runtime never receives a worker workspace or path. */
+    static stripWorkerFolders(config: { workspace?: unknown; workspaceAttach?: unknown; workingDirectory?: unknown; workspaceCleared?: unknown }): void {
+        delete config.workspace;
+        delete config.workspaceAttach;
+        delete config.workingDirectory;
+        delete config.workspaceCleared;
+    }
+
+    /** Remove every MCP server from `servers`: on a remote runtime the CLI would start the worker's configured command on the remote host. Returns their names. */
+    static excludeMcpServers(servers: Record<string, unknown>): string[] {
+        const names = Object.keys(servers);
+        for (const name of names) delete servers[name];
+        return names;
+    }
+
+    /**
+     * The last step before a native session is created or resumed on a remote runtime: no worker directory, skill directory or MCP server (also none inside
+     * a custom agent), and no file hooks or ambient instruction files.
+     */
+    static isolateSessionConfig(sessionConfig: Record<string, any>): void {
+        delete sessionConfig.workingDirectory;
+        delete sessionConfig.additionalDirectories;
+        delete sessionConfig.skillDirectories;
+        delete sessionConfig.mcpServers;
+        if (Array.isArray(sessionConfig.customAgents)) {
+            sessionConfig.customAgents = sessionConfig.customAgents.map((agent: any) => {
+                const { mcpServers: _omitted, ...rest } = agent ?? {};
+                return rest;
+            });
+        }
+        sessionConfig.enableFileHooks = false;
+        sessionConfig.skipCustomInstructions = true;
+    }
+
+    /** A deleted session: its provider is told, bounded so a provider that does not answer never holds the delete. */
+    async releaseDeleted(sessionId: string, targetId: string | undefined, hadRemote: boolean): Promise<void> {
+        if (!this.registry?.hasProviders() || (targetId === undefined && !hadRemote)) return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+            this.registry.releaseSession({ sessionId, ...(targetId ? { targetId } : {}), reason: "deleted" }),
+            new Promise<void>((resolve) => {
+                timer = setTimeout(() => {
+                    console.warn(`[SessionManager] compute provider releaseSession timed out for ${sessionId}`);
+                    resolve();
+                }, PROVIDER_RELEASE_DEADLINE_MS);
+                timer.unref?.();
+            }),
+        ]);
+        if (timer) clearTimeout(timer);
+    }
+
+    /** Every binding and grant goes, so a later start never inherits one. */
+    clear(): void {
+        this.bindings.clear();
+        this.grants.clear();
+    }
+}

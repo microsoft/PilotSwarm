@@ -18,6 +18,7 @@ import {
 } from "../../dist/compute-runtime.js";
 import { COMPUTE_KIND_PATTERN, parseSessionComputeTargetRef } from "../../dist/compute-target.js";
 import { RemoteRuntimeError, assertRemoteRuntimeBinding, isRemoteRuntimeError } from "../../dist/remote-runtime.js";
+import { RemoteRuntimeHost } from "../../dist/remote-runtime-host.js";
 
 const REAL_KEY = "sk-real-key-value";
 const REAL_HEADER = "real-header-value";
@@ -199,4 +200,41 @@ test("assertRemoteRuntimeBinding and isRemoteRuntimeError: enforce typed fields"
     assert.equal(isRemoteRuntimeError({ name: "RemoteRuntimeError" }), false, "name alone is not enough");
     assert.equal(isRemoteRuntimeError({ name: "RemoteRuntimeError", code: "BOGUS", terminal: true }), false);
     assert.equal(isRemoteRuntimeError({ name: "RemoteRuntimeError", code: "REMOTE_RUNTIME_REFUSED", terminal: true }), true);
+});
+
+test("RemoteRuntimeHost: the last config step leaves a remote runtime no worker directory, skill, MCP server or hook", () => {
+    const sessionConfig = {
+        model: "m",
+        workingDirectory: "/worker/home",
+        additionalDirectories: ["/worker/shared"],
+        skillDirectories: ["/worker/skills"],
+        mcpServers: { local: { command: "echo" } },
+        customAgents: [{ name: "a", prompt: "p", mcpServers: { inner: { command: "echo" } } }, { name: "b", prompt: "q" }],
+        enableFileHooks: true,
+        skipCustomInstructions: false,
+    };
+    RemoteRuntimeHost.isolateSessionConfig(sessionConfig);
+    assert.deepEqual(sessionConfig, {
+        model: "m",
+        customAgents: [{ name: "a", prompt: "p" }, { name: "b", prompt: "q" }],
+        enableFileHooks: false,
+        skipCustomInstructions: true,
+    });
+});
+
+test("RemoteRuntimeHost: admits only matching placements and refuses a model it cannot broker", () => {
+    const host = new RemoteRuntimeHost();
+    assert.equal(host.admit("s-local", undefined, true), undefined);
+    assert.throws(() => host.admit("s1", { targetId: "t1" }, false), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE");
+    const token = host.bind("s1", { client: { createSession() {}, resumeSession() {} } });
+    assert.equal(host.admit("s1", { targetId: "t1" }, false)?.token, token);
+    assert.throws(() => host.admit("s1", undefined, false), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
+    assert.throws(() => host.admit("s1", { targetId: "t1" }, true), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
+    assert.throws(() => host.grantModel("s1", { model: "gpt" }), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
+    const granted = host.grantModel("s1", { provider: provider(), gitHubToken: "gh-token" });
+    assert.ok(!JSON.stringify(granted).includes(REAL_KEY) && granted.gitHubToken === undefined);
+    assert.equal(host.detach("s1", Symbol("stale")), false);
+    assert.equal(host.holds("s1"), true);
+    assert.equal(host.detach("s1", token), true);
+    assert.equal(host.holds("s1"), false);
 });
