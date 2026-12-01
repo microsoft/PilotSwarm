@@ -20,10 +20,10 @@ import { BYOK_CLIENT_PREFIX, createCopilotClient, needsByokRequestCompatibility,
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
 import type { RemoteRuntimeRequestHandler } from "./compute-runtime.js";
-import { parseSessionComputeTargetRef, type ComputeRegistry, type SessionComputeTargetRef } from "./compute-target.js";
+import { ComputeTargetError, parseSessionComputeTargetRef, type ComputeRegistry, type SessionComputeTargetRef } from "./compute-target.js";
 import type { RemoteRuntimeBindOptions, RemoteRuntimeBinding, RemoteRuntimeBindingToken } from "./remote-runtime.js";
 import { RemoteRuntimeHost } from "./remote-runtime-host.js";
-import { remoteSessionTools } from "./remote-tool-policy.js";
+import { REMOTE_CAPTURE_REFUSAL, REMOTE_WORKFLOW_REFUSAL, remoteSessionTools } from "./remote-tool-policy.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
 import { killListedShells, REMOTE_PROCESS_HOST, type ListedShell } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
@@ -5148,6 +5148,7 @@ export class SessionManager {
      * nodes use only these tools, rechecked against the parent before every call (authorizeWorkflowTools).
      */
     async captureWorkflowWorkspace(parentSessionId: string): Promise<import("./types.js").WorkflowWorkspace> {
+        this._refuseRemoteDelegation(parentSessionId, false);
         const config = this.workflowParentConfigs.get(parentSessionId);
         if (!config) throw workflowParentContextUnavailable();
         return workflowWorkspaceSnapshot(config.workspace ?? null,
@@ -5157,6 +5158,7 @@ export class SessionManager {
 
     async captureWorkflowToolBinding(parentSessionId: string, forSpawn = false,
         captured?: SpawnToolAuthority): Promise<WorkflowToolBinding> {
+        this._refuseRemoteDelegation(parentSessionId, forSpawn);
         const managed = this.usableWarmSession(parentSessionId);
         const config = this.workflowParentConfigs.get(parentSessionId);
         const fullConfig = this.sessionConfigs.get(parentSessionId);
@@ -5230,6 +5232,15 @@ export class SessionManager {
             binding.toolSources = snapshot.labels.toolSources;
         }
         return binding;
+    }
+
+    /**
+     * A grant is never built from the tool list a remote runtime reports, and a Workflow's steps would run on this worker: a session on a compute
+     * target (bound for this turn, or naming one in its config) delegates no tools, to a Workflow or to a child.
+     */
+    private _refuseRemoteDelegation(sessionId: string, forSpawn: boolean): void {
+        if (!this.remote.has(sessionId) && this.sessionConfigs.get(sessionId)?.computeTarget === undefined) return;
+        throw new ComputeTargetError(forSpawn ? REMOTE_CAPTURE_REFUSAL : REMOTE_WORKFLOW_REFUSAL);
     }
 
     private async readSpawnToolAuthority(parentSessionId: string): Promise<SpawnToolAuthority> {

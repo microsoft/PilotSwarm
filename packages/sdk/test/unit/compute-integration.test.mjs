@@ -14,6 +14,7 @@
  *   - runTurn refuses a session whose compute target this worker does not have enabled for good, and for a retry on a worker with no targets;
  *   - the remote tool policy: a remote session is declared no workspace, load_agent or Workflow tool, and its handlers refuse an argument that
  *     names a worker path;
+ *   - a session on a compute target starts and changes no Workflow and delegates no tools;
  *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
  *     a start that fails after validation can be retried, and concurrent starts share one outcome; a worker whose compute providers
  *     stop() disposed does not start again.
@@ -955,6 +956,63 @@ test("SessionManager: a remote session is declared no workspace, load_agent or W
         assert.deepEqual(bridgeCalls, []);
         assert.deepEqual(store, ["uploadArtifact", "uploadArtifact"], "only the inline writes reached the store");
         assert.equal(fs.readFileSync(target, "utf8"), "original");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("SessionManager: a session on a compute target delegates no tools, to a Workflow or a child, and its runtime's tool list is never read", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-wf-"));
+    try {
+        const manager = remoteManager(tmpDir);
+        let toolReads = 0;
+        const handle = (sessionId) => ({
+            ...remoteHandle(sessionId),
+            rpc: { tools: {
+                async initializeAndValidate() { toolReads += 1; },
+                async getCurrentMetadata() { toolReads += 1; return { tools: [{ name: "bash" }] }; },
+            } },
+        });
+        const client = { async createSession(cfg) { return handle(cfg.sessionId); }, async resumeSession(id) { return handle(id); } };
+        const token = manager.bindRemoteRuntime("s-wf", { client }, { targetId: "target-remote-1" });
+        await manager.getOrCreate("s-wf", REMOTE_TARGET, { turnIndex: 0 });
+        const workflowRefused = (err) => err instanceof ComputeTargetError && err.message === `COMPUTE_TARGET_INVALID: ${REMOTE_WORKFLOW_REFUSAL}`;
+        await assert.rejects(manager.captureWorkflowToolBinding("s-wf"), workflowRefused);
+        await assert.rejects(manager.captureWorkflowWorkspace("s-wf"), workflowRefused);
+        await assert.rejects(manager.captureWorkflowToolBinding("s-wf", true),
+            (err) => err instanceof ComputeTargetError && /capturing the tools of a session on a compute target is not supported/.test(err.message));
+        // With the turn's binding released, its config still names the target.
+        await manager.releaseRemoteRuntime("s-wf", token);
+        await assert.rejects(manager.captureWorkflowToolBinding("s-wf"), workflowRefused);
+        assert.equal(toolReads, 0);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a session on a compute target starts and changes no Workflow through its turn's bridge", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-wf-turn-"));
+    try {
+        const manager = remoteManager(tmpDir);
+        const captures = [];
+        manager.captureWorkflowToolBinding = async () => { captures.push("binding"); return {}; };
+        manager.captureWorkflowWorkspace = async () => { captures.push("workspace"); return {}; };
+        manager.bindRemoteRuntime("s-wf-turn", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1" });
+        const answers = [];
+        manager.getOrCreate = async () => ({
+            async runTurn(_prompt, opts) {
+                const bridge = opts.controlToolBridge;
+                answers.push(await bridge.spawnWorkflow({ yaml: "name: w", start: true }), await bridge.workflowDefinition({ operation: "start" }),
+                    await bridge.updateWorkflow({ operation: "stop" }));
+                throw new Error("the test ends the turn here");
+            },
+        });
+        const handlers = new Map();
+        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, null);
+        await assert.rejects(handlers.get("runTurn")({ traceInfo() {}, traceWarn() {}, isCancelled: () => false },
+            { sessionId: "s-wf-turn", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 1 }), /the test ends the turn here/);
+        assert.deepEqual(answers, Array(3).fill(`Error: ${REMOTE_WORKFLOW_REFUSAL}`));
+        assert.deepEqual(captures, []);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
