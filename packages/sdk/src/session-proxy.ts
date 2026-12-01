@@ -77,6 +77,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { ComputeTargetError, inheritedPlacementOptions, parseSessionComputeTargetRef } from "./compute-target.js";
 import { isRemoteRuntimeError } from "./remote-runtime.js";
+import { REMOTE_CAPTURE_REFUSAL, REMOTE_WORKFLOW_REFUSAL } from "./remote-tool-policy.js";
 import { attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
 import { readTurnCommitFile, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
 import { LiveTurnControl } from "./turn-control.js";
@@ -1692,7 +1693,7 @@ export function createSessionManagerProxy(
 
 /** Capturing a child's tools runs the parent's session on this worker, which a session on a compute target never does. */
 function computeTargetCaptureRefusal(): ComputeTargetError {
-    return new ComputeTargetError("capturing the tools of a session on a compute target is not supported; no child was created");
+    return new ComputeTargetError(REMOTE_CAPTURE_REFUSAL);
 }
 
 /** How long the catalog reads that decide a deleted session's compute release may take. */
@@ -2513,13 +2514,15 @@ export function registerActivities(
         // lifecycle preamble can hydrate or discard anything in its own session directory: for good when the target is not one of its enabled ones.
         const computeTargetRef = parseSessionComputeTargetRef(input.config?.computeTarget);
         if (computeTargetRef) sessionManager.requireRemoteRuntime(input.sessionId, computeTargetRef);
-        const hasRemoteRuntime = sessionManager.hasRemoteRuntime(input.sessionId);
+        // On a compute target: bound for this turn or naming a target. Its conversation is the remote runtime's, so none of this worker's local
+        // state (the snapshot lifecycle, folders) is ever used for it.
+        const onComputeTarget = Boolean(computeTargetRef) || sessionManager.hasRemoteRuntime?.(input.sessionId) === true;
         // ── Session lifecycle protocol preamble (proposal §3.3) ─────────
         // Only active when the orchestration (1.0.57+) supplied snapshot
         // coordinates AND the store implements the versioned CAS contract.
         // Remote runtimes never enter the worker-local snapshot lifecycle.
         const lifecycle: TurnLifecycleContext | null =
-            !computeTargetRef && !hasRemoteRuntime && input.snapshot && sessionStore && supportsVersionedSnapshots(sessionStore)
+            !onComputeTarget && input.snapshot && sessionStore && supportsVersionedSnapshots(sessionStore)
                 ? {
                     store: sessionStore,
                     sessionStateDir: sessionManager.getSessionStateDir(),
@@ -2770,7 +2773,7 @@ export function registerActivities(
         // turn only, never saved. Not for an orchestration older than 1.0.80,
         // which cannot hold a turn for a folder.
         const workspaceConfig = runConfig as ManagedSessionConfig;
-        const workspaceDefaults = computeTargetRef || hasRemoteRuntime || workspaceConfig.workspaceToolsBlocked ? null
+        const workspaceDefaults = onComputeTarget || workspaceConfig.workspaceToolsBlocked ? null
             : workspaceConfig.workspaceDefaults !== undefined ? workflowWorkspaceDefaults(workspaceConfig.workspaceDefaults)
             : await resolveWorkspaceDefaults(sessionManager.getWorkspaceProvider(), {
                 sessionId: input.sessionId,
@@ -2778,7 +2781,7 @@ export function registerActivities(
                 owner: catalogSessionRow?.owner ?? null,
                 isSystem: Boolean(catalogSessionRow?.isSystem),
             }, { onError: (message) => activityCtx.traceInfo(`[runTurn] workspace defaults for ${input.sessionId}: ${message}`) });
-        const withDefaults = computeTargetRef || hasRemoteRuntime
+        const withDefaults = onComputeTarget
             ? { workspace: null, skipped: [] as Array<{ name: string; reason: string }> }
             : applyWorkspaceDefaults(runConfig.workspace ?? null, workspaceDefaults);
         for (const skip of withDefaults.skipped) {
@@ -3693,9 +3696,12 @@ export function registerActivities(
             /**
              * spawn_workflow: save (and, with start, start) a Workflow as a
              * CHILD of this session. Runs inline in the runTurn activity and
-             * does not end the turn. See workflow/spawn.ts.
+             * does not end the turn. See workflow/spawn.ts. A Workflow's steps
+             * run on this worker, so a session on a compute target starts and
+             * changes none (here, update_workflow and workflow_definition).
              */
-            spawnWorkflow: async (args: SpawnWorkflowToolArgs, call?: { toolCallId?: string }) => spawnWorkflowFromTool(args, call, {
+            spawnWorkflow: async (args: SpawnWorkflowToolArgs, call?: { toolCallId?: string }) => onComputeTarget
+                ? `Error: ${REMOTE_WORKFLOW_REFUSAL}` : spawnWorkflowFromTool(args, call, {
                 parentSessionId: input.sessionId,
                 nestingLevel: input.nestingLevel ?? 0,
                 enabled: () => sessionManager.workflowScriptsEnabled,
@@ -3714,6 +3720,7 @@ export function registerActivities(
              * never as a failed tool call.
              */
             updateWorkflow: async (args: Record<string, unknown>) => {
+                if (onComputeTarget) return `Error: ${REMOTE_WORKFLOW_REFUSAL}`;
                 // A1: refused inside a Workflow, before anything else is read.
                 try { if (await definitionToolsRefused()) return workflowDefinitionToolsRefusal(); } catch (error) { return workflowToolErrorPayload(error); }
                 let host: WorkflowToolHost;
@@ -3725,6 +3732,7 @@ export function registerActivities(
              * refused inside a Workflow (A1, by the stored lineage).
              */
             workflowDefinition: async (args: Record<string, unknown>, call?: { toolCallId?: string; workspaceInherited?: boolean }) => {
+                if (onComputeTarget) return `Error: ${REMOTE_WORKFLOW_REFUSAL}`;
                 try { if (await definitionToolsRefused()) return workflowDefinitionToolsRefusal(); } catch (error) { return workflowToolErrorPayload(error); }
                 // A save's scripts gate from its YAML alone, before the host is made (e02ec6f8 run); a start's is decided on the
                 // stored revision it starts, before its binding is captured (session-definitions.ts).

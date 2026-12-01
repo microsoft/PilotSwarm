@@ -13,6 +13,9 @@ export type RemoteToolRule = "exclude" | readonly string[];
 /** The answer to a Workflow start or delegation by a session on a compute target: a Workflow's steps would run on this worker. */
 export const REMOTE_WORKFLOW_REFUSAL = "Workflows are not available to a session on a compute target yet.";
 
+/** The answer to a capture of a child's tools from a session on a compute target: the grant would be built from what its remote runtime reports. */
+export const REMOTE_CAPTURE_REFUSAL = "capturing the tools of a session on a compute target is not supported; no child was created";
+
 /** The Workflow tools. */
 export const REMOTE_WORKFLOW_TOOLS: readonly string[] = Object.freeze([
     "workflow_definition", "spawn_workflow", "update_workflow", "read_workflow", "send_workflow_input", "enable_workflows",
