@@ -7,6 +7,7 @@
  *   - a sandbox that already holds the stored head `(version, contentHash)` is reused without reading the archive; any other state hydrates;
  *   - a turn key the head already carries answers from the worker-owned record without contacting a sandbox;
  *   - a `store-wins` conflict does not brick the session: the warm cache is invalidated, the turn is reported unpublished, and the next turn rehydrates the winner;
+ *   - a turn that lost its runtime connection (the transport-loss flag, or the connection-closed words without it) commits nothing: unpublished, reason "transport_loss";
  *   - an oversized archive is refused before the store is touched; a sandbox whose head is not the stored head never runs the turn; a later turn with no stored state is held;
  *   - every commit above base 0 is pinned to the ETag of the head the turn started from; a head without one is refused before any sandbox opens;
  *   - phase deadlines, and an `abort` that only invalidates and closes (it never replaces the error that ended the turn);
@@ -270,6 +271,44 @@ describe("store-owned turn runner", () => {
         expect(next.status).toBe("committed");
         expect(next.version).toBe(foreignVersion + 1);
         expect(env.executor.sandboxes.get("A").state).toBe("winner|t3");
+    });
+
+    it("a turn that lost its runtime connection commits nothing: the cache is invalidated and the next turn rehydrates the stored head", async () => {
+        const env = setup();
+        await turn(env, "t1");
+        const lost = await turn(env, "t2", { result: { type: "error", message: "connection closed", transportLoss: true } });
+        expect(lost.status).toBe("unpublished");
+        expect(lost.unpublishedReason).toBe("transport_loss");
+        expect(lost.version).toBe(1);
+        expect(env.executor.calls.invalidations).toContain("transport-loss");
+        expect((await env.store.probeSnapshotArchive(SESSION, 0)).version).toBe(1);
+
+        const next = await turn(env, "t3");
+        expect(next.status).toBe("committed");
+        expect(next.version).toBe(2);
+        expect(env.executor.sandboxes.get("A").state).toBe("t1|t3");
+    });
+
+    it("a turn whose result is in the connection-closed words commits nothing either, without the transport-loss flag (the inactivity watchdog, a session error)", async () => {
+        const env = setup();
+        await turn(env, "t1");
+        for (const [index, message] of [
+            "No events from the Copilot CLI subprocess for 300s — connection is closed or the subprocess is wedged; treating the turn as lost.",
+            "Execution failed: Connection is closed",
+        ].entries()) {
+            const lost = await turn(env, `lost-${index}`, { result: { type: "error", message } });
+            expect(lost.status).toBe("unpublished");
+            expect(lost.unpublishedReason).toBe("transport_loss");
+            expect(lost.version).toBe(1);
+        }
+        expect(env.executor.calls.invalidations).toEqual(["transport-loss", "transport-loss"]);
+        expect((await env.store.probeSnapshotArchive(SESSION, 0)).version).toBe(1);
+
+        // An error result in other words commits as before.
+        const failed = await turn(env, "t2", { result: { type: "error", message: "the model returned an error" } });
+        expect(failed.status).toBe("committed");
+        expect(failed.version).toBe(2);
+        expect(env.executor.sandboxes.get("A").state).toBe("t1|t2");
     });
 
     it("refuses an oversized archive before the store is touched and invalidates the cache", async () => {
@@ -657,6 +696,28 @@ describe("store-owned lifecycle seam", () => {
         await env.store.commitSnapshotArchive(SESSION, { baseVersion: 1, turnKey: "foreign", archiveBytes: bytes("winner"), codec: "gzip", expectedEtag: probe.etag }, 0);
         const lost = await runTurnCommit({ ...ctx(env, second).value, turnKey: "turn-l2" }, 1, { type: "completed", content: "late" });
         expect(lost).toMatchObject({ published: false, unpublishedReason: "conflict", observedStoreVersion: 2, observedStoreTurnKey: "foreign", storeOwned: true });
+        expect(fs.readdirSync(env.sessionStateDir)).toEqual([]);
+    });
+
+    it("the commit of a turn that lost its runtime connection, flagged or in the connection-closed words only, is unpublished (reason transport_loss)", async () => {
+        const env = setup();
+        await turn(env, "t0", { turnKey: "turn-l0" });
+        for (const [index, result] of [
+            { type: "error", message: "Connection is disposed", transportLoss: true },
+            { type: "error", message: "No events from the Copilot CLI subprocess for 300s — connection is closed or the subprocess is wedged; treating the turn as lost." },
+            { type: "error", message: "Execution failed: Connection is closed" },
+        ].entries()) {
+            const turnKey = `turn-lost-${index}`;
+            const policy = await beginStoreOwnedTurn({
+                sessionId: SESSION, transcriptEpoch: 0, turnKey, target: makeTarget(), provider: env.provider, store: env.store, requestHandler: {},
+                bindRuntime: () => undefined, releaseRuntime: async () => undefined, trace: () => undefined,
+            });
+            env.executor.sandboxes.get("A").state = "torn";
+            const outcome = await runTurnCommit({ ...ctx(env, policy).value, turnKey }, 1, result);
+            expect(outcome).toMatchObject({ version: 1, published: false, alreadyCommitted: false, unpublishedReason: "transport_loss", storeOwned: true });
+        }
+        expect(env.executor.calls.invalidations).toEqual(["transport-loss", "transport-loss", "transport-loss"]);
+        expect((await env.store.probeSnapshotArchive(SESSION, 0)).version).toBe(1);
         expect(fs.readdirSync(env.sessionStateDir)).toEqual([]);
     });
 });

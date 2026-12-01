@@ -12,7 +12,8 @@
  *      download; anything else (cold start, cache miss, a replaced or evicted sandbox) hydrates from the stored archive;
  *   4. checks that the sandbox holds exactly the stored head, then runs the ordinary turn on the lease's client (no model key reaches the host);
  *   5. asks the host to dehydrate ONE opaque archive and commits it with the conditional `store-wins` write, pinned to the exact head the turn started from, together with the
- *      worker-owned turn record (a stopped turn, or a cancelled attempt, commits nothing and is reported unpublished: "stopped", "cancelled");
+ *      worker-owned turn record (a stopped turn, a cancelled attempt, or one that lost its Copilot runtime connection, flagged or in the connection-closed words,
+ *      commits nothing and is reported unpublished: "stopped", "cancelled", "transport_loss");
  *   6. on a `store-wins` conflict does NOT brick the session: it invalidates the warm cache, reports the turn unpublished with reason "conflict", and returns the turn's
  *      outcome, so the next turn rehydrates whatever won;
  *   7. always closes the lease.
@@ -23,6 +24,7 @@
 import type { CopilotClient } from "@github/copilot-sdk";
 import type { RemoteRuntimeRequestHandler } from "./compute-runtime.js";
 import { parseComputeTarget, type ComputeProvider, type ComputeTarget } from "./compute-target.js";
+import { isConnectionClosedMessage } from "./copilot-runtime-monitor.js";
 import type { RemoteRuntimeBindOptions, RemoteRuntimeBinding } from "./remote-runtime.js";
 import type { SnapshotCodec } from "./session-store.js";
 import {
@@ -427,7 +429,7 @@ export type StoreOwnedTurnOutcome =
     /** Not published: the turn's state is NOT the stored head (`store-wins`). The warm cache was invalidated; the next turn rehydrates the head. */
     | {
         readonly status: "unpublished";
-        readonly unpublishedReason: "conflict" | "stopped" | "cancelled";
+        readonly unpublishedReason: "conflict" | "stopped" | "cancelled" | "transport_loss";
         readonly version: number;
         readonly storedTurnKey?: string;
         readonly result: unknown;
@@ -582,6 +584,15 @@ export async function runStoreOwnedRemoteTurn(request: StoreOwnedTurnRequest): P
             await invalidate("turn-stopped");
             const end = await close();
             return Object.freeze({ status: "unpublished" as const, unpublishedReason: "stopped" as const, version: baseVersion, result, leaseCloseFailed: end.failed });
+        }
+        const failed = result as { type?: unknown; transportLoss?: unknown; message?: unknown } | null;
+        if (failed?.type === "error" && (failed.transportLoss === true || isConnectionClosedMessage(failed.message))) {
+            // The turn lost its Copilot runtime connection: the sandbox may hold a torn conversation. Nothing is committed; the retry starts from the stored head.
+            // A result in the connection-closed words without the transport-loss flag (the inactivity watchdog, a session error) too, as for any remote turn
+            // (runTurn's remote guard).
+            await invalidate("transport-loss");
+            const end = await close();
+            return Object.freeze({ status: "unpublished" as const, unpublishedReason: "transport_loss" as const, version: baseVersion, result, leaseCloseFailed: end.failed });
         }
 
         // 5. One opaque archive, bounded before the store sees it.
