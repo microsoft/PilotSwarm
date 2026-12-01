@@ -40,6 +40,25 @@ const ALLOWED_REMOTE_AZURE_KEYS: ReadonlySet<string> = new Set(REMOTE_PROVIDER_A
 const API_KEY_ALLOWED_HEADERS = Object.freeze(["authorization", "api-key", "x-api-key"] as const);
 const BEARER_ALLOWED_HEADERS = Object.freeze(["authorization"] as const);
 
+/**
+ * The model endpoints a remote runtime may call, by method, as the path that follows its grant's path prefix. A provider credential often opens much
+ * more than a model turn needs (files, batches, stored completions, fine-tuning); a remote runtime gets inference, token counting and the model list.
+ * Each may also follow `v1/`, so a base URL without a version path still works for a provider whose client adds one.
+ */
+const REMOTE_MODEL_ENDPOINTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+    POST: Object.freeze(["chat/completions", "responses", "messages", "messages/count_tokens"]),
+    GET: Object.freeze(["models"]),
+});
+
+/**
+ * Request headers a remote runtime may set that are never forwarded: ones a proxy or gateway in front of the model provider may read as the request's
+ * host, path, method or client, hop-by-hop connection headers, and cookies. An entry ending in `*` covers every name with that prefix.
+ */
+const REMOTE_DROPPED_REQUEST_HEADERS = Object.freeze([
+    "host", "forwarded", "x-forwarded-*", "x-real-ip", "x-original-*", "x-rewrite-url", "x-http-method-override", "via",
+    "connection", "keep-alive", "te", "trailer", "upgrade", "proxy-*", "cookie",
+] as const);
+
 /** What the worker keeps for one placeholder: how to resolve the real credential and which header names may carry it. */
 export interface RemoteSecretEntry {
     readonly resolve: () => Promise<string> | string;
@@ -50,8 +69,8 @@ export interface RemoteSecretEntry {
 export type RemoteSecretMap = Map<string, RemoteSecretEntry>;
 
 /**
- * What a remote session's model requests may do: reach one origin under one path prefix (the session's model provider), with these placeholders swapped for real
- * credentials in their permitted headers only. Anything else is refused.
+ * What a remote session's model requests may do: reach the model endpoints (REMOTE_MODEL_ENDPOINTS) of one origin under one path prefix (the session's model
+ * provider), with these placeholders swapped for real credentials in their permitted headers only. Anything else is refused.
  */
 export interface RemoteSessionGrant {
     secrets: RemoteSecretMap;
@@ -154,10 +173,10 @@ export function redactProviderSecrets<T extends Record<string, any> | undefined>
     return { provider: out as T, secrets };
 }
 
-/** `localhost` (and its subdomains), `127.0.0.0/8` and `::1`: a model provider on the worker's own host. */
+/** `localhost`, `127.0.0.0/8` and `::1`: a model provider on the worker's own host. A name below `localhost` may resolve anywhere. */
 function isLoopbackHost(hostname: string): boolean {
     const host = hostname.toLowerCase();
-    if (host === "localhost" || host.endsWith(".localhost") || host === "[::1]") return true;
+    if (host === "localhost" || host === "[::1]") return true;
     return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 }
 
@@ -185,15 +204,22 @@ export function containsWorkerPlaceholder(value: string): boolean {
     return value.includes(PLACEHOLDER_PREFIX);
 }
 
+const DOT_SEGMENT_OR_BACKSLASH = /(^|\/)\.\.?(\/|$)|\\/;
+const ENCODED_DOT_SLASH_OR_BACKSLASH = /%2e|%2f|%5c/i;
+
+/**
+ * A dot segment, a backslash, or an encoded dot, slash or backslash, in the path or after decoding it once; and any double encoding (`%25`), which a
+ * gateway that decodes again could turn into one of those.
+ */
 function hasPathTraversal(rawPathname: string): boolean {
-    if (/(^|\/)\.\.?(\/|$)|\\/.test(rawPathname)) return true;
+    if (/%25/i.test(rawPathname) || DOT_SEGMENT_OR_BACKSLASH.test(rawPathname) || ENCODED_DOT_SLASH_OR_BACKSLASH.test(rawPathname)) return true;
     let decoded: string;
     try {
         decoded = decodeURIComponent(rawPathname);
     } catch {
         return true;
     }
-    return /(^|\/)\.\.?(\/|$)|\\/.test(decoded) || /%2e|%2f|%5c/i.test(rawPathname);
+    return DOT_SEGMENT_OR_BACKSLASH.test(decoded) || ENCODED_DOT_SLASH_OR_BACKSLASH.test(decoded);
 }
 
 /** @internal exported for tests. Throws when the request is outside the grant. */
@@ -215,16 +241,40 @@ export function checkModelRequest(request: Request, grant: RemoteSessionGrant): 
     if (!pathname.startsWith(grant.pathPrefix)) {
         throw new Error("refusing a model request outside this session's model provider path");
     }
-    if (request.method !== "POST" && request.method !== "GET") {
+    const endpoints = Object.hasOwn(REMOTE_MODEL_ENDPOINTS, request.method) ? REMOTE_MODEL_ENDPOINTS[request.method] : undefined;
+    if (!endpoints) {
         throw new Error(`refusing a model request with method ${request.method}`);
     }
+    const endpoint = pathname.slice(grant.pathPrefix.length, -1).replace(/^v1\//, "");
+    if (!endpoints.includes(endpoint)) {
+        throw new Error(`refusing a model request: ${request.method} to this path is not a model endpoint a remote runtime may call`);
+    }
+}
+
+/** @internal exported for tests. Whether a request header a remote runtime set is dropped before the request is sent (REMOTE_DROPPED_REQUEST_HEADERS). */
+export function isDroppedRemoteHeader(name: string): boolean {
+    const lower = name.toLowerCase();
+    return REMOTE_DROPPED_REQUEST_HEADERS.some((entry) => (entry.endsWith("*") ? lower.startsWith(entry.slice(0, -1)) : lower === entry));
+}
+
+/**
+ * @internal exported for tests. The request without the headers a remote runtime may not set (isDroppedRemoteHeader). A header that holds a worker
+ * placeholder came from the provider config and stays: injectSecrets checks it against the header names its credential is pinned to.
+ */
+export function dropRemoteHeaders(request: Request): Request {
+    const dropped = [...request.headers].filter(([name, value]) => isDroppedRemoteHeader(name) && !containsWorkerPlaceholder(value)).map(([name]) => name);
+    if (dropped.length === 0) return request;
+    const headers = new Headers(request.headers);
+    for (const name of dropped) headers.delete(name);
+    return new Request(request, { headers });
 }
 
 /**
  * The request handler for a remote runtime, made for one session: a request whose runtime-reported `context.sessionId` names another session is refused
  * (so a shared host cannot use another bound session's grant), and one that names none is that session's. For each model request it checks the
- * destination against the session's current grant, swaps placeholders strictly in their permitted headers, and forwards with redirects refused, unless
- * the grant ended or was replaced while the credentials were resolved. WebSocket transports are refused.
+ * destination and endpoint against the session's current grant, drops the routing and connection headers the remote runtime set, swaps placeholders
+ * strictly in their permitted headers, and forwards with redirects refused, unless the grant ended or was replaced while the credentials were resolved.
+ * WebSocket transports are refused.
  */
 export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
     constructor(
@@ -246,7 +296,7 @@ export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
         const grant = this.grantFor(sessionId);
         if (!grant) throw new Error("refusing a model request: this session holds no model grant on this worker");
         checkModelRequest(request, grant);
-        const injected = await injectSecrets(request, grant.secrets);
+        const injected = await injectSecrets(dropRemoteHeaders(request), grant.secrets);
         // The binding may have been released, or a new turn granted, while a token was fetched: send nothing on a grant that is no longer current.
         if (this.grantFor(sessionId) !== grant) {
             throw new Error("refusing a model request: this session's model grant ended before the request was sent");
