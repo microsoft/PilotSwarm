@@ -283,15 +283,17 @@ export function checkModelRequest(request: Request, grant: RemoteSessionGrant): 
 }
 
 /**
- * @internal exported for tests. Throws unless the request is for the grant's model. Every model endpoint a remote runtime may POST to (chat completions,
- * responses, messages and their token count) takes the model in its JSON body, so a POST whose body is not a JSON object naming the grant's model, as a
- * string, is refused; a GET (the model list) has no body. The body is read from a clone: the request itself can still be sent.
+ * @internal exported for tests. Throws unless the request is for the grant's model, and returns the body to send in its place: the object that was
+ * checked, serialized again, so the provider reads exactly what was checked (a key the runtime wrote twice, which another parser may read the other way,
+ * goes out once, as checked). Every model endpoint a remote runtime may POST to (chat completions, responses, messages and their token count) takes the
+ * model in its JSON body, so a POST whose body is not a JSON object naming the grant's model, as a string, is refused; a GET (the model list) has no body.
+ * Reads the request's body.
  */
-export async function checkRequestModel(request: Request, grant: RemoteSessionGrant): Promise<void> {
-    if (request.method === "GET") return;
+export async function checkRequestModel(request: Request, grant: RemoteSessionGrant): Promise<Uint8Array<ArrayBuffer> | undefined> {
+    if (request.method === "GET") return undefined;
     let body: unknown;
     try {
-        body = JSON.parse(await request.clone().text());
+        body = JSON.parse(await request.text());
     } catch {
         body = undefined;
     }
@@ -300,6 +302,14 @@ export async function checkRequestModel(request: Request, grant: RemoteSessionGr
     if (!grant.model || model !== grant.model) {
         throw new Error(`refusing a model request: its body names another model than this session's (${grant.model ?? "none granted"})`);
     }
+    return new TextEncoder().encode(JSON.stringify(body));
+}
+
+/** The URL a checked request is sent to: its origin and path, with the grant's own query (checkModelRequest compared the request's to it, decoded). */
+function grantedRequestUrl(request: Request, grant: RemoteSessionGrant): string {
+    const url = new URL(request.url);
+    url.search = grant.query;
+    return url.href;
 }
 
 /** @internal exported for tests. Whether a request header a remote runtime set is dropped before the request is sent (REMOTE_DROPPED_REQUEST_HEADERS). */
@@ -325,8 +335,9 @@ export function dropRemoteHeaders(request: Request): Request {
  * (so a shared host cannot use another bound session's grant), and one that names none is that session's. It serves one binding of that session, the
  * one whose grant it first uses: another binding's grant (a later turn's) is refused, with or without credentials. For each model request it checks the
  * destination, endpoint, query and model against the session's current grant, drops the routing and connection headers the remote runtime set, swaps
- * placeholders strictly in their permitted headers, and forwards with redirects refused, unless the grant ended or was replaced before the send (while
- * the body was read, the credentials were resolved or the body was read again for the tool-catalog adaptation). WebSocket transports are refused.
+ * placeholders strictly in their permitted headers, and sends the grant's query and the checked body, with redirects refused, unless the grant ended or
+ * was replaced before the send (while the body was read, the credentials were resolved or the body was read again for the tool-catalog adaptation).
+ * WebSocket transports are refused.
  */
 export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
     /** The binding this handler serves: that of the first grant it used. */
@@ -358,8 +369,12 @@ export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
             throw new Error("refusing a model request: this runtime was bound for an earlier turn of this session");
         }
         checkModelRequest(request, grant);
-        await checkRequestModel(request, grant);
-        const injected = await injectSecrets(dropRemoteHeaders(request), grant.secrets);
+        // What was checked is what is sent: the grant's query and the checked body, whose length the send computes again.
+        const body = await checkRequestModel(request, grant);
+        const headers = new Headers(request.headers);
+        headers.delete("content-length");
+        const checked = new Request(grantedRequestUrl(request, grant), { method: request.method, headers, body });
+        const injected = await injectSecrets(dropRemoteHeaders(checked), grant.secrets);
         // The binding may be released, or a new turn granted, while the body is read or a token is fetched: checked with nothing awaited between
         // the check and the send, so nothing is sent on a grant that is no longer current.
         return this.sendAdapted(new Request(injected, { redirect: "error" }), context, () => {

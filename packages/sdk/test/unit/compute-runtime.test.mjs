@@ -549,6 +549,42 @@ test("RemoteRuntimeRequestHandler: a request is for the session's model; another
     assert.equal(received.length, 2);
 });
 
+test("RemoteRuntimeRequestHandler: the model provider receives the body and query that were checked, not the runtime's text of them", async (t) => {
+    const received = [];
+    const server = http.createServer((req, res) => {
+        let body = "";
+        req.on("data", (chunk) => { body += chunk; });
+        req.on("end", () => {
+            received.push({ url: req.url, body, length: req.headers["content-length"] });
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end("{}");
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const base = `http://127.0.0.1:${server.address().port}/v1`;
+    const { provider: redacted, secrets } = redactProviderSecrets({ type: "openai", baseUrl: base, apiKey: REAL_KEY }, "s1");
+    const grant = remoteSessionGrant(base, secrets, { apiVersion: "2025-01-01", model: MODEL });
+    const handler = new RemoteRuntimeRequestHandler("s1", () => grant);
+    const send = (path, body) => handler.sendRequest(new Request(`${base}${path}`, {
+        method: "POST", body, headers: { authorization: `Bearer ${redacted.apiKey}`, "content-type": "application/json" },
+    }), context("s1"));
+
+    // The model named twice, the session's last: the check reads the last one, and the provider gets only that one.
+    const twice = `{"model":"m-expensive","messages":[],"model":"${MODEL}"}`;
+    assert.equal((await send("/chat/completions?api-version=2025-01-01", twice)).status, 200);
+    assert.equal(received.length, 1);
+    assert.ok(!received[0].body.includes("m-expensive"), received[0].body);
+    assert.deepEqual(JSON.parse(received[0].body), { model: MODEL, messages: [] });
+    assert.equal(Number(received[0].length), Buffer.byteLength(received[0].body), "the length sent is the sent body's");
+
+    // The query goes out as the grant has it, however the runtime encoded it.
+    for (const query of ["?api%2Dversion=2025-01-01", "?api-version=2025%2D01%2D01", "?api-version=2025-01-01&", "?&api-version=2025-01-01"]) {
+        assert.equal((await send(`/chat/completions${query}`, CHAT_BODY)).status, 200, query);
+    }
+    assert.deepEqual(received.slice(1).map(({ url }) => url), Array(4).fill("/v1/chat/completions?api-version=2025-01-01"));
+});
+
 test("RemoteRuntimeRequestHandler: forwards inside the grant with the real credential and refuses a redirect to a live destination", async (t) => {
     const seen = [];
     const redirectHits = [];
