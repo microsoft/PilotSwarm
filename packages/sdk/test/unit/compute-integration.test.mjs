@@ -1,7 +1,8 @@
 /**
  * Focused integration unit tests for PR 1 compute wiring across PilotSwarmClient, SessionManager, and PilotSwarmWorker:
  *   - createSession validates & persists computeTarget in creationConfig and rejects computeTarget + workspace, and the catalog
- *     refuses a target it cannot store and any change of placement once a row exists;
+ *     refuses a target it cannot store and any change of placement once a row exists, even a row a create without a target inserted
+ *     while it ran;
  *   - resumeSession and the send's merge refuse changing or adding computeTarget, and every path refuses a target with a worker
  *     workspace, default folders or working directory (createSessionForAgent included);
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
@@ -210,8 +211,11 @@ test("createChangesComputePlacement: a create may repeat a session's compute tar
     assert.equal(createChangesComputePlacement({ creationConfig: remote }, local), true);
 });
 
-/** A pool whose transaction client records each statement and answers the reads createSession makes. */
-function recordingPool({ creationConfigColumn = true, rowBefore = false, storedConfig = null } = {}) {
+/**
+ * A pool whose transaction client records each statement and answers the reads createSession makes. `writtenElsewhere`: another transaction
+ * inserted the row after the create's first read found none.
+ */
+function recordingPool({ creationConfigColumn = true, rowBefore = false, storedConfig = null, writtenElsewhere = false } = {}) {
     const statements = [];
     let connects = 0;
     const client = {
@@ -220,6 +224,9 @@ function recordingPool({ creationConfigColumn = true, rowBefore = false, storedC
             statements.push(text);
             if (/^SELECT deleted_at FROM/.test(text)) return { rows: rowBefore ? [{ deleted_at: null }] : [] };
             if (/^SELECT creation_config FROM/.test(text)) return { rows: [{ creation_config: storedConfig }] };
+            if (/^SELECT creation_config, xmin/.test(text)) {
+                return { rows: [{ creation_config: storedConfig, written_here: !rowBefore && !writtenElsewhere }] };
+            }
             return { rows: [] };
         },
         release() {},
@@ -261,6 +268,15 @@ test("PgSessionCatalog.createSession: placement is refused before any write on a
     assert.equal(writesConfig(legacyRow.statements), false);
     assert.ok(legacyRow.statements.includes("ROLLBACK"));
 
+    // A create that names no target (it takes no advisory lock) inserts the row, with no config, between this create's first read and its
+    // insert: the row is not this create's, so the target is refused and nothing is written.
+    const raced = recordingPool({ rowBefore: false, storedConfig: null, writtenElsewhere: true });
+    await assert.rejects(new PgSessionCatalog(raced, "s").createSession("s-3b", { creationConfig: remote }),
+        (err) => err instanceof ComputeTargetError && /cannot change or add a compute target/.test(err.message));
+    assert.ok(raced.statements.some((sql) => /^SELECT creation_config, xmin::text::bigint = txid_current\(\) % 4294967296 AS written_here FROM/.test(sql)));
+    assert.equal(writesConfig(raced.statements), false);
+    assert.ok(raced.statements.includes("ROLLBACK"));
+
     // A changed target is refused; the same target is accepted.
     const changed = recordingPool({ rowBefore: true, storedConfig: { computeTarget: { targetId: "t-b" } } });
     await assert.rejects(new PgSessionCatalog(changed, "s").createSession("s-4", { creationConfig: remote }), ComputeTargetError);
@@ -268,10 +284,11 @@ test("PgSessionCatalog.createSession: placement is refused before any write on a
     await new PgSessionCatalog(repeated, "s").createSession("s-4", { creationConfig: remote });
     assert.ok(writesConfig(repeated.statements));
 
-    // A create that names no target takes no extra lock or read; over a row without a target it writes as before.
+    // A create that names no target takes no extra lock or read, and reads the row as before; over a row without a target it writes as before.
     const plain = recordingPool({ rowBefore: true, storedConfig: null });
     await new PgSessionCatalog(plain, "s").createSession("s-5", { creationConfig: { model: "m" } });
-    assert.equal(plain.statements.some((sql) => /pg_advisory_xact_lock|SELECT deleted_at/.test(sql)), false);
+    assert.equal(plain.statements.some((sql) => /pg_advisory_xact_lock|SELECT deleted_at|xmin/.test(sql)), false);
+    assert.ok(plain.statements.includes('SELECT creation_config FROM "s".sessions WHERE session_id = $1 FOR UPDATE'));
     assert.ok(writesConfig(plain.statements));
 });
 
