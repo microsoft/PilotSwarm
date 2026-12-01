@@ -13,7 +13,7 @@ import { oomScorePreferenceWarning, parseOomScoreAdj, readOwnOomScoreAdj } from 
 import { loadAdminScope, ADMIN_SCOPE_POLICY_VERSION } from "../api/src/admin-scope.js";
 import { SessionBlobStore, createSessionBlobStore } from "./blob-store.js";
 import { FilesystemArtifactStore, FilesystemSessionStore, type ArtifactStore, type SessionStateStore } from "./session-store.js";
-import { ComputeRegistry, type ComputeProvider } from "./compute-target.js";
+import { ComputeRegistry, ComputeTargetError, type ComputeProvider } from "./compute-target.js";
 import { registerActivities } from "./session-proxy.js";
 import {
     DURABLE_SESSION_ORCHESTRATION_NAME,
@@ -315,6 +315,8 @@ export class PilotSwarmWorker {
     private toolRegistry = new Map<string, Tool<any>>();
     /** Worker-level remote compute targets and providers (opt-in, compute-target.ts). */
     private _computeRegistry: ComputeRegistry | null = null;
+    /** stop() disposed the compute providers: this worker cannot start again. */
+    private _computeProvidersDisposed = false;
     /** Loaded skill directories from plugins + direct config. */
     private _loadedSkillDirs: string[] = [];
     /** Loaded skills by name for agent-declared eager prompt injection. */
@@ -718,11 +720,11 @@ export class PilotSwarmWorker {
 
     /**
      * Remote compute: register a compute provider before `start()`.
-     * Throws if the worker is already started or a provider with the same `kind` is already registered.
+     * Throws `ComputeTargetError` if the worker is starting or started, or a provider with the same `kind` is already registered.
      */
     registerComputeProvider(provider: ComputeProvider): void {
         if (this._started || this._starting) {
-            throw new Error("registerComputeProvider() must be called before start()");
+            throw new ComputeTargetError("registerComputeProvider() must be called before start()");
         }
         if (!this._computeRegistry) {
             this._computeRegistry = new ComputeRegistry();
@@ -838,6 +840,9 @@ export class PilotSwarmWorker {
     }
 
     private async _start(): Promise<void> {
+        if (this._computeProvidersDisposed) {
+            throw new ComputeTargetError("compute providers were disposed by stop(); create a new worker to start again");
+        }
         this._stopRequested = false;
         // Remote compute: fail closed synchronously, at the call and before starting duroxide, if any enabled target lacks a compatible provider.
         this._computeRegistry?.validateForStart();
@@ -1475,6 +1480,8 @@ export class PilotSwarmWorker {
         await this._providerReconciliation;
         await this.sessionManager.shutdown();
         if (this._computeRegistry) {
+            // A disposed provider is never used again: a later start() of this worker is refused.
+            if (this._computeRegistry.hasProviders()) this._computeProvidersDisposed = true;
             let disposeTimer: ReturnType<typeof setTimeout> | undefined;
             try {
                 await Promise.race([
