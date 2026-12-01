@@ -10,7 +10,6 @@ import assert from "node:assert/strict";
 import {
     ComputeRegistry,
     ComputeTargetError,
-    createComputeRegistry,
     inheritedPlacementOptions,
     parseComputeTarget,
 } from "../../dist/compute-target.js";
@@ -69,7 +68,7 @@ test("parseComputeTarget: refuses a top-level key that is not a target field, su
 test("ComputeRegistry: routes multiple target kinds to their matching providers and ignores disabled targets", () => {
     const alpha = sampleProvider({ kind: "provider-alpha" });
     const beta = sampleProvider({ kind: "provider-beta" });
-    const registry = createComputeRegistry({
+    const registry = new ComputeRegistry({
         targets: [
             sampleTarget({ id: "t-a", kind: "provider-alpha" }),
             sampleTarget({ id: "t-b", kind: "provider-beta" }),
@@ -119,7 +118,7 @@ test("ComputeRegistry: releaseSession reaches only the provider of the request's
         kind: "provider-beta",
         async releaseSession(req) { seen.push(`beta:${req.sessionId}:${req.reason}`); throw new Error("advisory failure"); },
     });
-    const registry = createComputeRegistry({
+    const registry = new ComputeRegistry({
         targets: [
             sampleTarget({ id: "t-a", kind: "provider-alpha" }),
             sampleTarget({ id: "t-b", kind: "provider-beta" }),
@@ -142,7 +141,7 @@ test("ComputeRegistry: releaseSession reaches only the provider of the request's
 
 test("ComputeRegistry: disposeAll calls every provider even when one throws and surfaces the failure", async () => {
     const disposed = [];
-    const registry = createComputeRegistry({
+    const registry = new ComputeRegistry({
         providers: [
             sampleProvider({ kind: "provider-a", async dispose() { disposed.push("a"); throw new Error("boom-a"); } }),
             sampleProvider({ kind: "provider-b", async dispose() { disposed.push("b"); } }),
@@ -208,7 +207,7 @@ test("ComputeRegistry: supportedStatePolicies must be a dense array, read withou
 test("ComputeRegistry: snapshots provider metadata and refuses mutations once sealed", () => {
     const policies = ["store-owned"];
     const mutableProvider = sampleProvider({ kind: "provider-alpha", supportedStatePolicies: policies });
-    const registry = createComputeRegistry({
+    const registry = new ComputeRegistry({
         targets: [sampleTarget({ id: "t1", kind: "provider-alpha" })],
         providers: [mutableProvider],
     });

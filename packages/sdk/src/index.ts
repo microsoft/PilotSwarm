@@ -38,7 +38,6 @@ export {
     COMPUTE_TARGET_ID_PATTERN,
     ComputeRegistry,
     ComputeTargetError,
-    createComputeRegistry,
     parseComputeTarget,
     parseSessionComputeTargetRef,
 } from "./compute-target.js";
