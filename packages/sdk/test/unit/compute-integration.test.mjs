@@ -6,6 +6,7 @@
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
  *     scopes remote model grants per session, clears bindings on shutdown(), and never tells a compute provider about a destroy;
  *   - a compute provider is told about a deleted session only, with the target its stored creation config names;
+ *   - spawn-tool capture and the external workspace check refuse a session on a compute target before any local work;
  *   - a remote session's task pids never select or signal a process of this worker (teardown cancel and shutdown);
  *   - runTurn refuses a session whose compute target this worker does not have enabled for good, and for a retry on a worker with no targets;
  *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
@@ -589,4 +590,60 @@ test("destroySession: a provider is told only about a deleted session, with the 
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+});
+
+test("captureSpawnToolsV1: a parent on a compute target is refused before any folder, store or snapshot work", async () => {
+    const calls = [];
+    const remote = { computeTarget: { targetId: "target-remote-1" } };
+    const fakeManager = {
+        async captureSpawnTools(_parent, _child, _grant, _tools, _agent, _legacy, prepareParent) {
+            calls.push("capture");
+            await prepareParent?.();
+            return {};
+        },
+        getSessionStateDir() { calls.push("state dir"); return os.tmpdir(); },
+        getWorkspaceProvider() { calls.push("workspace provider"); return null; },
+    };
+    const catalog = {
+        async getSession(id) { return { sessionId: id, deletedAt: null, currentIteration: 2, transcriptEpoch: 0, owner: null, isSystem: false }; },
+        async getSessionCreationConfig() { return remote; },
+    };
+    const sessionStore = { async exists() { calls.push("session store"); return false; } };
+    const handlers = new Map();
+    registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, fakeManager, sessionStore, undefined, catalog);
+    const capture = handlers.get("captureSpawnToolsV1");
+    const ctx = { traceInfo() {} };
+    const refused = (err) => err instanceof ComputeTargetError && /capturing the tools of a session on a compute target is not supported/.test(err.message);
+
+    // The orchestration passes the parent's config: refused at once.
+    await assert.rejects(capture(ctx, { parentSessionId: "p-remote", parentConfig: remote, childConfig: {}, agent: null }), refused);
+    assert.deepEqual(calls, []);
+    // An older capture without it: the config read from the catalog is checked before anything local.
+    await assert.rejects(capture(ctx, { parentSessionId: "p-remote", childConfig: {}, agent: null }), refused);
+    assert.deepEqual(calls, ["capture"]);
+});
+
+test("checkWorkspace: a session on a compute target is refused before the workspace provider is called", async () => {
+    const calls = [];
+    const configs = new Map([["s-remote", { computeTarget: { targetId: "target-remote-1" } }], ["s-local", { model: "m" }]]);
+    const fakeManager = {
+        getWorkspaceProvider() { calls.push("workspace provider"); return null; },
+        async settleCheckAttaches() {},
+        getWorkspaceAttach() { return null; },
+    };
+    const catalog = {
+        async getSession(id) { return { sessionId: id, rootSessionId: id }; },
+        async getSessionCreationConfig(id) { return configs.get(id) ?? null; },
+    };
+    const handlers = new Map();
+    registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, fakeManager, null, undefined, catalog);
+    const check = (sessionId) => handlers.get("checkWorkspace")({ traceInfo() {} },
+        { sessionId, workspace: { schema: 1, root: "git", folder: "repo" }, revision: 1, turnIndex: 0 });
+
+    const refused = await check("s-remote");
+    assert.deepEqual(refused, { ok: false, code: "COMPUTE_TARGET_INVALID", message: "this session runs on a compute target and cannot take a local session workspace" });
+    assert.deepEqual(calls, []);
+    // A session without a target is checked as before.
+    await check("s-local");
+    assert.deepEqual(calls, ["workspace provider"]);
 });
