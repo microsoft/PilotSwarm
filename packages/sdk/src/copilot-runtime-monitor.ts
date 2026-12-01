@@ -22,6 +22,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import diagnosticsChannel from "node:diagnostics_channel";
 import type { ChildProcess } from "node:child_process";
+import { setRuntimeOomScoreAdj } from "./oom-score.js";
 
 /** Every message of a turn that ended because its runtime exited starts its explanation with this. */
 export const COPILOT_RUNTIME_EXIT_MARKER = "Copilot runtime exited";
@@ -56,6 +57,15 @@ export interface CopilotRuntimeExit {
     requested: boolean;
     /** The runtime exited before its client's start settled. */
     duringStartup: boolean;
+    /** The oom_score_adj the monitor gave this runtime (issue 441); absent when it set none. */
+    oomScoreAdj?: number;
+}
+
+export interface CopilotRuntimeMonitorOptions {
+    /** The oom_score_adj to give each runtime when it is bound (issue 441), read at each bind; undefined sets none. */
+    runtimeOomScoreAdj?: () => number | undefined;
+    /** Writes the score and returns whether it took (setRuntimeOomScoreAdj); tests replace it. */
+    setOomScoreAdj?: (pid: number | undefined, value: number) => boolean;
 }
 
 export interface CopilotRuntimeWatch {
@@ -87,6 +97,7 @@ interface RuntimeState {
 interface ChildState {
     exit: CopilotRuntimeExit | null;
     listeners: Set<(exit: CopilotRuntimeExit) => void>;
+    oomScoreAdj?: number;
 }
 
 interface SpawnClaim {
@@ -128,6 +139,7 @@ export class CopilotRuntimeMonitor {
     constructor(
         private readonly onUnexpectedExit: (client: object, exit: CopilotRuntimeExit) => void,
         private readonly onUnclaimed?: (client: object) => void,
+        private readonly options: CopilotRuntimeMonitorOptions = {},
     ) {}
 
     /**
@@ -227,10 +239,20 @@ export class CopilotRuntimeMonitor {
         }
     }
 
+    /**
+     * Bind a runtime spawn to its client. It runs a microtask after the spawn, so before the client's start resolves
+     * and before the runtime can start a tool: a score set here is inherited by every process the runtime starts.
+     */
     private bind(client: object, state: RuntimeState, child: ChildProcess): void {
         const childState: ChildState = { exit: null, listeners: new Set() };
         this.children.set(child, childState);
         state.child = child;
+        const oomScoreAdj = this.options.runtimeOomScoreAdj?.();
+        if (oomScoreAdj !== undefined) {
+            try {
+                if ((this.options.setOomScoreAdj ?? setRuntimeOomScoreAdj)(child.pid, oomScoreAdj)) childState.oomScoreAdj = oomScoreAdj;
+            } catch {}
+        }
         child.once("exit", (code, signal) => {
             const exit: CopilotRuntimeExit = {
                 pid: child.pid ?? null,
@@ -238,6 +260,7 @@ export class CopilotRuntimeMonitor {
                 signal: signal ?? null,
                 requested: state.stopping,
                 duringStartup: state.startedChild !== child,
+                ...(childState.oomScoreAdj !== undefined ? { oomScoreAdj: childState.oomScoreAdj } : {}),
             };
             childState.exit = exit;
             for (const listener of [...childState.listeners]) {

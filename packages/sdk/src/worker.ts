@@ -9,6 +9,7 @@ import { AGENT_HANDOFF_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY
 import { resolveNativeSubagents } from "./native-subagents.js";
 import { FeatureFlagCache } from "./feature-flag-cache.js";
 import { SessionManager, packageAgentKey, agentOwnerKey, DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS, type AgentCopyEntry, type AgentPromptEntry } from "./session-manager.js";
+import { parseOomScoreAdj } from "./oom-score.js";
 import { loadAdminScope, ADMIN_SCOPE_POLICY_VERSION } from "../api/src/admin-scope.js";
 import { SessionBlobStore, createSessionBlobStore } from "./blob-store.js";
 import { FilesystemArtifactStore, FilesystemSessionStore, type ArtifactStore, type SessionStateStore } from "./session-store.js";
@@ -187,6 +188,27 @@ export function resolveCopilotClientIdleStopMs(
         `using the default ${DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS} ms.`,
     );
     return DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS;
+}
+
+/**
+ * @internal Resolve the Copilot runtime's oom_score_adj (issue 441): explicit option > deployment env > none.
+ * Only a whole number from -1000 to 1000 is accepted; anything else is ignored with a warning and sets none.
+ */
+export function resolveCopilotRuntimeOomScoreAdj(
+    explicitValue: unknown,
+    envValue: unknown = process.env.PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ,
+): number | undefined {
+    const [raw, name] = explicitValue !== undefined
+        ? [explicitValue, "copilotRuntimeOomScoreAdj"]
+        : [envValue, "PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ"];
+    if (raw === undefined || raw === null || raw === "") return undefined;
+    const value = parseOomScoreAdj(raw);
+    if (value !== undefined) return value;
+    console.warn(
+        `[PilotSwarmWorker] ignoring ${name}=${JSON.stringify(raw)}: expected a whole number from -1000 to 1000; ` +
+        "the Copilot runtime keeps its inherited oom_score_adj.",
+    );
+    return undefined;
 }
 
 export { buildSystemAgentBootstrapPayload } from "./system-agents.js";
@@ -417,6 +439,7 @@ export class PilotSwarmWorker {
             waitThreshold: options.waitThreshold ?? 30,
             turnTimeoutMs: resolveWorkerTurnTimeoutMs(options.turnTimeoutMs),
             copilotClientIdleStopMs: resolveCopilotClientIdleStopMs(options.copilotClientIdleStopMs),
+            copilotRuntimeOomScoreAdj: resolveCopilotRuntimeOomScoreAdj(options.copilotRuntimeOomScoreAdj),
         };
         const effectiveSessionStateDir = options.sessionStateDir ?? DEFAULT_SESSION_STATE_DIR;
 
@@ -515,6 +538,7 @@ export class PilotSwarmWorker {
                 turnTimeoutMs: this.config.turnTimeoutMs,
                 turnInactivityTimeoutMs: options.turnInactivityTimeoutMs,
                 copilotClientIdleStopMs: this.config.copilotClientIdleStopMs,
+                copilotRuntimeOomScoreAdj: this.config.copilotRuntimeOomScoreAdj,
             },
             effectiveSessionStateDir,
         );
@@ -950,8 +974,15 @@ export class PilotSwarmWorker {
             `[worker] runtime storage provider=${storage.runtime.provider}, enhancedFacts=${enhancedFactStore ? "on" : "off"}, graph=${this.graphStore ? "on" : "off"}; ` +
             `postgres pools: duroxidePgPoolMax=${process.env.DUROXIDE_PG_POOL_MAX ?? "(unset)"}, ` +
             `cmsPoolMax=${cmsPoolMax}, factsPoolMax=${factsPoolMax}; ` +
-            `turnTimeoutMs=${this.config.turnTimeoutMs}, copilotClientIdleStopMs=${this.config.copilotClientIdleStopMs}`,
+            `turnTimeoutMs=${this.config.turnTimeoutMs}, copilotClientIdleStopMs=${this.config.copilotClientIdleStopMs}, ` +
+            `copilotRuntimeOomScoreAdj=${this.config.copilotRuntimeOomScoreAdj ?? "(unset)"}`,
         );
+        if (this.config.copilotRuntimeOomScoreAdj !== undefined) {
+            console.log(
+                `[PilotSwarmWorker] Copilot runtimes get oom_score_adj ${this.config.copilotRuntimeOomScoreAdj}` +
+                (process.platform === "linux" ? "" : ` (ignored: ${process.platform} is not Linux)`),
+            );
+        }
         this.sessionManager.setFactStore(this.factStore);
         this.sessionManager.setGraphStore(this.graphStore);
 

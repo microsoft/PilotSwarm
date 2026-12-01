@@ -47,6 +47,7 @@ AZURE_STORAGE_CONTAINER=copilot-sessions
 # PILOTSWARM_WORKER_CONCURRENCY=2
 # PILOTSWARM_TURN_TIMEOUT_MS=1200000
 # PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS=30000
+# PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ=1000
 ```
 
 > **Provider types and models** are declared in `.model_providers.json`, usually
@@ -333,6 +334,22 @@ Duroxide runtime concurrency, and process-wide worker limits.
   `PilotSwarmWorker({ copilotClientIdleStopMs })` option takes precedence. It
   is parsed the same way, except that a number is rounded down, and an
   invalid option falls back to the default, not to the env var.
+- `PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ`
+  Linux only. Gives each Copilot runtime the worker starts this
+  `oom_score_adj` (a whole number from -1000 to 1000). The kernel's OOM killer
+  picks a process with a higher score first. Unset by default: nothing is
+  written. `1000` is the useful value: a killed runtime is replaced and its
+  turns retry, while a killed worker drops every session. The runtime's tools
+  inherit the value; the worker's own score never changes. The short
+  runtimes that list models or write title summaries keep the worker's score.
+  It is a preference, not a guarantee: the kernel kills the process with the
+  highest memory use plus `oom_score_adj`/1000 of the memory limit. It has no
+  effect where the whole cgroup is killed together (`memory.oom.group=1`, which
+  Kubernetes 1.28+ sets on cgroup v2 unless the kubelet's
+  `singleProcessOOMKill` is true). A value below the container's starting
+  score needs `CAP_SYS_RESOURCE`. A failed write logs one warning and the
+  runtime keeps its score. The `PilotSwarmWorker({ copilotRuntimeOomScoreAdj })`
+  option takes precedence; an invalid value logs a warning and sets nothing.
 - Duroxide lock settings. Each has a matching `PilotSwarmWorker` option
   (`workerLockTimeoutMs`, `workerLockRenewalBufferMs`, `orchestratorLockTimeoutMs`,
   `orchestratorLockRenewalBufferMs`, `sessionLockTimeoutMs`,
@@ -359,6 +376,7 @@ PILOTSWARM_ORCHESTRATION_CONCURRENCY=2
 PILOTSWARM_WORKER_CONCURRENCY=2
 PILOTSWARM_TURN_TIMEOUT_MS=1200000
 PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS=30000
+PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ=1000
 PILOTSWARM_WORKER_LOCK_TIMEOUT_MS=10000
 PILOTSWARM_ORCHESTRATOR_LOCK_TIMEOUT_MS=60000
 PILOTSWARM_ORCHESTRATOR_LOCK_RENEWAL_BUFFER_MS=45000
@@ -498,6 +516,7 @@ new PilotSwarmWorker({
     workerNodeId: "pod-1",   // identifier for this worker (default: hostname)
     turnTimeoutMs: 1_200_000, // explicit override; 0 disables the cap
     copilotClientIdleStopMs: 30_000, // stop an unused pooled Copilot runtime after this long; 0 keeps it
+    copilotRuntimeOomScoreAdj: 1000, // Linux: make each Copilot runtime the OOM killer's first choice; unset by default
     workflowScripts: { enabled: true },  // run workflow script states; on by default (env PILOTSWARM_WORKFLOW_SCRIPTS=0 turns them off)
 
     // Blob storage for session dehydration
@@ -516,6 +535,8 @@ new PilotSwarmWorker({
   `PILOTSWARM_TURN_TIMEOUT_MS`, then the 20-minute SDK default. The idle
   runtime stop works the same way: `copilotClientIdleStopMs`, then
   `PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS`, then 30 seconds.
+  `copilotRuntimeOomScoreAdj` wins over
+  `PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ`; with neither, nothing is written.
 
 ## Enhanced Facts & Knowledge Graph (optional)
 

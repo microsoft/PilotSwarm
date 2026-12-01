@@ -517,6 +517,11 @@ export interface WorkerDefaults {
      * worker resolves its own default, DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS).
      */
     copilotClientIdleStopMs?: number;
+    /**
+     * The Linux oom_score_adj (-1000 to 1000) each Copilot runtime this
+     * manager starts gets (issue 441). Undefined sets none.
+     */
+    copilotRuntimeOomScoreAdj?: number;
 }
 
 /** Resolve every part of a bound agent using the same authorized package copy. */
@@ -1200,6 +1205,7 @@ export class SessionManager {
     private readonly runtimeMonitor = new CopilotRuntimeMonitor(
         (client, exit) => this._onRuntimeLost(client as CopilotClient, exit),
         () => this._onRuntimeUnclaimed(),
+        { runtimeOomScoreAdj: () => this.workerDefaults?.copilotRuntimeOomScoreAdj },
     );
     /** The client each warm session was created or resumed on, for the runtime-loss log (review S8). */
     private readonly runtimeClients = new WeakMap<ManagedSession, CopilotClient>();
@@ -2088,8 +2094,9 @@ export class SessionManager {
         const warm = [...this.sessions].filter(([, managed]) => this.runtimeClients.get(managed) === client);
         const inFlight = warm.filter(([, managed]) => managed.getActiveTurn() !== null).map(([id]) => id);
         const idle = warm.filter(([, managed]) => managed.getActiveTurn() === null).map(([id]) => id);
+        const score = exit.oomScoreAdj !== undefined ? `, oom_score_adj ${exit.oomScoreAdj}` : "";
         console.warn(`[SessionManager] Copilot runtime exited ${exit.duringStartup ? "during startup" : "after startup"} `
-            + `(${describeCopilotRuntimeExit(exit)}); its client leaves the pool (${keys} key(s)) and is not reused. `
+            + `(${describeCopilotRuntimeExit(exit)}${score}); its client leaves the pool (${keys} key(s)) and is not reused. `
             + `In-flight turns: [${inFlight.join(", ")}]; idle warm sessions: [${idle.join(", ")}].`);
         // Issue 385: each session killed its own listed shells at the exit, or left them to its next kill, before this
         // (ManagedSession.bindRuntimeWatch).
