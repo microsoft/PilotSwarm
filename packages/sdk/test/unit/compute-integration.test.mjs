@@ -17,8 +17,8 @@
  *   - the remote tool policy: a remote session is declared no workspace, load_agent or Workflow tool, and its handlers refuse an argument that
  *     names a worker path;
  *   - a session on a compute target starts and changes no Workflow and delegates no tools;
- *   - a remote conversation is created at turn 0 and at an epoch start and only resumed later (a remote that lost it refuses the turn for a
- *     retry), a remote open that fails is a retryable REMOTE_RUNTIME_UNAVAILABLE, and
+ *   - a remote conversation is created at turn 0 and at an epoch start, after a bounded, best-effort delete of the one the remote held, and only
+ *     resumed later (a remote that lost it refuses the turn for a retry), a remote open that fails is a retryable REMOTE_RUNTIME_UNAVAILABLE, and
  *     neither runTurn's lossy replay and failure for missing state nor a state reset touches anything local for a session on a compute target;
  *   - a child spawned by a session on a compute target is created on that target;
  *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
@@ -1163,25 +1163,28 @@ test("SessionManager: turn 0 and an epoch start create the remote conversation, 
         const client = (tag) => ({
             async createSession(cfg) { opened.push(`create:${tag}`); return remoteHandle(cfg.sessionId); },
             async resumeSession(id) { opened.push(`resume:${tag}`); return remoteHandle(id); },
+            async deleteSession(id) { opened.push(`delete:${tag}:${id}`); },
         });
         const turn = async (tag, bind, open) => {
             const token = manager.bindRemoteRuntime("s-open", { client: client(tag) }, { targetId: "target-remote-1", ...bind });
             await manager.getOrCreate("s-open", REMOTE_TARGET, open);
             await manager.releaseRemoteRuntime("s-open", token);
         };
+        // A fresh conversation on a remote that holds the old one deletes the old one first.
         await turn("turn0", { resume: true }, { turnIndex: 0 });
         await turn("epoch", { resume: true }, { turnIndex: 4, epochStart: true, transcriptEpoch: 1 });
         await turn("held", { resume: true }, { turnIndex: 5 });
         await turn("fresh0", { resume: false }, { turnIndex: 0 });
         await turn("freshEpoch", { resume: false }, { turnIndex: 6, epochStart: true, transcriptEpoch: 2 });
         await turn("default", {}, { turnIndex: 7 });
-        assert.deepEqual(opened, ["create:turn0", "create:epoch", "resume:held", "create:fresh0", "create:freshEpoch", "resume:default"]);
+        assert.deepEqual(opened, ["delete:turn0:s-open", "create:turn0", "delete:epoch:s-open", "create:epoch", "resume:held", "create:fresh0",
+            "create:freshEpoch", "resume:default"]);
 
         // Past turn 0, a remote that does not hold the conversation lost it: the turn is refused for a retry, and no empty conversation is created.
         const lostState = manager.bindRemoteRuntime("s-open", { client: client("lost-state") }, { targetId: "target-remote-1", resume: false });
         await assert.rejects(manager.getOrCreate("s-open", REMOTE_TARGET, { turnIndex: 8 }), (err) => isRemoteRuntimeError(err)
             && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false && /does not hold this session's conversation/.test(err.message));
-        assert.equal(opened.length, 6, "nothing is opened on a remote that lost the conversation");
+        assert.equal(opened.length, 8, "nothing is opened on a remote that lost the conversation");
         assert.equal(manager.get("s-open"), null);
         assert.equal(await grantState(manager, "s-open"), "none");
         await manager.releaseRemoteRuntime("s-open", lostState);
@@ -1196,6 +1199,35 @@ test("SessionManager: turn 0 and an epoch start create the remote conversation, 
             && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false
             && !/Session not found/.test(err.message) && /Session not found/.test(err.cause?.message));
         await manager.releaseRemoteRuntime("s-open", token);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("SessionManager: the delete before a fresh remote conversation is best effort: one that fails or hangs never holds the create past its deadline", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-delete-"));
+    try {
+        const manager = remoteManager(tmpDir);
+        manager.remoteReleaseDeadlineMs = 50;
+        const calls = [];
+        const client = (tag, deleteSession) => ({
+            async createSession(cfg) { calls.push(`create:${tag}`); return remoteHandle(cfg.sessionId); },
+            async resumeSession(id) { calls.push(`resume:${tag}`); return remoteHandle(id); },
+            deleteSession(id) { calls.push(`delete:${tag}`); return deleteSession(id); },
+        });
+        const within = (promise, ms) => Promise.race([promise.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), ms))]);
+        for (const [tag, deleteSession] of [
+            ["hangs", () => new Promise(() => {})],
+            ["fails", async () => { throw new Error("remote delete failed"); }],
+            ["throws", () => { throw new Error("remote delete threw"); }],
+        ]) {
+            const token = manager.bindRemoteRuntime("s-del", { client: client(tag, deleteSession) }, { targetId: "target-remote-1", resume: true });
+            const opening = manager.getOrCreate("s-del", REMOTE_TARGET, { turnIndex: 0 });
+            assert.equal(await within(opening, 2_000), true, `a delete that ${tag} does not hold the open`);
+            assert.ok(await opening);
+            await manager.releaseRemoteRuntime("s-del", token);
+        }
+        assert.deepEqual(calls, ["delete:hangs", "create:hangs", "delete:fails", "create:fails", "delete:throws", "create:throws"]);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }

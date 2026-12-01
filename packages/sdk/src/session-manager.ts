@@ -99,7 +99,10 @@ const SESSION_LOCK_MAX_WAIT_MS = 120_000;
 const COPILOT_CLIENT_SHUTDOWN_TIMEOUT_MS = 10_000;
 // The wait for a dropped handle's disconnect when its local files are not published (its runtime may be gone).
 const UNPUBLISHED_DESTROY_DEADLINE_MS = 5_000;
-/** How long a remote runtime's release waits for its warm session's disconnect; past it the disconnect settles in the background. */
+/**
+ * How long a remote runtime's release waits for its warm session's disconnect, and a fresh remote open for the delete of the native session the
+ * remote held; past it the call settles in the background.
+ */
 const REMOTE_RELEASE_DISCONNECT_DEADLINE_MS = 5_000;
 /** The once-per-process warning that a stdio client started with no runtime bound to it (review S7). */
 let runtimeUnclaimedWarned = false;
@@ -1361,7 +1364,7 @@ export class SessionManager {
     private workflowToolsClosing = false;
     private workflowToolGeneration = 0;
     private workflowToolSetupDeadlineMs = WORKFLOW_TOOL_SETUP_DEADLINE_MS;
-    /** releaseRemoteRuntime's wait for the disconnect (REMOTE_RELEASE_DISCONNECT_DEADLINE_MS). Tests shorten it. */
+    /** releaseRemoteRuntime's wait for the disconnect, and a fresh remote open's for its delete (REMOTE_RELEASE_DISCONNECT_DEADLINE_MS). Tests shorten it. */
     private remoteReleaseDeadlineMs = REMOTE_RELEASE_DISCONNECT_DEADLINE_MS;
     /** Per workflow session, the lease that holds its native tool session from its setup until its teardown succeeded (E1b-R1). */
     private workflowToolHolders = new Map<string, WorkflowToolLease>();
@@ -2434,6 +2437,23 @@ export class SessionManager {
      */
     private _onComputeTarget(sessionId: string): boolean {
         return this.remote.has(sessionId) || this.sessionConfigs.get(sessionId)?.computeTarget !== undefined;
+    }
+
+    /**
+     * Delete the native session a remote runtime holds for `sessionId`, before a fresh one is created on it. Best effort: a client without the call
+     * is skipped, and a delete that fails or does not answer within the release deadline is left to settle in the background. Never throws.
+     */
+    private async _deleteRemoteNativeSession(sessionId: string, client: CopilotClient, trace?: SessionTraceWriter): Promise<void> {
+        if (typeof client.deleteSession !== "function") return;
+        const deleting = Promise.resolve().then(() => client.deleteSession(sessionId));
+        try {
+            await withWorkspaceDeadline(deleting, "remote delete", this.remoteReleaseDeadlineMs);
+            emitSessionManagerTrace(sessionId, "remote runtime: deleted the native session the remote held, before a fresh one", { trace });
+        } catch (error: unknown) {
+            deleting.catch(() => {});
+            emitSessionManagerTrace(sessionId, `remote runtime: the native session the remote held was not deleted: ${normalizeError(error).message.slice(0, 200)}`,
+                { trace, level: "warn" });
+        }
     }
 
     /** Forget a remote session's warm handle before anything is awaited, then wait for its disconnect no longer than the release deadline. */
@@ -4115,7 +4135,10 @@ export class SessionManager {
             // Create or resume on the bound client, which is already started. Nothing here touches this worker's session directory or the session store.
             // Turn 0 and the first turn of an epoch always start a fresh conversation, whatever the binding says the remote holds. A later turn
             // resumes (a binding that says the remote lost the conversation was refused above).
-            const resumeRemote = (turnIndex === 0 || epochStart) ? false : (remoteRuntime.resume ?? (turnIndex != null && turnIndex > 0));
+            const freshStart = turnIndex === 0 || epochStart;
+            const resumeRemote = freshStart ? false : (remoteRuntime.resume ?? (turnIndex != null && turnIndex > 0));
+            // A remote that still holds the session's native session has it deleted first, as a local reset does, so the fresh one replaces it.
+            if (freshStart && remoteRuntime.resume === true) await this._deleteRemoteNativeSession(sessionId, remoteRuntime.binding.client, trace);
             emitSessionManagerTrace(sessionId, `remote runtime: ${resumeRemote ? "native resume" : "native create"} turnIndex=${turnIndex ?? "unknown"} epoch=${transcriptEpoch}`, { trace });
             try {
                 copilotSession = resumeRemote
