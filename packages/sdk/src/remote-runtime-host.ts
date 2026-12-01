@@ -53,12 +53,17 @@ export class RemoteRuntimeHost {
     }
 
     /**
-     * The binding the turn of a session that names `computeTarget` runs on. Refused for good when this worker has compute targets and the session's is not
-     * one of its enabled ones, or when the bound remote runtime was opened for another target; refused for a retry when no remote runtime is bound for
-     * the turn, as a later turn or another worker may serve it.
+     * The binding the turn of a session that names `computeTarget` runs on. A binding is used only for a target this worker has and has enabled. A worker
+     * with compute targets is the authority on them: a target that is disabled or not among them is refused for good, as is a binding opened for another
+     * target. A worker with no targets (no registry, none configured, or providers only) refuses for a retry, bound or not, because another worker may
+     * have the target. An enabled target with no remote runtime bound for the turn is refused for a retry too: a later turn may bind one.
      */
     requireBinding(sessionId: string, computeTarget: SessionComputeTargetRef): RemoteRuntimeEntry {
-        if (this.registry && !this.registry.getTarget(computeTarget.targetId)?.enabled) {
+        const registry = this.registry;
+        if (!registry?.hasTargets()) {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE", "this session runs on a compute target that this worker does not have", { terminal: false });
+        }
+        if (!registry.getTarget(computeTarget.targetId)?.enabled) {
             throw new ComputeTargetError(`compute target ${computeTarget.targetId} is not an enabled compute target of this worker`);
         }
         const entry = this.bindings.get(sessionId);

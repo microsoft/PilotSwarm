@@ -1,6 +1,7 @@
 /**
  * Remote runtime credential brokerage unit tests: the provider config sent to a remote runtime holds placeholders only, the worker's request handler enforces the
- * session's grant, and a compute target reference is exactly an opaque id. No network beyond a loopback server, no cloud services.
+ * session's grant, a binding is used only for a target the worker has enabled, and a compute target reference is exactly an opaque id. No network beyond a
+ * loopback server, no cloud services.
  *
  * Run: node --test test/unit/compute-runtime.test.mjs   (requires a prior build)
  */
@@ -20,7 +21,7 @@ import {
     redactProviderSecrets,
     remoteSessionGrant,
 } from "../../dist/compute-runtime.js";
-import { COMPUTE_KIND_PATTERN, parseSessionComputeTargetRef } from "../../dist/compute-target.js";
+import { COMPUTE_KIND_PATTERN, ComputeRegistry, ComputeTargetError, parseSessionComputeTargetRef } from "../../dist/compute-target.js";
 import { RemoteRuntimeError, assertRemoteRuntimeBinding, isRemoteRuntimeError } from "../../dist/remote-runtime.js";
 import { RemoteRuntimeHost } from "../../dist/remote-runtime-host.js";
 import { REMOTE_PROCESS_HOST, killProcessTree, taskProcessAlive } from "../../dist/process-tree.js";
@@ -33,6 +34,11 @@ const REAL_HEADER = "real-header-value";
 
 function provider(baseUrl = "https://models.example.test/v1") {
     return { type: "openai", baseUrl, apiKey: REAL_KEY, headers: { "x-api-token": REAL_HEADER } };
+}
+
+/** A compute target of the worker, as its configuration names it. */
+function workerTarget(id, enabled = true) {
+    return { id, kind: "provider-alpha", statePolicy: "store-owned", enabled, config: {} };
 }
 
 function context(sessionId = "s1") {
@@ -424,6 +430,7 @@ test("RemoteRuntimeHost: the last config step leaves a remote runtime no worker 
 
 test("RemoteRuntimeHost: admits only matching placements and refuses a model it cannot broker", () => {
     const host = new RemoteRuntimeHost();
+    host.registry = new ComputeRegistry({ targets: [workerTarget("t1"), workerTarget("t2")] });
     assert.equal(host.admit("s-local", undefined, true), undefined);
     assert.throws(() => host.admit("s1", { targetId: "t1" }, false), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE");
     const client = { createSession() {}, resumeSession() {} };
@@ -447,6 +454,43 @@ test("RemoteRuntimeHost: admits only matching placements and refuses a model it 
     assert.equal(host.holds("s1"), true);
     assert.equal(host.detach("s1", token), true);
     assert.equal(host.holds("s1"), false);
+});
+
+test("RemoteRuntimeHost.requireBinding: only a worker with compute targets refuses for good; a binding needs a target it has, enabled", () => {
+    const client = { createSession() {}, resumeSession() {} };
+    const retry = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false;
+    const forGood = (targetId) => (err) => err instanceof ComputeTargetError
+        && err.message === `COMPUTE_TARGET_INVALID: compute target ${targetId} is not an enabled compute target of this worker`;
+    const hostWith = (registry, boundTargetId) => {
+        const host = new RemoteRuntimeHost();
+        host.registry = registry;
+        if (boundTargetId) host.bind("s1", { client }, { targetId: boundTargetId });
+        return host;
+    };
+
+    // No registry, a registry with providers only and one with no targets: another worker may have the target, so the turn is retried, and a
+    // binding attempted on such a worker is never used.
+    const provider = { kind: "provider-alpha", supportedStatePolicies: ["store-owned"] };
+    for (const [name, registry] of [
+        ["no registry", null],
+        ["providers only", new ComputeRegistry({ providers: [provider] })],
+        ["no targets", new ComputeRegistry({ targets: [], providers: [provider] })],
+    ]) {
+        assert.throws(() => hostWith(registry).requireBinding("s1", { targetId: "t1" }), retry, name);
+        const bound = hostWith(registry, "t1");
+        assert.throws(() => bound.requireBinding("s1", { targetId: "t1" }), retry, `${name}, bound`);
+        assert.throws(() => bound.admit("s1", { targetId: "t1" }, false), retry, `${name}, bound`);
+    }
+
+    // A worker with targets decides for its own: an unknown or disabled target is refused for good, bound or not.
+    const targets = new ComputeRegistry({ targets: [workerTarget("t1"), workerTarget("t-off", false)] });
+    assert.throws(() => hostWith(targets).requireBinding("s1", { targetId: "t-unknown" }), forGood("t-unknown"));
+    assert.throws(() => hostWith(targets, "t-unknown").requireBinding("s1", { targetId: "t-unknown" }), forGood("t-unknown"));
+    assert.throws(() => hostWith(targets, "t-off").requireBinding("s1", { targetId: "t-off" }), forGood("t-off"));
+    // An enabled target: retried until a remote runtime is bound, then the binding is used.
+    assert.throws(() => hostWith(targets).requireBinding("s1", { targetId: "t1" }), retry);
+    const bound = hostWith(targets, "t1");
+    assert.equal(bound.requireBinding("s1", { targetId: "t1" }).targetId, "t1");
 });
 
 test("RemoteRuntimeHost.grantModel: forwards the redacted provider and no other field of the resolved config", () => {
