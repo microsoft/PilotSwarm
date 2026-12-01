@@ -148,12 +148,21 @@ export class RemoteRuntimeHost {
         return new RemoteRuntimeRequestHandler(sessionId, (requested) => this.currentGrant(requested), toolCatalog);
     }
 
-    /** Drop the worker's folders from a turn's config: a remote runtime never receives a worker workspace or path. */
-    static stripWorkerFolders(config: { workspace?: unknown; workspaceAttach?: unknown; workingDirectory?: unknown; workspaceCleared?: unknown }): void {
+    /**
+     * Drop the worker's folders from a turn's config: a remote runtime never receives a worker workspace, default folders or path, and is never
+     * declared the workspace tools (the remote tool policy, remote-tool-policy.ts, refuses them as well).
+     */
+    static stripWorkerFolders(config: {
+        workspace?: unknown; workspaceAttach?: unknown; workingDirectory?: unknown; workspaceCleared?: unknown;
+        workspaceDefaults?: unknown; resolvedWorkspaceDefaults?: unknown; workspaceToolsBlocked?: boolean;
+    }): void {
         delete config.workspace;
         delete config.workspaceAttach;
         delete config.workingDirectory;
         delete config.workspaceCleared;
+        delete config.workspaceDefaults;
+        delete config.resolvedWorkspaceDefaults;
+        config.workspaceToolsBlocked = true;
     }
 
     /** Remove every MCP server from `servers`: on a remote runtime the CLI would start the worker's configured command on the remote host. Returns their names. */

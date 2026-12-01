@@ -23,6 +23,7 @@ import type { RemoteRuntimeRequestHandler } from "./compute-runtime.js";
 import { parseSessionComputeTargetRef, type ComputeRegistry, type SessionComputeTargetRef } from "./compute-target.js";
 import type { RemoteRuntimeBindOptions, RemoteRuntimeBinding, RemoteRuntimeBindingToken } from "./remote-runtime.js";
 import { RemoteRuntimeHost } from "./remote-runtime-host.js";
+import { remoteSessionTools } from "./remote-tool-policy.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS, type LostRuntimeShells } from "./managed-session.js";
 import { killListedShells, listedShellTask, REMOTE_PROCESS_HOST, type ListedShell, type ProcessIdentity } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
@@ -3265,7 +3266,8 @@ export class SessionManager {
             : { revision: 0, selections: [] });
         const desiredCapabilities = agentBinding ? { ...ownCapabilities, selections: agentBinding.capabilities.selections } : ownCapabilities;
         const workflowFlags = {
-            restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller",
+            // A session on a remote runtime has no Workflows yet (REMOTE_WORKFLOW_REFUSAL): no Workflow tools or guidance.
+            restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller" || Boolean(remoteRuntime),
             manager: holdsManagerBundle(effectiveSerializableConfig.agentIdentity),
             workflowTools: Boolean(options?.workflowTools),
             ownsCheck: workflowContextOwnsCheck,
@@ -3655,7 +3657,7 @@ export class SessionManager {
         // whose handlers are registered per turn. Replace those stubs with the
         // catalog-backed tools, while retaining every other system tool group.
         const systemDeclarations = replaceRuntimeToolDeclarations(systemTools, providerTools);
-        const allTools = assertUniqueRuntimeTools([
+        const declaredTools = assertUniqueRuntimeTools([
             ...persistentSessionTools.filter((t: any) => !SYSTEM_TOOL_NAMES.has(t.name)),
             ...unlessService(systemDeclarations),
             ...unlessService(subAgentTools),
@@ -3666,6 +3668,9 @@ export class SessionManager {
             ...unlessService(motdTools),
             ...unlessService(decideTools),
         ].filter(tool => !options?.workflowTools || !isWorkflowControlTool(tool.name)));
+        // The remote tool policy (remote-tool-policy.ts): a remote runtime is never declared a tool it excludes, and the handlers the native
+        // session is created with already refuse a call that names a worker path.
+        const allTools = remoteRuntime ? remoteSessionTools(declaredTools) : declaredTools;
         config.tools = persistentSessionTools;
         const nativeTaskAccess = nativeEnabled && boundAgentCopy?.nativeTaskTools
             ? new NativeTaskAccess(boundAgentCopy.nativeTaskTools, allTools,
@@ -4177,8 +4182,12 @@ export class SessionManager {
         if (nativeTaskAccess) copilotSession.on(event => nativeTaskAccess.observe(event));
         if (repoAgentAccess) copilotSession.on(event => repoAgentAccess.observe(event));
         const managed = new ManagedSession(sessionId, copilotSession, config);
-        // A remote runtime's task pids name processes on its own machine: its shell cancels and kills never touch this worker.
-        if (remoteRuntime) managed.processHost = REMOTE_PROCESS_HOST;
+        if (remoteRuntime) {
+            // A remote runtime's task pids name processes on its own machine: its shell cancels and kills never touch this worker.
+            managed.processHost = REMOTE_PROCESS_HOST;
+            // Every handler the session registers for a turn is guarded by the remote tool policy.
+            managed.remoteRuntime = true;
+        }
         this._bindRuntimeWatch(managed, client);
         managed.setWorkflowDelegationRefusal(agentBindingRefusal);
         if (agentBindingRefusal) managed.closeWorkflowTools();
