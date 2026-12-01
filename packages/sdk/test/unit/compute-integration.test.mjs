@@ -4,7 +4,7 @@
  *     target, and the catalog refuses a target it cannot store and any change of placement once a row exists, even a row a create
  *     without a target inserted while it ran;
  *   - resumeSession and the send's merge refuse changing or adding computeTarget, and every path refuses a target with a worker
- *     workspace, default folders or working directory (createSessionForAgent included);
+ *     workspace, default folders or working directory (createSessionForAgent included); computeTarget null names none, as absent does;
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
  *     scopes remote model grants per session, clears bindings on shutdown(), and never tells a compute provider about a destroy;
  *   - a release forgets only its own turn's warm session and waits for a hung disconnect no longer than its deadline; a model grant ends with
@@ -210,6 +210,31 @@ test("PilotSwarmClient: a compute target never comes with a worker workspace, de
     const before = catalog.rows.size;
     await assert.rejects(() => client.createSessionForAgent("analyst", { computeTarget: target, workspace: { root: "git", folder: "repo" } }), refused);
     assert.equal(catalog.rows.size, before);
+});
+
+test("PilotSwarmClient: computeTarget null names no compute target, as absent does, on create, create for an agent and resume", async () => {
+    const catalog = fakeCatalog();
+    const client = new PilotSwarmClient({ store: "sqlite::memory:", allowedAgentNames: ["analyst"] });
+    client._catalog = catalog;
+    client.duroxideClient = {
+        async getInstanceInfo() { return { status: "Unknown" }; },
+        async getStatus() { return {}; },
+    };
+    // A local session, which may take a workspace.
+    const local = await client.createSession({ computeTarget: null, workspace: { root: "git", folder: "repo" } });
+    assert.equal(catalog.creationConfigs.get(local.sessionId)?.computeTarget, undefined);
+    assert.deepEqual(catalog.creationConfigs.get(local.sessionId)?.workspace, { schema: 1, root: "git", folder: "repo" });
+    assert.equal(Object.hasOwn(client.sessionConfigs.get(local.sessionId), "computeTarget"), false);
+    const agent = await client.createSessionForAgent("analyst", { computeTarget: null });
+    assert.equal(catalog.creationConfigs.get(agent.sessionId)?.computeTarget, undefined);
+
+    // A resume with null names none: a local session stays local, and a session on a target keeps its target.
+    await client.resumeSession(local.sessionId, { computeTarget: null, workspace: { root: "git", folder: "other" } });
+    assert.equal(Object.hasOwn(client.sessionConfigs.get(local.sessionId), "computeTarget"), false);
+    const remote = await client.createSession({ computeTarget: { targetId: "target-remote-1" } });
+    await client.resumeSession(remote.sessionId, { computeTarget: null });
+    assert.equal(Object.hasOwn(client.sessionConfigs.get(remote.sessionId), "computeTarget"), false);
+    assert.deepEqual(catalog.creationConfigs.get(remote.sessionId)?.computeTarget, { targetId: "target-remote-1" });
 });
 
 test("createChangesComputePlacement: a create may repeat a session's compute target, never add, change or remove it", () => {
