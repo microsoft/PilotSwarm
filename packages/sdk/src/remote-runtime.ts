@@ -30,13 +30,16 @@ export const REMOTE_RUNTIME_ERROR_CODES = Object.freeze([
 
 export type RemoteRuntimeErrorCode = (typeof REMOTE_RUNTIME_ERROR_CODES)[number];
 
-/** A typed, fixed-text refusal. `terminal`: repeating the turn cannot help (the configuration is what is wrong). */
+/**
+ * A typed, fixed-text refusal. `terminal`: repeating the turn cannot help (the configuration is what is wrong). `cause`: the failure it stands for,
+ * kept off the message, whose text a remote runtime never chooses.
+ */
 export class RemoteRuntimeError extends Error {
     readonly code: RemoteRuntimeErrorCode;
     readonly terminal: boolean;
 
-    constructor(code: RemoteRuntimeErrorCode, message: string, options: { terminal?: boolean } = {}) {
-        super(`${code}: ${message}`);
+    constructor(code: RemoteRuntimeErrorCode, message: string, options: { terminal?: boolean; cause?: unknown } = {}) {
+        super(`${code}: ${message}`, options.cause === undefined ? undefined : { cause: options.cause });
         this.name = "RemoteRuntimeError";
         this.code = code;
         this.terminal = options.terminal !== false;

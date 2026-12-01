@@ -15,6 +15,8 @@
  *   - the remote tool policy: a remote session is declared no workspace, load_agent or Workflow tool, and its handlers refuse an argument that
  *     names a worker path;
  *   - a session on a compute target starts and changes no Workflow and delegates no tools;
+ *   - a remote conversation is created at turn 0 and at an epoch start, a remote open that fails is a retryable REMOTE_RUNTIME_UNAVAILABLE, and
+ *     neither runTurn's lossy replay and failure for missing state nor a state reset touches anything local for a session on a compute target;
  *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
  *     a start that fails after validation can be retried, and concurrent starts share one outcome; a worker whose compute providers
  *     stop() disposed does not start again.
@@ -400,8 +402,8 @@ test("SessionManager: remote binding strips worker paths/MCP/skills, enforces AB
 const REMOTE_TARGET = { computeTarget: { targetId: "target-remote-1" } };
 
 /** A SessionManager with one enabled compute target, whose model provider the worker can broker. */
-function remoteManager(tmpDir, { factStore = true } = {}) {
-    const manager = new SessionManager(undefined, null,
+function remoteManager(tmpDir, { factStore = true, sessionStore = null } = {}) {
+    const manager = new SessionManager(undefined, sessionStore,
         { provider: { type: "openai", baseUrl: "https://models.example.test/v1", apiKey: "sk-secret-value" } }, tmpDir);
     if (factStore) {
         manager.setFactStore({ storeFact: async () => ({ stored: true }), readFacts: async () => [], deleteFact: async () => ({ deleted: true }) });
@@ -481,7 +483,8 @@ test("SessionManager: a remote open that fails after its model grant drops the g
         const token = manager.bindRemoteRuntime("s-fail", {
             client: fakeRemoteClient("c1", log, { createSession: async () => { throw new Error("remote create failed"); } }),
         }, { targetId: "target-remote-1", resume: false });
-        await assert.rejects(manager.getOrCreate("s-fail", REMOTE_TARGET, { turnIndex: 0 }), /remote create failed/);
+        await assert.rejects(manager.getOrCreate("s-fail", REMOTE_TARGET, { turnIndex: 0 }), (err) => isRemoteRuntimeError(err)
+            && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false && /remote create failed/.test(err.cause?.message));
         assert.equal(await grantState(manager, "s-fail"), "none");
         assert.equal(manager.get("s-fail"), null);
         assert.equal(manager.hasRemoteRuntime("s-fail"), true, "the binding stays for its owner to release");
@@ -1013,6 +1016,143 @@ test("runTurn: a session on a compute target starts and changes no Workflow thro
             { sessionId: "s-wf-turn", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 1 }), /the test ends the turn here/);
         assert.deepEqual(answers, Array(3).fill(`Error: ${REMOTE_WORKFLOW_REFUSAL}`));
         assert.deepEqual(captures, []);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("SessionManager: turn 0 and an epoch start create the remote conversation, and a failed open is retryable in fixed words", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-open-"));
+    try {
+        const manager = remoteManager(tmpDir);
+        const opened = [];
+        const client = (tag) => ({
+            async createSession(cfg) { opened.push(`create:${tag}`); return remoteHandle(cfg.sessionId); },
+            async resumeSession(id) { opened.push(`resume:${tag}`); return remoteHandle(id); },
+        });
+        const turn = async (tag, bind, open) => {
+            const token = manager.bindRemoteRuntime("s-open", { client: client(tag) }, { targetId: "target-remote-1", ...bind });
+            await manager.getOrCreate("s-open", REMOTE_TARGET, open);
+            await manager.releaseRemoteRuntime("s-open", token);
+        };
+        await turn("turn0", { resume: true }, { turnIndex: 0 });
+        await turn("epoch", { resume: true }, { turnIndex: 4, epochStart: true, transcriptEpoch: 1 });
+        await turn("held", { resume: true }, { turnIndex: 5 });
+        await turn("fresh", { resume: false }, { turnIndex: 6 });
+        await turn("default", {}, { turnIndex: 7 });
+        assert.deepEqual(opened, ["create:turn0", "create:epoch", "resume:held", "create:fresh", "resume:default"]);
+
+        // The remote no longer holds the conversation: no "Session not found" reaches the error's message, which local recovery reads.
+        const lost = {
+            async createSession() { throw new Error("unexpected create"); },
+            async resumeSession(id) { throw new Error(`Session not found: ${id}`); },
+        };
+        const token = manager.bindRemoteRuntime("s-open", { client: lost }, { targetId: "target-remote-1", resume: true });
+        await assert.rejects(manager.getOrCreate("s-open", REMOTE_TARGET, { turnIndex: 8 }), (err) => isRemoteRuntimeError(err)
+            && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false
+            && !/Session not found/.test(err.message) && /Session not found/.test(err.cause?.message));
+        await manager.releaseRemoteRuntime("s-open", token);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a session on a compute target is never replayed, reset or failed for a lost conversation", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-recovery-"));
+    try {
+        const manager = remoteManager(tmpDir);
+        const calls = [];
+        const catalog = {
+            async getSession(id) { return { sessionId: id, owner: null, isSystem: false }; },
+            async recordEvents(_id, events) { calls.push(...events.map((event) => `event:${event.eventType}`)); },
+            async updateSession(_id, patch) { calls.push(`update:${patch.state ?? "fields"}`); },
+            async upsertSessionMetricSummary() { calls.push("metric-summary"); },
+        };
+        manager.resetSessionState = async () => { calls.push("resetSessionState"); };
+        manager.invalidateWarmSession = async () => { calls.push("invalidateWarmSession"); };
+        const handlers = new Map();
+        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, catalog);
+        const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => false };
+        const run = () => handlers.get("runTurn")(ctx, { sessionId: "s-rec", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 1 });
+        const unavailable = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false;
+        const noLocalRecovery = () => {
+            for (const call of ["update:failed", "event:session.lossy_handoff", "event:system.message", "metric-summary", "resetSessionState", "invalidateWarmSession"]) {
+                assert.equal(calls.includes(call), false, `${call} for a session on a compute target`);
+            }
+        };
+
+        // The open itself: the remote no longer holds the conversation. No fresh conversation is created to replay the turn.
+        const opens = [];
+        const token = manager.bindRemoteRuntime("s-rec", { client: {
+            async createSession(cfg) { opens.push("create"); return remoteHandle(cfg.sessionId); },
+            async resumeSession(id) { opens.push("resume"); throw new Error(`Session not found: ${id}`); },
+        } }, { targetId: "target-remote-1", resume: true });
+        await assert.rejects(run(), unavailable);
+        assert.deepEqual(opens, ["resume"]);
+        noLocalRecovery();
+
+        // An open that fails in the words local recovery reads.
+        const getOrCreate = manager.getOrCreate;
+        for (const message of ["Session not found: s-rec", "SESSION_STATE_MISSING: turn 1 expected resumable Copilot session state for s-rec"]) {
+            manager.getOrCreate = async () => { opens.push("open"); throw new Error(message); };
+            await assert.rejects(run(), unavailable);
+        }
+        // A run that loses its conversation or reports a broken transcript.
+        for (const message of ["Session not found: s-rec", "assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'"]) {
+            manager.getOrCreate = async () => {
+                opens.push("open");
+                return { async runTurn() { return { type: "error", message }; } };
+            };
+            await assert.rejects(run(), unavailable);
+        }
+        assert.deepEqual(opens, ["resume", "open", "open", "open", "open"], "one open per attempt: no recovery opens again");
+        noLocalRecovery();
+
+        // A binding opened for another target settles the turn for good.
+        manager.getOrCreate = getOrCreate;
+        await manager.releaseRemoteRuntime("s-rec", token);
+        manager.bindRemoteRuntime("s-rec", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-other" });
+        const refused = await run();
+        assert.equal(refused.type, "error");
+        assert.equal(refused.retryable, false);
+        assert.match(refused.message, /^REMOTE_RUNTIME_REFUSED: the remote runtime bound for this session was opened for another compute target/);
+        assert.equal(fs.existsSync(path.join(tmpDir, "s-rec")), false, "nothing local was made for the session");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("resetSessionState: a session on a compute target only forgets its warm handle, with no local client, directory or session store", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-reset-"));
+    try {
+        const storeCalls = [];
+        const sessionStore = new Proxy({}, {
+            get: (_target, property) => (property === "then" ? undefined : async () => { storeCalls.push(String(property)); return false; }),
+        });
+        const manager = remoteManager(tmpDir, { sessionStore });
+        let localClients = 0;
+        manager.ensureClient = async () => { localClients += 1; throw new Error("no local client in this test"); };
+        const log = [];
+        const token = manager.bindRemoteRuntime("s-reset", { client: {
+            async createSession(cfg) { return remoteHandle(cfg.sessionId, log, "c1"); },
+            async resumeSession(id) { return remoteHandle(id, log, "c1"); },
+        } }, { targetId: "target-remote-1" });
+        await manager.getOrCreate("s-reset", REMOTE_TARGET, { turnIndex: 0 });
+        // Whatever is in a directory of this worker under the session's id is not the session's.
+        const dir = path.join(tmpDir, "s-reset");
+        fs.mkdirSync(dir);
+        fs.writeFileSync(path.join(dir, "marker"), "kept");
+
+        await manager.resetSessionState("s-reset");
+        assert.equal(manager.get("s-reset"), null);
+        assert.deepEqual(log, ["disconnect:c1"]);
+        // After the turn's binding is released, the session's config still names its target.
+        await manager.releaseRemoteRuntime("s-reset", token);
+        await manager.resetSessionState("s-reset", { lockHeld: true });
+
+        assert.equal(localClients, 0, "no local client is started or leased");
+        assert.deepEqual(storeCalls, [], "the session store is not touched");
+        assert.equal(fs.readFileSync(path.join(dir, "marker"), "utf8"), "kept");
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
