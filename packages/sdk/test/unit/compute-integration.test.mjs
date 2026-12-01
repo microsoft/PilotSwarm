@@ -16,15 +16,16 @@
  *     check on a worker with compute targets or providers refuses a session whose placement cannot be read;
  *   - a remote session's task pids never select or signal a process of this worker (teardown cancel and shutdown);
  *   - runTurn refuses a session whose compute target this worker does not have enabled for good, and for a retry on a worker with no targets;
- *   - the remote tool policy: a remote session is declared no workspace, load_agent or Workflow tool, and its handlers refuse an argument that
- *     names a worker path;
+ *   - the remote tool policy: a remote session is declared no workspace, load_agent or Workflow tool, no argument that names a worker path
+ *     (fromFile, toFile), which its handlers refuse too, and its prompt says files go to artifacts inline; a local session's are unchanged;
  *   - a session on a compute target starts and changes no Workflow and delegates no tools, and its image turn starts no local client: its
  *     images go only to a model whose catalog entry declares vision;
  *   - a remote conversation is created at turn 0 and at an epoch start, after a bounded, best-effort delete of the one the remote held, and only
  *     resumed later (a remote that lost it refuses the turn for a retry), a remote open that fails is a retryable REMOTE_RUNTIME_UNAVAILABLE, and
  *     neither runTurn's lossy replay, its connection-closed retry of a lost transport and its failure for missing state nor a state reset
  *     touches anything local for a session on a compute target;
- *   - a child spawned by a session on a compute target is created on that target;
+ *   - a child spawned by a session on a compute target is created on that target, through spawnChildSession and through the turn's spawn_agent
+ *     (for an ownerless lineage or the deprecated tool_names form; an owned lineage's tool capture is refused);
  *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
  *     a start that fails after validation can be retried, and concurrent starts share one outcome; a start whose runtime fails to start
  *     keeps its compute providers and can be retried; a worker whose compute providers stop() disposed does not start again.
@@ -51,7 +52,8 @@ import {
 import { ComputeRegistry } from "../../dist/compute-target.js";
 import { registerActivities } from "../../dist/session-proxy.js";
 import { createArtifactTools } from "../../dist/artifact-tools.js";
-import { REMOTE_TOOL_POLICY, REMOTE_WORKFLOW_REFUSAL, REMOTE_WORKFLOW_TOOLS } from "../../dist/remote-tool-policy.js";
+import { REMOTE_FILES_NOTE, REMOTE_TOOL_POLICY, REMOTE_WORKFLOW_REFUSAL, REMOTE_WORKFLOW_TOOLS, remoteSessionTools } from "../../dist/remote-tool-policy.js";
+import { withRemoteFilesNote } from "../../dist/session-manager.js";
 import { PgSessionCatalog, createChangesComputePlacement } from "../../dist/cms.js";
 import { ModelProviderRegistry } from "../../dist/model-providers.js";
 
@@ -1177,6 +1179,50 @@ test("remote tool policy: every Workflow tool a session can be declared, and spa
     assert.deepEqual(REMOTE_TOOL_POLICY.get("load_skill"), ["path", "unload"]);
 });
 
+test("remote tool policy: a remote session is declared each tool without the arguments it refuses, on a copy; other tools are the same objects", () => {
+    const artifactTools = createArtifactTools({ blobStore: {} });
+    const shared = (name) => artifactTools.find((tool) => tool.name === name);
+    const sharedSchemas = JSON.stringify(artifactTools.map((tool) => tool.parameters));
+    const stub = (name, properties, required) => ({ name, parameters: { type: "object", properties, ...(required ? { required } : {}) }, handler: async () => "ran" });
+    const opaque = { name: "write_artifact", parameters: { parse() {} }, handler: async () => "ran" };
+    const declared = remoteSessionTools([
+        ...artifactTools,
+        stub("load_skill", { name: { type: "string" }, path: { type: "string" }, unload: { type: "boolean" } }, ["name", "path"]),
+        stub("set_session_workspace", { workspace: { type: "object" } }),
+    ]);
+    const tool = (name) => declared.find((entry) => entry.name === name);
+
+    assert.equal(tool("write_artifact").parameters.properties.fromFile, undefined);
+    assert.equal(tool("read_artifact").parameters.properties.toFile, undefined);
+    assert.deepEqual(Object.keys(tool("write_artifact").parameters.properties), Object.keys(shared("write_artifact").parameters.properties).filter((arg) => arg !== "fromFile"));
+    assert.deepEqual(Object.keys(tool("read_artifact").parameters.properties), Object.keys(shared("read_artifact").parameters.properties).filter((arg) => arg !== "toFile"));
+    assert.deepEqual(tool("read_artifact").parameters.required, shared("read_artifact").parameters.required);
+    assert.deepEqual(tool("load_skill").parameters, { type: "object", properties: { name: { type: "string" } }, required: ["name"] });
+    assert.equal(tool("set_session_workspace"), undefined);
+    // A tool the policy does not limit is the same object; the shared declarations keep their file arguments.
+    assert.equal(tool("list_artifacts").parameters, shared("list_artifacts").parameters);
+    assert.ok(shared("write_artifact").parameters.properties.fromFile);
+    assert.ok(shared("read_artifact").parameters.properties.toFile);
+    assert.equal(JSON.stringify(artifactTools.map((entry) => entry.parameters)), sharedSchemas);
+    // A schema that is not JSON schema is declared as it is; the handler still refuses the argument.
+    assert.equal(remoteSessionTools([opaque])[0].parameters, opaque.parameters);
+});
+
+test("withRemoteFilesNote: a remote session's prompt says files go to artifacts inline, after the base instructions; any other prompt is unchanged", () => {
+    const customize = { mode: "customize", sections: { custom_instructions: { action: "replace", content: "BASE" }, last_instructions: { action: "replace", content: "LAST" } } };
+    for (const message of [customize, { content: "BASE" }, undefined]) assert.equal(withRemoteFilesNote(message, false), message);
+    const remote = withRemoteFilesNote(customize, true);
+    assert.equal(remote.sections.custom_instructions.content, `BASE\n\n${REMOTE_FILES_NOTE}`);
+    assert.deepEqual(remote.sections.last_instructions, customize.sections.last_instructions);
+    assert.equal(customize.sections.custom_instructions.content, "BASE", "the message given is not changed");
+    assert.deepEqual(withRemoteFilesNote(remote, false), remote);
+    assert.equal(withRemoteFilesNote({ content: "BASE" }, true).content, `BASE\n\n${REMOTE_FILES_NOTE}`);
+    assert.deepEqual(withRemoteFilesNote(undefined, true), { content: REMOTE_FILES_NOTE });
+    assert.deepEqual(withRemoteFilesNote({ mode: "customize", sections: {} }, true).sections.custom_instructions, { action: "append", content: REMOTE_FILES_NOTE });
+    assert.match(REMOTE_FILES_NOTE, /inline/);
+    assert.match(REMOTE_FILES_NOTE, /`fromFile` and `toFile` are not available/);
+});
+
 test("SessionManager: a remote session is declared no workspace, load_agent or Workflow tool, and its handlers never read or write a worker file", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-tools-"));
     try {
@@ -1212,6 +1258,12 @@ test("SessionManager: a remote session is declared no workspace, load_agent or W
         for (const name of ["write_artifact", "read_artifact", "list_artifacts", "load_skill", "spawn_agent", "wait"]) assert.ok(declared.includes(name), name);
         assert.equal(created[0].tools.find((tool) => tool.name === "load_skill").parameters.properties.path, undefined);
         assert.equal(created[0].tools.find((tool) => tool.name === "spawn_agent").parameters.properties.workspace, undefined);
+        // Declared without their file arguments, and told so in the prompt.
+        assert.equal(created[0].tools.find((tool) => tool.name === "write_artifact").parameters.properties.fromFile, undefined);
+        assert.equal(created[0].tools.find((tool) => tool.name === "read_artifact").parameters.properties.toFile, undefined);
+        assert.ok(created[0].tools.find((tool) => tool.name === "write_artifact").parameters.properties.content);
+        assert.ok(created[0].systemMessage.sections.custom_instructions.content.endsWith(REMOTE_FILES_NOTE));
+        assert.equal(JSON.stringify(created[0].systemMessage).split("## This session runs on a remote host").length, 2, "the note once");
         const config = manager.sessionConfigs.get("s-tools");
         assert.equal(config.workspaceDefaults, undefined);
         assert.equal(config.workspaceToolsBlocked, true);
@@ -1247,6 +1299,25 @@ test("SessionManager: a remote session is declared no workspace, load_agent or W
         assert.deepEqual(bridgeCalls, []);
         assert.deepEqual(store, ["uploadArtifact", "uploadArtifact"], "only the inline writes reached the store");
         assert.equal(fs.readFileSync(target, "utf8"), "original");
+
+        // A session without a compute target, on the same worker: declared the file arguments, with no remote note in its prompt.
+        const local = [];
+        manager.ensureClient = async () => ({
+            async createSession(cfg) {
+                local.push(cfg);
+                fs.mkdirSync(path.join(tmpDir, cfg.sessionId), { recursive: true });
+                return { sessionId: cfg.sessionId, on() { return () => {}; }, async disconnect() {}, rpc: { tasks: { list: async () => ({ tasks: [] }) } } };
+            },
+            async resumeSession() { throw new Error("unexpected resume"); },
+            async deleteSession() {},
+        });
+        await manager.getOrCreate("s-local-tools", { workspaceDefaults: null, toolNames: ["write_artifact", "read_artifact", "list_artifacts"] }, { turnIndex: 0 });
+        const localTool = (name) => local[0].tools.find((tool) => tool.name === name);
+        assert.ok(localTool("write_artifact").parameters.properties.fromFile);
+        assert.ok(localTool("read_artifact").parameters.properties.toFile);
+        assert.ok(localTool("spawn_agent"));
+        assert.equal(JSON.stringify(local[0].systemMessage).includes("This session runs on a remote host"), false);
+        await manager.dropWarmSession("s-local-tools");
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -1305,6 +1376,61 @@ test("runTurn: a session on a compute target starts and changes no Workflow thro
         assert.deepEqual(answers, Array(3).fill(`Error: ${REMOTE_WORKFLOW_REFUSAL}`));
         assert.deepEqual(captures, []);
     } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: spawn_agent of a session on a compute target creates a child there for an ownerless lineage or tool_names, and is refused a capture for an owned one", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-spawn-turn-"));
+    const created = [];
+    const saved = {
+        start: PilotSwarmClient.prototype.start, stop: PilotSwarmClient.prototype.stop,
+        createSession: PilotSwarmClient.prototype.createSession, listSessions: PilotSwarmClient.prototype.listSessions,
+    };
+    PilotSwarmClient.prototype.start = async function () {};
+    PilotSwarmClient.prototype.stop = async function () {};
+    PilotSwarmClient.prototype.listSessions = async function () { return []; };
+    PilotSwarmClient.prototype.createSession = async function (opts) {
+        created.push(opts);
+        return { sessionId: `child-${created.length}`, async send() {} };
+    };
+    try {
+        const manager = remoteManager(tmpDir);
+        let owner = null;
+        manager.setSessionCatalog({
+            async getSession(id) { return { sessionId: id, owner, isSystem: false, parentSessionId: null }; },
+            async getSessionCreationConfig() { return { computeTarget: REMOTE_TARGET.computeTarget }; },
+        });
+        manager.bindRemoteRuntime("s-spawn", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1" });
+        const answers = [];
+        let spawn = [];
+        manager.getOrCreate = async () => ({
+            async runTurn(_prompt, opts) {
+                for (const args of spawn) answers.push(await opts.controlToolBridge.spawnAgent(args));
+                throw new Error("the test ends the turn here");
+            },
+        });
+        const handlers = new Map();
+        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, null, undefined, "sqlite::memory:");
+        // The current orchestration's turn: its spawn_agent captures the child's tools (tool composition).
+        const turn = () => assert.rejects(handlers.get("runTurnV6")({ traceInfo() {}, traceWarn() {}, isCancelled: () => false },
+            { sessionId: "s-spawn", prompt: "hello", config: { computeTarget: REMOTE_TARGET.computeTarget }, turnIndex: 1 }), /the test ends the turn here/);
+
+        // An ownerless lineage: no tools are captured, and the child is created on the parent's compute target.
+        spawn = [{ task: "look into it" }];
+        await turn();
+        assert.match(answers[0], /Sub-agent spawned successfully/);
+        assert.deepEqual(created.map((opts) => opts.computeTarget), [REMOTE_TARGET.computeTarget]);
+
+        // An owned lineage: the capture is refused and no child is created, unless the call takes the deprecated tool_names form.
+        owner = { provider: "test", subject: "alice" };
+        spawn = [{ task: "look into it" }, { task: "look into it", tool_names: ["read_facts"] }];
+        await turn();
+        assert.match(answers[1], /spawn_agent failed: .*capturing the tools of a session on a compute target is not supported/);
+        assert.match(answers[2], /Sub-agent spawned successfully/);
+        assert.deepEqual(created.map((opts) => opts.computeTarget), [REMOTE_TARGET.computeTarget, REMOTE_TARGET.computeTarget]);
+    } finally {
+        Object.assign(PilotSwarmClient.prototype, saved);
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });
