@@ -386,6 +386,130 @@ test("SessionManager: remote binding strips worker paths/MCP/skills, enforces AB
     }
 });
 
+const REMOTE_TARGET = { computeTarget: { targetId: "target-remote-1" } };
+
+/** A SessionManager with one enabled compute target, whose model provider the worker can broker. */
+function remoteManager(tmpDir, { factStore = true } = {}) {
+    const manager = new SessionManager(undefined, null,
+        { provider: { type: "openai", baseUrl: "https://models.example.test/v1", apiKey: "sk-secret-value" } }, tmpDir);
+    if (factStore) {
+        manager.setFactStore({ storeFact: async () => ({ stored: true }), readFacts: async () => [], deleteFact: async () => ({ deleted: true }) });
+    }
+    manager.setComputeRegistry(new ComputeRegistry({
+        targets: [sampleTarget()],
+        providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }],
+    }));
+    return manager;
+}
+
+/** A started remote Copilot client of its own; each native session's disconnect is logged and waits for `disconnect` when given. */
+function fakeRemoteClient(tag, log, { disconnect, createSession } = {}) {
+    const session = (sessionId) => ({
+        sessionId,
+        on() { return () => {}; },
+        async disconnect() { log.push(`disconnect:${tag}`); await disconnect; },
+        async destroy() {},
+    });
+    return {
+        async createSession(cfg) { if (createSession) await createSession(); return session(cfg.sessionId); },
+        async resumeSession(id) { return session(id); },
+    };
+}
+
+/** Whether the session holds a model grant now: a request to another origin is refused by the grant check when it does, before it when not. */
+function grantState(manager, sessionId) {
+    return manager.createRemoteModelRequestHandler(sessionId).sendRequest(
+        new Request("https://elsewhere.example.test/v1/chat/completions", { method: "POST", body: "{}" }),
+        { requestId: "r1", sessionId, transport: "http", url: "", headers: {}, signal: new AbortController().signal },
+    ).then(() => "sent", (err) => (/refusing a model request to/.test(err.message) ? "granted" : "none"));
+}
+
+test("SessionManager: a release forgets only its own turn's warm session, and a hung disconnect holds it no longer than its deadline", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-race-"));
+    try {
+        const manager = remoteManager(tmpDir);
+        manager.remoteReleaseDeadlineMs = 50;
+        const log = [];
+        let finishDisconnect;
+        const held = new Promise((resolve) => { finishDisconnect = resolve; });
+        const first = manager.bindRemoteRuntime("s-race", { client: fakeRemoteClient("c1", log, { disconnect: held }) }, { resume: false });
+        const firstWarm = await manager.getOrCreate("s-race", REMOTE_TARGET, { turnIndex: 0 });
+        assert.equal(await grantState(manager, "s-race"), "granted");
+
+        // The release ends the binding and its grant at once; the next turn binds and opens while the first disconnect still hangs.
+        const releasing = manager.releaseRemoteRuntime("s-race", first);
+        assert.equal(manager.hasRemoteRuntime("s-race"), false);
+        assert.equal(await grantState(manager, "s-race"), "none");
+        const second = manager.bindRemoteRuntime("s-race", { client: fakeRemoteClient("c2", log) }, { resume: true });
+        const secondWarm = await manager.getOrCreate("s-race", REMOTE_TARGET, { turnIndex: 1 });
+        assert.notEqual(secondWarm, firstWarm);
+
+        const settled = await Promise.race([releasing.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 2_000))]);
+        assert.equal(settled, true, "a hung disconnect does not hold the release past its deadline");
+        assert.deepEqual(log, ["disconnect:c1"]);
+        finishDisconnect();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(manager.get("s-race"), secondWarm, "the first turn's release never removes the next turn's warm session");
+        assert.equal(await grantState(manager, "s-race"), "granted");
+
+        await manager.releaseRemoteRuntime("s-race", second);
+        assert.equal(manager.get("s-race"), null);
+        assert.equal(await grantState(manager, "s-race"), "none");
+        assert.deepEqual(log, ["disconnect:c1", "disconnect:c2"]);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("SessionManager: a remote open that fails after its model grant drops the grant, and an open whose binding went gets none", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-grant-"));
+    try {
+        const log = [];
+        // The native create fails.
+        const manager = remoteManager(tmpDir);
+        const token = manager.bindRemoteRuntime("s-fail", {
+            client: fakeRemoteClient("c1", log, { createSession: async () => { throw new Error("remote create failed"); } }),
+        }, { resume: false });
+        await assert.rejects(manager.getOrCreate("s-fail", REMOTE_TARGET, { turnIndex: 0 }), /remote create failed/);
+        assert.equal(await grantState(manager, "s-fail"), "none");
+        assert.equal(manager.get("s-fail"), null);
+        assert.equal(manager.hasRemoteRuntime("s-fail"), true, "the binding stays for its owner to release");
+        await manager.releaseRemoteRuntime("s-fail", token);
+
+        // A step after the native create, before the warm session is stored, fails.
+        const later = manager.bindRemoteRuntime("s-fail", { client: fakeRemoteClient("c2", log) }, { resume: false });
+        const skillCatalog = manager._skillCatalogForSession;
+        manager._skillCatalogForSession = async () => { throw new Error("skill catalog unavailable"); };
+        await assert.rejects(manager.getOrCreate("s-fail", REMOTE_TARGET, { turnIndex: 0 }), /skill catalog unavailable/);
+        assert.equal(await grantState(manager, "s-fail"), "none");
+        assert.equal(manager.get("s-fail"), null);
+        // The same binding opens on a later try, and keeps its grant.
+        manager._skillCatalogForSession = skillCatalog;
+        await manager.getOrCreate("s-fail", REMOTE_TARGET, { turnIndex: 0 });
+        assert.equal(await grantState(manager, "s-fail"), "granted");
+        await manager.releaseRemoteRuntime("s-fail", later);
+
+        // A step between the grant and the native create fails (no fact store).
+        const early = remoteManager(tmpDir, { factStore: false });
+        early.bindRemoteRuntime("s-early", { client: fakeRemoteClient("c3", log) }, { resume: false });
+        await assert.rejects(early.getOrCreate("s-early", REMOTE_TARGET, { turnIndex: 0 }), /factStore must be initialized/);
+        assert.equal(await grantState(early, "s-early"), "none");
+
+        // The binding is cleared while the open is in flight, as a shutdown does: the open gets no grant and may be retried.
+        const cleared = remoteManager(tmpDir);
+        cleared.bindRemoteRuntime("s-cleared", { client: fakeRemoteClient("c4", log) }, { resume: false });
+        const resolveProvider = cleared._resolveProviderConfig;
+        cleared._resolveProviderConfig = function (model) { this.remote.clear(); return resolveProvider.call(this, model); };
+        await assert.rejects(cleared.getOrCreate("s-cleared", REMOTE_TARGET, { turnIndex: 0 }),
+            (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false);
+        assert.equal(await grantState(cleared, "s-cleared"), "none");
+        assert.equal(cleared.get("s-cleared"), null);
+        assert.deepEqual(log, ["disconnect:c2"]);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
 test("SessionManager: a remote session's task pids never select or signal a process on this worker", { skip: process.platform === "win32" }, async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-pid-"));
     // A process of this worker whose pid the remote runtime reports as its own shell, started before the reported start.
