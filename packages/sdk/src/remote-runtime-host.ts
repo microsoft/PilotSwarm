@@ -142,7 +142,7 @@ export class RemoteRuntimeHost {
         if (!this.isBound(sessionId, token)) throw remoteBindingEnded();
         const provider = providerConfig.provider as Record<string, any> | undefined;
         const redacted = provider ? redactProviderSecrets(provider, sessionId) : undefined;
-        const grant = redacted ? remoteSessionGrant(provider!.baseUrl, redacted.secrets) : null;
+        const grant = redacted ? remoteSessionGrant(provider!.baseUrl, redacted.secrets, { apiVersion: redacted.provider.azure?.apiVersion }) : null;
         if (!redacted || !grant) {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", "the session's model has no model provider the worker can broker to a remote runtime (an https base URL is required)");
         }

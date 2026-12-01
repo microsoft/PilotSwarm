@@ -156,10 +156,34 @@ test("checkModelRequest: only the model endpoints under the grant's path, by met
     refused(bare, "GET", "/v1/organization/usage", notEndpoint);
     refused(bare, "POST", "/v2/messages", notEndpoint);
 
-    // A deployment's base URL: its own endpoints only, with a query string such as an API version.
-    const deployment = remoteSessionGrant("https://models.example.test/openai/deployments/m1", new Map());
+    // A deployment's base URL: its own endpoints only, with the API version its provider config names.
+    const deployment = remoteSessionGrant("https://models.example.test/openai/deployments/m1", new Map(), { apiVersion: "2025-01-01" });
     allowed(deployment, "POST", "/openai/deployments/m1/chat/completions?api-version=2025-01-01");
-    refused(deployment, "POST", "/openai/deployments/m2/chat/completions", /outside this session's model provider path/);
+    refused(deployment, "POST", "/openai/deployments/m2/chat/completions?api-version=2025-01-01", /outside this session's model provider path/);
+});
+
+test("checkModelRequest: a request carries exactly the query its provider takes: none, or the api-version its config names", () => {
+    const request = (grant, path, method = "POST") => new Request(`${grant.origin}${path}`, { method, ...(method === "GET" ? {} : { body: "{}" }) });
+    const allowed = (grant, path, method) => assert.doesNotThrow(() => checkModelRequest(request(grant, path, method), grant), path);
+    const refused = (grant, path, method) => assert.throws(() => checkModelRequest(request(grant, path, method), grant),
+        /its query is not exactly the one this session's model provider takes/, path);
+
+    // No API version: no query at all, not even an empty parameter or one the gateway may read as its own.
+    const plain = remoteSessionGrant("https://models.example.test/v1", new Map());
+    assert.equal(plain.query, "");
+    allowed(plain, "/v1/chat/completions");
+    allowed(plain, "/v1/chat/completions?");
+    for (const query of ["?api-version=2025-01-01", "?api-key=k", "?deployment=other", "?a", "?=x", "?stream=true"]) refused(plain, `/v1/chat/completions${query}`);
+    refused(plain, "/v1/models?limit=1000", "GET");
+
+    // An API version: exactly that parameter with that value, once, on every model endpoint.
+    const versioned = remoteSessionGrant("https://models.example.test/deployments/m1", new Map(), { apiVersion: "2025-01-01" });
+    allowed(versioned, "/deployments/m1/chat/completions?api-version=2025-01-01");
+    allowed(versioned, "/deployments/m1/models?api-version=2025-01-01", "GET");
+    for (const query of ["", "?api-version=2024-10-21", "?api-version=2025-01-01&api-key=k", "?api-key=k&api-version=2025-01-01",
+        "?api-version=2025-01-01&api-version=2025-01-01", "?api-version=2025-01-01;api-key=k", "?API-VERSION=2025-01-01", "?api-version=2025-01-01%00"]) {
+        refused(versioned, `/deployments/m1/chat/completions${query}`);
+    }
 });
 
 test("checkModelRequest: refuses double encoding and any encoded dot, slash or backslash, before or after decoding", () => {
@@ -189,16 +213,30 @@ test("dropRemoteHeaders: routing, connection and cookie headers a remote runtime
     for (const name of ["authorization", "content-type", "accept", "x-api-key", "api-key", "user-agent", "x-request-id", "x-forwardedfor", "proxyish"]) {
         assert.equal(isDroppedRemoteHeader(name), false, name);
     }
-    const { provider: redacted } = redactProviderSecrets({ type: "openai", baseUrl: "https://models.example.test/v1", headers: { cookie: "session=worker" } }, "s1");
+    // A dropped header goes whatever it holds, a worker placeholder too: the provider config never defines one.
+    const { provider: redacted } = redactProviderSecrets({ ...provider(), headers: { "x-route": "r1" } }, "s1");
     const out = dropRemoteHeaders(new Request("https://models.example.test/v1/chat/completions", {
         method: "POST",
         body: "{}",
-        headers: { "x-forwarded-host": "other.example.test", via: "1.1 remote", cookie: redacted.headers.cookie, "x-request-id": "r1" },
+        headers: {
+            "x-forwarded-host": `other.example.test ${redacted.apiKey}`, via: "1.1 remote", cookie: redacted.apiKey, host: redacted.headers["x-route"],
+            "x-request-id": "r1", "x-route": redacted.headers["x-route"],
+        },
     }));
-    assert.equal(out.headers.get("x-forwarded-host"), null);
-    assert.equal(out.headers.get("via"), null);
-    assert.equal(out.headers.get("cookie"), redacted.headers.cookie, "a header the provider config set keeps its placeholder for injectSecrets");
+    for (const name of ["x-forwarded-host", "via", "cookie", "host"]) assert.equal(out.headers.get(name), null, name);
     assert.equal(out.headers.get("x-request-id"), "r1");
+    assert.equal(out.headers.get("x-route"), redacted.headers["x-route"], "a header the provider config set keeps its placeholder for injectSecrets");
+});
+
+test("redactProviderSecrets: a provider config that defines a routing, connection or cookie header is refused", () => {
+    for (const name of ["host", "Forwarded", "X-Forwarded-Host", "x-forwarded-for", "x-real-ip", "X-Original-URL", "x-http-method-override", "via",
+        "connection", "upgrade", "proxy-authorization", "Cookie"]) {
+        assert.throws(() => redactProviderSecrets({ ...provider(), headers: { [name]: "value" } }, "s1"),
+            (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED" && /routing, connection or cookie header/.test(err.message), name);
+        assert.throws(() => redactProviderSecrets({ ...provider(), headers: { [name]: "" } }, "s1"), /routing, connection or cookie header/, `${name} empty`);
+    }
+    const { provider: redacted } = redactProviderSecrets({ ...provider(), headers: { "x-route": "r1", "api-key": "k" } }, "s1");
+    assert.deepEqual(Object.keys(redacted.headers), ["x-route", "api-key"]);
 });
 
 test("injectSecrets: swaps placeholders strictly in permitted headers and refuses relocated or unknown placeholders", async () => {
@@ -231,6 +269,43 @@ test("injectSecrets: swaps placeholders strictly in permitted headers and refuse
     await assert.rejects(injectSecrets(foreign, secrets), /credential placeholder this worker cannot resolve/);
     const plain = new Request("https://models.example.test/v1/x", { headers: { accept: "application/json" } });
     assert.equal(await injectSecrets(plain, secrets), plain, "a request with no placeholder passes through untouched");
+});
+
+test("injectSecrets: a header holds exactly its placeholder, or exactly Bearer and the placeholder in authorization; any other text is refused", async () => {
+    const { provider: redacted, secrets } = redactProviderSecrets(provider(), "s1");
+    const key = redacted.apiKey;
+    const custom = redacted.headers["x-api-token"];
+    const inject = (headers) => injectSecrets(new Request("https://models.example.test/v1/x", { method: "POST", body: "{}", headers }), secrets);
+    const exact = /must hold exactly its credential placeholder/;
+
+    for (const [headers, expected] of [
+        [{ authorization: `Bearer ${key}` }, { authorization: `Bearer ${REAL_KEY}` }],
+        [{ authorization: key }, { authorization: REAL_KEY }],
+        [{ "api-key": key }, { "api-key": REAL_KEY }],
+        [{ "x-api-key": key }, { "x-api-key": REAL_KEY }],
+        [{ "x-api-token": custom }, { "x-api-token": REAL_HEADER }],
+    ]) {
+        const out = await inject(headers);
+        for (const [name, value] of Object.entries(expected)) assert.equal(out.headers.get(name), value, name);
+    }
+    for (const headers of [
+        { authorization: `Basic ${key}` },
+        { authorization: `bearer ${key}` },
+        { authorization: `Bearer ${key} extra` },
+        { authorization: `Bearer ${key}, Bearer ${key}` },
+        { authorization: `Bearer  ${key}` },
+        { authorization: `${key}${key}` },
+        { "api-key": `Bearer ${key}` },
+        { "api-key": `${key};route=other` },
+        { "x-api-key": `x${key}` },
+        { "x-api-token": `${custom} more` },
+        { "x-api-token": `prefix=${custom}` },
+    ]) {
+        await assert.rejects(inject(headers), exact, JSON.stringify(headers));
+    }
+    // A known placeholder in a header it is not pinned to is refused as such, whatever text surrounds it.
+    await assert.rejects(inject({ "x-api-token": key }), /not allowed in header/);
+    await assert.rejects(inject({ authorization: `Bearer ${custom}` }), /not allowed in header/);
 });
 
 test("RemoteRuntimeRequestHandler: serves the one session it was made for, refuses a request naming another, a missing grant and WebSocket", async () => {
@@ -471,18 +546,27 @@ test("RemoteRuntimeRequestHandler: routing and cookie headers the remote runtime
         via: "1.1 remote",
         cookie: "session=remote",
         "proxy-authorization": "Basic cmVtb3Rl",
+        // A placeholder does not keep a dropped header: it is dropped before any credential is swapped in.
+        "x-original-host": redacted.apiKey,
+        "x-forwarded-proto": `https ${redacted.apiKey}`,
     };
-    const response = await handler.sendRequest(new Request(`${base}/chat/completions`, {
+    const send = (path) => handler.sendRequest(new Request(`${base}${path}`, {
         method: "POST",
         body: "{}",
         headers: { ...routing, authorization: `Bearer ${redacted.apiKey}`, "content-type": "application/json", "x-request-id": "r1" },
     }), context("s1"));
+    const response = await send("/chat/completions");
     assert.equal(response.status, 200);
     assert.equal(received.length, 1);
     for (const name of Object.keys(routing)) assert.equal(received[0][name], undefined, name);
+    for (const [name, value] of Object.entries(received[0])) if (name !== "authorization") assert.ok(!String(value).includes(REAL_KEY), name);
     assert.equal(received[0].host, `127.0.0.1:${server.address().port}`);
     assert.equal(received[0].authorization, `Bearer ${REAL_KEY}`);
     assert.equal(received[0]["x-request-id"], "r1");
+
+    // A query its provider does not take is refused, and nothing is sent.
+    await assert.rejects(send("/chat/completions?api-key=other"), /its query is not exactly/);
+    assert.equal(received.length, 1);
 });
 
 test("parseSessionComputeTargetRef: exactly { targetId } with an opaque id", () => {
@@ -725,7 +809,12 @@ test("contract: every provider config the worker's catalog builds passes the rem
                     // A field the filter does not know fails here, naming it: decide whether a remote runtime may get it.
                     const { provider: redacted, secrets } = redactProviderSecrets(config, "s-contract");
                     assert.ok(!JSON.stringify(redacted).includes(CONTRACT_KEY), `${model.qualifiedName}: no real key reaches the remote runtime`);
-                    assert.ok(remoteSessionGrant(config.baseUrl, secrets), `${model.qualifiedName}: its base URL can be brokered`);
+                    const grant = remoteSessionGrant(config.baseUrl, secrets, { apiVersion: redacted.azure?.apiVersion });
+                    assert.ok(grant, `${model.qualifiedName}: its base URL can be brokered`);
+                    // A model request in the provider's shape passes the grant: under its base URL, with the API version its config names.
+                    const query = redacted.azure?.apiVersion ? `?${new URLSearchParams({ "api-version": redacted.azure.apiVersion })}` : "";
+                    const url = `${config.baseUrl.replace(/\/+$/, "")}/chat/completions${query}`;
+                    assert.doesNotThrow(() => checkModelRequest(new Request(url, { method: "POST", body: "{}" }), grant), `${model.qualifiedName}: ${url}`);
                     checked++;
                 }
             }
