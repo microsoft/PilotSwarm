@@ -2393,7 +2393,7 @@ export class SessionManager {
      * client, session directory or stored state is its own, so a reset only forgets its warm handle (_forgetRemoteWarmSession).
      */
     private _onComputeTarget(sessionId: string): boolean {
-        return this.remote.has(sessionId) || this.sessionConfigs.get(sessionId)?.computeTarget !== undefined;
+        return this.remote.has(sessionId) || this.sessionConfigs.get(sessionId)?.computeTarget != null;
     }
 
     /**
