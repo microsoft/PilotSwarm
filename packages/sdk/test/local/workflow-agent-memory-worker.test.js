@@ -52,6 +52,15 @@ const PROBE = "memory_probe";
 const ABOVE = "what you did in earlier cycles is above";
 const LOST_CYCLE_1 = "The conversation of cycle 1 is not available";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const STARTED_IN_BACKGROUND = /command started in background/;
+const sizeOf = file => fs.existsSync(file) ? fs.statSync(file).size : 0;
+
+// A heartbeat shell may be ended before its first write, so a missing file counts as size 0.
+async function expectShellEnded(heartbeat) {
+    const size = sizeOf(heartbeat);
+    await pause(1_500);
+    expect(sizeOf(heartbeat), "the background shell still runs").toBe(size);
+}
 
 /**
  * One agent step: `continue` visits it twice (again, then finish) with a wait of 1 second between, or with `gate` an approval
@@ -532,13 +541,11 @@ describe("a Workflow agent step's turn after its report (issue I1, real worker)"
                     const evidence = async () => ({ state, visits: await talkVisits(ctx.store, runId), heartbeat: fs.existsSync(heartbeat),
                         agent: await agentSessionEvidence(ctx, agentSession, ["user.stop", "session.snapshot_unpublished", "session.turn_started"]) });
                     const run = await runEnded(ctx, runId, evidence);
-                    // The shell ran (it was started before the result, so it was not refused) ...
+                    // The shell started before the result, so it was not refused ...
                     expect(state.reported, JSON.stringify(await evidence())).toMatchObject({ ok: true, outcome: "again" });
-                    expect(fs.existsSync(heartbeat), JSON.stringify(await evidence())).toBe(true);
+                    expect(state.shellResults, JSON.stringify(await evidence())).toContainEqual(expect.stringMatching(STARTED_IN_BACKGROUND));
                     // ... and ended at the report: it writes no more.
-                    const size = fs.statSync(heartbeat).size;
-                    await pause(1_500);
-                    expect(fs.statSync(heartbeat).size, "the background shell still runs").toBe(size);
+                    await expectShellEnded(heartbeat);
                     // The reply finished well before the reply limit, its turn was committed, and the second cycle recalled it.
                     expect(run, JSON.stringify(await evidence())).toMatchObject({ status: "completed", terminalOutcome: "succeeded", terminalOutput: { recalled: "zebra-42" } });
                     expect(state.visit2At - state.reportedAt).toBeLessThan(WORKFLOW_AGENT_REPLY_SETTLE.ms);
@@ -589,11 +596,9 @@ describe("a Workflow agent step's turn after its report (issue I1, real worker)"
                     const evidence = async () => ({ state, visits: await talkVisits(ctx.store, runId), heartbeat: fs.existsSync(heartbeat) });
                     const run = await runEnded(ctx, runId, evidence);
                     expect(run, JSON.stringify(await evidence())).toMatchObject({ status: "completed", terminalOutcome: "succeeded" });
-                    // The shell ran (its call was admitted with the result) and was ended shortly after the report.
-                    expect(fs.existsSync(heartbeat), JSON.stringify(await evidence())).toBe(true);
-                    const size = fs.statSync(heartbeat).size;
-                    await pause(1_500);
-                    expect(fs.statSync(heartbeat).size, "the background shell still runs").toBe(size);
+                    // The shell started (its call was admitted with the result) and was ended shortly after the report.
+                    expect(state.step1Results, JSON.stringify(await evidence())).toContainEqual(expect.stringMatching(STARTED_IN_BACKGROUND));
+                    await expectShellEnded(heartbeat);
                     // The reply finished well before the reply limit, was saved, and the second cycle recalled it.
                     expect(state.visit2At - state.reportedAt, JSON.stringify(await evidence())).toBeLessThan(20_000);
                     expect(state.visit2SawMemo).toBe(true);
