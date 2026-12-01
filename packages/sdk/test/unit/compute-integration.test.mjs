@@ -21,7 +21,8 @@
  *     images go only to a model whose catalog entry declares vision;
  *   - a remote conversation is created at turn 0 and at an epoch start, after a bounded, best-effort delete of the one the remote held, and only
  *     resumed later (a remote that lost it refuses the turn for a retry), a remote open that fails is a retryable REMOTE_RUNTIME_UNAVAILABLE, and
- *     neither runTurn's lossy replay and failure for missing state nor a state reset touches anything local for a session on a compute target;
+ *     neither runTurn's lossy replay, its connection-closed retry of a lost transport and its failure for missing state nor a state reset
+ *     touches anything local for a session on a compute target;
  *   - a child spawned by a session on a compute target is created on that target;
  *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
  *     a start that fails after validation can be retried, and concurrent starts share one outcome; a start whose runtime fails to start
@@ -1361,7 +1362,7 @@ test("SessionManager: the delete before a fresh remote conversation is best effo
     }
 });
 
-test("runTurn: a session on a compute target is never replayed, reset or failed for a lost conversation", async () => {
+test("runTurn: a session on a compute target is never replayed, reset or failed for a lost conversation or transport", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-recovery-"));
     try {
         const manager = remoteManager(tmpDir);
@@ -1409,7 +1410,17 @@ test("runTurn: a session on a compute target is never replayed, reset or failed 
             };
             await assert.rejects(run(), unavailable);
         }
-        assert.deepEqual(opens, ["resume", "open", "open", "open", "open"], "one open per attempt: no recovery opens again");
+        // A run whose remote runtime connection is lost, returned or thrown: never the connection-closed wording, whose orchestration retry
+        // recovers a local runtime (and after its retries records a lossy handoff).
+        for (const runTurn of [
+            async () => ({ type: "error", message: "Connection is closed", transportLoss: true }),
+            async () => ({ type: "error", message: "Connection is disposed", transportLoss: true }),
+            async () => { throw new Error("Connection is disposed"); },
+        ]) {
+            manager.getOrCreate = async () => { opens.push("open"); return { runTurn }; };
+            await assert.rejects(run(), (err) => unavailable(err) && !/Connection is closed/i.test(err.message));
+        }
+        assert.deepEqual(opens, ["resume", "open", "open", "open", "open", "open", "open", "open"], "one open per attempt: no recovery opens again");
         noLocalRecovery();
 
         // A binding opened for another target settles the turn for good.
