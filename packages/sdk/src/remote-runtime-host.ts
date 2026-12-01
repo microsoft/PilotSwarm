@@ -110,10 +110,10 @@ export class RemoteRuntimeHost {
     }
 
     /**
-     * The model provider config a remote runtime gets: the session's provider with its credentials swapped for placeholders. Records the grant the request
-     * handler enforces, for the binding `token` only. Refused for a retry when that binding is no longer the session's (released, or cleared by a
-     * shutdown, while the turn was opening), and for good when the model has no provider the worker can broker (a GitHub Copilot model, or a base URL
-     * that is not https or loopback).
+     * The model provider config a remote runtime gets: `{ provider }`, the session's provider with its credentials swapped for placeholders, and no other
+     * field of `providerConfig`. Records the grant the request handler enforces, for the binding `token` only. Refused for a retry when that binding is no
+     * longer the session's (released, or cleared by a shutdown, while the turn was opening), and for good when the model has no provider the worker can
+     * broker (a GitHub Copilot model, or a base URL that is not https or loopback).
      */
     grantModel(sessionId: string, token: RemoteRuntimeBindingToken, providerConfig: Record<string, any>): Record<string, any> {
         if (this.bindings.get(sessionId)?.token !== token) {
@@ -126,8 +126,7 @@ export class RemoteRuntimeHost {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", "the session's model has no model provider the worker can broker to a remote runtime (an https base URL is required)");
         }
         this.grants.set(sessionId, { token, grant });
-        const { gitHubToken: _token, ...rest } = providerConfig;
-        return { ...rest, provider: redacted.provider };
+        return { provider: redacted.provider };
     }
 
     /** Drop the session's grant when it was made for the binding `token`; a grant of another binding stays. */

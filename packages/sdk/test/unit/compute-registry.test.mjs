@@ -161,6 +161,40 @@ test("parseComputeTarget: deep-freezes nested config and refuses non-JSON values
     assert.throws(() => parseComputeTarget(sampleTarget({ config: cycle })), ComputeTargetError);
 });
 
+test("parseComputeTarget: arrays are dense own data, read by index without calling any of their methods", () => {
+    assert.throws(() => parseComputeTarget(sampleTarget({ config: { list: [1, , 3] } })), /dense lists/);
+    assert.throws(() => parseComputeTarget(sampleTarget({ config: { list: new Array(2) } })), /dense lists/);
+    const accessor = [1];
+    Object.defineProperty(accessor, 0, { get() { return 1; }, enumerable: true });
+    assert.throws(() => parseComputeTarget(sampleTarget({ config: { list: accessor } })), /dense lists/);
+
+    const hostile = [1, { deep: [2] }];
+    hostile.map = () => { throw new Error("the input's map was called"); };
+    hostile[Symbol.iterator] = () => { throw new Error("the input's iterator was called"); };
+    const parsed = parseComputeTarget(sampleTarget({ storeOwned: { list: hostile } }));
+    assert.deepEqual(parsed.storeOwned.list, [1, { deep: [2] }]);
+    assert.equal(Object.getPrototypeOf(parsed.storeOwned.list), Array.prototype);
+    assert.equal(Object.isFrozen(parsed.storeOwned.list), true);
+    assert.equal(Object.hasOwn(parsed.storeOwned.list, "map"), false, "a fresh array, not a copy of the input's own properties");
+});
+
+test("ComputeRegistry: supportedStatePolicies must be a dense array, read without calling its methods", () => {
+    const refused = /supportedStatePolicies entry, as a dense array/;
+    assert.throws(() => new ComputeRegistry({ providers: [sampleProvider({ supportedStatePolicies: ["store-owned", , "store-owned"] })] }), refused);
+    assert.throws(() => new ComputeRegistry({ providers: [sampleProvider({ supportedStatePolicies: { 0: "store-owned", length: 1 } })] }), refused);
+    assert.throws(() => new ComputeRegistry({ providers: [sampleProvider({ supportedStatePolicies: "store-owned" })] }), refused);
+    assert.throws(() => new ComputeRegistry({ providers: [sampleProvider({ supportedStatePolicies: [] })] }), refused);
+
+    const policies = ["store-owned"];
+    policies.every = () => true;
+    policies[Symbol.iterator] = () => { throw new Error("the input's iterator was called"); };
+    const registry = new ComputeRegistry({ targets: [sampleTarget({ id: "t1" })], providers: [sampleProvider({ supportedStatePolicies: policies })] });
+    assert.equal(registry.resolveTarget("t1")?.target.id, "t1");
+    const overridden = ["unsupported"];
+    overridden.every = () => true;
+    assert.throws(() => new ComputeRegistry({ providers: [sampleProvider({ supportedStatePolicies: overridden })] }), refused);
+});
+
 test("ComputeRegistry: snapshots provider metadata and refuses mutations once sealed", () => {
     const policies = ["store-owned"];
     const mutableProvider = sampleProvider({ kind: "provider-alpha", supportedStatePolicies: policies });
