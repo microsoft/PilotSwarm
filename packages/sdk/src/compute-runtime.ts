@@ -283,6 +283,30 @@ export function checkModelRequest(request: Request, grant: RemoteSessionGrant): 
 }
 
 /**
+ * @internal exported for tests. The largest request body a remote runtime may send, in bytes. The worker holds a body in memory to check and send it
+ * (as bytes, as text, parsed and serialized again), so this bounds what one request can make it hold; a model request with several images inline stays
+ * well under it.
+ */
+export const REMOTE_MODEL_REQUEST_MAX_BODY_BYTES = 32 * 1024 * 1024;
+
+/** The request's body as text. Past REMOTE_MODEL_REQUEST_MAX_BODY_BYTES the request is refused: its body is read no further and none of it decoded. */
+async function readCappedBody(request: Request): Promise<string> {
+    if (!request.body) return "";
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+        size += next.value.byteLength;
+        if (size > REMOTE_MODEL_REQUEST_MAX_BODY_BYTES) {
+            reader.cancel().catch(() => {});
+            throw new Error(`refusing a model request: its body is larger than ${REMOTE_MODEL_REQUEST_MAX_BODY_BYTES} bytes`);
+        }
+        chunks.push(next.value);
+    }
+    return new TextDecoder().decode(Buffer.concat(chunks, size));
+}
+
+/**
  * @internal exported for tests. Throws unless the request is for the grant's model, and returns the body to send in its place: the object that was
  * checked, serialized again, so the provider reads exactly what was checked (a key the runtime wrote twice, which another parser may read the other way,
  * goes out once, as checked). Every model endpoint a remote runtime may POST to (chat completions, responses, messages and their token count) takes the
@@ -291,9 +315,10 @@ export function checkModelRequest(request: Request, grant: RemoteSessionGrant): 
  */
 export async function checkRequestModel(request: Request, grant: RemoteSessionGrant): Promise<Uint8Array<ArrayBuffer> | undefined> {
     if (request.method === "GET") return undefined;
+    const text = await readCappedBody(request);
     let body: unknown;
     try {
-        body = JSON.parse(await request.text());
+        body = JSON.parse(text);
     } catch {
         body = undefined;
     }
