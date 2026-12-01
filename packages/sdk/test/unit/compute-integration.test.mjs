@@ -6,7 +6,8 @@
  *     scopes remote model grants per session, clears bindings on shutdown(), and never broadcasts plain local destroys to compute providers;
  *   - a remote session's task pids never select or signal a process of this worker (teardown cancel and shutdown);
  *   - PilotSwarmWorker fails closed at start() on missing provider and refuses late registerComputeProvider() after start();
- *     a start that fails after validation can be retried, and concurrent starts share one outcome.
+ *     a start that fails after validation can be retried, and concurrent starts share one outcome; a worker whose compute providers
+ *     stop() disposed does not start again.
  *
  * Run: node --test test/unit/compute-integration.test.mjs   (requires a prior build)
  */
@@ -327,9 +328,33 @@ test("PilotSwarmWorker: a start that fails after validation can be retried, and 
     assert.equal(second, first, "a concurrent start gets the start in progress");
     assert.throws(
         () => worker.registerComputeProvider({ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }),
-        /must be called before start\(\)/,
+        (err) => err instanceof ComputeTargetError && /must be called before start\(\)/.test(err.message),
     );
     open();
     await assert.rejects(first, /store unavailable \(shared\)/);
     assert.equal(calls, 3, "the shared start ran its body once");
+});
+
+test("PilotSwarmWorker: after stop() disposes its compute providers the worker does not start again; a worker without them does", async () => {
+    let disposed = 0;
+    const worker = new PilotSwarmWorker({
+        store: "sqlite::memory:",
+        computeTargets: [sampleTarget({ enabled: false })],
+        computeProviders: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"], async dispose() { disposed += 1; } }],
+    });
+    let calls = 0;
+    worker._createProvider = async () => { calls += 1; throw new Error("store unavailable"); };
+    await worker.stop();
+    assert.equal(disposed, 1);
+    await assert.rejects(
+        () => worker.start(),
+        (err) => err instanceof ComputeTargetError && /compute providers were disposed by stop\(\); create a new worker to start again/.test(err.message),
+    );
+    assert.equal(calls, 0, "refused before anything starts");
+
+    const plain = new PilotSwarmWorker({ store: "sqlite::memory:" });
+    plain._createProvider = async () => { calls += 1; throw new Error("store unavailable"); };
+    await plain.stop();
+    await assert.rejects(() => plain.start(), /store unavailable/);
+    assert.equal(calls, 1, "a worker without compute providers starts again after stop()");
 });
