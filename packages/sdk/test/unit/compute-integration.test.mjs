@@ -19,8 +19,8 @@
  *     neither runTurn's lossy replay and failure for missing state nor a state reset touches anything local for a session on a compute target;
  *   - a child spawned by a session on a compute target is created on that target;
  *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
- *     a start that fails after validation can be retried, and concurrent starts share one outcome; a worker whose compute providers
- *     stop() disposed does not start again.
+ *     a start that fails after validation can be retried, and concurrent starts share one outcome; a start whose runtime fails to start
+ *     keeps its compute providers and can be retried; a worker whose compute providers stop() disposed does not start again.
  *
  * Run: node --test test/unit/compute-integration.test.mjs   (requires a prior build)
  */
@@ -740,6 +740,37 @@ test("PilotSwarmWorker: after stop() disposes its compute providers the worker d
     await plain.stop();
     await assert.rejects(() => plain.start(), /store unavailable/);
     assert.equal(calls, 1, "a worker without compute providers starts again after stop()");
+});
+
+test("PilotSwarmWorker: a start whose runtime fails to start keeps its compute providers and can be retried; stop() disposes them", async () => {
+    let disposed = 0;
+    const worker = new PilotSwarmWorker({
+        store: "sqlite::memory:",
+        computeTargets: [sampleTarget({ enabled: false })],
+        computeProviders: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"], async dispose() { disposed += 1; } }],
+    });
+    // The runtime-start step, after the compute check and the stores: the runtime refuses its first start.
+    let starts = 0;
+    const runtime = {
+        async start() { starts += 1; if (starts === 1) throw new Error("runtime start failed"); },
+        async shutdown() {},
+    };
+    worker._buildRuntime = async function () { this.runtime = runtime; };
+    await assert.rejects(() => worker.start(), /runtime start failed/);
+    assert.equal(worker.isStarted, false);
+    assert.equal(disposed, 0, "the failed start's cleanup keeps the compute providers");
+
+    await worker.start();
+    assert.equal(worker.isStarted, true, "the retried start succeeds");
+    assert.equal(starts, 2);
+    assert.equal(disposed, 0);
+
+    await worker.stop();
+    assert.equal(disposed, 1, "a caller's stop() disposes them");
+    await assert.rejects(
+        () => worker.start(),
+        (err) => err instanceof ComputeTargetError && /compute providers were disposed by stop\(\)/.test(err.message),
+    );
 });
 
 test("destroySession: a provider is told only about a deleted session, with the target its stored creation config names", async () => {

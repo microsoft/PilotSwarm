@@ -828,7 +828,12 @@ export class PilotSwarmWorker {
         // Workflow tools are available again after a stop of this worker (E1-R4).
         this.sessionManager.startWorkflowTools();
         this.sessionManager.startGeneration();
+        await this._buildRuntime();
+        await this._startRuntime();
+    }
 
+    /** Opens the stores and builds the runtime with its activities, orchestrations and tools; _startRuntime starts it. */
+    private async _buildRuntime(): Promise<void> {
         const trace = this.config.traceWriter ?? (() => {});
         const store = this.config.store;
         const storage = resolveStorageConfig({ options: this.config });
@@ -1353,7 +1358,10 @@ export class PilotSwarmWorker {
             },
         });
         this.registerTools([listAgentsTool]);
+    }
 
+    /** Starts the built runtime, then the worker's timers and system agents. */
+    private async _startRuntime(): Promise<void> {
         // Runtime.start resolves after native initialization; dispatch continues
         // in the background. Await it so stop cannot close the catalog while a
         // delayed native start is still creating dispatchers against that store.
@@ -1361,7 +1369,8 @@ export class PilotSwarmWorker {
         try {
             await this._runtimeStartup;
         } catch (err) {
-            if (!this._stopRequested) await this.stop();
+            // A failed start closes what it opened but keeps its compute providers, so start() can be retried; only a caller's stop() disposes them.
+            if (!this._stopRequested) await this._teardown(false);
             throw err;
         }
         if (this._stopRequested) return;
@@ -1403,6 +1412,14 @@ export class PilotSwarmWorker {
     }
 
     async stop(): Promise<void> {
+        await this._teardown(true);
+    }
+
+    /**
+     * Stops the runtime and closes what start() opened. `disposeComputeProviders` is false only for the cleanup of a start that failed: a stop()
+     * disposes the providers, and the worker cannot start again.
+     */
+    private async _teardown(disposeComputeProviders: boolean): Promise<void> {
         this._stopRequested = true;
         // Before the runtime drain: a turn the drain cancels from here on is cut, not saved (session-proxy runTurn).
         this.sessionManager.beginDrain();
@@ -1445,7 +1462,7 @@ export class PilotSwarmWorker {
         // while the catalog/provider it uses are still open.
         await this._providerReconciliation;
         await this.sessionManager.shutdown();
-        if (this._computeRegistry) {
+        if (disposeComputeProviders && this._computeRegistry) {
             // A disposed provider is never used again: a later start() of this worker is refused.
             if (this._computeRegistry.hasProviders()) this._computeProvidersDisposed = true;
             let disposeTimer: ReturnType<typeof setTimeout> | undefined;
