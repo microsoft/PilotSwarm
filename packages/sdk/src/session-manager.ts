@@ -100,8 +100,8 @@ const COPILOT_CLIENT_SHUTDOWN_TIMEOUT_MS = 10_000;
 // The wait for a dropped handle's disconnect when its local files are not published (its runtime may be gone).
 const UNPUBLISHED_DESTROY_DEADLINE_MS = 5_000;
 /**
- * How long the worker waits for a remote runtime's disconnect (a release, a destroy, an invalidation, a stale handle) and for the delete of the native
- * session the remote held before a fresh one; past it the call settles in the background.
+ * How long the worker waits for a remote runtime's disconnect (a release, a destroy, an invalidation, a stale handle), past which the disconnect
+ * settles in the background, and for the delete of the native session the remote held before a fresh one, past which the turn fails for a retry.
  */
 const REMOTE_RELEASE_DISCONNECT_DEADLINE_MS = 5_000;
 /**
@@ -2486,19 +2486,25 @@ export class SessionManager {
     }
 
     /**
-     * Delete the native session a remote runtime holds for `sessionId`, before a fresh one is created on it. Best effort: a client without the call
-     * is skipped, and a delete that fails or does not answer within the release deadline is left to settle in the background. Never throws.
+     * Delete the native session a remote runtime holds for `sessionId`, before a fresh one is created on it. A client without the call is skipped,
+     * and a delete that fails (the remote answered) goes on to the create. A delete that does not answer within the release deadline may still run
+     * after a create and remove the fresh session, so it fails the turn with a retryable REMOTE_RUNTIME_UNAVAILABLE and no create is sent.
      */
     private async _deleteRemoteNativeSession(sessionId: string, client: CopilotClient, trace?: SessionTraceWriter): Promise<void> {
         if (typeof client.deleteSession !== "function") return;
         const deleting = Promise.resolve().then(() => client.deleteSession(sessionId));
+        let unanswered = false;
         try {
-            await withWorkspaceDeadline(deleting, "remote delete", this.remoteReleaseDeadlineMs);
+            await withinDeadline(deleting, "remote delete", this.remoteReleaseDeadlineMs, () => { unanswered = true; });
             emitSessionManagerTrace(sessionId, "remote runtime: deleted the native session the remote held, before a fresh one", { trace });
         } catch (error: unknown) {
             deleting.catch(() => {});
             emitSessionManagerTrace(sessionId, `remote runtime: the native session the remote held was not deleted: ${normalizeError(error).message.slice(0, 200)}`,
                 { trace, level: "warn" });
+            if (unanswered) {
+                throw new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE",
+                    "the remote runtime did not answer the delete of this session's earlier conversation; the turn is retried", { terminal: false, cause: error });
+            }
         }
     }
 
