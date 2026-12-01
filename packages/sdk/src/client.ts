@@ -356,6 +356,10 @@ export class PilotSwarmClient {
             throw Object.assign(new Error(`Session ${sessionId} already exists as a workflow session; no session was created.`),
                 { code: "SESSION_EXISTS", status: 409 });
         }
+        // A catalog that does not keep the target would let the session run on a worker: refused before any handle or local config exists.
+        if (computeTarget && (createdConfig?.computeTarget as { targetId?: unknown } | undefined)?.targetId !== computeTarget.targetId) {
+            throw new ComputeTargetError(`the session catalog did not store the compute target of session ${sessionId}; the session is not started`);
+        }
         if (fullConfig) this.sessionConfigs.set(sessionId, fullConfig);
         if (resolved) {
             await this._catalog.recordEvents(sessionId, [{

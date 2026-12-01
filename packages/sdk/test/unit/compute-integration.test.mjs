@@ -1,8 +1,8 @@
 /**
  * Focused integration unit tests for PR 1 compute wiring across PilotSwarmClient, SessionManager, and PilotSwarmWorker:
- *   - createSession validates & persists computeTarget in creationConfig and rejects computeTarget + workspace, and the catalog
- *     refuses a target it cannot store and any change of placement once a row exists, even a row a create without a target inserted
- *     while it ran;
+ *   - createSession validates & persists computeTarget in creationConfig, rejects computeTarget + workspace and a catalog that drops the
+ *     target, and the catalog refuses a target it cannot store and any change of placement once a row exists, even a row a create
+ *     without a target inserted while it ran;
  *   - resumeSession and the send's merge refuse changing or adding computeTarget, and every path refuses a target with a worker
  *     workspace, default folders or working directory (createSessionForAgent included);
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
@@ -140,6 +140,27 @@ test("PilotSwarmClient.createSession persists computeTarget and resumeSession en
         ComputeTargetError,
     );
     assert.equal(withoutCreationConfig.rows.has("sess-no-config-store"), false);
+});
+
+test("PilotSwarmClient.createSession: a catalog that does not store the compute target is refused, and no local config is kept", async () => {
+    const catalog = fakeCatalog();
+    const store = catalog.createSession;
+    // A custom catalog that drops a field it does not know.
+    catalog.createSession = async (sessionId, opts = {}) => {
+        const { computeTarget: _dropped, ...kept } = opts.creationConfig ?? {};
+        return store(sessionId, { ...opts, creationConfig: kept });
+    };
+    const client = new PilotSwarmClient({ store: "sqlite::memory:" });
+    client._catalog = catalog;
+    await assert.rejects(
+        () => client.createSession({ sessionId: "s-dropped", computeTarget: { targetId: "target-remote-1" } }),
+        (err) => err instanceof ComputeTargetError
+            && err.message === "COMPUTE_TARGET_INVALID: the session catalog did not store the compute target of session s-dropped; the session is not started",
+    );
+    assert.equal(client.sessionConfigs.has("s-dropped"), false);
+    // The same catalog still creates a session without a target.
+    const local = await client.createSession({});
+    assert.ok(catalog.rows.has(local.sessionId));
 });
 
 test("PilotSwarmClient: a compute target never comes with a worker workspace, default folders or working directory", async () => {
