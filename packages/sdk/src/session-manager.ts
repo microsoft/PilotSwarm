@@ -4108,7 +4108,7 @@ export class SessionManager {
             // Turn 0 and the first turn of an epoch always start a fresh conversation, whatever the binding says the remote holds. A later turn
             // resumes (a binding that says the remote lost the conversation was refused above).
             const freshStart = turnIndex === 0 || epochStart;
-            const resumeRemote = freshStart ? false : (remoteRuntime.resume ?? (turnIndex != null && turnIndex > 0));
+            const resumeRemote = freshStart ? false : remoteRuntime.resume;
             // A remote that still holds the session's native session has it deleted first, as a local reset does, so the fresh one replaces it.
             if (freshStart && remoteRuntime.resume === true) await this._deleteRemoteNativeSession(sessionId, remoteRuntime.binding.client, trace);
             emitSessionManagerTrace(sessionId, `remote runtime: ${resumeRemote ? "native resume" : "native create"} turnIndex=${turnIndex ?? "unknown"} epoch=${transcriptEpoch}`, { trace });

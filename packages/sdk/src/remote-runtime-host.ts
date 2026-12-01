@@ -14,7 +14,7 @@ export interface RemoteRuntimeEntry {
     readonly binding: RemoteRuntimeBinding;
     readonly token: RemoteRuntimeBindingToken;
     readonly targetId: string;
-    readonly resume?: boolean;
+    readonly resume: boolean;
 }
 
 /** A session's model grant and the binding it was made for: it lasts no longer than that binding. */
@@ -48,8 +48,9 @@ export class RemoteRuntimeHost {
         const targetId = options?.targetId;
         const resume = options?.resume;
         if (typeof sessionId !== "string" || !sessionId || typeof targetId !== "string" || !COMPUTE_TARGET_ID_PATTERN.test(targetId)
-            || (resume !== undefined && typeof resume !== "boolean")) {
-            throw new RemoteRuntimeError("REMOTE_RUNTIME_INVALID", "a remote runtime binding needs a session id and the opaque id of its compute target");
+            || typeof resume !== "boolean") {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_INVALID",
+                "a remote runtime binding needs a session id, the opaque id of its compute target and whether the remote holds the conversation (resume)");
         }
         if (this.bindings.has(sessionId)) {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_BOUND", "a remote runtime is already bound for this session", { terminal: false });
@@ -58,7 +59,7 @@ export class RemoteRuntimeHost {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_BOUND", "this remote runtime is already bound to another session", { terminal: false });
         }
         const token: RemoteRuntimeBindingToken = Symbol(`remote-runtime:${sessionId}`);
-        this.bindings.set(sessionId, { binding, token, targetId, ...(resume !== undefined ? { resume } : {}) });
+        this.bindings.set(sessionId, { binding, token, targetId, resume });
         this.boundClients.set(binding.client, sessionId);
         return token;
     }
