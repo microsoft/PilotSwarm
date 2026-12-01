@@ -2065,8 +2065,13 @@ export class PgSessionCatalog implements SessionCatalog {
                 // The create procedure locks even a conflicting row. Keep a workflow's
                 // first grant/input immutable across concurrent creates and retries,
                 // and never overwrite an existing session's computeTarget placement.
-                const { rows } = await client.query(
-                    `SELECT creation_config FROM "${this.sql.schema}".sessions WHERE session_id = $1 FOR UPDATE`,
+                // A create that names a target also reads whether this transaction
+                // wrote the row: a create that names none takes no advisory lock, so
+                // it can insert the row after the read above found none.
+                const { rows } = await client.query(incomingTargetId === null
+                    ? `SELECT creation_config FROM "${this.sql.schema}".sessions WHERE session_id = $1 FOR UPDATE`
+                    : `SELECT creation_config, xmin::text::bigint = txid_current() % 4294967296 AS written_here
+                         FROM "${this.sql.schema}".sessions WHERE session_id = $1 FOR UPDATE`,
                     [sessionId],
                 );
                 const existingConfig = rows[0]?.creation_config ?? null;
@@ -2074,8 +2079,10 @@ export class PgSessionCatalog implements SessionCatalog {
                     await client.query("ROLLBACK");
                     return;
                 }
-                // A stored config means the row existed before this create, which has not written its own config yet.
-                const existing = rowExisted || existingConfig ? { creationConfig: existingConfig } : null;
+                // The row existed before this create when the locked read found it, when it holds a config (this create has not written its own
+                // yet), or when another transaction wrote it.
+                const existed = rowExisted || existingConfig !== null || rows[0]?.written_here === false;
+                const existing = existed ? { creationConfig: existingConfig } : null;
                 if (useCreationConfig && createChangesComputePlacement(existing, opts!.creationConfig)) {
                     await client.query("ROLLBACK");
                     throw new ComputeTargetError(`session ${sessionId} cannot change or add a compute target after it is created`);
