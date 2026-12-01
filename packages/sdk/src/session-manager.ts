@@ -4367,10 +4367,12 @@ export class SessionManager {
      * Destroy the in-memory ManagedSession only — disk state untouched.
      * Used by the lifecycle preamble before overwriting local files with a
      * hydrated snapshot (a warm session bound to the old files must not
-     * survive the swap). Caller holds the per-session run-turn lock.
+     * survive the swap). Caller holds the per-session run-turn lock. A remote
+     * runtime's handle is forgotten and its disconnect bounded, as a release does.
      */
     async dropWarmSession(sessionId: string): Promise<void> {
         const existing = this.sessions.get(sessionId);
+        if (existing?.remoteRuntime) return this._forgetRemoteWarmSession(sessionId, "a drop");
         if (existing) {
             await this._cancelSessionShells(sessionId, existing, "a hydrate");
             try { await existing.destroy(); } catch {}

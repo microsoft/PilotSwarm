@@ -8,8 +8,8 @@
  *     config stored on the worker (its reset, image check, delegation and workspace check are local);
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
  *     scopes remote model grants per session, clears bindings on shutdown(), and never tells a compute provider about a destroy;
- *   - a release forgets only its own turn's warm session and waits for a hung disconnect no longer than its deadline, as a later open, a destroy
- *     and an invalidation do; an open whose binding ends (a shutdown, a release) while it opens publishes no warm session; a model grant ends
+ *   - a release forgets only its own turn's warm session and waits for a hung disconnect no longer than its deadline, as a later open, a destroy,
+ *     an invalidation and a drop do; an open whose binding ends (a shutdown, a release) while it opens publishes no warm session; a model grant ends
  *     with its binding and with an open that fails after it; a native create or resume that does not answer within its deadline fails for a
  *     retry, frees the session and never publishes what it opens later; a binding opened for one compute target is refused to a session on another;
  *   - a model grant holds the model the worker resolved for the turn and its provider's API version, and a session that names no model gets none;
@@ -608,7 +608,7 @@ test("SessionManager: an open whose binding ends while its native session opens 
     }
 });
 
-test("SessionManager: a remote handle whose disconnect hangs holds a later open, a destroy or an invalidation no longer than its deadline", async () => {
+test("SessionManager: a remote handle whose disconnect hangs holds a later open, a destroy, an invalidation or a drop no longer than its deadline", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-stale-"));
     try {
         const manager = remoteManager(tmpDir);
@@ -633,11 +633,18 @@ test("SessionManager: a remote handle whose disconnect hangs holds a later open,
         assert.equal(await grantState(manager, "s-stale"), "none");
 
         // An invalidation with no deadline of its own gets the remote one.
-        manager.bindRemoteRuntime("s-stale", { client: fakeRemoteClient("c2", log, { disconnect: hung }) }, { targetId: "target-remote-1", resume: true });
+        const token = manager.bindRemoteRuntime("s-stale", { client: fakeRemoteClient("c2", log, { disconnect: hung }) }, { targetId: "target-remote-1", resume: true });
         await manager.getOrCreate("s-stale", REMOTE_TARGET, { turnIndex: 2 });
         assert.equal(await within(manager.invalidateWarmSession("s-stale")), true, "a hung disconnect does not hold an invalidation");
         assert.equal(manager.get("s-stale"), null);
         assert.deepEqual(log, ["disconnect:c1", "disconnect:c1", "disconnect:c2"]);
+
+        // A drop of the warm session (a failed open of the next turn, a hydrate) neither.
+        await manager.getOrCreate("s-stale", REMOTE_TARGET, { turnIndex: 3 });
+        assert.equal(await within(manager.dropWarmSession("s-stale")), true, "a hung disconnect does not hold a drop");
+        assert.equal(manager.get("s-stale"), null);
+        assert.deepEqual(log, ["disconnect:c1", "disconnect:c1", "disconnect:c2", "disconnect:c2"]);
+        await manager.releaseRemoteRuntime("s-stale", token);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
