@@ -1690,6 +1690,11 @@ export function createSessionManagerProxy(
     };
 }
 
+/** Capturing a child's tools runs the parent's session on this worker, which a session on a compute target never does. */
+function computeTargetCaptureRefusal(): ComputeTargetError {
+    return new ComputeTargetError("capturing the tools of a session on a compute target is not supported; no child was created");
+}
+
 /** How long the catalog reads that decide a deleted session's compute release may take. */
 const COMPUTE_RELEASE_READ_DEADLINE_MS = 5_000;
 
@@ -6445,6 +6450,9 @@ export function registerActivities(
         grant?: import("./tool-grant.js").CapabilityToolGrant; tools?: import("./tool-grant.js").ToolCeiling;
         agent: ResolvedAgentDefinition | null; legacyToolNames?: boolean;
     }) => {
+        // A session on a compute target runs on a remote runtime: this worker never attaches its folders or reconciles its stored
+        // state to capture its tools. Refused before any folder, store or snapshot work (again below for a config read from the catalog).
+        if (input.parentConfig?.computeTarget !== undefined) throw computeTargetCaptureRefusal();
         // I9 Check 4: enforce stored-chain effectiveLevel at the top of the capture activity (covering warm and cold
         // parents alike) so orchestration/agents.ts stays byte-identical with no orchestration version bump.
         const store = catalog?.workflowStore?.();
@@ -6467,6 +6475,7 @@ export function registerActivities(
                 // Older scheduled captures lack parentConfig; never substitute the child's config or an unrestricted default.
                 const config = input.parentConfig ?? await catalog?.getSessionCreationConfig?.(input.parentSessionId);
                 if (!config) throw new CapabilityGrantError("The parent's configuration is unavailable. No child was created.");
+                if ((config as { computeTarget?: unknown }).computeTarget !== undefined) throw computeTargetCaptureRefusal();
                 const turnIndex = input.parentContext?.turnIndex ?? parent.currentIteration ?? 0;
                 const transcriptEpoch = input.parentContext?.transcriptEpoch ?? parent.transcriptEpoch ?? 0;
                 if (turnIndex <= 0 && (fs.existsSync(path.join(sessionManager.getSessionStateDir(), input.parentSessionId))
@@ -6691,9 +6700,20 @@ export function registerActivities(
         activityCtx: any,
         input: { sessionId: string; workspace: import("./types.js").SessionWorkspace; revision: number; turnIndex: number; previous?: import("./types.js").SessionWorkspace | null },
     ): Promise<{ ok: true; path: string | null; extras: Array<{ name: string; path: string; readOnly?: boolean }> } | { ok: false; code: string; message: string }> => {
-        const row = catalog
-            ? await cmsRetryBestEffort(`checkWorkspace.getSession session=${input.sessionId}`, () => catalog!.getSession(input.sessionId), (msg) => activityCtx.traceInfo?.(msg))
-            : null;
+        const [row, creationConfig] = await Promise.all([
+            catalog
+                ? cmsRetryBestEffort(`checkWorkspace.getSession session=${input.sessionId}`, () => catalog!.getSession(input.sessionId), (msg) => activityCtx.traceInfo?.(msg))
+                : null,
+            catalog?.getSessionCreationConfig
+                ? cmsRetryBestEffort(`checkWorkspace.getSessionCreationConfig session=${input.sessionId}`,
+                    () => catalog!.getSessionCreationConfig!(input.sessionId), (msg) => activityCtx.traceInfo?.(msg))
+                : null,
+        ]);
+        // A session on a compute target takes no folder of this worker: refused before the workspace provider is called.
+        if (creationConfig?.computeTarget !== undefined) {
+            activityCtx.traceInfo?.(`[checkWorkspace] session=${input.sessionId} refused: it runs on a compute target`);
+            return { ok: false, code: "COMPUTE_TARGET_INVALID", message: "this session runs on a compute target and cannot take a local session workspace" };
+        }
         // Only what the change adds or moves: a kept folder is attached by
         // every turn, and one that is down must not block an unrelated change
         // (section 4.10).
