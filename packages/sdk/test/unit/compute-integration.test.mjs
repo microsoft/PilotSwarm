@@ -1735,11 +1735,14 @@ test("runTurn: a session on a compute target is never replayed, reset or failed 
             async () => ({ type: "error", message: "Connection is closed", transportLoss: true }),
             async () => ({ type: "error", message: "Connection is disposed", transportLoss: true }),
             async () => { throw new Error("Connection is disposed"); },
+            // The same words without the transport-loss flag: the inactivity watchdog, and a session error.
+            async () => ({ type: "error", message: "No events from the Copilot CLI subprocess for 300s — connection is closed or the subprocess is wedged; treating the turn as lost." }),
+            async () => ({ type: "error", message: "Execution failed: Connection is closed" }),
         ]) {
             manager.getOrCreate = async () => { opens.push("open"); return { runTurn }; };
             await assert.rejects(run(), (err) => unavailable(err) && !/Connection is closed/i.test(err.message));
         }
-        assert.deepEqual(opens, ["resume", "open", "open", "open", "open", "open", "open", "open"], "one open per attempt: no recovery opens again");
+        assert.deepEqual(opens, ["resume", ...Array(9).fill("open")], "one open per attempt: no recovery opens again");
         noLocalRecovery();
 
         // A binding opened for another target settles the turn for good.
@@ -1751,6 +1754,47 @@ test("runTurn: a session on a compute target is never replayed, reset or failed 
         assert.equal(refused.retryable, false);
         assert.match(refused.message, /^REMOTE_RUNTIME_REFUSED: the remote runtime bound for this session was opened for another compute target/);
         assert.equal(fs.existsSync(path.join(tmpDir, "s-rec")), false, "nothing local was made for the session");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a cancelled attempt of a session on a compute target returns cancelled, not a retryable remote failure (#382)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-cancelled-"));
+    try {
+        const manager = remoteManager(tmpDir);
+        const calls = [];
+        const catalog = {
+            async getSession(id) { return { sessionId: id, owner: null, isSystem: false }; },
+            async recordEvents(_id, events) { calls.push(...events.map((event) => `event:${event.eventType}`)); },
+            async updateSession(_id, patch) { calls.push(`update:${patch.state ?? "fields"}`); },
+            async upsertSessionMetricSummary() { calls.push("metric-summary"); },
+        };
+        manager.resetSessionState = async () => { calls.push("resetSessionState"); };
+        manager.invalidateWarmSession = async () => { calls.push("invalidateWarmSession"); };
+        const handlers = new Map();
+        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, catalog);
+        let cancelled = false;
+        const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => cancelled };
+        manager.bindRemoteRuntime("s-cut", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
+        // The activity's lock is lost during the run, and the aborted run reports a lost remote conversation or transport.
+        for (const lost of [
+            { type: "error", message: "Connection is closed", transportLoss: true },
+            { type: "error", message: "Execution failed: Connection is closed" },
+            { type: "error", message: "Session not found: s-cut" },
+            { type: "error", message: "assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'" },
+        ]) {
+            cancelled = false;
+            let runs = 0;
+            manager.getOrCreate = async () => ({ async runTurn() { runs += 1; cancelled = true; return lost; } });
+            const result = await handlers.get("runTurn")(ctx, { sessionId: "s-cut", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 1 });
+            assert.equal(result.type, "cancelled", lost.message);
+            assert.equal(runs, 1, "no recovery runs the turn again");
+        }
+        for (const call of ["update:failed", "event:session.lossy_handoff", "event:system.message", "resetSessionState"]) {
+            assert.equal(calls.includes(call), false, `${call} for a cancelled attempt on a compute target`);
+        }
+        assert.equal(fs.existsSync(path.join(tmpDir, "s-cut")), false, "nothing local was made for the session");
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }

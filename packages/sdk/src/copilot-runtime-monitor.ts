@@ -309,6 +309,11 @@ export function isCopilotTransportLossMessage(message: unknown): boolean {
     return TRANSPORT_LOSS_PATTERNS.some((pattern) => pattern.test(message));
 }
 
+/** Whether the orchestration's connection-closed check (isCopilotConnectionClosedError) matches `message`. */
+export function isConnectionClosedMessage(message: unknown): boolean {
+    return CONNECTION_CLOSED_PATTERN.test(String(message || ""));
+}
+
 /**
  * A transport-loss message the orchestration's connection-closed check does not already match (a disposed
  * connection, for example), with that wording appended so it takes the same retry.
