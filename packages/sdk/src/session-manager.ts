@@ -1575,6 +1575,9 @@ export class SessionManager {
      * `known: false` means the catalog had no entry (BYOK model, catalog
      * fetch failure, no usable client, …) — callers must treat that as "no
      * vision" and degrade gracefully rather than guessing.
+     *
+     * A session on a compute target is answered from the declaration alone:
+     * no client of this worker is started or leased for it.
      */
     async getModelVisionInfo(modelRef?: string, opts?: { sessionId?: string }): Promise<{
         modelId: string;
@@ -1619,6 +1622,15 @@ export class SessionManager {
                 ...(Number.isFinite(declared.maxImages) ? { maxImages: Number(declared.maxImages) } : {}),
                 ...(Number.isFinite(declared.maxImageBytes) ? { maxImageBytes: Number(declared.maxImageBytes) } : {}),
             };
+        }
+
+        // A session on a compute target runs its model on the remote runtime,
+        // always through a model provider this worker brokers (a model of the
+        // Copilot catalog is refused there). That catalog belongs to a local
+        // runtime and credential, so it is not asked: the session's images go
+        // only to a model whose entry declares vision, as for any BYOK model.
+        if (opts?.sessionId && this._onComputeTarget(opts.sessionId)) {
+            return { modelId: sdkModelName, known: false, vision: false };
         }
 
         // Consult the catalog on the client that serves this session's turns:

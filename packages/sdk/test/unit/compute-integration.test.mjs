@@ -17,7 +17,8 @@
  *   - runTurn refuses a session whose compute target this worker does not have enabled for good, and for a retry on a worker with no targets;
  *   - the remote tool policy: a remote session is declared no workspace, load_agent or Workflow tool, and its handlers refuse an argument that
  *     names a worker path;
- *   - a session on a compute target starts and changes no Workflow and delegates no tools;
+ *   - a session on a compute target starts and changes no Workflow and delegates no tools, and its image turn starts no local client: its
+ *     images go only to a model whose catalog entry declares vision;
  *   - a remote conversation is created at turn 0 and at an epoch start, after a bounded, best-effort delete of the one the remote held, and only
  *     resumed later (a remote that lost it refuses the turn for a retry), a remote open that fails is a retryable REMOTE_RUNTIME_UNAVAILABLE, and
  *     neither runTurn's lossy replay and failure for missing state nor a state reset touches anything local for a session on a compute target;
@@ -1237,6 +1238,46 @@ test("runTurn: a session on a compute target starts and changes no Workflow thro
             { sessionId: "s-wf-turn", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 1 }), /the test ends the turn here/);
         assert.deepEqual(answers, Array(3).fill(`Error: ${REMOTE_WORKFLOW_REFUSAL}`));
         assert.deepEqual(captures, []);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: an image turn of a session on a compute target starts or leases no local client; its images follow the model's declared vision", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-image-"));
+    try {
+        const manager = remoteManager(tmpDir);
+        let localClients = 0;
+        manager.ensureClient = async () => { localClients += 1; throw new Error("no local client in this test"); };
+        manager.bindRemoteRuntime("s-img", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1" });
+        const sent = [];
+        manager.getOrCreate = async () => ({
+            async runTurn(prompt, opts) {
+                sent.push({ prompt, attachments: opts.attachments });
+                throw new Error("the test ends the turn here");
+            },
+        });
+        const handlers = new Map();
+        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, null);
+        await assert.rejects(handlers.get("runTurn")({ traceInfo() {}, traceWarn() {}, isCancelled: () => false }, {
+            sessionId: "s-img", prompt: "what is in the picture?", config: { ...REMOTE_TARGET, model: "remote-model" }, turnIndex: 1,
+            attachments: [{ filename: "pic.png", contentType: "image/png", sizeBytes: 10 }],
+        }), /the test ends the turn here/);
+        assert.equal(localClients, 0, "no local client is started or leased to look up the model's vision");
+        assert.equal(sent.length, 1);
+        assert.equal(sent[0].attachments, undefined);
+        assert.ok(sent[0].prompt.includes("[image attachment 'pic.png' omitted — model 'remote-model' does not support image input]"), sent[0].prompt);
+
+        // A model whose catalog entry declares vision is answered from the declaration, with no client either.
+        manager.setModelProviders({
+            defaultModel: undefined,
+            allProviders: [],
+            normalize: (ref) => ref,
+            getDescriptor: (ref) => (ref === "seeing-model" ? { modelName: "seeing-model", vision: { maxImages: 2 } } : undefined),
+        });
+        assert.deepEqual(await manager.getModelVisionInfo("seeing-model", { sessionId: "s-img" }), { modelId: "seeing-model", known: true, vision: true, maxImages: 2 });
+        assert.deepEqual(await manager.getModelVisionInfo("remote-model", { sessionId: "s-img" }), { modelId: "remote-model", known: false, vision: false });
+        assert.equal(localClients, 0);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
