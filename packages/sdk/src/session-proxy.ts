@@ -77,7 +77,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { ComputeTargetError, inheritedPlacementOptions, parseSessionComputeTargetRef } from "./compute-target.js";
 import { RemoteRuntimeError, isRemoteRuntimeError } from "./remote-runtime.js";
-import { REMOTE_CAPTURE_REFUSAL, REMOTE_WORKFLOW_REFUSAL } from "./remote-tool-policy.js";
+import { REMOTE_CAPTURE_REFUSAL, REMOTE_NAMED_AGENT_REFUSAL, REMOTE_WORKFLOW_REFUSAL } from "./remote-tool-policy.js";
 import { attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
 import { readTurnCommitFile, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
 import { LiveTurnControl } from "./turn-control.js";
@@ -4026,6 +4026,12 @@ export function registerActivities(
                     }
                     if (args.lock_title === true && !catalog) {
                         return "[SYSTEM: spawn_agent failed: session title storage is unavailable.]";
+                    }
+                    // A named child of a session on a compute target whose tools a spawn would capture has no form that works
+                    // (captureSpawnTools): refused before the agent is read, in words that name the form that does.
+                    if (toolCompositionTurn && args.agent_name && input.config?.computeTarget != null
+                        && await sessionManager.spawnCapturesTools(input.sessionId)) {
+                        return `[SYSTEM: spawn_agent failed — ${REMOTE_NAMED_AGENT_REFUSAL}]`;
                     }
                     // I9 depth rule: nothing goes past level 2; first Workflow is free; an agent step is at its Workflow's level.
                     const { childNestingLevel, maxNestingLevel } = spawnNesting(input.nestingLevel ?? 0, MAX_NESTING_LEVEL, workflowLineage);
