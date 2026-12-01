@@ -338,6 +338,8 @@ export class PilotSwarmClient {
         // A workflow session's id is refused below, before any local config,
         // event or handle exists for it.
         const configForRow = fullConfig ?? this.sessionConfigs.get(sessionId);
+        // A target create the read-back below refuses deletes the row it wrote, never one that was there before it (or may have been).
+        const rowBefore = computeTarget ? await this._catalog.getSession(sessionId).then((row) => row != null, () => true) : false;
         await this._catalog.createSession(sessionId, {
             ...(config?.childBudget && config.parentSessionId ? { childBudget: config.childBudget } : {}),
             ...(config?.refuseDeleted ? { refuseDeleted: true } : {}),
@@ -370,6 +372,10 @@ export class PilotSwarmClient {
         }
         // A catalog that does not keep the target would let the session run on a worker: refused before any handle or local config exists.
         if (computeTarget && (createdConfig?.computeTarget as { targetId?: unknown } | undefined)?.targetId !== computeTarget.targetId) {
+            // Its row names no target, so a later resume and send would run it on a worker. Best effort: a failed delete never hides this refusal.
+            if (!rowBefore) {
+                try { await this._catalog.softDeleteSession(sessionId); } catch {}
+            }
             throw new ComputeTargetError(`the session catalog did not store the compute target of session ${sessionId}; the session is not started`);
         }
         if (fullConfig) this.sessionConfigs.set(sessionId, fullConfig);
