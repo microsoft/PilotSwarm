@@ -36,7 +36,7 @@ function sampleProvider(overrides = {}) {
 }
 
 test("parseComputeTarget: freezes the target and keeps only its own policy's settings block, as plain JSON it does not read", () => {
-    const parsed = parseComputeTarget(sampleTarget({ name: "ignored", class: "shared" }));
+    const parsed = parseComputeTarget(sampleTarget());
     assert.deepEqual(Object.keys(parsed).sort(), ["config", "displayName", "enabled", "id", "kind", "statePolicy"]);
     assert.equal(parsed.id, "target-alpha-1");
     assert.equal(parsed.statePolicy, "store-owned");
@@ -54,6 +54,16 @@ test("parseComputeTarget: freezes the target and keeps only its own policy's set
     assert.throws(() => parseComputeTarget(sampleTarget({ displayName: 7 })), ComputeTargetError);
     assert.throws(() => parseComputeTarget(sampleTarget({ statePolicy: "unsupported" })), ComputeTargetError);
     assert.throws(() => parseComputeTarget(sampleTarget({ kind: "UPPER_BAD" })), ComputeTargetError);
+});
+
+test("parseComputeTarget: refuses a top-level key that is not a target field, such as a misspelt settings block", () => {
+    for (const extra of [{ name: "alpha" }, { class: "shared" }, { storeOwnd: {} }, { Config: {} }, { targetId: "target-alpha-1" }]) {
+        const key = Object.keys(extra)[0];
+        assert.throws(() => parseComputeTarget(sampleTarget(extra)), (err) => err instanceof ComputeTargetError && err.message.includes(`"${key}"`), key);
+        assert.throws(() => new ComputeRegistry({ targets: [sampleTarget(extra)] }), ComputeTargetError, key);
+    }
+    const all = parseComputeTarget(sampleTarget({ storeOwned: { maxArchiveBytes: 1 } }));
+    assert.deepEqual(Object.keys(all).sort(), ["config", "displayName", "enabled", "id", "kind", "statePolicy", "storeOwned"]);
 });
 
 test("ComputeRegistry: routes multiple target kinds to their matching providers and ignores disabled targets", () => {
