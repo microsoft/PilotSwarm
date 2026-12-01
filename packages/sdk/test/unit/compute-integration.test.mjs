@@ -17,6 +17,7 @@
  *   - a session on a compute target starts and changes no Workflow and delegates no tools;
  *   - a remote conversation is created at turn 0 and at an epoch start, a remote open that fails is a retryable REMOTE_RUNTIME_UNAVAILABLE, and
  *     neither runTurn's lossy replay and failure for missing state nor a state reset touches anything local for a session on a compute target;
+ *   - a child spawned by a session on a compute target is created on that target;
  *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
  *     a start that fails after validation can be retried, and concurrent starts share one outcome; a worker whose compute providers
  *     stop() disposed does not start again.
@@ -1155,5 +1156,35 @@ test("resetSessionState: a session on a compute target only forgets its warm han
         assert.equal(fs.readFileSync(path.join(dir, "marker"), "utf8"), "kept");
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("spawnChildSession: a child of a session on a compute target is created on that target, with no worker folders", async () => {
+    const created = [];
+    const saved = { start: PilotSwarmClient.prototype.start, stop: PilotSwarmClient.prototype.stop, createSession: PilotSwarmClient.prototype.createSession };
+    PilotSwarmClient.prototype.start = async function () {};
+    PilotSwarmClient.prototype.stop = async function () {};
+    PilotSwarmClient.prototype.createSession = async function (opts) { created.push(opts); return { async send() {} }; };
+    try {
+        const manager = new SessionManager(undefined, null, {}, os.tmpdir());
+        const handlers = new Map();
+        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, null, undefined, "sqlite::memory:");
+        const spawnChild = (config) => handlers.get("spawnChildSession")({ traceInfo() {} }, { parentSessionId: "p-1", config, task: "do it" });
+        const folders = { workspaceDefaults: { home: { root: "home", required: false } }, workingDirectory: "/worker/dir" };
+
+        await spawnChild({ ...REMOTE_TARGET, ...folders });
+        assert.deepEqual(created[0].computeTarget, REMOTE_TARGET.computeTarget);
+        assert.equal(created[0].workspaceDefaults, undefined);
+        assert.equal(created[0].workingDirectory, undefined);
+        await assert.rejects(spawnChild({ ...REMOTE_TARGET, workspace: { root: "git", folder: "repo" } }), ComputeTargetError);
+        assert.equal(created.length, 1, "refused before the child is created");
+
+        // A local parent's child takes its folders, as before.
+        await spawnChild(folders);
+        assert.equal(created[1].computeTarget, undefined);
+        assert.deepEqual(created[1].workspaceDefaults, folders.workspaceDefaults);
+        assert.equal(created[1].workingDirectory, "/worker/dir");
+    } finally {
+        Object.assign(PilotSwarmClient.prototype, saved);
     }
 });
