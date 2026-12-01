@@ -154,6 +154,25 @@ export function parseSessionComputeTargetRef(value: unknown): Readonly<SessionCo
 }
 
 /**
+ * @internal Refuses a session config that names a compute target together with a folder of the worker: a session workspace, folder defaults (null,
+ * for none, is allowed) or a working directory. A session on a compute target runs there and takes no worker folder.
+ */
+export function assertComputeTargetPlacement(config: {
+    computeTarget?: unknown; workspace?: unknown; workspaceDefaults?: unknown; workingDirectory?: unknown;
+} | null | undefined): void {
+    if (config?.computeTarget === undefined) return;
+    if (config.workspace) {
+        throw new ComputeTargetError("a session cannot configure both a compute target and a local session workspace");
+    }
+    if (config.workspaceDefaults !== undefined && config.workspaceDefaults !== null) {
+        throw new ComputeTargetError("a session on a compute target cannot take the worker's default folders");
+    }
+    if (config.workingDirectory) {
+        throw new ComputeTargetError("a session on a compute target cannot take a working directory on the worker");
+    }
+}
+
+/**
  * @internal Where a session created from `config` runs, as createSession options. A session that starts another (a child, or an agent session it creates)
  * passes it on through this one function. With a compute target, the new session takes that target alone: the worker's folder defaults and working
  * directory are dropped, and a workspace is refused, as createSession refuses it. Without one, it takes its folders.

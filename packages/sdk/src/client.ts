@@ -44,7 +44,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
-import { ComputeTargetError, parseSessionComputeTargetRef } from "./compute-target.js";
+import { ComputeTargetError, assertComputeTargetPlacement, parseSessionComputeTargetRef, type SessionComputeTargetRef } from "./compute-target.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
@@ -266,11 +266,9 @@ export class PilotSwarmClient {
             workspace = checked.workspace;
         }
 
-        // Compute targets: validate before any CMS write and reject incompatible local workspaces up front.
+        // Compute targets: validate before any CMS write and reject a worker workspace, default folders or working directory up front.
         const computeTarget = parseSessionComputeTargetRef(config?.computeTarget);
-        if (computeTarget && workspace) {
-            throw new ComputeTargetError("a session cannot configure both a compute target and a local session workspace");
-        }
+        assertComputeTargetPlacement({ computeTarget, workspace, workspaceDefaults: config?.workspaceDefaults, workingDirectory: config?.workingDirectory });
         // The target lives only in the durable creation config: a catalog that cannot store one refuses it here. A database that predates the
         // creation config refuses it in its createSession, before the insert.
         if (computeTarget && typeof this._catalog.getSessionCreationConfig !== "function") {
@@ -406,6 +404,8 @@ export class PilotSwarmClient {
         visibility?: SessionVisibility | null;
         /** Session workspaces: the working folder, { root, folder? }. */
         workspace?: SessionWorkspace | { root: string; folder?: string } | null;
+        /** The compute target the session runs on, as createSession takes it (no workspace with it). */
+        computeTarget?: SessionComputeTargetRef;
     }): Promise<PilotSwarmSession> {
         // Validate the agent exists and is non-system
         const allowed = this._allowedAgentNames;
@@ -428,6 +428,7 @@ export class PilotSwarmClient {
             groupId: opts?.groupId ?? null,
             visibility: opts?.visibility ?? null,
             ...(opts?.workspace != null ? { workspace: opts.workspace } : {}),
+            ...(opts?.computeTarget !== undefined ? { computeTarget: opts.computeTarget } : {}),
         });
 
         // Set agent metadata in CMS (agentId + prefixed title)
@@ -573,16 +574,22 @@ export class PilotSwarmClient {
                 { code: "WORKFLOW_SESSION_NOT_CONVERSATIONAL", status: 409 },
             );
         }
-        if (config?.computeTarget !== undefined) {
+        // A session's placement is fixed at creation: a resume may repeat its compute target, never change or add one, and a session on a
+        // target takes no worker workspace, default folders or working directory.
+        if (config && (config.computeTarget !== undefined || config.workspace || config.workspaceDefaults != null || config.workingDirectory)) {
             const requestedTarget = parseSessionComputeTargetRef(config.computeTarget);
             const storedCreation = this._catalog.getSessionCreationConfig
                 ? await this._catalog.getSessionCreationConfig(sessionId).catch(() => null)
                 : null;
             const existingTargetId = (storedCreation as SerializableSessionConfig | null)?.computeTarget?.targetId
                 ?? this.sessionConfigs.get(sessionId)?.computeTarget?.targetId;
-            if (persisted && existingTargetId !== requestedTarget?.targetId) {
+            if (requestedTarget && persisted && existingTargetId !== requestedTarget.targetId) {
                 throw new ComputeTargetError(`session ${sessionId} cannot change or add a compute target after it is created`);
             }
+            assertComputeTargetPlacement({
+                ...config,
+                computeTarget: requestedTarget ?? (existingTargetId !== undefined ? { targetId: existingTargetId } : undefined),
+            });
         }
         if (config) {
             this.sessionConfigs.set(sessionId, config);
@@ -1030,11 +1037,13 @@ export class PilotSwarmClient {
 
         const cmsRow = await this._catalog.getSession(sessionId);
         {
+            let storedUnreadable = false;
             const stored = this._catalog.getSessionCreationConfig
                 ? await this._catalog.getSessionCreationConfig(sessionId).catch(error => {
                     // Missing legacy metadata is supported; an unreadable start
                     // record cannot silently reset a persisted delegation budget.
                     if (!this.activeOrchestrations.has(sessionId)) throw error;
+                    storedUnreadable = true;
                     return null;
                 })
                 : null;
@@ -1055,16 +1064,13 @@ export class PilotSwarmClient {
                 ...(storedSessionConfig as SerializableSessionConfig),
                 ...overrides,
             };
-            // A session's compute target is fixed at creation: a later config may repeat it, never change or add it.
+            // A session's compute target is fixed at creation, where it is stored: a later config may repeat it, but never change it or add one
+            // to a session whose stored config names none. A session on a target takes no worker workspace, default folders or working directory.
             const storedTarget = (storedSessionConfig as SerializableSessionConfig).computeTarget;
-            if (overrides.computeTarget !== undefined) {
-                if (stored && storedTarget?.targetId !== overrides.computeTarget.targetId) {
-                    throw new ComputeTargetError(`session ${sessionId} cannot change its compute target after it is created`);
-                }
-                if (!stored && cmsRow && this._catalog.getSessionCreationConfig && !this.sessionConfigs.has(sessionId)) {
-                    throw new ComputeTargetError(`session ${sessionId} cannot add a compute target after it is created`);
-                }
+            if (overrides.computeTarget !== undefined && !storedUnreadable && storedTarget?.targetId !== overrides.computeTarget.targetId) {
+                throw new ComputeTargetError(`session ${sessionId} cannot change or add a compute target after it is created`);
             }
+            assertComputeTargetPlacement(merged);
             // A partial resume may explicitly replace root tool additions before
             // the first message, while retaining its durable named binding.
             if ((merged.boundAgentName || merged.namedAgentToolAdditions !== undefined) && !cmsRow?.parentSessionId && fullConfig
