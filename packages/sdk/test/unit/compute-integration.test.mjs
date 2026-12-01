@@ -6,7 +6,8 @@
  *   - resumeSession and the send's merge refuse changing or adding computeTarget (a stored config resume cannot read leaves it to the
  *     send, which refuses to start what it cannot read), and every path refuses a target with a worker
  *     workspace, default folders or working directory (createSessionForAgent included); computeTarget null names none, as absent does, also in a
- *     config stored on the worker (its reset, image check, delegation and workspace check are local);
+ *     config stored on the worker (its reset, image check, delegation and workspace check are local); the web client refuses a non-null
+ *     computeTarget on create, create for an agent and resume rather than drop it;
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
  *     scopes remote model grants per session, clears bindings on shutdown(), and never tells a compute provider about a destroy;
  *   - a release forgets only its own turn's warm session and waits for a hung disconnect no longer than its deadline, as a later open, a destroy,
@@ -53,6 +54,7 @@ import {
     PilotSwarmWorker,
     RemoteRuntimeError,
     SessionManager,
+    WebPilotSwarmClient,
     isRemoteRuntimeError,
 } from "../../dist/index.js";
 import { ComputeRegistry } from "../../dist/compute-target.js";
@@ -323,6 +325,29 @@ test("PilotSwarmClient.resumeSession: a stored config it cannot read is not take
     await assert.rejects(() => other._ensureOrchestrationAndSend(remote.sessionId, "hello"),
         (err) => err instanceof ComputeTargetError && /cannot change or add a compute target/.test(err.message));
     assert.deepEqual(starts, []);
+});
+
+test("PilotSwarmClient in web mode: a compute target is refused on create, create for an agent and resume, before any call; null or absent is not", async () => {
+    const calls = [];
+    const api = { async call(name, params) { calls.push({ name, params }); return { sessionId: "web-1" }; } };
+    const client = new PilotSwarmClient({ apiUrl: "http://example.invalid", api });
+    assert.ok(client instanceof WebPilotSwarmClient);
+    const target = { targetId: "target-remote-1" };
+    const refused = (method) => (err) => err.code === "WEB_MODE_UNSUPPORTED"
+        && err.message === `${method}({ computeTarget }) is not available over the Web API — compute targets are direct-mode only.`;
+    await assert.rejects(() => client.createSession({ computeTarget: target }), refused("createSession"));
+    await assert.rejects(() => client.createSessionForAgent("analyst", { computeTarget: target }), refused("createSessionForAgent"));
+    await assert.rejects(() => client.resumeSession("web-1", { computeTarget: target }), refused("resumeSession"));
+    assert.deepEqual(calls, [], "nothing reaches the Web API");
+
+    // null or absent names no target: the calls go out as before, with no computeTarget.
+    await client.createSession({ computeTarget: null, model: "m" });
+    await client.createSession();
+    await client.createSessionForAgent("analyst", { computeTarget: null });
+    await client.resumeSession("web-1", { computeTarget: null });
+    await client.resumeSession("web-1");
+    assert.deepEqual(calls.map((c) => c.name), ["createSession", "createSession", "createSessionForAgent", "getSession", "getSession"]);
+    assert.ok(calls.every((c) => !Object.hasOwn(c.params ?? {}, "computeTarget")));
 });
 
 test("createChangesComputePlacement: a create may repeat a session's compute target, never add, change or remove it", () => {
