@@ -1,6 +1,7 @@
 /**
  * Focused integration unit tests for PR 1 compute wiring across PilotSwarmClient, SessionManager, and PilotSwarmWorker:
- *   - createSession validates & persists computeTarget in creationConfig and rejects computeTarget + workspace;
+ *   - createSession validates & persists computeTarget in creationConfig and rejects computeTarget + workspace, and the catalog
+ *     refuses a target it cannot store and any change of placement once a row exists;
  *   - resumeSession refuses changing or adding computeTarget;
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
  *     scopes remote model grants per session, clears bindings on shutdown(), and never tells a compute provider about a destroy;
@@ -30,6 +31,7 @@ import {
     isRemoteRuntimeError,
 } from "../../dist/index.js";
 import { registerActivities } from "../../dist/session-proxy.js";
+import { PgSessionCatalog, createChangesComputePlacement } from "../../dist/cms.js";
 
 function sampleTarget(overrides = {}) {
     return {
@@ -50,13 +52,10 @@ function fakeCatalog() {
         rows,
         creationConfigs,
         async createSession(sessionId, opts = {}) {
-            const existing = creationConfigs.get(sessionId);
-            if (existing && opts.creationConfig) {
-                const prevTarget = existing.computeTarget?.targetId ?? null;
-                const nextTarget = opts.creationConfig.computeTarget?.targetId ?? null;
-                if (prevTarget !== nextTarget) {
-                    throw new ComputeTargetError(`session ${sessionId} cannot overwrite its compute target after creation`);
-                }
+            // The real catalog's rule (tested on PgSessionCatalog below).
+            const existing = rows.has(sessionId) ? { creationConfig: creationConfigs.get(sessionId) ?? null } : null;
+            if (createChangesComputePlacement(existing, opts.creationConfig)) {
+                throw new ComputeTargetError(`session ${sessionId} cannot change or add a compute target after it is created`);
             }
             rows.set(sessionId, { sessionId, state: "pending", model: opts.model ?? null, sessionKind: "agent" });
             if (opts.creationConfig) creationConfigs.set(sessionId, opts.creationConfig);
@@ -111,6 +110,106 @@ test("PilotSwarmClient.createSession persists computeTarget and resumeSession en
         () => client.resumeSession(localSession.sessionId, { computeTarget: { targetId: "target-remote-1" } }),
         ComputeTargetError,
     );
+    // A duplicate create cannot add a target to the existing row either.
+    await assert.rejects(
+        () => client.createSession({ sessionId: localSession.sessionId, computeTarget: { targetId: "target-remote-1" } }),
+        ComputeTargetError,
+    );
+    assert.equal(catalog.creationConfigs.get(localSession.sessionId)?.computeTarget, undefined);
+
+    // A catalog that cannot store a creation config refuses a target before any write.
+    const { getSessionCreationConfig: _omitted, ...withoutCreationConfig } = fakeCatalog();
+    client._catalog = withoutCreationConfig;
+    await assert.rejects(
+        () => client.createSession({ sessionId: "sess-no-config-store", computeTarget: { targetId: "target-remote-1" } }),
+        ComputeTargetError,
+    );
+    assert.equal(withoutCreationConfig.rows.has("sess-no-config-store"), false);
+});
+
+test("createChangesComputePlacement: a create may repeat a session's compute target, never add, change or remove it", () => {
+    const remote = { model: "m", computeTarget: { targetId: "t-a" } };
+    const local = { model: "m" };
+    // A new row takes whatever placement its create writes.
+    assert.equal(createChangesComputePlacement(null, remote), false);
+    assert.equal(createChangesComputePlacement(null, local), false);
+    // A create that writes no config changes nothing.
+    assert.equal(createChangesComputePlacement({ creationConfig: remote }, null), false);
+    assert.equal(createChangesComputePlacement({ creationConfig: null }, undefined), false);
+    // Repeating is allowed.
+    assert.equal(createChangesComputePlacement({ creationConfig: remote }, { computeTarget: { targetId: "t-a" } }), false);
+    assert.equal(createChangesComputePlacement({ creationConfig: null }, local), false);
+    assert.equal(createChangesComputePlacement({ creationConfig: local }, local), false);
+    // Adding to an existing row (even one with no stored config), changing and removing are not.
+    assert.equal(createChangesComputePlacement({ creationConfig: null }, remote), true);
+    assert.equal(createChangesComputePlacement({ creationConfig: local }, remote), true);
+    assert.equal(createChangesComputePlacement({ creationConfig: remote }, { computeTarget: { targetId: "t-b" } }), true);
+    assert.equal(createChangesComputePlacement({ creationConfig: remote }, local), true);
+});
+
+/** A pool whose transaction client records each statement and answers the reads createSession makes. */
+function recordingPool({ creationConfigColumn = true, rowBefore = false, storedConfig = null } = {}) {
+    const statements = [];
+    let connects = 0;
+    const client = {
+        async query(sql) {
+            const text = String(sql).replace(/\s+/g, " ").trim();
+            statements.push(text);
+            if (/^SELECT deleted_at FROM/.test(text)) return { rows: rowBefore ? [{ deleted_at: null }] : [] };
+            if (/^SELECT creation_config FROM/.test(text)) return { rows: [{ creation_config: storedConfig }] };
+            return { rows: [] };
+        },
+        release() {},
+    };
+    return {
+        statements,
+        connects: () => connects,
+        async query(sql) {
+            return { rows: [{ supported: /information_schema\.columns/.test(String(sql)) ? creationConfigColumn : true }] };
+        },
+        async connect() { connects += 1; return client; },
+    };
+}
+
+test("PgSessionCatalog.createSession: placement is refused before any write on a database without creation configs, and is fixed once a row exists", async () => {
+    const remote = { model: "m", computeTarget: { targetId: "t-a" } };
+    const writesConfig = (statements) => statements.some((sql) => /SET creation_config = /.test(sql));
+
+    // A database that predates creation configs cannot hold the target: refused before a transaction starts.
+    const legacy = recordingPool({ creationConfigColumn: false });
+    await assert.rejects(new PgSessionCatalog(legacy, "s").createSession("s-1", { creationConfig: remote }), ComputeTargetError);
+    assert.equal(legacy.connects(), 0);
+    // A session without a target is created there as before.
+    await new PgSessionCatalog(legacy, "s").createSession("s-1", { creationConfig: { model: "m" } });
+    assert.equal(legacy.connects(), 1);
+
+    // A new row: its existence is read under the create's advisory lock, then the target is written.
+    const fresh = recordingPool();
+    await new PgSessionCatalog(fresh, "s").createSession("s-2", { creationConfig: remote });
+    assert.match(fresh.statements[1], /pg_advisory_xact_lock/);
+    assert.match(fresh.statements[2], /^SELECT deleted_at FROM "s"\.sessions WHERE session_id = \$1 FOR UPDATE$/);
+    assert.ok(writesConfig(fresh.statements));
+    assert.equal(fresh.statements.at(-1), "COMMIT");
+
+    // An existing row with no stored creation config: adding a target is refused, and nothing is written.
+    const legacyRow = recordingPool({ rowBefore: true, storedConfig: null });
+    await assert.rejects(new PgSessionCatalog(legacyRow, "s").createSession("s-3", { creationConfig: remote }),
+        (err) => err instanceof ComputeTargetError && /cannot change or add a compute target/.test(err.message));
+    assert.equal(writesConfig(legacyRow.statements), false);
+    assert.ok(legacyRow.statements.includes("ROLLBACK"));
+
+    // A changed target is refused; the same target is accepted.
+    const changed = recordingPool({ rowBefore: true, storedConfig: { computeTarget: { targetId: "t-b" } } });
+    await assert.rejects(new PgSessionCatalog(changed, "s").createSession("s-4", { creationConfig: remote }), ComputeTargetError);
+    const repeated = recordingPool({ rowBefore: true, storedConfig: remote });
+    await new PgSessionCatalog(repeated, "s").createSession("s-4", { creationConfig: remote });
+    assert.ok(writesConfig(repeated.statements));
+
+    // A create that names no target takes no extra lock or read; over a row without a target it writes as before.
+    const plain = recordingPool({ rowBefore: true, storedConfig: null });
+    await new PgSessionCatalog(plain, "s").createSession("s-5", { creationConfig: { model: "m" } });
+    assert.equal(plain.statements.some((sql) => /pg_advisory_xact_lock|SELECT deleted_at/.test(sql)), false);
+    assert.ok(writesConfig(plain.statements));
 });
 
 test("SessionManager: remote binding strips worker paths/MCP/skills, enforces ABA token, cleans up on shutdown, and a destroy releases nothing", async () => {

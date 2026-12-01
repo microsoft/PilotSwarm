@@ -1706,6 +1706,25 @@ function sqlForSchema(schema: string) {
     };
 }
 
+/** The compute target id a stored or incoming creation config names, or null. */
+function creationConfigTargetId(config: unknown): string | null {
+    const targetId = (config as { computeTarget?: { targetId?: unknown } } | null | undefined)?.computeTarget?.targetId;
+    return typeof targetId === "string" ? targetId : null;
+}
+
+/**
+ * Whether a session create would change the session's placement. `existing`: the row as the create found it under its locks, before it wrote
+ * anything (null: there was no row); `incoming`: the creation config the create writes (null: it writes none). A session's compute target is
+ * fixed by the create that makes its row: a later create may repeat it, but never add one to a row that had none, change it or remove it.
+ */
+export function createChangesComputePlacement(
+    existing: { creationConfig: Record<string, unknown> | null } | null,
+    incoming: Record<string, unknown> | null | undefined,
+): boolean {
+    if (!existing || !incoming) return false;
+    return creationConfigTargetId(existing.creationConfig) !== creationConfigTargetId(incoming);
+}
+
 /**
  * PgSessionCatalog — PostgreSQL implementation of SessionCatalog.
  *
@@ -1977,6 +1996,11 @@ export class PgSessionCatalog implements SessionCatalog {
         // existence up front (once) instead of catch-and-retry inside BEGIN.
         const useVisibilityCreate = await this.supportsVisibilityCreate();
         const useCreationConfig = Boolean(opts?.creationConfig) && await this.supportsCreationConfig();
+        // A compute target lives only in the creation config: a database that cannot store one refuses the target before anything is written.
+        const incomingTargetId = creationConfigTargetId(opts?.creationConfig);
+        if (incomingTargetId !== null && !useCreationConfig) {
+            throw new ComputeTargetError(`session ${sessionId} cannot run on a compute target: this database cannot store its creation config`);
+        }
         const useSplashMobileCreate = !useVisibilityCreate && Boolean(opts?.splashMobile) && await this.supportsSplashMobileCreate();
         const providerModel = opts?.model ?? null;
         const validateProviderModel = Boolean(providerModel && opts?.modelResolutionSource)
@@ -1984,11 +2008,12 @@ export class PgSessionCatalog implements SessionCatalog {
         const client = await this.pool.connect();
         try {
             await client.query("BEGIN");
-            if (opts?.refuseDeleted) {
+            if (opts?.refuseDeleted || incomingTargetId !== null) {
                 // Review DR2-002: creates of the same id with refuseDeleted take turns (a transaction-scoped advisory lock on
                 // the id), so one that found no row cannot run its upsert after another created the row and a person
                 // deleted it: it reads the tombstone after the other commits. A row lock alone locks nothing when the row
-                // is absent. Other creates are unchanged.
+                // is absent. A create that names a compute target takes the same turn, so whether its row existed before it
+                // is read under the lock (below). Other creates are unchanged.
                 await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`pilotswarm:create-session:${sessionId}`]);
             }
             // Review DR-02: the parent first (before the child's own row: the parent-first order of every session lock), then
@@ -1996,16 +2021,18 @@ export class PgSessionCatalog implements SessionCatalog {
             // Sweeper's delete, which locks the parent too, cannot miss a child created while it runs. FOR NO KEY UPDATE when
             // the child budget will take that lock (no upgrade from SHARE), FOR SHARE otherwise.
             if (opts?.parentSessionId) await this.lockLiveParent(client, opts.parentSessionId, Boolean(opts.childBudget && !opts.isSystem));
-            if (opts?.refuseDeleted) {
+            let rowExisted = false;
+            if (opts?.refuseDeleted || incomingTargetId !== null) {
                 // Review DRR-1: the row is locked first, so a deletion either committed before (refused here) or waits for
                 // this creation and applies after it; a deleted row is never revived by cms_create_session's upsert.
                 const { rows } = await client.query(
                     `SELECT deleted_at FROM "${this.sql.schema}".sessions WHERE session_id = $1 FOR UPDATE`, [sessionId]);
-                if (rows[0]?.deleted_at) {
+                if (opts?.refuseDeleted && rows[0]?.deleted_at) {
                     await client.query("ROLLBACK");
                     throw Object.assign(new Error(`Session ${sessionId} was deleted; it is not created again.`),
                         { code: SESSION_DELETED, status: 409 });
                 }
+                rowExisted = rows.length > 0;
             }
             if (opts?.childBudget && opts.parentSessionId && !opts.isSystem) {
                 await this.requireChildBudgetLocked(client, opts.parentSessionId, sessionId, opts.childBudget.max);
@@ -2042,18 +2069,16 @@ export class PgSessionCatalog implements SessionCatalog {
                     `SELECT creation_config FROM "${this.sql.schema}".sessions WHERE session_id = $1 FOR UPDATE`,
                     [sessionId],
                 );
-                const existingConfig = rows[0]?.creation_config;
+                const existingConfig = rows[0]?.creation_config ?? null;
                 if (existingConfig?.workflow) {
                     await client.query("ROLLBACK");
                     return;
                 }
-                if (existingConfig && useCreationConfig) {
-                    const existingTargetId = existingConfig?.computeTarget?.targetId ?? null;
-                    const incomingTargetId = (opts?.creationConfig as { computeTarget?: { targetId?: string } } | undefined)?.computeTarget?.targetId ?? null;
-                    if (existingTargetId !== incomingTargetId) {
-                        await client.query("ROLLBACK");
-                        throw new ComputeTargetError(`session ${sessionId} cannot overwrite its compute target after creation`);
-                    }
+                // A stored config means the row existed before this create, which has not written its own config yet.
+                const existing = rowExisted || existingConfig ? { creationConfig: existingConfig } : null;
+                if (useCreationConfig && createChangesComputePlacement(existing, opts!.creationConfig)) {
+                    await client.query("ROLLBACK");
+                    throw new ComputeTargetError(`session ${sessionId} cannot change or add a compute target after it is created`);
                 }
             }
 

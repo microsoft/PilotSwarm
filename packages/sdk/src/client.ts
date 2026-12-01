@@ -271,6 +271,11 @@ export class PilotSwarmClient {
         if (computeTarget && workspace) {
             throw new ComputeTargetError("a session cannot configure both a compute target and a local session workspace");
         }
+        // The target lives only in the durable creation config: a catalog that cannot store one refuses it here. A database that predates the
+        // creation config refuses it in its createSession, before the insert.
+        if (computeTarget && typeof this._catalog.getSessionCreationConfig !== "function") {
+            throw new ComputeTargetError("this session catalog cannot store a creation config, so a session cannot run on a compute target");
+        }
 
         const sessionId = config?.sessionId ?? crypto.randomUUID();
         const resolved = await this._resolveCreationModel(config ?? {}, false, {
