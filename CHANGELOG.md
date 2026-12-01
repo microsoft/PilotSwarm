@@ -4,8 +4,8 @@
 
 **Upgrade: rolling deploy from 0.8.21 works.** No migration and no
 orchestration or Workflow controller version. Stopping every worker first
-also avoids one rare repeat; see "A turn whose activity lock was lost runs
-again".
+also avoids one rare upgrade case; see "Upgrades" under "A turn whose activity
+lock was lost runs again".
 
 ### Idle Copilot runtimes stop
 
@@ -82,7 +82,10 @@ Workflow keeps the result, and the step's conversation is recorded as lost
   returns its own result unpublished (`session.snapshot_unpublished { reason:
   "foreign_cancelled_winner" }`) and does not mark its turn controls or
   carried steers consumed. The retry runs on top of the older commit, so the
-  model may see the partial attempt and then the same prompt again.
+  model may see the partial attempt and then the same prompt again. If that
+  turn is a Workflow agent step that already reported its result, its lost
+  conversation is not recorded as `session_lost` either, so its next visit
+  is not told (#433).
 
 ## 0.8.21 — 2026-11-30
 
