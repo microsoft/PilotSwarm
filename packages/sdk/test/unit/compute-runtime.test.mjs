@@ -11,6 +11,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import {
+    REMOTE_MODEL_REQUEST_MAX_BODY_BYTES,
     REMOTE_PROVIDER_AZURE_FIELDS,
     REMOTE_PROVIDER_FIELDS,
     RemoteRuntimeRequestHandler,
@@ -583,6 +584,62 @@ test("RemoteRuntimeRequestHandler: the model provider receives the body and quer
         assert.equal((await send(`/chat/completions${query}`, CHAT_BODY)).status, 200, query);
     }
     assert.deepEqual(received.slice(1).map(({ url }) => url), Array(4).fill("/v1/chat/completions?api-version=2025-01-01"));
+});
+
+test("RemoteRuntimeRequestHandler: a body larger than the cap is refused while it is read, and nothing is sent", async (t) => {
+    const received = [];
+    const server = http.createServer((req, res) => {
+        let size = 0;
+        req.on("data", (chunk) => { size += chunk.length; });
+        req.on("end", () => {
+            received.push(size);
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end("{}");
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const base = `http://127.0.0.1:${server.address().port}/v1`;
+    const { provider: redacted, secrets } = redactProviderSecrets({ type: "openai", baseUrl: base, apiKey: REAL_KEY }, "s1");
+    const grant = remoteSessionGrant(base, secrets, { model: MODEL });
+    const handler = new RemoteRuntimeRequestHandler("s1", () => grant);
+    /** A chat body for the session's model whose message text has `fill` bytes, in chunks of at most 1 MiB. */
+    const chatBody = (fill) => {
+        const encoder = new TextEncoder();
+        const mib = new Uint8Array(1024 * 1024).fill(0x78);
+        const parts = [encoder.encode(`{"model":"${MODEL}","messages":[{"role":"user","content":"`)];
+        for (let left = fill; left > 0; left -= mib.byteLength) parts.push(left >= mib.byteLength ? mib : mib.subarray(0, left));
+        parts.push(encoder.encode('"}]}'));
+        return parts;
+    };
+    const size = (parts) => parts.reduce((total, part) => total + part.byteLength, 0);
+    /** Send the chunks as a streamed body; `read.count` is how many chunks the handler took. */
+    const send = (parts) => {
+        const read = { count: 0 };
+        const body = new ReadableStream({
+            pull(controller) {
+                if (read.count === parts.length) return controller.close();
+                controller.enqueue(parts[read.count++]);
+            },
+        });
+        const sent = handler.sendRequest(new Request(`${base}/chat/completions`, {
+            method: "POST", body, duplex: "half", headers: { authorization: `Bearer ${redacted.apiKey}`, "content-type": "application/json" },
+        }), context("s1"));
+        return { read, sent };
+    };
+
+    // Over the cap: refused once the read passes it, before the rest is read, and nothing reaches the model provider.
+    const tooLarge = chatBody(REMOTE_MODEL_REQUEST_MAX_BODY_BYTES + 16 * 1024 * 1024);
+    const over = send(tooLarge);
+    await assert.rejects(over.sent, /its body is larger than/);
+    assert.ok(over.read.count < tooLarge.length - 8, `read ${over.read.count} of ${tooLarge.length} chunks`);
+    assert.deepEqual(received, []);
+
+    // At the cap exactly: sent.
+    const atCap = chatBody(REMOTE_MODEL_REQUEST_MAX_BODY_BYTES - size(chatBody(0)));
+    assert.equal(size(atCap), REMOTE_MODEL_REQUEST_MAX_BODY_BYTES);
+    assert.equal((await send(atCap).sent).status, 200);
+    assert.deepEqual(received, [REMOTE_MODEL_REQUEST_MAX_BODY_BYTES]);
 });
 
 test("RemoteRuntimeRequestHandler: forwards inside the grant with the real credential and refuses a redirect to a live destination", async (t) => {
