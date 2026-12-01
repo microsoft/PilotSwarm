@@ -18,7 +18,8 @@
  *   - runTurn refuses a session whose compute target this worker does not have enabled for good, and for a retry on a worker with no targets;
  *   - the remote tool policy: a remote session is declared no workspace, load_agent or Workflow tool, no argument that names a worker path
  *     (fromFile, toFile), which its handlers refuse too, and its prompt says files go to artifacts inline; a local session's are unchanged;
- *   - a session on a compute target starts and changes no Workflow and delegates no tools, and its image turn starts no local client: its
+ *   - a session on a compute target starts and changes no Workflow (its tools, a person's start through the management client and the shared
+ *     start refuse it) and delegates no tools, and its image turn starts no local client: its
  *     images go only to a model whose catalog entry declares vision;
  *   - a remote conversation is created at turn 0 and at an epoch start, after a bounded, best-effort delete of the one the remote held, and only
  *     resumed later (a remote that lost it refuses the turn for a retry), a remote open that fails is a retryable REMOTE_RUNTIME_UNAVAILABLE, and
@@ -56,6 +57,9 @@ import { REMOTE_FILES_NOTE, REMOTE_TOOL_POLICY, REMOTE_WORKFLOW_REFUSAL, REMOTE_
 import { withRemoteFilesNote } from "../../dist/session-manager.js";
 import { PgSessionCatalog, createChangesComputePlacement } from "../../dist/cms.js";
 import { ModelProviderRegistry } from "../../dist/model-providers.js";
+import { PilotSwarmManagementClient } from "../../dist/management-client.js";
+import { startSessionWorkflowDefinition } from "../../dist/workflow/session-definitions.js";
+import { WorkflowStoreError } from "../../dist/workflow/store-primitives.js";
 
 function sampleTarget(overrides = {}) {
     return {
@@ -1378,6 +1382,40 @@ test("runTurn: a session on a compute target starts and changes no Workflow thro
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+});
+
+test("Workflow start: a session on a compute target starts none through the management client or the shared start, in the tool's words", async () => {
+    // The Workflow store: anything but the lineage read fails the call, so a refused start read and wrote nothing there.
+    const store = new Proxy({ readWorkflowLineage: async (id) => ({ sessionId: id, level: 0, hasWorkflow: false, agentRoot: null, deleted: false }) },
+        { get: (target, name) => { if (name in target) return target[name]; throw new Error(`store.${String(name)} was used`); } });
+    const configs = new Map([
+        ["s-remote", { computeTarget: REMOTE_TARGET.computeTarget, workspaceDefaults: null }],
+        ["s-local", { model: "m", workspaceDefaults: null }],
+    ]);
+    const catalog = {
+        async getSession(id) { return { sessionId: id, owner: null, deletedAt: null, sessionKind: "agent" }; },
+        async getSessionCreationConfig(id) { return configs.get(id) ?? null; },
+        async getSessionEventsBefore() { return []; },
+    };
+    const host = { catalog, store, duroxideClient: {} };
+    const refused = (err) => err.code === "WORKFLOW_COMMAND_INVALID" && err.message === REMOTE_WORKFLOW_REFUSAL;
+
+    // The start every path shares: a person's, the session's own tool's and a spawn state's.
+    const start = (ownerSessionId) => startSessionWorkflowDefinition(host, {
+        ownerSessionId, definition: { name: "w" }, inputs: {}, actor: { kind: "system", name: "test" }, operationId: "op-1",
+    });
+    await assert.rejects(start("s-remote"), (err) => err instanceof WorkflowStoreError && refused(err));
+    await assert.rejects(start("s-local"), /^Error: store\.\w+ was used$/, "a local session's start goes on");
+
+    // A person's start through the management client (the Web API and MCP call it), also when the session's default folders were never captured.
+    const mgmt = Object.assign(Object.create(PilotSwarmManagementClient.prototype), {
+        _started: true, config: { store: "postgres://unused", workflowCommands: {} }, _catalog: catalog,
+        _sessionForDefinitions: async () => host, getSessionWorkspace: async () => ({ workspace: null, revision: 0 }),
+    });
+    await assert.rejects(mgmt.startSessionWorkflowDefinition("s-remote", { name: "w", operationId: "op-2" }), (err) => refused(err) && err.status === 400);
+    configs.set("s-remote", { computeTarget: REMOTE_TARGET.computeTarget });
+    await assert.rejects(mgmt.startSessionWorkflowDefinition("s-remote", { name: "w", operationId: "op-3" }), refused);
+    await assert.rejects(mgmt.startSessionWorkflowDefinition("s-local", { name: "w", operationId: "op-4" }), /^Error: store\.\w+ was used$/);
 });
 
 test("runTurn: spawn_agent of a session on a compute target creates a child there for an ownerless lineage or tool_names, and is refused a capture for an owned one", async () => {
