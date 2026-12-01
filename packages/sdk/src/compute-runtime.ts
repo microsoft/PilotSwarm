@@ -7,11 +7,12 @@
  *   RemoteRuntimeRequestHandler every model request the runtime makes comes back through the worker, which checks it against the session's grant, swaps the
  *                               placeholders for the real credentials and sends it; anything outside the grant is refused, never sent
  *
- * The handler extends the worker's own `ByokRequestCompatibility` (copilot-client.ts), so the OpenAI-compatible tool-catalog adaptation applies to a remote runtime
+ * The handler extends the worker's own `ByokRequestCompatibility` (copilot-client.ts), so the worker's tool-catalog adaptation applies to a remote runtime
  * exactly as it does to a local one. None of this depends on the provider of the compute host.
  */
 import { randomBytes } from "node:crypto";
 import type { CopilotRequestContext, CopilotWebSocketHandler } from "@github/copilot-sdk";
+import { isPlainRecord } from "./compute-target.js";
 import { ByokRequestCompatibility } from "./copilot-client.js";
 import { RemoteRuntimeError } from "./remote-runtime.js";
 
@@ -76,12 +77,6 @@ export interface RemoteSessionGrant {
     secrets: RemoteSecretMap;
     origin: string;
     pathPrefix: string;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-    const proto = Object.getPrototypeOf(value);
-    return proto === Object.prototype || proto === null;
 }
 
 /**

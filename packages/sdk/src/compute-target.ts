@@ -89,7 +89,8 @@ export class ComputeTargetError extends Error {
     }
 }
 
-function isPlain(value: unknown): value is Record<string, unknown> {
+/** @internal An object whose prototype is Object.prototype or null: not an array, a class instance or a function. */
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
     if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
     const proto = Object.getPrototypeOf(value);
     return proto === Object.prototype || proto === null;
@@ -138,7 +139,7 @@ function cloneAndFreezeJsonValue(value: unknown, seen: Set<object>): unknown {
             seen.delete(value);
         }
     }
-    if (isPlain(value)) {
+    if (isPlainRecord(value)) {
         if (seen.has(value)) throw new ComputeTargetError("compute target config must not contain circular references");
         seen.add(value);
         try {
@@ -162,7 +163,7 @@ function cloneAndFreezeJsonValue(value: unknown, seen: Set<object>): unknown {
 /** A session's compute target reference, exactly `{ targetId }` with an opaque id; `undefined` when the session names none. Anything else is refused. */
 export function parseSessionComputeTargetRef(value: unknown): Readonly<SessionComputeTargetRef> | undefined {
     if (value === undefined) return undefined;
-    if (!isPlain(value) || Object.keys(value).length !== 1 || !Object.hasOwn(value, "targetId")) {
+    if (!isPlainRecord(value) || Object.keys(value).length !== 1 || !Object.hasOwn(value, "targetId")) {
         throw new ComputeTargetError("a session's compute target is exactly { targetId }");
     }
     const targetId = ownValue(value, "targetId");
@@ -212,12 +213,23 @@ export function inheritedPlacementOptions<W, D>(config: {
     };
 }
 
-/** Validate and deep-freeze a trusted worker compute target record. */
+/** The top-level keys a compute target may have: its fields and each state policy's settings key. */
+const COMPUTE_TARGET_KEYS: ReadonlySet<string> = new Set([
+    "id", "kind", "statePolicy", "displayName", "enabled", "config", ...Object.values(COMPUTE_POLICY_SETTINGS_KEYS),
+]);
+
+/**
+ * Validate and deep-freeze a trusted worker compute target record. A top-level key not in COMPUTE_TARGET_KEYS is refused, so a misspelt one is never
+ * dropped unseen.
+ */
 export function parseComputeTarget(target: ComputeTarget): Readonly<ComputeTarget> {
-    if (!isPlain(target)) {
+    if (!isPlainRecord(target)) {
         throw new ComputeTargetError("a compute target must be a plain object");
     }
     const raw = target as unknown as Record<string, unknown>;
+    for (const key of Object.keys(raw)) {
+        if (!COMPUTE_TARGET_KEYS.has(key)) throw new ComputeTargetError(`a compute target has no field "${key}"`);
+    }
     const id = ownValue(raw, "id");
     const kind = ownValue(raw, "kind");
     const statePolicy = ownValue(raw, "statePolicy");
@@ -228,7 +240,7 @@ export function parseComputeTarget(target: ComputeTarget): Readonly<ComputeTarge
         || typeof kind !== "string" || !COMPUTE_KIND_PATTERN.test(kind)
         || !isComputeStatePolicy(statePolicy)
         || typeof enabled !== "boolean"
-        || !isPlain(rawConfig)) {
+        || !isPlainRecord(rawConfig)) {
         throw new ComputeTargetError("a compute target needs an opaque id, a kind, a valid statePolicy, boolean enabled and a plain config");
     }
     if (displayName !== undefined && displayName !== null && typeof displayName !== "string") {
@@ -241,7 +253,7 @@ export function parseComputeTarget(target: ComputeTarget): Readonly<ComputeTarge
         if (policy !== statePolicy) {
             throw new ComputeTargetError(`${key} settings are valid only when statePolicy is ${policy}`);
         }
-        if (!isPlain(settings)) throw new ComputeTargetError(`${key} settings must be a plain object`);
+        if (!isPlainRecord(settings)) throw new ComputeTargetError(`${key} settings must be a plain object`);
         policySettings[key] = cloneAndFreezeJsonValue(settings, new Set());
     }
     return Object.freeze({
