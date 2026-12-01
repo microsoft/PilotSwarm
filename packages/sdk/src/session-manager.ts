@@ -4348,7 +4348,8 @@ export class SessionManager {
     /**
      * @internal The request handler the remote Copilot client of session `sessionId` must be created with: every model request the remote makes returns
      * through this worker, which checks it against that session's current grant and adds the real credentials. A request that names another session is
-     * refused, so a shared remote host cannot use another bound session's grant.
+     * refused, so a shared remote host cannot use another bound session's grant. Make one for each binding: a handler serves only the binding whose
+     * grant it first uses, so a client of an earlier turn never uses a later turn's grant.
      */
     createRemoteModelRequestHandler(sessionId: string): RemoteRuntimeRequestHandler {
         return this.remote.requestHandler(sessionId, (request, context, model) => this._byokToolCatalog(request, context, model));

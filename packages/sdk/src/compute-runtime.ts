@@ -77,6 +77,8 @@ export interface RemoteSessionGrant {
     secrets: RemoteSecretMap;
     origin: string;
     pathPrefix: string;
+    /** The binding the grant was made for. A request handler serves the binding of the first grant it uses; a grant without one stands for itself. */
+    binding?: symbol;
 }
 
 /**
@@ -275,12 +277,16 @@ export function dropRemoteHeaders(request: Request): Request {
 
 /**
  * The request handler for a remote runtime, made for one session: a request whose runtime-reported `context.sessionId` names another session is refused
- * (so a shared host cannot use another bound session's grant), and one that names none is that session's. For each model request it checks the
+ * (so a shared host cannot use another bound session's grant), and one that names none is that session's. It serves one binding of that session, the
+ * one whose grant it first uses: another binding's grant (a later turn's) is refused, with or without credentials. For each model request it checks the
  * destination and endpoint against the session's current grant, drops the routing and connection headers the remote runtime set, swaps placeholders
- * strictly in their permitted headers, and forwards with redirects refused, unless the grant ended or was replaced while the credentials were resolved.
- * WebSocket transports are refused.
+ * strictly in their permitted headers, and forwards with redirects refused, unless the grant ended or was replaced before the send (while the
+ * credentials were resolved or the body was read for the tool-catalog adaptation). WebSocket transports are refused.
  */
 export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
+    /** The binding this handler serves: that of the first grant it used. */
+    private servedBinding: unknown;
+
     constructor(
         private readonly expectedSessionId: string,
         private readonly grantFor: (sessionId: string) => RemoteSessionGrant | undefined,
@@ -299,13 +305,22 @@ export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
         }
         const grant = this.grantFor(sessionId);
         if (!grant) throw new Error("refusing a model request: this session holds no model grant on this worker");
+        // A runtime opened for one turn never uses a later turn's grant. A grant made again for the same binding (an open retried on it) is still
+        // that binding's.
+        const binding = grant.binding ?? grant;
+        this.servedBinding ??= binding;
+        if (this.servedBinding !== binding) {
+            throw new Error("refusing a model request: this runtime was bound for an earlier turn of this session");
+        }
         checkModelRequest(request, grant);
         const injected = await injectSecrets(dropRemoteHeaders(request), grant.secrets);
-        // The binding may have been released, or a new turn granted, while a token was fetched: send nothing on a grant that is no longer current.
-        if (this.grantFor(sessionId) !== grant) {
-            throw new Error("refusing a model request: this session's model grant ended before the request was sent");
-        }
-        return super.sendRequest(new Request(injected, { redirect: "error" }), context);
+        // The binding may be released, or a new turn granted, while a token is fetched or the body is read: checked with nothing awaited between
+        // the check and the send, so nothing is sent on a grant that is no longer current.
+        return this.sendAdapted(new Request(injected, { redirect: "error" }), context, () => {
+            if (this.grantFor(sessionId) !== grant) {
+                throw new Error("refusing a model request: this session's model grant ended before the request was sent");
+            }
+        });
     }
 
     protected override async openWebSocket(_context: CopilotRequestContext): Promise<CopilotWebSocketHandler> {

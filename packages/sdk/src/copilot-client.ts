@@ -208,6 +208,18 @@ export class ByokRequestCompatibility extends CopilotRequestHandler {
         request: Request,
         context: CopilotRequestContext,
     ): Promise<Response> {
+        return this.sendAdapted(request, context);
+    }
+
+    /**
+     * The adaptation, then the send. `beforeSend` runs after the adaptation's last await, with nothing awaited between it and the send; when it
+     * throws, nothing is sent.
+     */
+    protected async sendAdapted(
+        request: Request,
+        context: CopilotRequestContext,
+        beforeSend?: () => void,
+    ): Promise<Response> {
         let group: ToolGroup | undefined;
         if (request.method === "POST" && /\/chat\/completions\/?$/.test(new URL(request.url).pathname)
             && request.headers.get("content-type")?.includes("application/json")) {
@@ -225,6 +237,7 @@ export class ByokRequestCompatibility extends CopilotRequestHandler {
                 }
             }
         }
+        beforeSend?.();
         const response = await super.sendRequest(request, context);
         return group ? restoreGroupedResponse(response, group) : response;
     }
