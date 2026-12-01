@@ -4,6 +4,7 @@
  *   - resumeSession refuses changing or adding computeTarget;
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
  *     scopes remote model grants per session, clears bindings on shutdown(), and never broadcasts plain local destroys to compute providers;
+ *   - a remote session's task pids never select or signal a process of this worker (teardown cancel and shutdown);
  *   - PilotSwarmWorker fails closed at start() on missing provider and refuses late registerComputeProvider() after start().
  *
  * Run: node --test test/unit/compute-integration.test.mjs   (requires a prior build)
@@ -11,6 +12,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -227,6 +229,65 @@ test("SessionManager: remote binding strips worker paths/MCP/skills, enforces AB
         assert.equal(releases.length, 1);
         assert.deepEqual(releases[0], { sessionId: "s-remote-del", targetId: "target-remote-1", reason: "deleted" });
     } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("SessionManager: a remote session's task pids never select or signal a process on this worker", { skip: process.platform === "win32" }, async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-pid-"));
+    // A process of this worker whose pid the remote runtime reports as its own shell, started before the reported start.
+    const local = spawn("sleep", ["60"], { stdio: "ignore" });
+    let ended = null;
+    local.once("exit", (code, signal) => { ended = signal ?? code; });
+    // A killed child stays a zombie until this process reaps it: wait for its exit event, not only for its pid.
+    const alive = async () => { await new Promise((resolve) => setTimeout(resolve, 300)); return ended === null; };
+    try {
+        const cancels = [];
+        let listed = true;
+        const remoteSession = (sessionId) => ({
+            sessionId,
+            on() { return () => {}; },
+            rpc: { tasks: {
+                async list() {
+                    return { tasks: listed ? [{ id: "remote-shell", type: "shell", status: "running", pid: local.pid,
+                        startedAt: new Date(Date.now() + 3_600_000).toISOString() }] : [] };
+                },
+                // As CLI 1.0.83 answers after an abort: not cancelled, which is when a local host kills the process.
+                async cancel({ id }) { cancels.push(id); listed = false; return { cancelled: false }; },
+            } },
+            async disconnect() {},
+            async destroy() {},
+        });
+        const remoteClient = {
+            async createSession(cfg) { return remoteSession(cfg.sessionId); },
+            async resumeSession(id) { return remoteSession(id); },
+        };
+        const manager = new SessionManager(undefined, null,
+            { provider: { type: "openai", baseUrl: "https://models.example.test/v1", apiKey: "sk-secret-value" } }, tmpDir);
+        manager.setFactStore({
+            storeFact: async () => ({ stored: true }),
+            readFacts: async () => [],
+            deleteFact: async () => ({ deleted: true }),
+        });
+        manager.setComputeRegistry(new ComputeRegistry({
+            targets: [sampleTarget()],
+            providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }],
+        }));
+        manager.bindRemoteRuntime("s-pid", { client: remoteClient }, { resume: false });
+        await manager.getOrCreate("s-pid", { computeTarget: { targetId: "target-remote-1" } }, { turnIndex: 0 });
+
+        // Teardown cancel: the cancel reaches the remote runtime, and nothing on this worker is signalled.
+        await manager.invalidateWarmSession("s-pid");
+        assert.deepEqual(cancels, ["remote-shell"]);
+        assert.equal(await alive(), true, "a remote task pid must never kill a process of this worker");
+
+        // Shutdown: shells are listed before the stop and killed after it; a remote session's are never killed here.
+        listed = true;
+        await manager.getOrCreate("s-pid", { computeTarget: { targetId: "target-remote-1" } }, { turnIndex: 1 });
+        await manager.shutdown();
+        assert.equal(await alive(), true, "a worker shutdown must never kill a process a remote runtime names");
+    } finally {
+        local.kill("SIGKILL");
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });

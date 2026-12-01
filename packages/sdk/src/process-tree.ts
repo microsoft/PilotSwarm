@@ -320,6 +320,23 @@ const hostProcessHost: ProcessHost = process.platform === "win32"
     ? windowsHost
     : fs.existsSync("/proc/self/stat") ? linuxHost : psHost;
 
+/**
+ * The host of a session whose Copilot runtime runs on another machine. A pid that runtime lists names one of its own
+ * processes, never one here, so this host reads, lists and signals nothing: no process of this worker is ever selected
+ * or killed for it. A task's own status stands for its process (exists), so the cancel still reaches that runtime.
+ */
+export const REMOTE_PROCESS_HOST: ProcessHost = Object.freeze({
+    platform: process.platform,
+    get selfPid() { return process.pid; },
+    freshReads: false,
+    snapshot: () => undefined,
+    read: () => undefined,
+    exists: () => true,
+    startEpochMs: () => undefined,
+    kill: () => {},
+    now: () => Date.now(),
+});
+
 /** The real process table of this host: /proc on Linux, `ps` on other POSIX hosts, none on Windows. */
 export function defaultProcessHost(): ProcessHost {
     return hostProcessHost;
