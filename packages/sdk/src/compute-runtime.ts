@@ -74,8 +74,8 @@ export type RemoteSecretMap = Map<string, RemoteSecretEntry>;
 
 /**
  * What a remote session's model requests may do: reach the model endpoints (REMOTE_MODEL_ENDPOINTS) of one origin under one path prefix (the session's model
- * provider), with exactly the query the provider takes, and with these placeholders swapped for real credentials in their permitted headers only.
- * Anything else is refused.
+ * provider), with exactly the query the provider takes, for the session's model only, and with these placeholders swapped for real credentials in their
+ * permitted headers only. Anything else is refused.
  */
 export interface RemoteSessionGrant {
     secrets: RemoteSecretMap;
@@ -83,6 +83,8 @@ export interface RemoteSessionGrant {
     pathPrefix: string;
     /** The only query a request may carry, in canonical form (canonicalQuery); empty when the provider takes none. */
     query: string;
+    /** The model every request body must name: the one the worker resolved for the session's turn. A grant without one admits no request with a body. */
+    model?: string;
     /** The binding the grant was made for. A request handler serves the binding of the first grant it uses; a grant without one stands for itself. */
     binding?: symbol;
 }
@@ -201,9 +203,9 @@ function isLoopbackHost(hostname: string): boolean {
  * The URL must be `https:` (plain `http:` is accepted only for a loopback host), must not carry credentials, and must not carry query strings or fragments
  * (which could hold API keys such as `?api-key=` or `?code=` that would otherwise cross verbatim into the remote runtime). So the base URL gives a
  * request no query; the only one it may carry is `api-version` with the provider config's own `azure.apiVersion` (`apiVersion`), which the runtime adds
- * to the requests of a provider configured with one.
+ * to the requests of a provider configured with one. `model`: the model the requests must name (checkRequestModel).
  */
-export function remoteSessionGrant(baseUrl: unknown, secrets: RemoteSecretMap, pins: { apiVersion?: string } = {}): RemoteSessionGrant | null {
+export function remoteSessionGrant(baseUrl: unknown, secrets: RemoteSecretMap, pins: { apiVersion?: string; model?: string } = {}): RemoteSessionGrant | null {
     if (typeof baseUrl !== "string" || !baseUrl.trim()) return null;
     let url: URL;
     try {
@@ -215,7 +217,7 @@ export function remoteSessionGrant(baseUrl: unknown, secrets: RemoteSecretMap, p
     if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopbackHost(url.hostname))) return null;
     const pathPrefix = url.pathname.replace(/\/+$/, "") + "/";
     const query = new URLSearchParams(pins.apiVersion ? { "api-version": pins.apiVersion } : {});
-    return { secrets, origin: url.origin, pathPrefix, query: canonicalQuery(query) };
+    return { secrets, origin: url.origin, pathPrefix, query: canonicalQuery(query), ...(pins.model ? { model: pins.model } : {}) };
 }
 
 /** A query's parameters, sorted by name and then value, as one string: two queries with the same parameters compare equal in any order. */
@@ -280,6 +282,26 @@ export function checkModelRequest(request: Request, grant: RemoteSessionGrant): 
     }
 }
 
+/**
+ * @internal exported for tests. Throws unless the request is for the grant's model. Every model endpoint a remote runtime may POST to (chat completions,
+ * responses, messages and their token count) takes the model in its JSON body, so a POST whose body is not a JSON object naming the grant's model, as a
+ * string, is refused; a GET (the model list) has no body. The body is read from a clone: the request itself can still be sent.
+ */
+export async function checkRequestModel(request: Request, grant: RemoteSessionGrant): Promise<void> {
+    if (request.method === "GET") return;
+    let body: unknown;
+    try {
+        body = JSON.parse(await request.clone().text());
+    } catch {
+        body = undefined;
+    }
+    const model = isPlainRecord(body) ? body.model : undefined;
+    if (typeof model !== "string") throw new Error("refusing a model request: its body names no model");
+    if (!grant.model || model !== grant.model) {
+        throw new Error(`refusing a model request: its body names another model than this session's (${grant.model ?? "none granted"})`);
+    }
+}
+
 /** @internal exported for tests. Whether a request header a remote runtime set is dropped before the request is sent (REMOTE_DROPPED_REQUEST_HEADERS). */
 export function isDroppedRemoteHeader(name: string): boolean {
     const lower = name.toLowerCase();
@@ -302,9 +324,9 @@ export function dropRemoteHeaders(request: Request): Request {
  * The request handler for a remote runtime, made for one session: a request whose runtime-reported `context.sessionId` names another session is refused
  * (so a shared host cannot use another bound session's grant), and one that names none is that session's. It serves one binding of that session, the
  * one whose grant it first uses: another binding's grant (a later turn's) is refused, with or without credentials. For each model request it checks the
- * destination and endpoint against the session's current grant, drops the routing and connection headers the remote runtime set, swaps placeholders
- * strictly in their permitted headers, and forwards with redirects refused, unless the grant ended or was replaced before the send (while the
- * credentials were resolved or the body was read for the tool-catalog adaptation). WebSocket transports are refused.
+ * destination, endpoint, query and model against the session's current grant, drops the routing and connection headers the remote runtime set, swaps
+ * placeholders strictly in their permitted headers, and forwards with redirects refused, unless the grant ended or was replaced before the send (while
+ * the body was read, the credentials were resolved or the body was read again for the tool-catalog adaptation). WebSocket transports are refused.
  */
 export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
     /** The binding this handler serves: that of the first grant it used. */
@@ -336,8 +358,9 @@ export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
             throw new Error("refusing a model request: this runtime was bound for an earlier turn of this session");
         }
         checkModelRequest(request, grant);
+        await checkRequestModel(request, grant);
         const injected = await injectSecrets(dropRemoteHeaders(request), grant.secrets);
-        // The binding may be released, or a new turn granted, while a token is fetched or the body is read: checked with nothing awaited between
+        // The binding may be released, or a new turn granted, while the body is read or a token is fetched: checked with nothing awaited between
         // the check and the send, so nothing is sent on a grant that is no longer current.
         return this.sendAdapted(new Request(injected, { redirect: "error" }), context, () => {
             if (this.grantFor(sessionId) !== grant) {
