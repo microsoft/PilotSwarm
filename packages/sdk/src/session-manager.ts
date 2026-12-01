@@ -21,7 +21,7 @@ import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRunt
 import { runtimeMetrics } from "./runtime-metrics.js";
 import type { RemoteRuntimeRequestHandler } from "./compute-runtime.js";
 import { ComputeTargetError, parseSessionComputeTargetRef, type ComputeRegistry, type SessionComputeTargetRef } from "./compute-target.js";
-import type { RemoteRuntimeBindOptions, RemoteRuntimeBinding, RemoteRuntimeBindingToken } from "./remote-runtime.js";
+import { RemoteRuntimeError, type RemoteRuntimeBindOptions, type RemoteRuntimeBinding, type RemoteRuntimeBindingToken } from "./remote-runtime.js";
 import { RemoteRuntimeHost } from "./remote-runtime-host.js";
 import { REMOTE_CAPTURE_REFUSAL, REMOTE_WORKFLOW_REFUSAL, remoteSessionTools } from "./remote-tool-policy.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
@@ -2348,7 +2348,24 @@ export class SessionManager {
         );
     }
 
+    /**
+     * A session on a compute target, bound for this turn or naming a target in its config. Its conversation is on the remote runtime: no local
+     * client, session directory or stored state is its own, so a reset only forgets its warm handle (_forgetRemoteWarmSession).
+     */
+    private _onComputeTarget(sessionId: string): boolean {
+        return this.remote.has(sessionId) || this.sessionConfigs.get(sessionId)?.computeTarget !== undefined;
+    }
+
+    /** Forget a remote session's warm handle before anything is awaited, then wait for its disconnect no longer than the release deadline. */
+    private async _forgetRemoteWarmSession(sessionId: string, reason: string): Promise<void> {
+        const warm = this.sessions.get(sessionId);
+        if (!warm) return;
+        this._forgetWarmSession(sessionId);
+        await this._disconnectWithin(sessionId, warm, reason, this.remoteReleaseDeadlineMs);
+    }
+
     private async _resetSessionState(sessionId: string): Promise<void> {
+        if (this._onComputeTarget(sessionId)) return this._forgetRemoteWarmSession(sessionId, "a state reset");
         const existing = this.sessions.get(sessionId);
         if (existing) {
             await this._cancelSessionShells(sessionId, existing, "a state reset");
@@ -2392,6 +2409,7 @@ export class SessionManager {
      * record.
      */
     private async _resetSessionStateForEpoch(sessionId: string, epoch: number): Promise<void> {
+        if (this._onComputeTarget(sessionId)) return this._forgetRemoteWarmSession(sessionId, "an epoch reset");
         const existing = this.sessions.get(sessionId);
         if (existing) {
             await this._cancelSessionShells(sessionId, existing, "an epoch reset");
@@ -4008,11 +4026,21 @@ export class SessionManager {
 
         if (remoteRuntime) {
             // Create or resume on the bound client, which is already started. Nothing here touches this worker's session directory or the session store.
-            const resumeRemote = remoteRuntime.resume ?? (turnIndex != null && turnIndex > 0 && !epochStart);
+            // Turn 0 and the first turn of an epoch always start a fresh conversation, whatever the binding says the remote holds.
+            const resumeRemote = (turnIndex === 0 || epochStart) ? false : (remoteRuntime.resume ?? (turnIndex != null && turnIndex > 0));
             emitSessionManagerTrace(sessionId, `remote runtime: ${resumeRemote ? "native resume" : "native create"} turnIndex=${turnIndex ?? "unknown"} epoch=${transcriptEpoch}`, { trace });
-            copilotSession = resumeRemote
-                ? await remoteRuntime.binding.client.resumeSession(sessionId, sessionConfig)
-                : await remoteRuntime.binding.client.createSession(sessionConfig);
+            try {
+                copilotSession = resumeRemote
+                    ? await remoteRuntime.binding.client.resumeSession(sessionId, sessionConfig)
+                    : await remoteRuntime.binding.client.createSession(sessionConfig);
+            } catch (error: unknown) {
+                // The remote's own words stay out of the error: a "Session not found" there would start this worker's local recovery. A new
+                // binding may serve the turn, so it is retried.
+                emitSessionManagerTrace(sessionId, `remote runtime: native ${resumeRemote ? "resume" : "create"} failed: ${normalizeError(error).message.slice(0, 200)}`,
+                    { trace, level: "warn" });
+                throw new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE",
+                    `the remote runtime could not ${resumeRemote ? "resume" : "create"} this session's conversation; the turn is retried`, { terminal: false, cause: error });
+            }
         } else if (turnIndex === 0) {
             if (localExists || storedExists) {
                 console.warn(
@@ -4162,10 +4190,7 @@ export class SessionManager {
      */
     async releaseRemoteRuntime(sessionId: string, token: RemoteRuntimeBindingToken): Promise<void> {
         if (!this.remote.detach(sessionId, token)) return;
-        const warm = this.sessions.get(sessionId);
-        if (!warm) return;
-        this._forgetWarmSession(sessionId);
-        await this._disconnectWithin(sessionId, warm, "a remote runtime release", this.remoteReleaseDeadlineMs);
+        await this._forgetRemoteWarmSession(sessionId, "a remote runtime release");
     }
 
     /** @internal */
@@ -4933,7 +4958,9 @@ export class SessionManager {
     /**
      * Fully reset a session's live and persisted Copilot state.
      * Used when the stored transcript/session state becomes unusable and the
-     * runtime must recreate a fresh Copilot session for lossy replay.
+     * runtime must recreate a fresh Copilot session for lossy replay. A session
+     * on a compute target only has its warm handle forgotten: its state is the
+     * remote runtime's, never this worker's.
      */
     async resetSessionState(sessionId: string, options?: { lockHeld?: boolean }): Promise<void> {
         if (!options?.lockHeld) {

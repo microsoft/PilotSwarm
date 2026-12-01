@@ -76,7 +76,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { ComputeTargetError, inheritedPlacementOptions, parseSessionComputeTargetRef } from "./compute-target.js";
-import { isRemoteRuntimeError } from "./remote-runtime.js";
+import { RemoteRuntimeError, isRemoteRuntimeError } from "./remote-runtime.js";
 import { REMOTE_CAPTURE_REFUSAL, REMOTE_WORKFLOW_REFUSAL } from "./remote-tool-policy.js";
 import { attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
 import { readTurnCommitFile, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
@@ -1696,6 +1696,15 @@ function computeTargetCaptureRefusal(): ComputeTargetError {
     return new ComputeTargetError(REMOTE_CAPTURE_REFUSAL);
 }
 
+/**
+ * A lost or missing conversation of a session on a compute target: retryable, in fixed words, so no local recovery or failure check matches the
+ * remote's own text (kept as the cause).
+ */
+function remoteConversationUnavailable(cause: unknown): RemoteRuntimeError {
+    return new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE",
+        "the remote runtime lost or could not open this session's conversation; the turn is retried", { terminal: false, cause });
+}
+
 /** How long the catalog reads that decide a deleted session's compute release may take. */
 const COMPUTE_RELEASE_READ_DEADLINE_MS = 5_000;
 
@@ -2515,7 +2524,7 @@ export function registerActivities(
         const computeTargetRef = parseSessionComputeTargetRef(input.config?.computeTarget);
         if (computeTargetRef) sessionManager.requireRemoteRuntime(input.sessionId, computeTargetRef);
         // On a compute target: bound for this turn or naming a target. Its conversation is the remote runtime's, so none of this worker's local
-        // state (the snapshot lifecycle, folders) is ever used for it.
+        // state (the snapshot lifecycle, folders, the lossy replay and reset below) is ever used for it.
         const onComputeTarget = Boolean(computeTargetRef) || sessionManager.hasRemoteRuntime(input.sessionId);
         // ── Session lifecycle protocol preamble (proposal §3.3) ─────────
         // Only active when the orchestration (1.0.57+) supplied snapshot
@@ -3159,6 +3168,10 @@ export function registerActivities(
             });
         } catch (err: any) {
             const message = err?.message || String(err);
+            // A session on a compute target is never replayed into a fresh local conversation or failed for missing local state.
+            if (onComputeTarget && (isMissingSessionStateErrorMessage(message) || isLiveSessionLostErrorMessage(message))) {
+                throw remoteConversationUnavailable(err);
+            }
             if (isMissingSessionStateErrorMessage(message) || isLiveSessionLostErrorMessage(message)) {
                 const detail = isMissingSessionStateErrorMessage(message)
                     ? stripMissingSessionStatePrefix(message)
@@ -5746,6 +5759,12 @@ export function registerActivities(
 
             if (tc) await faultPointAsync("turn.control.before-send", { sessionId: input.sessionId });
             let result = await runTurnWithPrompt(session, effectivePrompt);
+            // A session on a compute target takes none of the recoveries below (a resume or fresh replay here, a reset of local state): its
+            // conversation is on the remote runtime. The turn fails for a retry, which binds a runtime again from the state its target holds.
+            if (onComputeTarget && result.type === "error"
+                && (isLiveSessionLostErrorMessage((result as any).message) || isToolCallTranscriptCorruptionErrorMessage((result as any).message))) {
+                throw remoteConversationUnavailable((result as any).message);
+            }
 
             // Issue I1 (reviews R1-3, R2-1): a turn whose Workflow visit is decided (its result was recorded in this turn, in
             // any of its runs, or its visit closed meanwhile) is not replayed after a lost live session or a corrupted
