@@ -142,12 +142,12 @@ export class RemoteRuntimeHost {
         sessionConfig.skipCustomInstructions = true;
     }
 
-    /** A deleted session: its provider is told, bounded so a provider that does not answer never holds the delete. */
-    async releaseDeleted(sessionId: string, targetId: string | undefined, hadRemote: boolean): Promise<void> {
-        if (!this.registry?.hasProviders() || (targetId === undefined && !hadRemote)) return;
+    /** A deleted session: the provider of its target is told, bounded so a provider that does not answer never holds the delete. */
+    async releaseDeleted(sessionId: string, targetId: string): Promise<void> {
+        if (!this.registry?.hasProviders()) return;
         let timer: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([
-            this.registry.releaseSession({ sessionId, ...(targetId ? { targetId } : {}), reason: "deleted" }),
+            this.registry.releaseSession({ sessionId, targetId, reason: "deleted" }),
             new Promise<void>((resolve) => {
                 timer = setTimeout(() => {
                     console.warn(`[SessionManager] compute provider releaseSession timed out for ${sessionId}`);

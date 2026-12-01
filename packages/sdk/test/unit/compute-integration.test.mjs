@@ -3,7 +3,8 @@
  *   - createSession validates & persists computeTarget in creationConfig and rejects computeTarget + workspace;
  *   - resumeSession refuses changing or adding computeTarget;
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
- *     scopes remote model grants per session, clears bindings on shutdown(), and never broadcasts plain local destroys to compute providers;
+ *     scopes remote model grants per session, clears bindings on shutdown(), and never tells a compute provider about a destroy;
+ *   - a compute provider is told about a deleted session only, with the target its stored creation config names;
  *   - a remote session's task pids never select or signal a process of this worker (teardown cancel and shutdown);
  *   - runTurn refuses a session whose compute target this worker does not have enabled for good, and for a retry on a worker with no targets;
  *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
@@ -112,7 +113,7 @@ test("PilotSwarmClient.createSession persists computeTarget and resumeSession en
     );
 });
 
-test("SessionManager: remote binding strips worker paths/MCP/skills, enforces ABA token, cleans up on shutdown and skips local release broadcasts", async () => {
+test("SessionManager: remote binding strips worker paths/MCP/skills, enforces ABA token, cleans up on shutdown, and a destroy releases nothing", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-sm-"));
     try {
         const createdConfigs = [];
@@ -221,15 +222,15 @@ test("SessionManager: remote binding strips worker paths/MCP/skills, enforces AB
         await manager.shutdown();
         assert.equal(manager.hasRemoteRuntime("s-remote"), false);
 
-        // Destroying a plain local session never broadcasts to compute providers.
+        // A destroy is not a deletion: neither a plain local session nor one whose config names a computeTarget tells a provider.
         await manager.destroySession("s-local-never-remote");
-        assert.deepEqual(releases, []);
-
-        // Destroying a session whose config named a computeTarget notifies the matching provider.
         manager.setConfig("s-remote-del", { computeTarget: { targetId: "target-remote-1" } });
         await manager.destroySession("s-remote-del");
-        assert.equal(releases.length, 1);
-        assert.deepEqual(releases[0], { sessionId: "s-remote-del", targetId: "target-remote-1", reason: "deleted" });
+        assert.deepEqual(releases, []);
+
+        // A deleted session is released to the provider of its target.
+        await manager.releaseDeletedSession("s-remote-del", "target-remote-1");
+        assert.deepEqual(releases, [{ sessionId: "s-remote-del", targetId: "target-remote-1", reason: "deleted" }]);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -425,4 +426,68 @@ test("PilotSwarmWorker: after stop() disposes its compute providers the worker d
     await plain.stop();
     await assert.rejects(() => plain.start(), /store unavailable/);
     assert.equal(calls, 1, "a worker without compute providers starts again after stop()");
+});
+
+test("destroySession: a provider is told only about a deleted session, with the target its stored creation config names", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-del-"));
+    try {
+        const releases = [];
+        const registry = new ComputeRegistry({
+            targets: [sampleTarget({ enabled: false })],
+            providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"], async releaseSession(req) { releases.push(req); } }],
+        });
+        const remote = { computeTarget: { targetId: "target-remote-1" } };
+        // Only durable state: no session config is in this worker's memory.
+        const rows = new Map([
+            ["s-completed", { row: { sessionId: "s-completed", deletedAt: null }, config: remote }],
+            ["s-deleted", { row: { sessionId: "s-deleted", deletedAt: new Date() }, config: remote }],
+            ["s-gone", { row: null, config: remote }],
+            ["s-local-deleted", { row: { sessionId: "s-local-deleted", deletedAt: new Date() }, config: { model: "m" } }],
+        ]);
+        const catalog = {
+            async getSession(id) { return rows.get(id)?.row ?? null; },
+            async getSessionCreationConfig(id) { return rows.get(id)?.config ?? null; },
+            async recordEvents() {},
+        };
+        const manager = new SessionManager(undefined, null, {}, tmpDir);
+        manager.setComputeRegistry(registry);
+        const handlers = new Map();
+        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, catalog);
+        const destroy = (sessionId) => handlers.get("destroySession")({ traceInfo() {} }, { sessionId });
+
+        // Completion, cancellation and failure destroy a live session: nothing is released.
+        await destroy("s-completed");
+        await destroy("s-local-deleted");
+        assert.deepEqual(releases, []);
+        await destroy("s-deleted");
+        await destroy("s-gone");
+        assert.deepEqual(releases, [
+            { sessionId: "s-deleted", targetId: "target-remote-1", reason: "deleted" },
+            { sessionId: "s-gone", targetId: "target-remote-1", reason: "deleted" },
+        ]);
+
+        // A worker without compute providers reads nothing and releases nothing.
+        const plain = new SessionManager(undefined, null, {}, tmpDir);
+        const plainHandlers = new Map();
+        let reads = 0;
+        registerActivities({ registerActivity: (name, fn) => plainHandlers.set(name, fn) }, plain, null, undefined,
+            { async getSession() { reads += 1; return null; }, async getSessionCreationConfig() { reads += 1; return remote; } });
+        await plainHandlers.get("destroySession")({ traceInfo() {} }, { sessionId: "s-deleted" });
+        assert.equal(reads, 0);
+
+        // worker.destroySession follows the same rule.
+        releases.length = 0;
+        const worker = new PilotSwarmWorker({
+            store: "sqlite::memory:",
+            computeTargets: [sampleTarget({ enabled: false })],
+            computeProviders: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"], async releaseSession(req) { releases.push(req); } }],
+        });
+        worker._catalog = catalog;
+        await worker.destroySession("s-completed");
+        assert.deepEqual(releases, []);
+        await worker.destroySession("s-deleted");
+        assert.deepEqual(releases, [{ sessionId: "s-deleted", targetId: "target-remote-1", reason: "deleted" }]);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
 });

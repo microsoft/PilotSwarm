@@ -99,7 +99,7 @@ test("ComputeRegistry: fails closed on duplicate ids/kinds and missing provider 
     assert.throws(() => registry.registerProvider(sampleProvider({ kind: "provider-alpha" })), ComputeTargetError);
 });
 
-test("ComputeRegistry: releaseSession targets the matching provider or broadcasts when targetId is omitted", async () => {
+test("ComputeRegistry: releaseSession reaches only the provider of the request's target", async () => {
     const seen = [];
     const alpha = sampleProvider({
         kind: "provider-alpha",
@@ -120,8 +120,14 @@ test("ComputeRegistry: releaseSession targets the matching provider or broadcast
     await registry.releaseSession({ sessionId: "s1", targetId: "t-a", reason: "deleted" });
     assert.deepEqual(seen, ["alpha:s1:deleted"]);
 
-    await registry.releaseSession({ sessionId: "s2", reason: "deleted" });
-    assert.deepEqual(seen, ["alpha:s1:deleted", "alpha:s2:deleted", "beta:s2:deleted"]);
+    // A failing provider is logged, never thrown.
+    await registry.releaseSession({ sessionId: "s2", targetId: "t-b", reason: "deleted" });
+    assert.deepEqual(seen, ["alpha:s1:deleted", "beta:s2:deleted"]);
+
+    // A target the registry does not hold, or none, reaches no provider.
+    await registry.releaseSession({ sessionId: "s3", targetId: "t-unknown", reason: "deleted" });
+    await registry.releaseSession({ sessionId: "s4", reason: "deleted" });
+    assert.deepEqual(seen, ["alpha:s1:deleted", "beta:s2:deleted"]);
 });
 
 test("ComputeRegistry: disposeAll calls every provider even when one throws and surfaces the failure", async () => {

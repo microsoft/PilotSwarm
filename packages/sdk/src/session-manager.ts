@@ -4970,9 +4970,6 @@ export class SessionManager {
         if (!options?.lockHeld) {
             return this._withSessionLock(sessionId, "destroySession", () => this.destroySession(sessionId, { lockHeld: true }));
         }
-        const targetId = this.sessionConfigs.get(sessionId)?.computeTarget?.targetId
-            ?? this.clientSessionConfigs.get(sessionId)?.computeTarget?.targetId;
-        const hadRemote = this.remote.holds(sessionId);
         try {
             const existing = this.sessions.get(sessionId);
             // Tool shells outlive disconnect() and the runtime (#331).
@@ -4987,8 +4984,15 @@ export class SessionManager {
             // Review SF-1 (#382): the session has ended (a terminal complete, cancel or delete); a cut mark set by its
             // last attempt has nothing left to protect. Cleared after the cleanup above.
             this.clearTurnCut(sessionId);
-            await this.remote.releaseDeleted(sessionId, targetId, hadRemote);
         }
+    }
+
+    /**
+     * @internal A deleted session's compute provider is told, bounded (RemoteRuntimeHost.releaseDeleted). The caller has seen the deletion in the catalog
+     * and read `targetId` from the session's durable creation config; a destroy alone (completion, cancellation, failure) never comes here.
+     */
+    async releaseDeletedSession(sessionId: string, targetId: string): Promise<void> {
+        await this.remote.releaseDeleted(sessionId, targetId);
     }
 
     /**

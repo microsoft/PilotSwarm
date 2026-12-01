@@ -14,7 +14,7 @@ import { loadAdminScope, ADMIN_SCOPE_POLICY_VERSION } from "../api/src/admin-sco
 import { SessionBlobStore, createSessionBlobStore } from "./blob-store.js";
 import { FilesystemArtifactStore, FilesystemSessionStore, type ArtifactStore, type SessionStateStore } from "./session-store.js";
 import { ComputeRegistry, ComputeTargetError, type ComputeProvider, type ResolvedComputeTarget } from "./compute-target.js";
-import { registerActivities } from "./session-proxy.js";
+import { registerActivities, releaseComputeSessionIfDeleted } from "./session-proxy.js";
 import {
     DURABLE_SESSION_ORCHESTRATION_NAME,
     DURABLE_SESSION_ORCHESTRATION_REGISTRY,
@@ -1660,9 +1660,10 @@ export class PilotSwarmWorker {
         await bounded("closing the worker", () => this.stop());
     }
 
-    /** Destroy a session on this worker. */
+    /** Destroy a session on this worker. Its compute provider, if any, is told only when the session is deleted. */
     async destroySession(sessionId: string): Promise<void> {
         await this.sessionManager.destroySession(sessionId);
+        await releaseComputeSessionIfDeleted(this.sessionManager, this._catalog, sessionId);
     }
 
     // ─── Internal ────────────────────────────────────────────
