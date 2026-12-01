@@ -17,7 +17,8 @@
  *   - the remote tool policy: a remote session is declared no workspace, load_agent or Workflow tool, and its handlers refuse an argument that
  *     names a worker path;
  *   - a session on a compute target starts and changes no Workflow and delegates no tools;
- *   - a remote conversation is created at turn 0 and at an epoch start, a remote open that fails is a retryable REMOTE_RUNTIME_UNAVAILABLE, and
+ *   - a remote conversation is created at turn 0 and at an epoch start and only resumed later (a remote that lost it refuses the turn for a
+ *     retry), a remote open that fails is a retryable REMOTE_RUNTIME_UNAVAILABLE, and
  *     neither runTurn's lossy replay and failure for missing state nor a state reset touches anything local for a session on a compute target;
  *   - a child spawned by a session on a compute target is created on that target;
  *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
@@ -654,7 +655,7 @@ test("SessionManager: a remote session's task pids never select or signal a proc
             targets: [sampleTarget()],
             providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }],
         }));
-        manager.bindRemoteRuntime("s-pid", { client: remoteClient }, { targetId: "target-remote-1", resume: false });
+        manager.bindRemoteRuntime("s-pid", { client: remoteClient }, { targetId: "target-remote-1" });
         await manager.getOrCreate("s-pid", { computeTarget: { targetId: "target-remote-1" } }, { turnIndex: 0 });
 
         // Teardown cancel: the cancel reaches the remote runtime, and nothing on this worker is signalled.
@@ -1154,7 +1155,7 @@ test("runTurn: a session on a compute target starts and changes no Workflow thro
     }
 });
 
-test("SessionManager: turn 0 and an epoch start create the remote conversation, and a failed open is retryable in fixed words", async () => {
+test("SessionManager: turn 0 and an epoch start create the remote conversation, a later turn only resumes it, and a failed open is retryable in fixed words", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-open-"));
     try {
         const manager = remoteManager(tmpDir);
@@ -1171,9 +1172,19 @@ test("SessionManager: turn 0 and an epoch start create the remote conversation, 
         await turn("turn0", { resume: true }, { turnIndex: 0 });
         await turn("epoch", { resume: true }, { turnIndex: 4, epochStart: true, transcriptEpoch: 1 });
         await turn("held", { resume: true }, { turnIndex: 5 });
-        await turn("fresh", { resume: false }, { turnIndex: 6 });
+        await turn("fresh0", { resume: false }, { turnIndex: 0 });
+        await turn("freshEpoch", { resume: false }, { turnIndex: 6, epochStart: true, transcriptEpoch: 2 });
         await turn("default", {}, { turnIndex: 7 });
-        assert.deepEqual(opened, ["create:turn0", "create:epoch", "resume:held", "create:fresh", "resume:default"]);
+        assert.deepEqual(opened, ["create:turn0", "create:epoch", "resume:held", "create:fresh0", "create:freshEpoch", "resume:default"]);
+
+        // Past turn 0, a remote that does not hold the conversation lost it: the turn is refused for a retry, and no empty conversation is created.
+        const lostState = manager.bindRemoteRuntime("s-open", { client: client("lost-state") }, { targetId: "target-remote-1", resume: false });
+        await assert.rejects(manager.getOrCreate("s-open", REMOTE_TARGET, { turnIndex: 8 }), (err) => isRemoteRuntimeError(err)
+            && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false && /does not hold this session's conversation/.test(err.message));
+        assert.equal(opened.length, 6, "nothing is opened on a remote that lost the conversation");
+        assert.equal(manager.get("s-open"), null);
+        assert.equal(await grantState(manager, "s-open"), "none");
+        await manager.releaseRemoteRuntime("s-open", lostState);
 
         // The remote no longer holds the conversation: no "Session not found" reaches the error's message, which local recovery reads.
         const lost = {
@@ -1181,7 +1192,7 @@ test("SessionManager: turn 0 and an epoch start create the remote conversation, 
             async resumeSession(id) { throw new Error(`Session not found: ${id}`); },
         };
         const token = manager.bindRemoteRuntime("s-open", { client: lost }, { targetId: "target-remote-1", resume: true });
-        await assert.rejects(manager.getOrCreate("s-open", REMOTE_TARGET, { turnIndex: 8 }), (err) => isRemoteRuntimeError(err)
+        await assert.rejects(manager.getOrCreate("s-open", REMOTE_TARGET, { turnIndex: 9 }), (err) => isRemoteRuntimeError(err)
             && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false
             && !/Session not found/.test(err.message) && /Session not found/.test(err.cause?.message));
         await manager.releaseRemoteRuntime("s-open", token);
