@@ -17,11 +17,12 @@ export interface RemoteRuntimeBinding {
 export interface RemoteRuntimeBindOptions {
     readonly targetId: string;
     /**
-     * Whether the remote holds the session's native session. Turn 0 and the first turn of an epoch always start a fresh conversation. Any later
-     * turn resumes it: `false` there means the remote lost the conversation, and the turn is refused with a retryable REMOTE_RUNTIME_UNAVAILABLE
-     * (nothing is opened), so the state policy restores the remote's state and binds again. Absent: resume after turn 0.
+     * Whether the remote holds the session's native session. Required: a binding without it is refused (REMOTE_RUNTIME_INVALID). Turn 0 and the
+     * first turn of an epoch always start a fresh conversation (`true` has the remote's old one deleted first). Any later turn resumes it: `false`
+     * there means the remote lost the conversation, and the turn is refused with a retryable REMOTE_RUNTIME_UNAVAILABLE (nothing is opened), so
+     * the state policy restores the remote's state and binds again.
      */
-    readonly resume?: boolean;
+    readonly resume: boolean;
 }
 
 /** Opaque handle returned by `bindRemoteRuntime`; pass back to `releaseRemoteRuntime` to prevent ABA release of a later turn's binding. */

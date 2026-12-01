@@ -368,7 +368,7 @@ test("RemoteRuntimeRequestHandler: a request whose grant ends while its token is
     // A turn: its handler, made before its binding, then its binding and grant.
     const open = () => {
         const handler = host.requestHandler("s1", undefined);
-        const token = host.bind("s1", { client }, { targetId: "t1" });
+        const token = host.bind("s1", { client }, { targetId: "t1", resume: false });
         const { provider: redacted } = host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base, bearerTokenProvider: tokenProvider } }, MODEL);
         return { handler, token, redacted };
     };
@@ -420,7 +420,7 @@ test("RemoteRuntimeRequestHandler: a handler serves the binding whose grant it f
     const listModels = (handler) => handler.sendRequest(new Request(`${base}/models`), context("s1"));
 
     const firstHandler = host.requestHandler("s1", undefined);
-    const first = host.bind("s1", { client }, { targetId: "t1" });
+    const first = host.bind("s1", { client }, { targetId: "t1", resume: false });
     grant(first);
     assert.equal((await listModels(firstHandler)).status, 200);
     // The same binding granted again, as an open retried on it is, is still the handler's.
@@ -432,7 +432,7 @@ test("RemoteRuntimeRequestHandler: a handler serves the binding whose grant it f
     // The next turn: the first turn's handler is refused its grant, and nothing is sent.
     host.detach("s1", first);
     const secondHandler = host.requestHandler("s1", undefined);
-    const second = host.bind("s1", { client }, { targetId: "t1" });
+    const second = host.bind("s1", { client }, { targetId: "t1", resume: false });
     grant(second);
     await assert.rejects(listModels(firstHandler), /bound for an earlier turn of this session/);
     assert.equal(hits.length, 2, "an earlier turn's handler sends nothing on a later turn's grant");
@@ -476,7 +476,7 @@ test("RemoteRuntimeRequestHandler: a binding released while the request body is 
     };
     const turn = () => {
         const handler = host.requestHandler("s1", undefined);
-        const token = host.bind("s1", { client }, { targetId: "t1" });
+        const token = host.bind("s1", { client }, { targetId: "t1", resume: false });
         const { provider: redacted } = host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base, apiKey: REAL_KEY } }, MODEL);
         return { handler, token, apiKey: redacted.apiKey };
     };
@@ -528,7 +528,7 @@ test("RemoteRuntimeRequestHandler: a request the tool-catalog adaptation groups 
             onPolicy?.();
             return { maxDeclarations: 1, overflowStrategy: "typed-dispatch" };
         });
-        const token = host.bind("s1", { client }, { targetId: "t1" });
+        const token = host.bind("s1", { client }, { targetId: "t1", resume: false });
         const { provider: redacted } = host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base, apiKey: REAL_KEY } }, MODEL);
         const send = () => handler.sendRequest(new Request(`${base}/chat/completions`, {
             method: "POST", body, headers: { authorization: `Bearer ${redacted.apiKey}`, "content-type": "application/json" },
@@ -567,7 +567,7 @@ test("RemoteRuntimeRequestHandler: a request is for the session's model; another
     const base = `http://127.0.0.1:${server.address().port}/v1`;
     const host = new RemoteRuntimeHost();
     const handler = host.requestHandler("s1", undefined);
-    const token = host.bind("s1", { client: { createSession() {}, resumeSession() {} } }, { targetId: "t1" });
+    const token = host.bind("s1", { client: { createSession() {}, resumeSession() {} } }, { targetId: "t1", resume: false });
     const { provider: redacted } = host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base, apiKey: REAL_KEY } }, MODEL);
     const send = (path, body, contentType = "application/json") => handler.sendRequest(new Request(`${base}${path}`, {
         method: "POST", body, headers: { authorization: `Bearer ${redacted.apiKey}`, "content-type": contentType },
@@ -880,10 +880,12 @@ test("RemoteRuntimeHost: admits only matching placements and refuses a model it 
     const client = { createSession() {}, resumeSession() {} };
     const invalid = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_INVALID";
     assert.throws(() => host.bind("s1", { client }), invalid);
-    assert.throws(() => host.bind("s1", { client }, { targetId: "has space" }), invalid);
+    assert.throws(() => host.bind("s1", { client }, { targetId: "has space", resume: false }), invalid);
+    // Whether the remote holds the conversation is part of every binding.
+    assert.throws(() => host.bind("s1", { client }, { targetId: "t1" }), invalid);
     assert.throws(() => host.bind("s1", { client }, { targetId: "t1", resume: "yes" }), invalid);
-    assert.throws(() => host.bind("", { client }, { targetId: "t1" }), invalid);
-    const token = host.bind("s1", { client }, { targetId: "t1" });
+    assert.throws(() => host.bind("", { client }, { targetId: "t1", resume: false }), invalid);
+    const token = host.bind("s1", { client }, { targetId: "t1", resume: false });
     assert.equal(host.admit("s1", { targetId: "t1" }, false)?.token, token);
     // A binding opened for another target is refused for good.
     assert.throws(() => host.admit("s1", { targetId: "t2" }, false),
@@ -910,25 +912,25 @@ test("RemoteRuntimeHost: a remote client is bound to one session at a time", () 
     const client = { createSession() {}, resumeSession() {} };
     const bound = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_BOUND" && err.terminal === false
         && /already bound to another session/.test(err.message);
-    const first = host.bind("s1", { client }, { targetId: "t1" });
-    assert.throws(() => host.bind("s2", { client }, { targetId: "t1" }), bound);
+    const first = host.bind("s1", { client }, { targetId: "t1", resume: false });
+    assert.throws(() => host.bind("s2", { client }, { targetId: "t1", resume: false }), bound);
     assert.equal(host.has("s2"), false);
     // Another client may serve the other session meanwhile.
-    const other = host.bind("s2", { client: { createSession() {}, resumeSession() {} } }, { targetId: "t1" });
+    const other = host.bind("s2", { client: { createSession() {}, resumeSession() {} } }, { targetId: "t1", resume: false });
 
     // A release, a destroy and a shutdown each free the client.
     assert.equal(host.detach("s1", first), true);
     host.detach("s2", other);
-    const second = host.bind("s2", { client }, { targetId: "t1" });
-    assert.throws(() => host.bind("s3", { client }, { targetId: "t1" }), bound);
+    const second = host.bind("s2", { client }, { targetId: "t1", resume: false });
+    assert.throws(() => host.bind("s3", { client }, { targetId: "t1", resume: false }), bound);
     host.end("s2");
-    host.bind("s3", { client }, { targetId: "t1" });
-    assert.throws(() => host.bind("s1", { client }, { targetId: "t1" }), bound);
+    host.bind("s3", { client }, { targetId: "t1", resume: false });
+    assert.throws(() => host.bind("s1", { client }, { targetId: "t1", resume: false }), bound);
     host.clear();
-    host.bind("s1", { client }, { targetId: "t1" });
+    host.bind("s1", { client }, { targetId: "t1", resume: false });
     // A stale release of an earlier binding frees nothing.
     assert.equal(host.detach("s2", second), false);
-    assert.throws(() => host.bind("s2", { client }, { targetId: "t1" }), bound);
+    assert.throws(() => host.bind("s2", { client }, { targetId: "t1", resume: false }), bound);
 });
 
 test("RemoteRuntimeHost.requireBinding: only a worker with compute targets refuses for good; a binding needs a target it has, enabled", () => {
@@ -939,7 +941,7 @@ test("RemoteRuntimeHost.requireBinding: only a worker with compute targets refus
     const hostWith = (registry, boundTargetId) => {
         const host = new RemoteRuntimeHost();
         host.registry = registry;
-        if (boundTargetId) host.bind("s1", { client }, { targetId: boundTargetId });
+        if (boundTargetId) host.bind("s1", { client }, { targetId: boundTargetId, resume: false });
         return host;
     };
 
@@ -970,7 +972,7 @@ test("RemoteRuntimeHost.requireBinding: only a worker with compute targets refus
 
 test("RemoteRuntimeHost.grantModel: forwards the redacted provider and no other field of the resolved config", () => {
     const host = new RemoteRuntimeHost();
-    const token = host.bind("s1", { client: { createSession() {}, resumeSession() {} } }, { targetId: "t1" });
+    const token = host.bind("s1", { client: { createSession() {}, resumeSession() {} } }, { targetId: "t1", resume: false });
     const granted = host.grantModel("s1", token, {
         provider: provider(), gitHubToken: "gh-token", modelCapabilities: { vision: true }, extra: { path: "/worker/only" },
     }, MODEL);
@@ -993,7 +995,7 @@ test("RemoteRuntimeHost: a model grant belongs to one binding: refused without i
 
     // No binding: never bound, or cleared by a shutdown while an open was in flight.
     assert.throws(() => host.grantModel("s1", Symbol("none"), { provider: provider() }, MODEL), unavailable);
-    const first = host.bind("s1", { client }, { targetId: "t1" });
+    const first = host.bind("s1", { client }, { targetId: "t1", resume: false });
     host.grantModel("s1", first, { provider: provider() }, MODEL);
     assert.equal(await grantState(), "granted");
     host.clear();
@@ -1001,7 +1003,7 @@ test("RemoteRuntimeHost: a model grant belongs to one binding: refused without i
     assert.throws(() => host.grantModel("s1", first, { provider: provider() }, MODEL), unavailable);
 
     // An open of a released binding gets no grant on the next binding, and a drop for another binding leaves the grant.
-    const second = host.bind("s1", { client }, { targetId: "t1" });
+    const second = host.bind("s1", { client }, { targetId: "t1", resume: false });
     assert.throws(() => host.grantModel("s1", first, { provider: provider() }, MODEL), unavailable);
     assert.equal(await grantState(), "none");
     host.grantModel("s1", second, { provider: provider() }, MODEL);

@@ -417,7 +417,7 @@ test("SessionManager: remote binding strips worker paths/MCP/skills, enforces AB
         const token1 = manager.bindRemoteRuntime("s-remote", { client: makeFakeClient("c1") }, { targetId: "target-remote-1", resume: false });
         assert.equal(typeof token1, "symbol");
         assert.throws(
-            () => manager.bindRemoteRuntime("s-remote", { client: makeFakeClient("dup") }, { targetId: "target-remote-1" }),
+            () => manager.bindRemoteRuntime("s-remote", { client: makeFakeClient("dup") }, { targetId: "target-remote-1", resume: false }),
             (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_BOUND" && err.terminal === false,
         );
 
@@ -575,7 +575,7 @@ test("SessionManager: an open whose binding ends while its native session opens 
         const log = [];
         const stopped = remoteManager(tmpDir);
         const first = pendingClient("c1", log);
-        stopped.bindRemoteRuntime("s-late", { client: first.client }, { targetId: "target-remote-1" });
+        stopped.bindRemoteRuntime("s-late", { client: first.client }, { targetId: "target-remote-1", resume: false });
         const opening = stopped.getOrCreate("s-late", REMOTE_TARGET, { turnIndex: 0 });
         await first.createStarted;
         await stopped.shutdown();
@@ -589,11 +589,11 @@ test("SessionManager: an open whose binding ends while its native session opens 
         // A release, then the next turn's binding, while the open is in flight: the old open takes nothing of the new turn's.
         const manager = remoteManager(tmpDir);
         const second = pendingClient("c2", log);
-        const token = manager.bindRemoteRuntime("s-late", { client: second.client }, { targetId: "target-remote-1" });
+        const token = manager.bindRemoteRuntime("s-late", { client: second.client }, { targetId: "target-remote-1", resume: false });
         const released = manager.getOrCreate("s-late", REMOTE_TARGET, { turnIndex: 0 });
         await second.createStarted;
         await manager.releaseRemoteRuntime("s-late", token);
-        const next = manager.bindRemoteRuntime("s-late", { client: fakeRemoteClient("c3", log) }, { targetId: "target-remote-1" });
+        const next = manager.bindRemoteRuntime("s-late", { client: fakeRemoteClient("c3", log) }, { targetId: "target-remote-1", resume: false });
         second.finish();
         await assert.rejects(released, unavailable);
         assert.equal(manager.get("s-late"), null);
@@ -618,7 +618,7 @@ test("SessionManager: a remote handle whose disconnect hangs holds a later open,
         const within = (promise) => Promise.race([promise.then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 2_000))]);
 
         // The same turn opens again: the handle its first open left is stale, and its disconnect never answers.
-        manager.bindRemoteRuntime("s-stale", { client: fakeRemoteClient("c1", log, { disconnect: hung }) }, { targetId: "target-remote-1" });
+        manager.bindRemoteRuntime("s-stale", { client: fakeRemoteClient("c1", log, { disconnect: hung }) }, { targetId: "target-remote-1", resume: true });
         const firstWarm = await manager.getOrCreate("s-stale", REMOTE_TARGET, { turnIndex: 0 });
         const reopening = manager.getOrCreate("s-stale", REMOTE_TARGET, { turnIndex: 1 });
         assert.equal(await within(reopening), true, "a stale handle's hung disconnect does not hold the next open");
@@ -633,7 +633,7 @@ test("SessionManager: a remote handle whose disconnect hangs holds a later open,
         assert.equal(await grantState(manager, "s-stale"), "none");
 
         // An invalidation with no deadline of its own gets the remote one.
-        manager.bindRemoteRuntime("s-stale", { client: fakeRemoteClient("c2", log, { disconnect: hung }) }, { targetId: "target-remote-1" });
+        manager.bindRemoteRuntime("s-stale", { client: fakeRemoteClient("c2", log, { disconnect: hung }) }, { targetId: "target-remote-1", resume: true });
         await manager.getOrCreate("s-stale", REMOTE_TARGET, { turnIndex: 2 });
         assert.equal(await within(manager.invalidateWarmSession("s-stale")), true, "a hung disconnect does not hold an invalidation");
         assert.equal(manager.get("s-stale"), null);
@@ -761,7 +761,7 @@ test("SessionManager: a remote session's grant holds the model the worker resolv
         const token = manager.bindRemoteRuntime("s-model", { client: {
             async createSession(cfg) { created.push(cfg); return remoteHandle(cfg.sessionId); },
             async resumeSession() { throw new Error("unexpected resume"); },
-        } }, { targetId: "target-remote-1" });
+        } }, { targetId: "target-remote-1", resume: false });
         await manager.getOrCreate("s-model", { ...REMOTE_TARGET, model: "p-deploy:deploy-1" }, { turnIndex: 0 });
         assert.equal(created[0].model, "deploy-1");
         assert.equal(created[0].provider.baseUrl, `${base}/deployments/deploy-1`);
@@ -788,7 +788,7 @@ test("SessionManager: a remote session's grant holds the model the worker resolv
         // A session that names no model gets no grant: its runtime's requests could not be held to one.
         const unnamed = remoteManager(tmpDir);
         unnamed.bindRemoteRuntime("s-unnamed", { client: { async createSession() { throw new Error("unexpected create"); }, async resumeSession() {} } },
-            { targetId: "target-remote-1" });
+            { targetId: "target-remote-1", resume: false });
         await assert.rejects(unnamed.getOrCreate("s-unnamed", { computeTarget: REMOTE_TARGET.computeTarget }, { turnIndex: 0 }),
             (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED" && /names no model/.test(err.message));
     } finally {
@@ -796,7 +796,7 @@ test("SessionManager: a remote session's grant holds the model the worker resolv
     }
 });
 
-test("SessionManager: a remote runtime bound for one compute target is refused to a session on another, before any local effect", async () => {
+test("SessionManager: a binding names its compute target and whether the remote holds the conversation; one bound for another target is refused, before any local effect", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-target-"));
     try {
         const manager = remoteManager(tmpDir);
@@ -804,7 +804,10 @@ test("SessionManager: a remote runtime bound for one compute target is refused t
         const invalid = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_INVALID";
         assert.throws(() => manager.bindRemoteRuntime("s-other", { client: fakeRemoteClient("c0", log) }), invalid);
         assert.throws(() => manager.bindRemoteRuntime("s-other", { client: fakeRemoteClient("c0", log) }, { resume: false }), invalid);
-        assert.throws(() => manager.bindRemoteRuntime("s-other", { client: fakeRemoteClient("c0", log) }, { targetId: "not an id" }), invalid);
+        assert.throws(() => manager.bindRemoteRuntime("s-other", { client: fakeRemoteClient("c0", log) }, { targetId: "not an id", resume: false }), invalid);
+        // Whether the remote holds the conversation is part of every binding.
+        assert.throws(() => manager.bindRemoteRuntime("s-other", { client: fakeRemoteClient("c0", log) }, { targetId: "target-remote-1" }), invalid);
+        assert.throws(() => manager.bindRemoteRuntime("s-other", { client: fakeRemoteClient("c0", log) }, { targetId: "target-remote-1", resume: "yes" }), invalid);
         assert.equal(manager.hasRemoteRuntime("s-other"), false);
 
         const token = manager.bindRemoteRuntime("s-other", { client: fakeRemoteClient("c1", log) }, { targetId: "target-other", resume: false });
@@ -861,7 +864,7 @@ test("SessionManager: a remote session's task pids never select or signal a proc
             targets: [sampleTarget()],
             providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }],
         }));
-        manager.bindRemoteRuntime("s-pid", { client: remoteClient }, { targetId: "target-remote-1" });
+        manager.bindRemoteRuntime("s-pid", { client: remoteClient }, { targetId: "target-remote-1", resume: true });
         await manager.getOrCreate("s-pid", REMOTE_TARGET, { turnIndex: 0 });
 
         // Teardown cancel: the cancel reaches the remote runtime, and nothing on this worker is signalled.
@@ -1153,7 +1156,7 @@ test("fast-path deletes: delete_agent, manage_agent_session and a retired sessio
             targets: [sampleTarget()],
             providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"], async releaseSession(req) { releases.push(req); } }],
         }));
-        manager.bindRemoteRuntime("s-parent", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1" });
+        manager.bindRemoteRuntime("s-parent", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
         const answers = [];
         manager.getOrCreate = async () => ({
             async runTurn(_prompt, opts) {
@@ -1381,7 +1384,7 @@ test("SessionManager: a remote session is declared no workspace, load_agent or W
             async createSession(cfg) { created.push(cfg); return remoteHandle(cfg.sessionId); },
             async resumeSession() { throw new Error("unexpected resume"); },
         };
-        manager.bindRemoteRuntime("s-tools", { client }, { targetId: "target-remote-1" });
+        manager.bindRemoteRuntime("s-tools", { client }, { targetId: "target-remote-1", resume: false });
         // No default folders (null), and set_session_workspace among its tools: either declares the workspace tools to a local session.
         const managed = await manager.getOrCreate("s-tools", {
             ...REMOTE_TARGET,
@@ -1474,7 +1477,7 @@ test("SessionManager: a session on a compute target delegates no tools, to a Wor
             } },
         });
         const client = { async createSession(cfg) { return handle(cfg.sessionId); }, async resumeSession(id) { return handle(id); } };
-        const token = manager.bindRemoteRuntime("s-wf", { client }, { targetId: "target-remote-1" });
+        const token = manager.bindRemoteRuntime("s-wf", { client }, { targetId: "target-remote-1", resume: false });
         await manager.getOrCreate("s-wf", REMOTE_TARGET, { turnIndex: 0 });
         const workflowRefused = (err) => err instanceof ComputeTargetError && err.message === `COMPUTE_TARGET_INVALID: ${REMOTE_WORKFLOW_REFUSAL}`;
         await assert.rejects(manager.captureWorkflowToolBinding("s-wf"), workflowRefused);
@@ -1497,7 +1500,7 @@ test("runTurn: a session on a compute target starts and changes no Workflow thro
         const captures = [];
         manager.captureWorkflowToolBinding = async () => { captures.push("binding"); return {}; };
         manager.captureWorkflowWorkspace = async () => { captures.push("workspace"); return {}; };
-        manager.bindRemoteRuntime("s-wf-turn", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1" });
+        manager.bindRemoteRuntime("s-wf-turn", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
         const answers = [];
         manager.getOrCreate = async () => ({
             async runTurn(_prompt, opts) {
@@ -1573,7 +1576,7 @@ test("runTurn: spawn_agent of a session on a compute target creates a child ther
             async getSession(id) { return { sessionId: id, owner, isSystem: false, parentSessionId: null }; },
             async getSessionCreationConfig() { return { computeTarget: REMOTE_TARGET.computeTarget }; },
         });
-        manager.bindRemoteRuntime("s-spawn", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1" });
+        manager.bindRemoteRuntime("s-spawn", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
         const answers = [];
         let spawn = [];
         manager.getOrCreate = async () => ({
@@ -1613,7 +1616,7 @@ test("runTurn: an image turn of a session on a compute target starts or leases n
         const manager = remoteManager(tmpDir);
         let localClients = 0;
         manager.ensureClient = async () => { localClients += 1; throw new Error("no local client in this test"); };
-        manager.bindRemoteRuntime("s-img", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1" });
+        manager.bindRemoteRuntime("s-img", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
         const sent = [];
         manager.getOrCreate = async () => ({
             async runTurn(prompt, opts) {
@@ -1668,15 +1671,14 @@ test("SessionManager: turn 0 and an epoch start create the remote conversation, 
         await turn("held", { resume: true }, { turnIndex: 5 });
         await turn("fresh0", { resume: false }, { turnIndex: 0 });
         await turn("freshEpoch", { resume: false }, { turnIndex: 6, epochStart: true, transcriptEpoch: 2 });
-        await turn("default", {}, { turnIndex: 7 });
         assert.deepEqual(opened, ["delete:turn0:s-open", "create:turn0", "delete:epoch:s-open", "create:epoch", "resume:held", "create:fresh0",
-            "create:freshEpoch", "resume:default"]);
+            "create:freshEpoch"]);
 
         // Past turn 0, a remote that does not hold the conversation lost it: the turn is refused for a retry, and no empty conversation is created.
         const lostState = manager.bindRemoteRuntime("s-open", { client: client("lost-state") }, { targetId: "target-remote-1", resume: false });
         await assert.rejects(manager.getOrCreate("s-open", REMOTE_TARGET, { turnIndex: 8 }), (err) => isRemoteRuntimeError(err)
             && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false && /does not hold this session's conversation/.test(err.message));
-        assert.equal(opened.length, 8, "nothing is opened on a remote that lost the conversation");
+        assert.equal(opened.length, 7, "nothing is opened on a remote that lost the conversation");
         assert.equal(manager.get("s-open"), null);
         assert.equal(await grantState(manager, "s-open"), "none");
         await manager.releaseRemoteRuntime("s-open", lostState);
@@ -1802,7 +1804,7 @@ test("runTurn: a session on a compute target is never replayed, reset or failed 
         // A binding opened for another target settles the turn for good.
         manager.getOrCreate = getOrCreate;
         await manager.releaseRemoteRuntime("s-rec", token);
-        manager.bindRemoteRuntime("s-rec", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-other" });
+        manager.bindRemoteRuntime("s-rec", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-other", resume: true });
         const refused = await run();
         assert.equal(refused.type, "error");
         assert.equal(refused.retryable, false);
@@ -1868,7 +1870,7 @@ test("resetSessionState: a session on a compute target only forgets its warm han
         const token = manager.bindRemoteRuntime("s-reset", { client: {
             async createSession(cfg) { return remoteHandle(cfg.sessionId, log, "c1"); },
             async resumeSession(id) { return remoteHandle(id, log, "c1"); },
-        } }, { targetId: "target-remote-1" });
+        } }, { targetId: "target-remote-1", resume: false });
         await manager.getOrCreate("s-reset", REMOTE_TARGET, { turnIndex: 0 });
         // Whatever is in a directory of this worker under the session's id is not the session's.
         const dir = path.join(tmpDir, "s-reset");
