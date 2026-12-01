@@ -17,8 +17,11 @@ import { RemoteRuntimeError } from "./remote-runtime.js";
 
 const PLACEHOLDER_PREFIX = "pilotswarm-worker-secret";
 
-/** Fields permitted in a model provider config forwarded to an untrusted remote runtime (strict allowlist). */
-const ALLOWED_REMOTE_PROVIDER_KEYS = new Set([
+/**
+ * @internal Fields permitted in a model provider config forwarded to an untrusted remote runtime (strict allowlist). A contract test holds this list to exactly
+ * the fields the worker's model catalog produces, so a new provider field fails CI until someone decides how a remote runtime gets it.
+ */
+export const REMOTE_PROVIDER_FIELDS = Object.freeze([
     "type",
     "baseUrl",
     "wireApi",
@@ -27,8 +30,11 @@ const ALLOWED_REMOTE_PROVIDER_KEYS = new Set([
     "bearerToken",
     "bearerTokenProvider",
     "headers",
-]);
-const ALLOWED_REMOTE_AZURE_KEYS = new Set(["apiVersion"]);
+] as const);
+/** @internal The fields of `azure` permitted on a remote runtime. */
+export const REMOTE_PROVIDER_AZURE_FIELDS = Object.freeze(["apiVersion"] as const);
+const ALLOWED_REMOTE_PROVIDER_KEYS: ReadonlySet<string> = new Set(REMOTE_PROVIDER_FIELDS);
+const ALLOWED_REMOTE_AZURE_KEYS: ReadonlySet<string> = new Set(REMOTE_PROVIDER_AZURE_FIELDS);
 
 /** Header names allowed to receive substituted `apiKey` or `bearerToken` placeholders (lowercase). */
 const API_KEY_ALLOWED_HEADERS = Object.freeze(["authorization", "api-key", "x-api-key"] as const);

@@ -9,6 +9,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import {
+    REMOTE_PROVIDER_AZURE_FIELDS,
+    REMOTE_PROVIDER_FIELDS,
     RemoteRuntimeRequestHandler,
     checkModelRequest,
     containsWorkerPlaceholder,
@@ -19,6 +21,9 @@ import {
 import { COMPUTE_KIND_PATTERN, parseSessionComputeTargetRef } from "../../dist/compute-target.js";
 import { RemoteRuntimeError, assertRemoteRuntimeBinding, isRemoteRuntimeError } from "../../dist/remote-runtime.js";
 import { RemoteRuntimeHost } from "../../dist/remote-runtime-host.js";
+import { ModelProviderRegistry, applyReasoningEffortToProviderConfig } from "../../dist/model-providers.js";
+import { attachWorkloadIdentity } from "../../dist/wif-credentials.js";
+import fs from "node:fs";
 
 const REAL_KEY = "sk-real-key-value";
 const REAL_HEADER = "real-header-value";
@@ -237,4 +242,73 @@ test("RemoteRuntimeHost: admits only matching placements and refuses a model it 
     assert.equal(host.holds("s1"), true);
     assert.equal(host.detach("s1", token), true);
     assert.equal(host.holds("s1"), false);
+});
+
+// ─── Contract: the remote allowlist against the worker's real model catalog ─────────────────────────────
+
+const CONTRACT_KEY_ENV = "PS_REMOTE_CONTRACT_API_KEY";
+const CONTRACT_KEY = "sk-contract-real-key";
+const CONTRACT_WIF_ENV = {
+    ANTHROPIC_FEDERATION_RULE_ID: "rule",
+    ANTHROPIC_ORGANIZATION_ID: "org",
+    ANTHROPIC_SERVICE_ACCOUNT_ID: "account",
+    ANTHROPIC_IDENTITY_TOKEN: "identity-token",
+};
+
+/** One entry per provider type a remote runtime can be brokered, each with every optional field the catalog accepts for it. */
+const CONTRACT_CATALOG = {
+    providers: [
+        { id: "c-openai", type: "openai", baseUrl: "https://openai.example.test/v1", apiKey: `env:${CONTRACT_KEY_ENV}`, wireApi: "responses",
+            headers: { "x-route": "r1" }, models: ["m-openai", { name: "m-openai-completions", wireApi: "completions" }] },
+        { id: "c-azure", type: "azure", baseUrl: "https://azure.example.test/openai", apiKey: `env:${CONTRACT_KEY_ENV}`, apiVersion: "2025-01-01",
+            headers: { "x-route": "r2" }, models: ["m-azure"] },
+        { id: "c-proxy", type: "openai-proxy", baseUrl: "https://proxy.example.test/v1", apiKey: `env:${CONTRACT_KEY_ENV}`,
+            models: [{ name: "m-proxy", supportedReasoningEfforts: ["high"] }] },
+        { id: "c-anthropic", type: "anthropic", baseUrl: "https://anthropic.example.test", apiKey: `env:${CONTRACT_KEY_ENV}`, models: ["m-anthropic"] },
+        { id: "c-anthropic-wif", type: "anthropic-wif", baseUrl: "https://anthropic.example.test", models: ["m-anthropic-wif"] },
+        { id: "c-foundry-wif", type: "foundry-wif", baseUrl: "https://foundry.example.test/openai/v1", models: ["m-foundry"] },
+    ],
+};
+
+/** The provider config the worker builds for one catalog model, as SessionManager does: resolve, workload identity, then the effort prefix. */
+function workerProviderConfig(registry, qualifiedName) {
+    const resolved = registry.resolve(qualifiedName);
+    assert.ok(resolved?.sdkProvider, `${qualifiedName} resolves to a provider config`);
+    const provider = attachWorkloadIdentity(resolved, { env: CONTRACT_WIF_ENV, credentials: () => ({ getToken: async () => "wif-token" }) });
+    return applyReasoningEffortToProviderConfig(provider, registry.getDescriptor(qualifiedName), "high");
+}
+
+test("contract: every provider config the worker's catalog builds passes the remote filter, and the filter allows nothing the catalog never sends", () => {
+    const previous = process.env[CONTRACT_KEY_ENV];
+    process.env[CONTRACT_KEY_ENV] = CONTRACT_KEY;
+    try {
+        const example = JSON.parse(fs.readFileSync(new URL("../../../../.model_providers.example.json", import.meta.url), "utf8"));
+        const catalogs = [new ModelProviderRegistry(CONTRACT_CATALOG), new ModelProviderRegistry(example, { keepUncredentialed: true })];
+        const seen = new Set();
+        const seenAzure = new Set();
+        let checked = 0;
+        for (const registry of catalogs) {
+            for (const group of registry.getModelsByProvider()) {
+                if (group.type === "github") continue;
+                for (const model of group.models) {
+                    const config = workerProviderConfig(registry, model.qualifiedName);
+                    for (const key of Object.keys(config)) if (config[key] !== undefined) seen.add(key);
+                    for (const key of Object.keys(config.azure ?? {})) seenAzure.add(key);
+                    // A field the filter does not know fails here, naming it: decide whether a remote runtime may get it.
+                    const { provider: redacted, secrets } = redactProviderSecrets(config, "s-contract");
+                    assert.ok(!JSON.stringify(redacted).includes(CONTRACT_KEY), `${model.qualifiedName}: no real key reaches the remote runtime`);
+                    assert.ok(remoteSessionGrant(config.baseUrl, secrets), `${model.qualifiedName}: its base URL can be brokered`);
+                    checked++;
+                }
+            }
+        }
+        assert.ok(checked >= 12, `checked ${checked} catalog models`);
+        // A static bearer token comes only from a caller's own single-provider option (SDK ProviderConfig), never from the catalog.
+        const callerOnly = ["bearerToken"];
+        assert.deepEqual([...new Set([...seen, ...callerOnly])].sort(), [...REMOTE_PROVIDER_FIELDS].sort(),
+            "the remote allowlist must equal what the catalog produces: remove a field nothing sends, or add one the catalog now sends");
+        assert.deepEqual([...seenAzure].sort(), [...REMOTE_PROVIDER_AZURE_FIELDS].sort());
+    } finally {
+        if (previous === undefined) delete process.env[CONTRACT_KEY_ENV]; else process.env[CONTRACT_KEY_ENV] = previous;
+    }
 });
