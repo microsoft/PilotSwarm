@@ -3,7 +3,8 @@
  *   - createSession validates & persists computeTarget in creationConfig, rejects computeTarget + workspace and a catalog that drops the
  *     target, and the catalog refuses a target it cannot store and any change of placement once a row exists, even a row a create
  *     without a target inserted while it ran;
- *   - resumeSession and the send's merge refuse changing or adding computeTarget, and every path refuses a target with a worker
+ *   - resumeSession and the send's merge refuse changing or adding computeTarget (a stored config resume cannot read leaves it to the
+ *     send, which refuses to start what it cannot read), and every path refuses a target with a worker
  *     workspace, default folders or working directory (createSessionForAgent included); computeTarget null names none, as absent does, also in a
  *     config stored on the worker (its reset, image check, delegation and workspace check are local);
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
@@ -252,6 +253,39 @@ test("PilotSwarmClient: computeTarget null names no compute target, as absent do
     await client.resumeSession(remote.sessionId, { computeTarget: null });
     assert.equal(Object.hasOwn(client.sessionConfigs.get(remote.sessionId), "computeTarget"), false);
     assert.deepEqual(catalog.creationConfigs.get(remote.sessionId)?.computeTarget, { targetId: "target-remote-1" });
+});
+
+test("PilotSwarmClient.resumeSession: a stored config it cannot read is not taken for no target; the send decides", async () => {
+    const catalog = fakeCatalog();
+    const client = new PilotSwarmClient({ store: "sqlite::memory:" });
+    client._catalog = catalog;
+    const starts = [];
+    client.duroxideClient = {
+        async getInstanceInfo() { return { status: "Unknown" }; },
+        async getStatus() { return {}; },
+        async startOrchestrationVersioned(id) { starts.push(id); },
+        async enqueueEvent() {},
+    };
+    const target = { targetId: "target-remote-1" };
+    const remote = await client.createSession({ computeTarget: target });
+
+    // Another client, with no config of this session, while the stored config cannot be read.
+    const other = new PilotSwarmClient({ store: "sqlite::memory:" });
+    other._catalog = catalog;
+    other.duroxideClient = client.duroxideClient;
+    const read = catalog.getSessionCreationConfig;
+    catalog.getSessionCreationConfig = async () => { throw new Error("catalog unavailable"); };
+    await other.resumeSession(remote.sessionId, { computeTarget: target });
+    // The send reads it again and refuses to start what it cannot read.
+    await assert.rejects(() => other._ensureOrchestrationAndSend(remote.sessionId, "hello"), /catalog unavailable/);
+    assert.deepEqual(starts, []);
+
+    // A changed target accepted during the outage is still refused once the stored config reads again.
+    await other.resumeSession(remote.sessionId, { computeTarget: { targetId: "target-other" } });
+    catalog.getSessionCreationConfig = read;
+    await assert.rejects(() => other._ensureOrchestrationAndSend(remote.sessionId, "hello"),
+        (err) => err instanceof ComputeTargetError && /cannot change or add a compute target/.test(err.message));
+    assert.deepEqual(starts, []);
 });
 
 test("createChangesComputePlacement: a create may repeat a session's compute target, never add, change or remove it", () => {
