@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.22 — 2026-12-01
 
 **Upgrade: rolling deploy from 0.8.21 works.** No migration and no
 orchestration or Workflow controller version. Stopping every worker first
