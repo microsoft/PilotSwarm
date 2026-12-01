@@ -11,7 +11,8 @@
  *     and an invalidation do; an open whose binding ends (a shutdown, a release) while it opens publishes no warm session; a model grant ends
  *     with its binding and with an open that fails after it; a binding opened for one compute target is refused to a session on another;
  *   - a model grant holds the model the worker resolved for the turn and its provider's API version, and a session that names no model gets none;
- *   - a compute provider is told about a deleted session only, with the target its stored creation config names;
+ *   - a compute provider is told about a deleted session only, with the target its stored creation config names, also for a delete the fast
+ *     paths make (delete_agent, manage_agent_session, a retired session's delete command);
  *   - spawn-tool capture and the external workspace check refuse a session on a compute target before any local work, and the workspace
  *     check on a worker with compute targets or providers refuses a session whose placement cannot be read;
  *   - a remote session's task pids never select or signal a process of this worker (teardown cancel and shutdown);
@@ -1058,6 +1059,92 @@ test("destroySession: a provider is told only about a deleted session, with the 
         await worker.destroySession("s-deleted");
         assert.deepEqual(releases, [{ sessionId: "s-deleted", targetId: "target-remote-1", reason: "deleted" }]);
     } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("fast-path deletes: delete_agent, manage_agent_session and a retired session's delete tell the provider of a deleted session's compute target", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-fast-del-"));
+    const owner = { provider: "test", subject: "alice" };
+    const remote = { computeTarget: REMOTE_TARGET.computeTarget };
+    const row = (sessionId, parentSessionId, state) => ({ sessionId, owner, isSystem: false, parentSessionId, state, deletedAt: null });
+    const rows = new Map([
+        ["s-parent", row("s-parent", null, "running")],
+        ["child-done", row("child-done", "s-parent", "completed")],
+        ["child-local", row("child-local", "s-parent", "completed")],
+        ["s-done", row("s-done", null, "completed")],
+        ["s-retired", row("s-retired", null, "running")],
+    ]);
+    const configs = new Map([["s-parent", remote], ["child-done", remote], ["child-local", { model: "m" }], ["s-done", remote], ["s-retired", remote]]);
+    let reads = 0;
+    const catalog = {
+        async getSession(id) { reads += 1; return rows.get(id) ?? null; },
+        async getSessionCreationConfig(id) { reads += 1; return configs.get(id) ?? null; },
+        async getChildOutcome() { return null; },
+        async recordEvents() {},
+        async updateSession() {},
+        async upsertSessionMetricSummary() {},
+    };
+    const deleted = [];
+    const methods = ["start", "stop", "listSessions", "_getSessionInfo", "_getDuroxideClient", "deleteSession"];
+    const saved = Object.fromEntries(methods.map((name) => [name, PilotSwarmClient.prototype[name]]));
+    Object.assign(PilotSwarmClient.prototype, {
+        async start() {
+            this.duroxideClient = {
+                async getInstanceInfo(id) { return id === "session-s-retired" ? { orchestrationVersion: "1.0.0" } : null; },
+                async enqueueEvent() { throw new Error("no command is queued in this test"); },
+            };
+        },
+        async stop() {},
+        async listSessions() { return [...rows.values()].filter((entry) => entry.parentSessionId === "s-parent"); },
+        async _getSessionInfo(id) { return { status: rows.get(id)?.state }; },
+        _getDuroxideClient() { return this.duroxideClient; },
+        async deleteSession(id) { deleted.push(id); rows.get(id).deletedAt = new Date(); },
+    });
+    try {
+        const releases = [];
+        const manager = remoteManager(tmpDir);
+        manager.setComputeRegistry(new ComputeRegistry({
+            targets: [sampleTarget()],
+            providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"], async releaseSession(req) { releases.push(req); } }],
+        }));
+        manager.bindRemoteRuntime("s-parent", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1" });
+        const answers = [];
+        manager.getOrCreate = async () => ({
+            async runTurn(_prompt, opts) {
+                const bridge = opts.controlToolBridge;
+                answers.push(await bridge.deleteAgent({ agent_id: "child-done" }), await bridge.manageAgentSession({ session_id: "s-done", action: "delete" }),
+                    await bridge.deleteAgent({ agent_id: "child-local" }));
+                throw new Error("the test ends the turn here");
+            },
+        });
+        const handlers = new Map();
+        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, catalog, undefined, "sqlite::memory:");
+        const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => false };
+        await assert.rejects(handlers.get("runTurn")(ctx, { sessionId: "s-parent", prompt: "hello", config: { ...remote }, turnIndex: 1 }),
+            /the test ends the turn here/);
+        assert.match(answers[0], /Sub-agent session-child-done has been deleted/);
+        assert.match(answers[1], /was already completed and has been deleted/);
+        assert.match(answers[2], /Sub-agent session-child-local has been deleted/);
+
+        // The delete command for a session whose orchestration is retired deletes it directly too.
+        await handlers.get("sendCommandToSession")(ctx, { sessionId: "s-retired", command: { cmd: "delete" } });
+        assert.deepEqual(deleted, ["child-done", "s-done", "child-local", "s-retired"]);
+        assert.deepEqual(releases, ["child-done", "s-done", "s-retired"].map((sessionId) => ({ sessionId, targetId: "target-remote-1", reason: "deleted" })),
+            "the provider of each deleted session's target is told; a session with no target tells none");
+
+        // A worker without compute providers reads nothing for it, as before.
+        const plain = new SessionManager(undefined, null, {}, tmpDir);
+        const plainHandlers = new Map();
+        registerActivities({ registerActivity: (name, fn) => plainHandlers.set(name, fn) }, plain, null, undefined, catalog, undefined, "sqlite::memory:");
+        rows.set("s-retired", row("s-retired", null, "running"));
+        reads = 0;
+        await plainHandlers.get("sendCommandToSession")(ctx, { sessionId: "s-retired", command: { cmd: "delete" } });
+        assert.equal(deleted.at(-1), "s-retired");
+        assert.equal(reads, 0);
+        assert.equal(releases.length, 3);
+    } finally {
+        Object.assign(PilotSwarmClient.prototype, saved);
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });

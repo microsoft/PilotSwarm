@@ -3671,6 +3671,8 @@ export function registerActivities(
                         if (targetRetired || (target && ["completed", "failed", "cancelled", "terminated"].includes(String(target.state)))) {
                             bridgeStep("manage_agent_session", "deleting the session");
                             await sdkClient.deleteSession(targetId);
+                            // No delete command runs for it, so its compute provider is told here (best effort, bounded, never throws).
+                            await releaseComputeSessionIfDeleted(sessionManager, catalog, targetId, (msg) => activityCtx.traceInfo(msg));
                             return `[SYSTEM: session ${targetId.slice(0, 8)} was already ${targetRetired ? `retired (${targetVersion})` : target!.state} and has been deleted. Reason: ${reason}]`;
                         }
                         const deleteCommand = { type: "cmd", cmd: "delete", id: `delete-mgr-${Date.now()}`, args: { reason } };
@@ -4886,6 +4888,8 @@ export function registerActivities(
                     if (isRetiredSessionOrchestrationVersion(childVersion) || child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
                         bridgeStep("delete_agent", "deleting the child");
                         await sdkClient.deleteSession(child.sessionId);
+                        // No delete command runs for it, so its compute provider is told here (best effort, bounded, never throws).
+                        await releaseComputeSessionIfDeleted(sessionManager, catalog, child.sessionId, (msg) => activityCtx.traceInfo(msg));
                         return `[SYSTEM: Sub-agent ${child.orchId} has been deleted.${args.reason ? ` Reason: ${args.reason}` : ""}]`;
                     }
                     const cmdId = `delete-inline-${Date.now()}`;
@@ -7427,6 +7431,8 @@ export function registerActivities(
             if (isRetiredSessionOrchestrationVersion(targetVersion)) {
                 if (input.command?.cmd === "delete") {
                     await sdkClient.deleteSession(input.sessionId);
+                    // No delete command runs for it, so its compute provider is told here (best effort, bounded, never throws).
+                    await releaseComputeSessionIfDeleted(sessionManager, catalog, input.sessionId, (msg) => activityCtx.traceInfo(msg));
                     activityCtx.traceInfo(
                         `[sendCommandToSession] deleted retired session ${input.sessionId} (${targetVersion})`,
                     );
