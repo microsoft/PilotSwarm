@@ -98,6 +98,8 @@ const SESSION_LOCK_MAX_WAIT_MS = 120_000;
 const COPILOT_CLIENT_SHUTDOWN_TIMEOUT_MS = 10_000;
 // The wait for a dropped handle's disconnect when its local files are not published (its runtime may be gone).
 const UNPUBLISHED_DESTROY_DEADLINE_MS = 5_000;
+/** How long a remote runtime's release waits for its warm session's disconnect; past it the disconnect settles in the background. */
+const REMOTE_RELEASE_DISCONNECT_DEADLINE_MS = 5_000;
 /** The once-per-process warning that a stdio client started with no runtime bound to it (review S7). */
 let runtimeUnclaimedWarned = false;
 /**
@@ -1358,6 +1360,8 @@ export class SessionManager {
     private workflowToolsClosing = false;
     private workflowToolGeneration = 0;
     private workflowToolSetupDeadlineMs = WORKFLOW_TOOL_SETUP_DEADLINE_MS;
+    /** releaseRemoteRuntime's wait for the disconnect (REMOTE_RELEASE_DISCONNECT_DEADLINE_MS). Tests shorten it. */
+    private remoteReleaseDeadlineMs = REMOTE_RELEASE_DISCONNECT_DEADLINE_MS;
     /** Per workflow session, the lease that holds its native tool session from its setup until its teardown succeeded (E1b-R1). */
     private workflowToolHolders = new Map<string, WorkflowToolLease>();
     /** Per workflow session, a failure that may have left native work or folders behind: its tools wait for recovery. */
@@ -2801,10 +2805,13 @@ export class SessionManager {
         const open = async () => {
             // Leases on the client being opened, released once it is warm (or the open failed).
             const leases: Array<() => void> = [];
+            // What a failed open undoes: a remote runtime's model grant, when no warm session on that runtime holds it.
+            const undo: Array<() => void> = [];
             try {
-                return await this._getOrCreateUnlocked(sessionId, serializableConfig, options, leases);
+                return await this._getOrCreateUnlocked(sessionId, serializableConfig, options, leases, undo);
             } catch (error) {
                 if (!this.sessions.has(sessionId)) this._forgetWarmSession(sessionId);
+                for (const step of undo) step();
                 throw error;
             } finally {
                 for (const release of leases) release();
@@ -2827,6 +2834,7 @@ export class SessionManager {
         options?: { turnIndex?: number; trace?: SessionTraceWriter; lockHeld?: boolean; transcriptEpoch?: number; epochStart?: boolean; workflowTools?: WorkflowToolBinding;
             workflowAgentTools?: WorkflowAgentToolContext },
         leases?: Array<() => void>,
+        undo?: Array<() => void>,
     ): Promise<ManagedSession> {
         this.sessionLastTouchedAt.set(sessionId, Date.now());
         let agentBinding: WorkflowToolBinding | null = null;
@@ -3177,8 +3185,14 @@ export class SessionManager {
         // is wired in. Skipping the await on the no-catalog path matters
         // for the SessionManager unit tests that exercise lock ordering
         // by counting microtasks before the first `resumeSession()` call.
-        // A remote runtime never holds a GitHub Copilot credential: only a model provider the worker can broker.
-        const remoteProviderConfig = remoteRuntime ? this.remote.grantModel(sessionId, resolvedProviderConfig) : undefined;
+        // A remote runtime never holds a GitHub Copilot credential: only a model provider the worker can broker. The grant lasts no longer than the
+        // binding, and an open that fails before a warm session on the bound client is stored drops it (getOrCreate).
+        const remoteProviderConfig = remoteRuntime ? this.remote.grantModel(sessionId, remoteRuntime.token, resolvedProviderConfig) : undefined;
+        if (remoteRuntime) {
+            undo?.push(() => {
+                if (this.warmSessionClients.get(sessionId) !== remoteRuntime.binding.client) this.remote.dropGrant(sessionId, remoteRuntime.token);
+            });
+        }
         const userGithubToken = this.sessionCatalog && !remoteRuntime
             ? await this._resolveSessionGitHubToken(sessionId, config, effectiveModel, catalogRow)
             : undefined;
@@ -4071,14 +4085,9 @@ export class SessionManager {
             // Create or resume on the bound client, which is already started. Nothing here touches this worker's session directory or the session store.
             const resumeRemote = remoteRuntime.resume ?? (turnIndex != null && turnIndex > 0 && !epochStart);
             emitSessionManagerTrace(sessionId, `remote runtime: ${resumeRemote ? "native resume" : "native create"} turnIndex=${turnIndex ?? "unknown"} epoch=${transcriptEpoch}`, { trace });
-            try {
-                copilotSession = resumeRemote
-                    ? await remoteRuntime.binding.client.resumeSession(sessionId, sessionConfig)
-                    : await remoteRuntime.binding.client.createSession(sessionConfig);
-            } catch (error) {
-                this.remote.dropGrant(sessionId);
-                throw error;
-            }
+            copilotSession = resumeRemote
+                ? await remoteRuntime.binding.client.resumeSession(sessionId, sessionConfig)
+                : await remoteRuntime.binding.client.createSession(sessionConfig);
         } else if (turnIndex === 0) {
             if (localExists || storedExists) {
                 console.warn(
@@ -4216,15 +4225,17 @@ export class SessionManager {
     }
 
     /**
-     * @internal End the binding: the warm handle on the remote client is disconnected (best effort: the remote may be gone) and forgotten, and the session's model grant
-     * is dropped. When `token` is supplied and no longer matches the active binding, this call is a no-op. Nothing on this worker's disk or in the session store changes.
+     * @internal End the binding and the session's model grant, then its warm session on the remote client: forgotten before anything is awaited, so a
+     * later turn's handle is never the one removed, then disconnected within a deadline, past which the disconnect settles in the background (the remote
+     * may be gone or hung). When `token` is supplied and no longer matches the active binding, this call is a no-op. Called under the session's run-turn
+     * lock, as bindRemoteRuntime is; it stays safe without it. Nothing on this worker's disk or in the session store changes.
      */
     async releaseRemoteRuntime(sessionId: string, token?: RemoteRuntimeBindingToken): Promise<void> {
         if (!this.remote.detach(sessionId, token)) return;
         const warm = this.sessions.get(sessionId);
         if (!warm) return;
-        try { await warm.destroy(); } catch { /* the remote runtime may already be gone */ }
         this._forgetWarmSession(sessionId);
+        await this._disconnectWithin(sessionId, warm, "a remote runtime release", this.remoteReleaseDeadlineMs);
     }
 
     /** @internal */
@@ -4408,9 +4419,15 @@ export class SessionManager {
     ): Promise<void> {
         const deadline = Date.now() + deadlineMs;
         await this._cancelSessionShells(sessionId, managed, reason, deadlineMs);
+        await this._disconnectWithin(sessionId, managed, reason, Math.max(0, deadline - Date.now()));
+    }
+
+    /** The handle's disconnect, waited for at most `ms`: past it the disconnect settles in the background. Never throws. */
+    private async _disconnectWithin(sessionId: string, managed: ManagedSession, reason: string, ms: number): Promise<void> {
+        const deadline = Date.now() + ms;
         const disconnecting = Promise.resolve().then(() => managed.destroy({ deadline }));
         try {
-            await withWorkspaceDeadline(disconnecting, "disconnect", Math.max(0, deadline - Date.now()));
+            await withWorkspaceDeadline(disconnecting, "disconnect", ms);
         } catch (error: unknown) {
             disconnecting.catch(() => {});
             emitSessionManagerTrace(sessionId, `disconnect before ${reason} not confirmed: ${normalizeError(error).message}`, { level: "warn" });
@@ -5174,7 +5191,8 @@ export class SessionManager {
         // First, before anything below can end a running model turn: CopilotClient.stop aborts each session before it
         // detaches (SDK 1.0.34), and the aborted run then returns as if the turn had finished. runTurn saves no such run.
         this.shutdownsBegun += 1;
-        // Drop any active remote runtime bindings and credential grants so a subsequent start() never inherits stale bindings or secrets.
+        // Drop any active remote runtime bindings and credential grants so a subsequent start() never inherits stale bindings or secrets. An open
+        // still in flight then gets no grant (grantModel refuses a session with no binding).
         this.remote.clear();
         // An opening, waiting or setting up, takes nothing after this (M-08, E1-R4). The open executors are closed as this
         // generation's, so their teardowns still release their folders; then a new generation begins (E1b-R1), and any

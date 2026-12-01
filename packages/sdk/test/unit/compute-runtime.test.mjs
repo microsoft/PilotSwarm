@@ -235,13 +235,45 @@ test("RemoteRuntimeHost: admits only matching placements and refuses a model it 
     assert.equal(host.admit("s1", { targetId: "t1" }, false)?.token, token);
     assert.throws(() => host.admit("s1", undefined, false), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
     assert.throws(() => host.admit("s1", { targetId: "t1" }, true), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
-    assert.throws(() => host.grantModel("s1", { model: "gpt" }), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
-    const granted = host.grantModel("s1", { provider: provider(), gitHubToken: "gh-token" });
+    assert.throws(() => host.grantModel("s1", token, { model: "gpt" }), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
+    const granted = host.grantModel("s1", token, { provider: provider(), gitHubToken: "gh-token" });
     assert.ok(!JSON.stringify(granted).includes(REAL_KEY) && granted.gitHubToken === undefined);
     assert.equal(host.detach("s1", Symbol("stale")), false);
     assert.equal(host.holds("s1"), true);
     assert.equal(host.detach("s1", token), true);
     assert.equal(host.holds("s1"), false);
+});
+
+test("RemoteRuntimeHost: a model grant belongs to one binding: refused without it, ended with it, never another binding's", async () => {
+    const host = new RemoteRuntimeHost();
+    const client = { createSession() {}, resumeSession() {} };
+    const unavailable = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false;
+    const handler = host.requestHandler("s1", undefined);
+    // A request to another origin is refused by the grant check when a grant exists, and before it when none does: no network either way.
+    const grantState = () => handler.sendRequest(new Request("https://elsewhere.example.test/v1/chat/completions", { method: "POST", body: "{}" }), context("s1"))
+        .then(() => "sent", (err) => (/refusing a model request to/.test(err.message) ? "granted" : "none"));
+
+    // No binding: never bound, or cleared by a shutdown while an open was in flight.
+    assert.throws(() => host.grantModel("s1", Symbol("none"), { provider: provider() }), unavailable);
+    const first = host.bind("s1", { client });
+    host.grantModel("s1", first, { provider: provider() });
+    assert.equal(await grantState(), "granted");
+    host.clear();
+    assert.equal(await grantState(), "none");
+    assert.throws(() => host.grantModel("s1", first, { provider: provider() }), unavailable);
+
+    // An open of a released binding gets no grant on the next binding, and a drop for another binding leaves the grant.
+    const second = host.bind("s1", { client });
+    assert.throws(() => host.grantModel("s1", first, { provider: provider() }), unavailable);
+    assert.equal(await grantState(), "none");
+    host.grantModel("s1", second, { provider: provider() });
+    host.dropGrant("s1", first);
+    assert.equal(await grantState(), "granted");
+    host.dropGrant("s1", second);
+    assert.equal(await grantState(), "none");
+    host.grantModel("s1", second, { provider: provider() });
+    assert.equal(host.detach("s1", second), true);
+    assert.equal(await grantState(), "none");
 });
 
 // ─── Contract: the remote allowlist against the worker's real model catalog ─────────────────────────────

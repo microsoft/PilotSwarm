@@ -14,12 +14,18 @@ export interface RemoteRuntimeEntry {
     readonly resume?: boolean;
 }
 
+/** A session's model grant and the binding it was made for: it lasts no longer than that binding. */
+interface GrantEntry {
+    readonly token: RemoteRuntimeBindingToken;
+    readonly grant: RemoteSessionGrant;
+}
+
 /** How long a deleted session's provider release may hold the delete. */
 const PROVIDER_RELEASE_DEADLINE_MS = 5_000;
 
 export class RemoteRuntimeHost {
     private readonly bindings = new Map<string, RemoteRuntimeEntry>();
-    private readonly grants = new Map<string, RemoteSessionGrant>();
+    private readonly grants = new Map<string, GrantEntry>();
     /** Worker-scoped compute targets and providers (opt-in). Null when unset. */
     registry: ComputeRegistry | null = null;
 
@@ -85,27 +91,39 @@ export class RemoteRuntimeHost {
 
     /**
      * The model provider config a remote runtime gets: the session's provider with its credentials swapped for placeholders. Records the grant the request
-     * handler enforces. Refused when the model has no provider the worker can broker (a GitHub Copilot model, or a base URL that is not https or loopback).
+     * handler enforces, for the binding `token` only. Refused for a retry when that binding is no longer the session's (released, or cleared by a
+     * shutdown, while the turn was opening), and for good when the model has no provider the worker can broker (a GitHub Copilot model, or a base URL
+     * that is not https or loopback).
      */
-    grantModel(sessionId: string, providerConfig: Record<string, any>): Record<string, any> {
+    grantModel(sessionId: string, token: RemoteRuntimeBindingToken, providerConfig: Record<string, any>): Record<string, any> {
+        if (this.bindings.get(sessionId)?.token !== token) {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE", "the remote runtime this turn was bound to is no longer bound", { terminal: false });
+        }
         const provider = providerConfig.provider as Record<string, any> | undefined;
         const redacted = provider ? redactProviderSecrets(provider, sessionId) : undefined;
         const grant = redacted ? remoteSessionGrant(provider!.baseUrl, redacted.secrets) : null;
         if (!redacted || !grant) {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", "the session's model has no model provider the worker can broker to a remote runtime (an https base URL is required)");
         }
-        this.grants.set(sessionId, grant);
+        this.grants.set(sessionId, { token, grant });
         const { gitHubToken: _token, ...rest } = providerConfig;
         return { ...rest, provider: redacted.provider };
     }
 
-    dropGrant(sessionId: string): void {
-        this.grants.delete(sessionId);
+    /** Drop the session's grant when it was made for the binding `token`; a grant of another binding stays. */
+    dropGrant(sessionId: string, token: RemoteRuntimeBindingToken): void {
+        if (this.grants.get(sessionId)?.token === token) this.grants.delete(sessionId);
+    }
+
+    /** The grant a session's model requests may use now: the one made for its current binding. */
+    private currentGrant(sessionId: string): RemoteSessionGrant | undefined {
+        const entry = this.grants.get(sessionId);
+        return entry && this.bindings.get(sessionId)?.token === entry.token ? entry.grant : undefined;
     }
 
     /** The handler a remote client must be created with: each model request is checked against its session's grant and gets the real credentials here. */
     requestHandler(sessionId: string | undefined, toolCatalog: ConstructorParameters<typeof RemoteRuntimeRequestHandler>[1]): RemoteRuntimeRequestHandler {
-        return new RemoteRuntimeRequestHandler((requested) => requested ? this.grants.get(requested) : undefined, toolCatalog, sessionId);
+        return new RemoteRuntimeRequestHandler((requested) => requested ? this.currentGrant(requested) : undefined, toolCatalog, sessionId);
     }
 
     /** Drop the worker's folders from a turn's config: a remote runtime never receives a worker workspace or path. */
