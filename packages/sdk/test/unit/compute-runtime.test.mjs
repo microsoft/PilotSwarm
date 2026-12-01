@@ -14,7 +14,9 @@ import {
     RemoteRuntimeRequestHandler,
     checkModelRequest,
     containsWorkerPlaceholder,
+    dropRemoteHeaders,
     injectSecrets,
+    isDroppedRemoteHeader,
     redactProviderSecrets,
     remoteSessionGrant,
 } from "../../dist/compute-runtime.js";
@@ -79,6 +81,10 @@ test("remoteSessionGrant: https only, plain http only for loopback, never a URL 
     assert.equal(remoteSessionGrant("http://localhost:8080/v1", secrets)?.origin, "http://localhost:8080");
     assert.equal(remoteSessionGrant("http://127.0.0.1:8080/v1", secrets)?.origin, "http://127.0.0.1:8080");
     assert.equal(remoteSessionGrant("http://[::1]:8080/v1", secrets)?.origin, "http://[::1]:8080");
+    assert.equal(remoteSessionGrant("http://127.4.5.6/v1", secrets)?.origin, "http://127.4.5.6");
+    // A name below localhost is not loopback: it may resolve anywhere.
+    assert.equal(remoteSessionGrant("http://foo.localhost:8080/v1", secrets), null);
+    assert.equal(remoteSessionGrant("http://localhost.example.test/v1", secrets), null);
     assert.equal(remoteSessionGrant("https://user:pw@models.example.test/v1", secrets), null);
     assert.equal(remoteSessionGrant("https://models.example.test/v1?api-key=secret", secrets), null);
     assert.equal(remoteSessionGrant("https://models.example.test/v1#frag", secrets), null);
@@ -99,6 +105,82 @@ test("checkModelRequest: refuses another origin, a path outside the prefix, dot 
     assert.throws(() => checkModelRequest(post("https://models.example.test/v1/foo%2fbar"), grant), /outside this session's model provider path|refusing/);
     assert.throws(() => checkModelRequest(post("https://models.example.test:8443/v1/x"), grant), /refusing a model request to/);
     assert.throws(() => checkModelRequest(new Request("https://models.example.test/v1/x", { method: "DELETE" }), grant), /method DELETE/);
+});
+
+test("checkModelRequest: only the model endpoints under the grant's path, by method, optionally after v1/", () => {
+    const allowed = (grant, method, path) => assert.doesNotThrow(() => checkModelRequest(request(grant, method, path), grant), `${method} ${path}`);
+    const refused = (grant, method, path, pattern) => assert.throws(() => checkModelRequest(request(grant, method, path), grant), pattern, `${method} ${path}`);
+    const request = (grant, method, path) => new Request(`${grant.origin}${path}`, { method, ...(method === "GET" || method === "HEAD" ? {} : { body: "{}" }) });
+    const notEndpoint = /not a model endpoint a remote runtime may call/;
+
+    const versioned = remoteSessionGrant("https://models.example.test/v1", new Map());
+    for (const path of ["/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/messages/count_tokens", "/v1/chat/completions/"]) allowed(versioned, "POST", path);
+    allowed(versioned, "GET", "/v1/models");
+    // Stored completions and responses, files, batches, the base path itself and another version under it are not model turns.
+    refused(versioned, "GET", "/v1/chat/completions", notEndpoint);
+    refused(versioned, "GET", "/v1/responses/resp_1", notEndpoint);
+    refused(versioned, "POST", "/v1/responses/resp_1/cancel", notEndpoint);
+    refused(versioned, "GET", "/v1/files", notEndpoint);
+    refused(versioned, "POST", "/v1/files", notEndpoint);
+    refused(versioned, "POST", "/v1/batches", notEndpoint);
+    refused(versioned, "POST", "/v1/models", notEndpoint);
+    refused(versioned, "POST", "/v1", notEndpoint);
+    refused(versioned, "POST", "/v1/v2/chat/completions", notEndpoint);
+    refused(versioned, "POST", "/v1/%63hat/completions", notEndpoint);
+    for (const method of ["PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]) refused(versioned, method, "/v1/chat/completions", new RegExp(`method ${method}`));
+
+    // A base URL with no version path: the provider's client may add v1/.
+    const bare = remoteSessionGrant("https://models.example.test", new Map());
+    for (const path of ["/v1/messages", "/messages", "/v1/messages/count_tokens", "/v1/chat/completions", "/responses"]) allowed(bare, "POST", path);
+    allowed(bare, "GET", "/v1/models");
+    allowed(bare, "GET", "/models");
+    refused(bare, "POST", "/v1/files", notEndpoint);
+    refused(bare, "GET", "/v1/organization/usage", notEndpoint);
+    refused(bare, "POST", "/v2/messages", notEndpoint);
+
+    // A deployment's base URL: its own endpoints only, with a query string such as an API version.
+    const deployment = remoteSessionGrant("https://models.example.test/openai/deployments/m1", new Map());
+    allowed(deployment, "POST", "/openai/deployments/m1/chat/completions?api-version=2025-01-01");
+    refused(deployment, "POST", "/openai/deployments/m2/chat/completions", /outside this session's model provider path/);
+});
+
+test("checkModelRequest: refuses double encoding and any encoded dot, slash or backslash, before or after decoding", () => {
+    const grant = remoteSessionGrant("https://models.example.test/v1", new Map());
+    const post = (path) => new Request(`https://models.example.test${path}`, { method: "POST", body: "{}" });
+    const outside = /outside this session's model provider path/;
+    for (const path of [
+        "/v1/%252e%252e/v2/chat/completions",
+        "/v1/chat%252fcompletions",
+        "/v1/chat%255ccompletions",
+        "/v1/%25/chat/completions",
+        "/v1/%2E%2E/v2/chat/completions",
+        "/v1/chat%2Fcompletions",
+        "/v1/chat%5Ccompletions",
+        "/v1/%e0%a4%a/chat/completions",
+    ]) {
+        assert.throws(() => checkModelRequest(post(path), grant), outside, path);
+    }
+});
+
+test("dropRemoteHeaders: routing, connection and cookie headers a remote runtime sets are dropped; the provider config's own headers stay", () => {
+    for (const name of ["host", "Forwarded", "X-Forwarded-For", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "x-original-url",
+        "X-Original-Host", "x-rewrite-url", "x-http-method-override", "via", "connection", "keep-alive", "te", "trailer", "upgrade",
+        "proxy-authorization", "Proxy-Connection", "cookie"]) {
+        assert.equal(isDroppedRemoteHeader(name), true, name);
+    }
+    for (const name of ["authorization", "content-type", "accept", "x-api-key", "api-key", "user-agent", "x-request-id", "x-forwardedfor", "proxyish"]) {
+        assert.equal(isDroppedRemoteHeader(name), false, name);
+    }
+    const { provider: redacted } = redactProviderSecrets({ type: "openai", baseUrl: "https://models.example.test/v1", headers: { cookie: "session=worker" } }, "s1");
+    const out = dropRemoteHeaders(new Request("https://models.example.test/v1/chat/completions", {
+        method: "POST",
+        body: "{}",
+        headers: { "x-forwarded-host": "other.example.test", via: "1.1 remote", cookie: redacted.headers.cookie, "x-request-id": "r1" },
+    }));
+    assert.equal(out.headers.get("x-forwarded-host"), null);
+    assert.equal(out.headers.get("via"), null);
+    assert.equal(out.headers.get("cookie"), redacted.headers.cookie, "a header the provider config set keeps its placeholder for injectSecrets");
+    assert.equal(out.headers.get("x-request-id"), "r1");
 });
 
 test("injectSecrets: swaps placeholders strictly in permitted headers and refuses relocated or unknown placeholders", async () => {
@@ -221,7 +303,7 @@ test("RemoteRuntimeRequestHandler: forwards inside the grant with the real crede
 
     const server = http.createServer((req, res) => {
         seen.push({ url: req.url, authorization: req.headers.authorization });
-        if (req.url.startsWith("/v1/redirect")) {
+        if (req.url.startsWith("/v1/responses")) {
             res.writeHead(302, { location: `http://127.0.0.1:${redirectTarget.address().port}/capture` });
             res.end();
             return;
@@ -242,9 +324,47 @@ test("RemoteRuntimeRequestHandler: forwards inside the grant with the real crede
     const ok = await send("/chat/completions");
     assert.equal(ok.status, 200);
     assert.equal(seen[0].authorization, `Bearer ${REAL_KEY}`);
-    await assert.rejects(send("/redirect"));
+    await assert.rejects(send("/responses"));
     assert.equal(seen.length, 2);
     assert.equal(redirectHits.length, 0, "the reachable redirect destination never received credentials");
+});
+
+test("RemoteRuntimeRequestHandler: routing and cookie headers the remote runtime sets never reach the model provider", async (t) => {
+    const received = [];
+    const server = http.createServer((req, res) => {
+        received.push(req.headers);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const base = `http://127.0.0.1:${server.address().port}/v1`;
+    const { provider: redacted, secrets } = redactProviderSecrets({ type: "openai", baseUrl: base, apiKey: REAL_KEY }, "s1");
+    const grant = remoteSessionGrant(base, secrets);
+    const handler = new RemoteRuntimeRequestHandler("s1", () => grant);
+    const routing = {
+        "x-forwarded-for": "10.0.0.1",
+        "x-forwarded-host": "other.example.test",
+        forwarded: "for=10.0.0.1;host=other.example.test",
+        "x-real-ip": "10.0.0.1",
+        "x-original-url": "/v1/files",
+        "x-rewrite-url": "/v1/files",
+        "x-http-method-override": "DELETE",
+        via: "1.1 remote",
+        cookie: "session=remote",
+        "proxy-authorization": "Basic cmVtb3Rl",
+    };
+    const response = await handler.sendRequest(new Request(`${base}/chat/completions`, {
+        method: "POST",
+        body: "{}",
+        headers: { ...routing, authorization: `Bearer ${redacted.apiKey}`, "content-type": "application/json", "x-request-id": "r1" },
+    }), context("s1"));
+    assert.equal(response.status, 200);
+    assert.equal(received.length, 1);
+    for (const name of Object.keys(routing)) assert.equal(received[0][name], undefined, name);
+    assert.equal(received[0].host, `127.0.0.1:${server.address().port}`);
+    assert.equal(received[0].authorization, `Bearer ${REAL_KEY}`);
+    assert.equal(received[0]["x-request-id"], "r1");
 });
 
 test("parseSessionComputeTargetRef: exactly { targetId } with an opaque id", () => {
