@@ -14,16 +14,16 @@ export const COMPUTE_KIND_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** A target id is opaque: letters, digits and `._:-`, starting with a letter or digit. Never reused. */
 export const COMPUTE_TARGET_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-/** Supported remote-compute state policies. */
+/** The state policies a compute target may declare. This build implements none of them, so a worker refuses to start with an enabled target. */
 export const COMPUTE_STATE_POLICIES = Object.freeze(["store-owned"] as const);
 export type ComputeStatePolicy = (typeof COMPUTE_STATE_POLICIES)[number];
 
 /**
  * The key of each state policy's own settings block on a target (`storeOwned` for `store-owned`). A target may carry the block of its own policy only. This module
  * checks that the block is plain JSON and freezes it; the policy's module validates what is in it when the worker starts, and a worker without that module
- * refuses to start with an enabled target of the policy.
+ * refuses to start with an enabled target of the policy. A policy added to COMPUTE_STATE_POLICIES adds its key here and its optional field to ComputeTarget.
  */
-export const COMPUTE_POLICY_SETTINGS_KEYS: Readonly<Record<ComputeStatePolicy, "storeOwned">> = Object.freeze({ "store-owned": "storeOwned" });
+export const COMPUTE_POLICY_SETTINGS_KEYS: Readonly<Record<ComputeStatePolicy, string>> = Object.freeze({ "store-owned": "storeOwned" } as const);
 
 export interface ComputeTarget {
     /** Routes a session to this target. Never reused. */
@@ -59,8 +59,8 @@ export interface ComputeSessionReleaseRequest {
 /**
  * A provider-neutral compute backend registered on a worker.
  *
- * Each provider owns one unique `kind` and declares which `statePolicy` values it implements. State-policy-specific execution methods are optional so a provider only
- * implements the modes it declares.
+ * Each provider owns one unique `kind` and declares which `statePolicy` values it implements. A state policy adds its own method to this interface, which a
+ * provider implements when it declares that policy.
  */
 export interface ComputeProvider {
     readonly kind: string;

@@ -2,8 +2,9 @@
  * A Copilot runtime that runs outside the worker.
  *
  * The worker stays the trusted side: it keeps the model credentials (compute-runtime.ts) and decides what the session may do. A remote runtime is reached through a
- * Copilot client whose only transport is the connection the provider's executor admitted; the session manager binds that client for ONE turn, creates or resumes the
- * native session on it, and releases it when the turn ends. This module is only the shape of that binding: nothing here knows a provider, a state policy or a host.
+ * Copilot client whose only transport is the connection the provider's executor admitted. The caller that opened the client binds it to a session for ONE turn
+ * (SessionManager.bindRemoteRuntime) and releases it when the turn ends (releaseRemoteRuntime); in between, the session manager creates or resumes the native
+ * session on it. This module is only the shape of that binding: nothing here knows a provider, a state policy or a host.
  */
 import type { CopilotClient } from "@github/copilot-sdk";
 
