@@ -2,7 +2,8 @@
  * Focused integration unit tests for PR 1 compute wiring across PilotSwarmClient, SessionManager, and PilotSwarmWorker:
  *   - createSession validates & persists computeTarget in creationConfig and rejects computeTarget + workspace, and the catalog
  *     refuses a target it cannot store and any change of placement once a row exists;
- *   - resumeSession refuses changing or adding computeTarget;
+ *   - resumeSession and the send's merge refuse changing or adding computeTarget, and every path refuses a target with a worker
+ *     workspace, default folders or working directory (createSessionForAgent included);
  *   - SessionManager binds/releases remote runtimes with ABA token protection, strips worker MCP/skills/workingDirectory/additionalDirectories,
  *     scopes remote model grants per session, clears bindings on shutdown(), and never tells a compute provider about a destroy;
  *   - a compute provider is told about a deleted session only, with the target its stored creation config names;
@@ -126,6 +127,55 @@ test("PilotSwarmClient.createSession persists computeTarget and resumeSession en
         ComputeTargetError,
     );
     assert.equal(withoutCreationConfig.rows.has("sess-no-config-store"), false);
+});
+
+test("PilotSwarmClient: a compute target never comes with a worker workspace, default folders or working directory", async () => {
+    const catalog = fakeCatalog();
+    const client = new PilotSwarmClient({ store: "sqlite::memory:", allowedAgentNames: ["analyst"] });
+    client._catalog = catalog;
+    client.duroxideClient = {
+        async getInstanceInfo() { return { status: "Unknown" }; },
+        async getStatus() { return {}; },
+    };
+    const target = { targetId: "target-remote-1" };
+    const refused = (err) => err instanceof ComputeTargetError;
+    const folders = [
+        ["workspace", { workspace: { root: "git", folder: "repo" } }],
+        ["defaults", { workspaceDefaults: { home: { root: "home", required: false } } }],
+        ["cwd", { workingDirectory: "/worker/dir" }],
+    ];
+
+    // createSession refuses each before any catalog write; no default folders (null) is allowed.
+    for (const [name, extra] of folders) {
+        await assert.rejects(() => client.createSession({ sessionId: `sess-${name}`, computeTarget: target, ...extra }), refused, name);
+        assert.equal(catalog.rows.has(`sess-${name}`), false, name);
+    }
+    const remote = await client.createSession({ computeTarget: target, workspaceDefaults: null });
+    assert.deepEqual(catalog.creationConfigs.get(remote.sessionId)?.computeTarget, target);
+
+    // resumeSession refuses a worker folder for a session whose stored config names a target, with or without repeating it.
+    for (const [name, extra] of folders) {
+        await assert.rejects(() => client.resumeSession(remote.sessionId, extra), refused, name);
+        await assert.rejects(() => client.resumeSession(remote.sessionId, { computeTarget: target, ...extra }), refused, name);
+    }
+    // A local session still takes a workspace on resume.
+    const local = await client.createSession({});
+    await client.resumeSession(local.sessionId, { workspace: { root: "git", folder: "repo" } });
+
+    // The merge before a send refuses what reaches it another way: a worker folder over a stored target, and a target added to a
+    // session whose stored config names none.
+    client.sessionConfigs.set(remote.sessionId, { workingDirectory: "/worker/dir" });
+    await assert.rejects(() => client._ensureOrchestrationAndSend(remote.sessionId, "hello"), refused);
+    client.sessionConfigs.set(local.sessionId, { computeTarget: target });
+    await assert.rejects(() => client._ensureOrchestrationAndSend(local.sessionId, "hello"),
+        (err) => refused(err) && /cannot change or add a compute target/.test(err.message));
+
+    // createSessionForAgent passes a target through, with the same checks.
+    const agentSession = await client.createSessionForAgent("analyst", { computeTarget: target });
+    assert.deepEqual(catalog.creationConfigs.get(agentSession.sessionId)?.computeTarget, target);
+    const before = catalog.rows.size;
+    await assert.rejects(() => client.createSessionForAgent("analyst", { computeTarget: target, workspace: { root: "git", folder: "repo" } }), refused);
+    assert.equal(catalog.rows.size, before);
 });
 
 test("createChangesComputePlacement: a create may repeat a session's compute target, never add, change or remove it", () => {
