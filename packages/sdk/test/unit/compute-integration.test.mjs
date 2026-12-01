@@ -9,7 +9,8 @@
  *   - a release forgets only its own turn's warm session and waits for a hung disconnect no longer than its deadline; a model grant ends with
  *     its binding and with an open that fails after it; a binding opened for one compute target is refused to a session on another;
  *   - a compute provider is told about a deleted session only, with the target its stored creation config names;
- *   - spawn-tool capture and the external workspace check refuse a session on a compute target before any local work;
+ *   - spawn-tool capture and the external workspace check refuse a session on a compute target before any local work, and the workspace
+ *     check on a worker with compute targets or providers refuses a session whose placement cannot be read;
  *   - a remote session's task pids never select or signal a process of this worker (teardown cancel and shutdown);
  *   - runTurn refuses a session whose compute target this worker does not have enabled for good, and for a retry on a worker with no targets;
  *   - the remote tool policy: a remote session is declared no workspace, load_agent or Workflow tool, and its handlers refuse an argument that
@@ -891,6 +892,43 @@ test("checkWorkspace: a session on a compute target is refused before the worksp
     // A session without a target is checked as before.
     await check("s-local");
     assert.deepEqual(calls, ["workspace provider"]);
+});
+
+test("checkWorkspace: a placement that cannot be read is refused on a worker with compute targets; a worker without them goes on as before", async () => {
+    const check = async (registry, catalog) => {
+        const calls = [];
+        const fakeManager = {
+            getWorkspaceProvider() { calls.push("workspace provider"); return null; },
+            async settleCheckAttaches() {},
+            getWorkspaceAttach() { return null; },
+            getComputeRegistry() { return registry; },
+        };
+        const handlers = new Map();
+        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, fakeManager, null, undefined, catalog);
+        const result = await handlers.get("checkWorkspace")({ traceInfo() {} },
+            { sessionId: "s-unknown", workspace: { schema: 1, root: "git", folder: "repo" }, revision: 1, turnIndex: 0 });
+        return { result, calls };
+    };
+    const registry = new ComputeRegistry({ targets: [sampleTarget({ enabled: false })] });
+    const configUnreadable = {
+        async getSession(id) { return { sessionId: id, rootSessionId: id }; },
+        async getSessionCreationConfig() { throw new Error("database unavailable"); },
+    };
+
+    const refused = await check(registry, configUnreadable);
+    assert.deepEqual(refused.result, {
+        ok: false, code: "WORKSPACE_ATTACH_FAILED", message: "the session's placement could not be read, so no workspace was attached; try again",
+    });
+    assert.deepEqual(refused.calls, [], "the workspace provider is not called");
+
+    // A worker without compute targets or providers checks the workspace, as it did before.
+    assert.deepEqual((await check(null, configUnreadable)).calls, ["workspace provider"]);
+    // A placement that was read and names no target goes on when only the row cannot be read, as before.
+    const rowUnreadable = {
+        async getSession() { throw new Error("database unavailable"); },
+        async getSessionCreationConfig() { return { model: "m" }; },
+    };
+    assert.deepEqual((await check(registry, rowUnreadable)).calls, ["workspace provider"]);
 });
 
 /** A native session handle on a remote runtime, with no task or tool RPCs. */

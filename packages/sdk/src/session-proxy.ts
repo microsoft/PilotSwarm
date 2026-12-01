@@ -6733,13 +6733,19 @@ export function registerActivities(
                 : null,
             catalog?.getSessionCreationConfig
                 ? cmsRetryBestEffort(`checkWorkspace.getSessionCreationConfig session=${input.sessionId}`,
-                    () => catalog!.getSessionCreationConfig!(input.sessionId), (msg) => activityCtx.traceInfo?.(msg))
+                    async () => (await catalog!.getSessionCreationConfig!(input.sessionId)) ?? null, (msg) => activityCtx.traceInfo?.(msg))
                 : null,
         ]);
         // A session on a compute target takes no folder of this worker: refused before the workspace provider is called.
         if (creationConfig?.computeTarget !== undefined) {
             activityCtx.traceInfo?.(`[checkWorkspace] session=${input.sessionId} refused: it runs on a compute target`);
             return { ok: false, code: "COMPUTE_TARGET_INVALID", message: "this session runs on a compute target and cannot take a local session workspace" };
+        }
+        // Undefined: the read failed, so the placement is unknown. A worker with compute targets or providers refuses then, for a retry. A worker
+        // without them goes on, as this check always did when its catalog reads failed.
+        if (creationConfig === undefined && sessionManager.getComputeRegistry?.()) {
+            activityCtx.traceInfo?.(`[checkWorkspace] session=${input.sessionId} refused: its placement could not be read`);
+            return { ok: false, code: "WORKSPACE_ATTACH_FAILED", message: "the session's placement could not be read, so no workspace was attached; try again" };
         }
         // Only what the change adds or moves: a kept folder is attached by
         // every turn, and one that is down must not block an unrelated change
