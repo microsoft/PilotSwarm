@@ -76,7 +76,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { ComputeTargetError, inheritedPlacementOptions, parseSessionComputeTargetRef } from "./compute-target.js";
-import { RemoteRuntimeError, isRemoteRuntimeError } from "./remote-runtime.js";
+import { isRemoteRuntimeError } from "./remote-runtime.js";
 import { attemptStoreRecovery, runTurnCommit, runTurnPreamble, savedControlCursor, savedTurnVisitFence, type TurnLifecycleContext } from "./session-lifecycle.js";
 import { readTurnCommitFile, supportsVersionedSnapshots, writeTurnSentinel } from "./snapshot-protocol.js";
 import { LiveTurnControl } from "./turn-control.js";
@@ -2466,13 +2466,11 @@ export function registerActivities(
 
         try {
             finalTurnResult = await sessionManager.withRunTurnLock(input.sessionId, "runTurn", async () => {
-        // A session on a compute target runs only on a remote runtime bound for this turn. A worker that has none refuses here, before the
-        // lifecycle preamble can hydrate or discard anything in its own session directory.
+        // A session on a compute target runs only on a remote runtime bound for this turn. A worker that cannot run it refuses here, before the
+        // lifecycle preamble can hydrate or discard anything in its own session directory: for good when the target is not one of its enabled ones.
         const computeTargetRef = parseSessionComputeTargetRef(input.config?.computeTarget);
+        if (computeTargetRef) sessionManager.requireRemoteRuntime(input.sessionId, computeTargetRef);
         const hasRemoteRuntime = sessionManager.hasRemoteRuntime(input.sessionId);
-        if (computeTargetRef && !hasRemoteRuntime) {
-            throw new RemoteRuntimeError("REMOTE_RUNTIME_UNAVAILABLE", "this session runs on a compute target and no remote runtime is bound for it on this worker", { terminal: false });
-        }
         // ── Session lifecycle protocol preamble (proposal §3.3) ─────────
         // Only active when the orchestration (1.0.57+) supplied snapshot
         // coordinates AND the store implements the versioned CAS contract.

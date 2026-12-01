@@ -13,7 +13,7 @@ import { oomScorePreferenceWarning, parseOomScoreAdj, readOwnOomScoreAdj } from 
 import { loadAdminScope, ADMIN_SCOPE_POLICY_VERSION } from "../api/src/admin-scope.js";
 import { SessionBlobStore, createSessionBlobStore } from "./blob-store.js";
 import { FilesystemArtifactStore, FilesystemSessionStore, type ArtifactStore, type SessionStateStore } from "./session-store.js";
-import { ComputeRegistry, ComputeTargetError, type ComputeProvider } from "./compute-target.js";
+import { ComputeRegistry, ComputeTargetError, type ComputeProvider, type ResolvedComputeTarget } from "./compute-target.js";
 import { registerActivities } from "./session-proxy.js";
 import {
     DURABLE_SESSION_ORCHESTRATION_NAME,
@@ -70,6 +70,14 @@ const DEFAULT_SESSION_STATE_DIR = path.join(os.homedir(), ".copilot", "session-s
 const DEFAULT_ORCHESTRATION_CONCURRENCY = 2;
 const DEFAULT_WORKER_CONCURRENCY = 2;
 const DEFAULT_DUROXIDE_PG_POOL_MAX = 10;
+
+/**
+ * The start check of each enabled compute target's state policy. This worker implements no state policy, so it refuses every enabled target: none
+ * starts with its policy settings unchecked.
+ */
+function refuseUnimplementedStatePolicy({ target }: ResolvedComputeTarget): void {
+    throw new ComputeTargetError(`compute target ${target.id} uses statePolicy ${target.statePolicy}, which this worker does not implement`);
+}
 
 function normalizeAgentIdentity(value: unknown): string {
     return String(value ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -844,8 +852,9 @@ export class PilotSwarmWorker {
             throw new ComputeTargetError("compute providers were disposed by stop(); create a new worker to start again");
         }
         this._stopRequested = false;
-        // Remote compute: fail closed synchronously, at the call and before starting duroxide, if any enabled target lacks a compatible provider.
-        this._computeRegistry?.validateForStart();
+        // Remote compute: fail closed synchronously, at the call and before starting duroxide, if any enabled target lacks a compatible provider
+        // or uses a state policy this worker does not implement.
+        this._computeRegistry?.validateForStart(refuseUnimplementedStatePolicy);
         this._computeRegistry?.seal();
         // Workflow tools are available again after a stop of this worker (E1-R4).
         this.sessionManager.startWorkflowTools();
