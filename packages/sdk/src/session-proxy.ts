@@ -3,7 +3,7 @@ import { agentSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
 import { sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
 import { createCopilotClient, sendCopilotPrompt, stopCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
-import { isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
+import { isConnectionClosedMessage, isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
 import { assertControlBridgeOpen } from "./control-bridge-fence.js";
 import {
     BoundAgentPackageUnavailableError,
@@ -5767,8 +5767,12 @@ export function registerActivities(
             let result = await runTurnWithPrompt(session, effectivePrompt);
             // A session on a compute target takes none of the recoveries below (a resume or fresh replay here, a reset of local state, the
             // connection-closed retry of a lost transport): its conversation is on the remote runtime. The turn fails for a retry, which binds a
-            // runtime again from the state its target holds.
-            if (onComputeTarget && result.type === "error" && ((result as any).transportLoss === true
+            // runtime again from the state its target holds. A result in the connection-closed words without the transport-loss flag (the
+            // inactivity watchdog, a session error) too: the orchestration would retry those as a local runtime's. A cancelled attempt (a lost
+            // lock, a cancel or a delete; read now, #382) is not failed here: as for a local session, the recoveries below skip it and its tail
+            // returns cancelled.
+            if (onComputeTarget && !lockCut() && result.type === "error" && ((result as any).transportLoss === true
+                || isConnectionClosedMessage((result as any).message)
                 || isLiveSessionLostErrorMessage((result as any).message) || isToolCallTranscriptCorruptionErrorMessage((result as any).message))) {
                 throw remoteConversationUnavailable((result as any).message);
             }
