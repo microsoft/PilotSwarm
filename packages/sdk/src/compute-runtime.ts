@@ -40,6 +40,8 @@ const ALLOWED_REMOTE_AZURE_KEYS: ReadonlySet<string> = new Set(REMOTE_PROVIDER_A
 /** Header names allowed to receive substituted `apiKey` or `bearerToken` placeholders (lowercase). */
 const API_KEY_ALLOWED_HEADERS = Object.freeze(["authorization", "api-key", "x-api-key"] as const);
 const BEARER_ALLOWED_HEADERS = Object.freeze(["authorization"] as const);
+/** The one text an `authorization` header may hold before a placeholder. */
+const BEARER_PREFIX = "Bearer ";
 
 /**
  * The model endpoints a remote runtime may call, by method, as the path that follows its grant's path prefix. A provider credential often opens much
@@ -52,8 +54,9 @@ const REMOTE_MODEL_ENDPOINTS: Readonly<Record<string, readonly string[]>> = Obje
 });
 
 /**
- * Request headers a remote runtime may set that are never forwarded: ones a proxy or gateway in front of the model provider may read as the request's
- * host, path, method or client, hop-by-hop connection headers, and cookies. An entry ending in `*` covers every name with that prefix.
+ * Request headers that are never forwarded from a remote runtime, whatever they hold: ones a proxy or gateway in front of the model provider may read as
+ * the request's host, path, method or client, hop-by-hop connection headers, and cookies. A provider config that defines one is refused, so no
+ * credential placeholder ever belongs in one. An entry ending in `*` covers every name with that prefix.
  */
 const REMOTE_DROPPED_REQUEST_HEADERS = Object.freeze([
     "host", "forwarded", "x-forwarded-*", "x-real-ip", "x-original-*", "x-rewrite-url", "x-http-method-override", "via",
@@ -71,12 +74,15 @@ export type RemoteSecretMap = Map<string, RemoteSecretEntry>;
 
 /**
  * What a remote session's model requests may do: reach the model endpoints (REMOTE_MODEL_ENDPOINTS) of one origin under one path prefix (the session's model
- * provider), with these placeholders swapped for real credentials in their permitted headers only. Anything else is refused.
+ * provider), with exactly the query the provider takes, and with these placeholders swapped for real credentials in their permitted headers only.
+ * Anything else is refused.
  */
 export interface RemoteSessionGrant {
     secrets: RemoteSecretMap;
     origin: string;
     pathPrefix: string;
+    /** The only query a request may carry, in canonical form (canonicalQuery); empty when the provider takes none. */
+    query: string;
     /** The binding the grant was made for. A request handler serves the binding of the first grant it uses; a grant without one stands for itself. */
     binding?: symbol;
 }
@@ -168,6 +174,10 @@ export function redactProviderSecrets<T extends Record<string, any> | undefined>
             if (typeof value !== "string") {
                 throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", `remote model provider header "${name}" must be a string`);
             }
+            if (isDroppedRemoteHeader(name)) {
+                throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED",
+                    `remote model provider header "${name}" is a routing, connection or cookie header, which no request of a remote runtime carries`);
+            }
             if (!value) continue;
             const lower = name.toLowerCase();
             const placeholder = tag(`header-${lower}`);
@@ -189,9 +199,11 @@ function isLoopbackHost(hostname: string): boolean {
 /**
  * The grant for a session's model provider: its base URL pins the origin and path prefix. A provider config without a usable base URL gets no grant.
  * The URL must be `https:` (plain `http:` is accepted only for a loopback host), must not carry credentials, and must not carry query strings or fragments
- * (which could hold API keys such as `?api-key=` or `?code=` that would otherwise cross verbatim into the remote runtime).
+ * (which could hold API keys such as `?api-key=` or `?code=` that would otherwise cross verbatim into the remote runtime). So the base URL gives a
+ * request no query; the only one it may carry is `api-version` with the provider config's own `azure.apiVersion` (`apiVersion`), which the runtime adds
+ * to the requests of a provider configured with one.
  */
-export function remoteSessionGrant(baseUrl: unknown, secrets: RemoteSecretMap): RemoteSessionGrant | null {
+export function remoteSessionGrant(baseUrl: unknown, secrets: RemoteSecretMap, pins: { apiVersion?: string } = {}): RemoteSessionGrant | null {
     if (typeof baseUrl !== "string" || !baseUrl.trim()) return null;
     let url: URL;
     try {
@@ -202,7 +214,14 @@ export function remoteSessionGrant(baseUrl: unknown, secrets: RemoteSecretMap): 
     if (url.username || url.password || url.search || url.hash) return null;
     if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopbackHost(url.hostname))) return null;
     const pathPrefix = url.pathname.replace(/\/+$/, "") + "/";
-    return { secrets, origin: url.origin, pathPrefix };
+    const query = new URLSearchParams(pins.apiVersion ? { "api-version": pins.apiVersion } : {});
+    return { secrets, origin: url.origin, pathPrefix, query: canonicalQuery(query) };
+}
+
+/** A query's parameters, sorted by name and then value, as one string: two queries with the same parameters compare equal in any order. */
+function canonicalQuery(params: URLSearchParams): string {
+    const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    return new URLSearchParams([...params].sort(([nameA, valueA], [nameB, valueB]) => order(nameA, nameB) || order(valueA, valueB))).toString();
 }
 
 /** Whether a string still holds a worker placeholder (it must never leave the worker unswapped). */
@@ -255,6 +274,10 @@ export function checkModelRequest(request: Request, grant: RemoteSessionGrant): 
     if (!endpoints.includes(endpoint)) {
         throw new Error(`refusing a model request: ${request.method} to this path is not a model endpoint a remote runtime may call`);
     }
+    // A gateway may read its own parameters (a key, a deployment, a route) from the query: only the provider's own is sent, exactly.
+    if (canonicalQuery(url.searchParams) !== grant.query) {
+        throw new Error("refusing a model request: its query is not exactly the one this session's model provider takes");
+    }
 }
 
 /** @internal exported for tests. Whether a request header a remote runtime set is dropped before the request is sent (REMOTE_DROPPED_REQUEST_HEADERS). */
@@ -264,11 +287,11 @@ export function isDroppedRemoteHeader(name: string): boolean {
 }
 
 /**
- * @internal exported for tests. The request without the headers a remote runtime may not set (isDroppedRemoteHeader). A header that holds a worker
- * placeholder came from the provider config and stays: injectSecrets checks it against the header names its credential is pinned to.
+ * @internal exported for tests. The request without the headers a remote runtime may not set (isDroppedRemoteHeader), whatever they hold: the provider
+ * config never defines one (redactProviderSecrets refuses it), so a placeholder in one was put there by the remote runtime.
  */
 export function dropRemoteHeaders(request: Request): Request {
-    const dropped = [...request.headers].filter(([name, value]) => isDroppedRemoteHeader(name) && !containsWorkerPlaceholder(value)).map(([name]) => name);
+    const dropped = [...request.headers.keys()].filter(isDroppedRemoteHeader);
     if (dropped.length === 0) return request;
     const headers = new Headers(request.headers);
     for (const name of dropped) headers.delete(name);
@@ -328,25 +351,31 @@ export class RemoteRuntimeRequestHandler extends ByokRequestCompatibility {
     }
 }
 
-/** @internal exported for tests */
+/**
+ * @internal exported for tests. The request with each placeholder swapped for its real credential. A header that holds one must be one of the header
+ * names the credential is pinned to, and its value must be exactly the placeholder, or exactly `Bearer <placeholder>` in `authorization`: no text the
+ * remote runtime chose goes out next to a credential. Anything else that holds a placeholder is refused.
+ */
 export async function injectSecrets(request: Request, secrets: RemoteSecretMap | undefined): Promise<Request> {
     let headers: Headers | null = null;
     for (const [name, value] of request.headers) {
         if (!containsWorkerPlaceholder(value)) continue;
         const lowerName = name.toLowerCase();
-        let next = value;
-        for (const [placeholder, entry] of secrets ?? []) {
-            if (!next.includes(placeholder)) continue;
-            if (!entry.allowedHeaders.includes(lowerName)) {
-                throw new Error(`refusing a model request: credential placeholder is not allowed in header "${name}"`);
-            }
-            next = next.split(placeholder).join(await entry.resolve());
+        const bearer = lowerName === "authorization" && value.startsWith(BEARER_PREFIX);
+        const placeholder = bearer ? value.slice(BEARER_PREFIX.length) : value;
+        const entry = secrets?.get(placeholder);
+        const held = entry ?? [...secrets ?? []].find(([known]) => value.includes(known))?.[1];
+        if (held && !held.allowedHeaders.includes(lowerName)) {
+            throw new Error(`refusing a model request: credential placeholder is not allowed in header "${name}"`);
         }
-        if (containsWorkerPlaceholder(next)) {
-            throw new Error(`refusing a model request: header "${name}" holds a credential placeholder this worker cannot resolve`);
+        if (!entry) {
+            throw new Error(held
+                ? `refusing a model request: header "${name}" must hold exactly its credential placeholder, with no other text`
+                : `refusing a model request: header "${name}" holds a credential placeholder this worker cannot resolve`);
         }
+        const real = await entry.resolve();
         headers ??= new Headers(request.headers);
-        headers.set(name, next);
+        headers.set(name, bearer ? `${BEARER_PREFIX}${real}` : real);
     }
     return headers ? new Request(request, { headers }) : request;
 }
