@@ -175,6 +175,27 @@ export function parseSessionComputeTargetRef(value: unknown): Readonly<SessionCo
     return Object.freeze({ targetId });
 }
 
+/**
+ * @internal Where a session created from `config` runs, as createSession options. A session that starts another (a child, or an agent session it creates)
+ * passes it on through this one function. With a compute target, the new session takes that target alone: the worker's folder defaults and working
+ * directory are dropped, and a workspace is refused, as createSession refuses it. Without one, it takes its folders.
+ */
+export function inheritedPlacementOptions<W, D>(config: {
+    computeTarget?: SessionComputeTargetRef; workspace?: W; workspaceDefaults?: D; workingDirectory?: string;
+}): { computeTarget: SessionComputeTargetRef } | { workspace?: W; workspaceDefaults?: D; workingDirectory?: string } {
+    if (config.computeTarget !== undefined) {
+        if (config.workspace) {
+            throw new ComputeTargetError("a session on a compute target runs there and cannot take a local session workspace");
+        }
+        return { computeTarget: config.computeTarget };
+    }
+    return {
+        ...(config.workspace ? { workspace: config.workspace } : {}),
+        ...(config.workspaceDefaults !== undefined ? { workspaceDefaults: config.workspaceDefaults } : {}),
+        ...(config.workingDirectory ? { workingDirectory: config.workingDirectory } : {}),
+    };
+}
+
 /** Validate and deep-freeze a trusted worker compute target record. */
 export function parseComputeTarget(target: ComputeTarget): Readonly<ParsedComputeTarget> {
     if (!isPlain(target)) {
