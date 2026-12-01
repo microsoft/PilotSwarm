@@ -27,6 +27,7 @@ import { readWorkflowWorkspace, sameDefaultsRecord, workflowWorkspaceSnapshot } 
 import { sameWorkspace, validateWorkspaceText } from "../workspace-check.js";
 import { WORKFLOW_PARENT_CONTEXT_UNAVAILABLE, readWorkflowToolBinding, type WorkflowToolBinding } from "./tool-policy.js";
 import { EMPTY_CAPABILITY_STATE } from "../capability-catalog.js";
+import { REMOTE_WORKFLOW_REFUSAL } from "../remote-tool-policy.js";
 import { canonicalJson, isJsonObject, isStorableText, sha256Hex, type JsonObject, type JsonValue } from "./json.js";
 import {
     WorkflowStoreError, parseDefinitionReceipt, type RerunAdmissionSpec, type RerunInboxCut, type WorkflowActor, type WorkflowDefinitionReceipt,
@@ -348,6 +349,17 @@ export async function requireSessionDefinitionsWritable(host: Pick<WorkflowHost,
     if (!lineage?.agentRoot) return;
     const denied = workflowHumanInputError(ownerSessionId, "definitions", lineage);
     throw new WorkflowStoreError(WORKFLOW_HUMAN_INPUT_DENIED, `${denied.message} Nothing was changed.`, denied.details as JsonValue);
+}
+
+/**
+ * A Workflow's steps run on this worker, so a session whose stored creation config names a compute target starts none yet, whoever asks: its
+ * own Workflow tools are neither declared nor run (remote-tool-policy.ts), and a start of one of its definitions is refused here, with the words
+ * those tools answer. Throws for such a config; any other passes.
+ */
+export function refuseWorkflowStartOnComputeTarget(creationConfig: unknown): void {
+    if (isJsonObject(creationConfig) && creationConfig.computeTarget !== undefined) {
+        throw new WorkflowStoreError("WORKFLOW_COMMAND_INVALID", REMOTE_WORKFLOW_REFUSAL);
+    }
 }
 
 export async function saveSessionWorkflowDefinition(host: WorkflowHost, request: {
@@ -1443,6 +1455,8 @@ export async function startSessionWorkflowDefinition(host: WorkflowHost, request
     const parentSessionId = request.parentSessionId ?? request.ownerSessionId;
     request = { ...request, operationId: workflowStartOperationId(request.operationId, request.key) };
     await requireSessionDefinitionsWritable(host, request.ownerSessionId);
+    // Every start of a session's definition comes here: a person's (management client, Web API, MCP), the session's own tool's and a spawn state's.
+    refuseWorkflowStartOnComputeTarget(await host.catalog.getSessionCreationConfig?.(request.ownerSessionId));
     // A keyed attempt belongs to the session, not to the surface (agent tool or person API) that submitted it.
     if (request.key !== undefined) request = { ...request, owner: (await host.catalog.getSession(request.ownerSessionId))?.owner ?? null };
     const workflowSessionId = systemChildAgentUUID(parentSessionId, `workflow:start:${request.operationId}`);
