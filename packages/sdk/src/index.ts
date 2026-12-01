@@ -32,13 +32,12 @@
 
 export { PilotSwarmClient, PilotSwarmSession } from "./client.js";
 export {
-    COMPUTE_ARCHIVE_MAX_BYTES,
     COMPUTE_KIND_PATTERN,
+    COMPUTE_POLICY_SETTINGS_KEYS,
     COMPUTE_STATE_POLICIES,
     COMPUTE_TARGET_ID_PATTERN,
     ComputeRegistry,
     ComputeTargetError,
-    STORE_OWNED_DEFAULT_DEADLINES_MS,
     createComputeRegistry,
     parseComputeTarget,
     parseSessionComputeTargetRef,
@@ -50,11 +49,8 @@ export type {
     ComputeSessionReleaseRequest,
     ComputeStatePolicy,
     ComputeTarget,
-    ParsedComputeTarget,
     ResolvedComputeTarget,
     SessionComputeTargetRef,
-    StoreOwnedDeadlinesMs,
-    StoreOwnedTargetSettings,
 } from "./compute-target.js";
 export { REMOTE_RUNTIME_ERROR_CODES, RemoteRuntimeError, isRemoteRuntimeError } from "./remote-runtime.js";
 export type { RemoteRuntimeBinding, RemoteRuntimeBindingToken, RemoteRuntimeErrorCode } from "./remote-runtime.js";
