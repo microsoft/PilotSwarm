@@ -29,9 +29,7 @@ import {
 function sampleTarget(overrides = {}) {
     return {
         id: "target-remote-1",
-        name: "remote-1",
         kind: "provider-alpha",
-        class: "shared",
         statePolicy: "store-owned",
         displayName: "Remote Pool",
         enabled: true,

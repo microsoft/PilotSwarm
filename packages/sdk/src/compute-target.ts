@@ -11,61 +11,33 @@
 /** A kind is a short lowercase label for the provider family (for example `my-provider`). */
 export const COMPUTE_KIND_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-/** A target id is opaque: letters, digits and `._:-`, starting with a letter or digit. Never reused, unlike the name. */
+/** A target id is opaque: letters, digits and `._:-`, starting with a letter or digit. Never reused. */
 export const COMPUTE_TARGET_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 /** Supported remote-compute state policies. */
 export const COMPUTE_STATE_POLICIES = Object.freeze(["store-owned"] as const);
 export type ComputeStatePolicy = (typeof COMPUTE_STATE_POLICIES)[number];
 
-/** Maximum opaque archive size (16 MiB) a store-owned target may allow; a target may configure only a lower cap. */
-export const COMPUTE_ARCHIVE_MAX_BYTES = 16 * 1024 * 1024;
-
-/** How long each phase of a store-owned turn may take before it is abandoned (the turn body has its own timeouts). */
-export interface StoreOwnedDeadlinesMs {
-    open: number;
-    read: number;
-    dehydrate: number;
-    commit: number;
-}
-
-export const STORE_OWNED_DEFAULT_DEADLINES_MS: Readonly<StoreOwnedDeadlinesMs> = Object.freeze({
-    open: 120_000,
-    read: 60_000,
-    dehydrate: 120_000,
-    commit: 60_000,
-});
-const MAX_DEADLINE_MS = 60 * 60 * 1000;
-
-export interface StoreOwnedTargetSettings {
-    /** Optional lower cap on the opaque archive size, in bytes (1 to 16 MiB). */
-    maxArchiveBytes?: number;
-    /** Optional per-phase deadlines, in milliseconds (1 ms to 1 h). */
-    deadlinesMs?: Partial<StoreOwnedDeadlinesMs>;
-}
+/**
+ * The key of each state policy's own settings block on a target (`storeOwned` for `store-owned`). A target may carry the block of its own policy only. This module
+ * checks that the block is plain JSON and freezes it; the policy's module validates what is in it when the worker starts.
+ */
+export const COMPUTE_POLICY_SETTINGS_KEYS: Readonly<Record<ComputeStatePolicy, "storeOwned">> = Object.freeze({ "store-owned": "storeOwned" });
 
 export interface ComputeTarget {
-    /** Never reused, unlike the name. */
+    /** Routes a session to this target. Never reused. */
     id: string;
-    name: string;
+    /** Which registered provider serves the target. */
     kind: string;
-    class: "shared";
     /** Explicit state durability policy for sessions running on this target. */
     statePolicy: ComputeStatePolicy;
+    /** A label for people, for example in the portal. */
     displayName?: string | null;
     enabled: boolean;
-    /** Optional PilotSwarm-owned bounds when `statePolicy === "store-owned"`. */
-    storeOwned?: StoreOwnedTargetSettings;
+    /** Settings of the `store-owned` state policy (that policy only), validated by its module when the worker starts. */
+    storeOwned?: Record<string, unknown>;
     /** Provider-owned settings, plain JSON data. */
     config: Record<string, unknown>;
-}
-
-/** Validated, frozen compute target with resolved PilotSwarm-owned bounds. */
-export interface ParsedComputeTarget {
-    readonly target: Readonly<ComputeTarget>;
-    /** The archive cap for this target: the hard cap, or a lower configured one. */
-    readonly maxArchiveBytes: number;
-    readonly deadlinesMs: Readonly<StoreOwnedDeadlinesMs>;
 }
 
 /** What a session's creation config holds: the id of the target it runs on, and nothing else. */
@@ -73,8 +45,8 @@ export interface SessionComputeTargetRef {
     targetId: string;
 }
 
-/** Why PilotSwarm asks a compute provider to release a session's cached resources on this worker. */
-export type ComputeSessionReleaseReason = "ended" | "deleted" | "evicted" | "worker_shutdown";
+/** Why PilotSwarm asks a compute provider to release a session's resources: the session was deleted. */
+export type ComputeSessionReleaseReason = "deleted";
 
 export interface ComputeSessionReleaseRequest {
     readonly sessionId: string;
@@ -91,14 +63,13 @@ export interface ComputeSessionReleaseRequest {
 export interface ComputeProvider {
     readonly kind: string;
     readonly supportedStatePolicies: readonly ComputeStatePolicy[];
-    /** Best-effort cleanup when a session ends or is destroyed on this worker. */
+    /** Best-effort cleanup when a session on one of the provider's targets is deleted. */
     releaseSession?(request: ComputeSessionReleaseRequest): Promise<void> | void;
     /** Called when the worker stops to release provider-owned resources (slots, listeners, caches). */
     dispose?(): Promise<void> | void;
 }
 
 export interface ResolvedComputeTarget {
-    readonly parsed: Readonly<ParsedComputeTarget>;
     readonly target: Readonly<ComputeTarget>;
     readonly provider: ComputeProvider;
 }
@@ -197,75 +168,45 @@ export function inheritedPlacementOptions<W, D>(config: {
 }
 
 /** Validate and deep-freeze a trusted worker compute target record. */
-export function parseComputeTarget(target: ComputeTarget): Readonly<ParsedComputeTarget> {
+export function parseComputeTarget(target: ComputeTarget): Readonly<ComputeTarget> {
     if (!isPlain(target)) {
         throw new ComputeTargetError("a compute target must be a plain object");
     }
     const raw = target as unknown as Record<string, unknown>;
     const id = ownValue(raw, "id");
-    const name = ownValue(raw, "name");
     const kind = ownValue(raw, "kind");
-    const targetClass = ownValue(raw, "class");
     const statePolicy = ownValue(raw, "statePolicy");
     const displayName = ownValue(raw, "displayName");
     const enabled = ownValue(raw, "enabled");
     const rawConfig = ownValue(raw, "config");
     if (typeof id !== "string" || !COMPUTE_TARGET_ID_PATTERN.test(id)
-        || typeof name !== "string" || name.length === 0
         || typeof kind !== "string" || !COMPUTE_KIND_PATTERN.test(kind)
-        || targetClass !== "shared"
         || !isComputeStatePolicy(statePolicy)
         || typeof enabled !== "boolean"
         || !isPlain(rawConfig)) {
-        throw new ComputeTargetError("a compute target needs an opaque id, a name, a kind, class shared, a valid statePolicy, boolean enabled and a plain config");
+        throw new ComputeTargetError("a compute target needs an opaque id, a kind, a valid statePolicy, boolean enabled and a plain config");
     }
-    let maxArchiveBytes = COMPUTE_ARCHIVE_MAX_BYTES;
-    const deadlinesMs: StoreOwnedDeadlinesMs = { ...STORE_OWNED_DEFAULT_DEADLINES_MS };
-    const storeOwned = ownValue(raw, "storeOwned");
-    if (storeOwned !== undefined) {
-        if (statePolicy !== "store-owned") {
-            throw new ComputeTargetError("storeOwned settings are valid only when statePolicy is store-owned");
-        }
-        if (!isPlain(storeOwned) || Object.keys(storeOwned).some((key) => key !== "maxArchiveBytes" && key !== "deadlinesMs")) {
-            throw new ComputeTargetError("storeOwned is exactly { maxArchiveBytes?, deadlinesMs? }");
-        }
-        const requestedCap = ownValue(storeOwned, "maxArchiveBytes");
-        if (requestedCap !== undefined) {
-            if (typeof requestedCap !== "number" || !Number.isInteger(requestedCap) || requestedCap < 1 || requestedCap > COMPUTE_ARCHIVE_MAX_BYTES) {
-                throw new ComputeTargetError(`storeOwned.maxArchiveBytes must be an integer from 1 to ${COMPUTE_ARCHIVE_MAX_BYTES}`);
-            }
-            maxArchiveBytes = requestedCap;
-        }
-        const deadlines = ownValue(storeOwned, "deadlinesMs");
-        if (deadlines !== undefined) {
-            if (!isPlain(deadlines) || Object.keys(deadlines).some((key) => !Object.hasOwn(deadlinesMs, key))) {
-                throw new ComputeTargetError("storeOwned.deadlinesMs holds only open, read, dehydrate and commit");
-            }
-            for (const key of Object.keys(deadlines) as Array<keyof StoreOwnedDeadlinesMs>) {
-                const ms = ownValue(deadlines, key);
-                if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 1 || ms > MAX_DEADLINE_MS) {
-                    throw new ComputeTargetError(`the ${key} deadline is an integer from 1 to ${MAX_DEADLINE_MS} milliseconds`);
-                }
-                deadlinesMs[key] = ms;
-            }
-        }
+    if (displayName !== undefined && displayName !== null && typeof displayName !== "string") {
+        throw new ComputeTargetError("a compute target's displayName is a string when set");
     }
-    const configCopy = cloneAndFreezeJsonValue(rawConfig, new Set()) as Record<string, unknown>;
-    const frozenTarget: Readonly<ComputeTarget> = Object.freeze({
+    const policySettings: Record<string, unknown> = {};
+    for (const [policy, key] of Object.entries(COMPUTE_POLICY_SETTINGS_KEYS)) {
+        const settings = ownValue(raw, key);
+        if (settings === undefined) continue;
+        if (policy !== statePolicy) {
+            throw new ComputeTargetError(`${key} settings are valid only when statePolicy is ${policy}`);
+        }
+        if (!isPlain(settings)) throw new ComputeTargetError(`${key} settings must be a plain object`);
+        policySettings[key] = cloneAndFreezeJsonValue(settings, new Set());
+    }
+    return Object.freeze({
         id,
-        name,
         kind,
-        class: "shared" as const,
         statePolicy,
         displayName: typeof displayName === "string" ? displayName : null,
         enabled,
-        ...(storeOwned !== undefined ? { storeOwned: Object.freeze({ maxArchiveBytes, deadlinesMs: Object.freeze({ ...deadlinesMs }) }) } : {}),
-        config: configCopy,
-    });
-    return Object.freeze({
-        target: frozenTarget,
-        maxArchiveBytes,
-        deadlinesMs: Object.freeze(deadlinesMs),
+        ...policySettings,
+        config: cloneAndFreezeJsonValue(rawConfig, new Set()) as Record<string, unknown>,
     });
 }
 
@@ -309,7 +250,7 @@ export interface ComputeRegistryOptions {
  * Worker-scoped registry pairing trusted compute targets with registered compute providers.
  */
 export class ComputeRegistry {
-    private readonly targets = new Map<string, Readonly<ParsedComputeTarget>>();
+    private readonly targets = new Map<string, Readonly<ComputeTarget>>();
     private readonly providers = new Map<string, RegisteredProviderEntry>();
     private sealed = false;
 
@@ -333,13 +274,13 @@ export class ComputeRegistry {
         return this.sealed;
     }
 
-    addTarget(target: ComputeTarget): Readonly<ParsedComputeTarget> {
+    addTarget(target: ComputeTarget): Readonly<ComputeTarget> {
         if (this.sealed) throw new ComputeTargetError("cannot add compute targets after the registry is sealed");
         const parsed = parseComputeTarget(target);
-        if (this.targets.has(parsed.target.id)) {
-            throw new ComputeTargetError(`compute target ${parsed.target.id} is configured twice`);
+        if (this.targets.has(parsed.id)) {
+            throw new ComputeTargetError(`compute target ${parsed.id} is configured twice`);
         }
-        this.targets.set(parsed.target.id, parsed);
+        this.targets.set(parsed.id, parsed);
         return parsed;
     }
 
@@ -368,7 +309,7 @@ export class ComputeRegistry {
         return [...this.providers.keys()];
     }
 
-    getTarget(targetId: string): Readonly<ParsedComputeTarget> | undefined {
+    getTarget(targetId: string): Readonly<ComputeTarget> | undefined {
         return this.targets.get(targetId);
     }
 
@@ -381,26 +322,26 @@ export class ComputeRegistry {
      * Throws `ComputeTargetError` when an enabled target has no matching provider or its provider does not support the target's statePolicy.
      */
     resolveTarget(targetId: string): ResolvedComputeTarget | undefined {
-        const parsed = this.targets.get(targetId);
-        if (!parsed || !parsed.target.enabled) return undefined;
-        const entry = this.providers.get(parsed.target.kind);
+        const target = this.targets.get(targetId);
+        if (!target || !target.enabled) return undefined;
+        const entry = this.providers.get(target.kind);
         if (!entry) {
-            throw new ComputeTargetError(`compute target ${parsed.target.id} requires unregistered provider kind ${parsed.target.kind}`);
+            throw new ComputeTargetError(`compute target ${target.id} requires unregistered provider kind ${target.kind}`);
         }
-        if (!entry.supportedStatePolicies.includes(parsed.target.statePolicy)) {
-            throw new ComputeTargetError(`compute provider ${entry.kind} does not support statePolicy ${parsed.target.statePolicy} required by target ${parsed.target.id}`);
+        if (!entry.supportedStatePolicies.includes(target.statePolicy)) {
+            throw new ComputeTargetError(`compute provider ${entry.kind} does not support statePolicy ${target.statePolicy} required by target ${target.id}`);
         }
-        return Object.freeze({ parsed, target: parsed.target, provider: entry.provider });
+        return Object.freeze({ target, provider: entry.provider });
     }
 
     /**
      * Fail-closed startup validation: verifies every enabled target has a registered provider supporting its statePolicy,
-     * and runs an optional caller check (e.g. policy-specific method and store checks).
+     * and runs an optional caller check (e.g. a state policy's settings, provider method and store checks).
      */
     validateForStart(verifyTarget?: (resolved: ResolvedComputeTarget) => void): void {
-        for (const parsed of this.targets.values()) {
-            if (!parsed.target.enabled) continue;
-            const resolved = this.resolveTarget(parsed.target.id)!;
+        for (const target of this.targets.values()) {
+            if (!target.enabled) continue;
+            const resolved = this.resolveTarget(target.id)!;
             verifyTarget?.(resolved);
         }
     }
@@ -409,8 +350,8 @@ export class ComputeRegistry {
     async releaseSession(request: ComputeSessionReleaseRequest): Promise<void> {
         const entries: RegisteredProviderEntry[] = [];
         if (request.targetId) {
-            const parsed = this.targets.get(request.targetId);
-            const entry = parsed ? this.providers.get(parsed.target.kind) : undefined;
+            const target = this.targets.get(request.targetId);
+            const entry = target ? this.providers.get(target.kind) : undefined;
             if (entry && typeof entry.provider.releaseSession === "function") entries.push(entry);
         } else {
             for (const entry of this.providers.values()) {

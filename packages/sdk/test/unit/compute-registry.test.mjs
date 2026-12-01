@@ -8,10 +8,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-    COMPUTE_ARCHIVE_MAX_BYTES,
     ComputeRegistry,
     ComputeTargetError,
-    STORE_OWNED_DEFAULT_DEADLINES_MS,
     createComputeRegistry,
     inheritedPlacementOptions,
     parseComputeTarget,
@@ -20,9 +18,7 @@ import {
 function sampleTarget(overrides = {}) {
     return {
         id: "target-alpha-1",
-        name: "alpha",
         kind: "provider-alpha",
-        class: "shared",
         statePolicy: "store-owned",
         displayName: "Alpha Remote Pool",
         enabled: true,
@@ -39,40 +35,25 @@ function sampleProvider(overrides = {}) {
     };
 }
 
-test("parseComputeTarget: freezes target, applies default bounds and enforces lower-only archive cap", () => {
-    const parsed = parseComputeTarget(sampleTarget());
-    assert.equal(parsed.target.id, "target-alpha-1");
-    assert.equal(parsed.target.statePolicy, "store-owned");
-    assert.equal(parsed.maxArchiveBytes, COMPUTE_ARCHIVE_MAX_BYTES);
-    assert.deepEqual(parsed.deadlinesMs, STORE_OWNED_DEFAULT_DEADLINES_MS);
-    assert.equal(Object.isFrozen(parsed.target), true);
-    assert.equal(Object.isFrozen(parsed.target.config), true);
+test("parseComputeTarget: freezes the target and keeps only its own policy's settings block, as plain JSON it does not read", () => {
+    const parsed = parseComputeTarget(sampleTarget({ name: "ignored", class: "shared" }));
+    assert.deepEqual(Object.keys(parsed).sort(), ["config", "displayName", "enabled", "id", "kind", "statePolicy"]);
+    assert.equal(parsed.id, "target-alpha-1");
+    assert.equal(parsed.statePolicy, "store-owned");
+    assert.equal(Object.isFrozen(parsed), true);
+    assert.equal(Object.isFrozen(parsed.config), true);
+    assert.equal(parseComputeTarget(sampleTarget({ displayName: undefined })).displayName, null);
 
-    const bounded = parseComputeTarget(sampleTarget({
-        storeOwned: { maxArchiveBytes: 4096, deadlinesMs: { open: 10_000, dehydrate: 15_000 } },
-    }));
-    assert.equal(bounded.maxArchiveBytes, 4096);
-    assert.equal(bounded.deadlinesMs.open, 10_000);
-    assert.equal(bounded.deadlinesMs.read, STORE_OWNED_DEFAULT_DEADLINES_MS.read);
-    assert.equal(bounded.deadlinesMs.dehydrate, 15_000);
-    assert.equal(bounded.deadlinesMs.commit, STORE_OWNED_DEFAULT_DEADLINES_MS.commit);
+    // The settings block is the policy module's to validate; this one only checks it is plain JSON and freezes it.
+    const withSettings = parseComputeTarget(sampleTarget({ storeOwned: { maxArchiveBytes: 4096, anything: { nested: [1] } } }));
+    assert.deepEqual(withSettings.storeOwned, { maxArchiveBytes: 4096, anything: { nested: [1] } });
+    assert.equal(Object.isFrozen(withSettings.storeOwned.anything), true);
 
-    assert.throws(
-        () => parseComputeTarget(sampleTarget({ storeOwned: { maxArchiveBytes: COMPUTE_ARCHIVE_MAX_BYTES + 1 } })),
-        ComputeTargetError,
-    );
-    assert.throws(
-        () => parseComputeTarget(sampleTarget({ storeOwned: { unknown: true } })),
-        ComputeTargetError,
-    );
-    assert.throws(
-        () => parseComputeTarget(sampleTarget({ statePolicy: "unsupported" })),
-        ComputeTargetError,
-    );
-    assert.throws(
-        () => parseComputeTarget(sampleTarget({ kind: "UPPER_BAD" })),
-        ComputeTargetError,
-    );
+    assert.throws(() => parseComputeTarget(sampleTarget({ storeOwned: [1] })), ComputeTargetError);
+    assert.throws(() => parseComputeTarget(sampleTarget({ storeOwned: { at: () => 1 } })), ComputeTargetError);
+    assert.throws(() => parseComputeTarget(sampleTarget({ displayName: 7 })), ComputeTargetError);
+    assert.throws(() => parseComputeTarget(sampleTarget({ statePolicy: "unsupported" })), ComputeTargetError);
+    assert.throws(() => parseComputeTarget(sampleTarget({ kind: "UPPER_BAD" })), ComputeTargetError);
 });
 
 test("ComputeRegistry: routes multiple target kinds to their matching providers and ignores disabled targets", () => {
@@ -159,12 +140,12 @@ test("ComputeRegistry: disposeAll calls every provider even when one throws and 
 test("parseComputeTarget: deep-freezes nested config and refuses non-JSON values or cycles", () => {
     const nested = { nested: { list: [1, { deep: "ok" }] } };
     const parsed = parseComputeTarget(sampleTarget({ config: nested }));
-    assert.equal(Object.isFrozen(parsed.target.config), true);
-    assert.equal(Object.isFrozen(parsed.target.config.nested), true);
-    assert.equal(Object.isFrozen(parsed.target.config.nested.list), true);
-    assert.equal(Object.isFrozen(parsed.target.config.nested.list[1]), true);
+    assert.equal(Object.isFrozen(parsed.config), true);
+    assert.equal(Object.isFrozen(parsed.config.nested), true);
+    assert.equal(Object.isFrozen(parsed.config.nested.list), true);
+    assert.equal(Object.isFrozen(parsed.config.nested.list[1]), true);
     nested.nested.list[1].deep = "mutated";
-    assert.equal(parsed.target.config.nested.list[1].deep, "ok");
+    assert.equal(parsed.config.nested.list[1].deep, "ok");
 
     assert.throws(() => parseComputeTarget(sampleTarget({ config: { fn: () => {} } })), ComputeTargetError);
     assert.throws(() => parseComputeTarget(sampleTarget({ config: { undef: undefined } })), ComputeTargetError);
