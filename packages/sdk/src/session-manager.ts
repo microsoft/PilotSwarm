@@ -3243,9 +3243,10 @@ export class SessionManager {
         // is wired in. Skipping the await on the no-catalog path matters
         // for the SessionManager unit tests that exercise lock ordering
         // by counting microtasks before the first `resumeSession()` call.
-        // A remote runtime never holds a GitHub Copilot credential: only a model provider the worker can broker. The grant lasts no longer than the
-        // binding, and an open that fails before a warm session on the bound client is stored drops it (getOrCreate).
-        const remoteProviderConfig = remoteRuntime ? this.remote.grantModel(sessionId, remoteRuntime.token, resolvedProviderConfig) : undefined;
+        // A remote runtime never holds a GitHub Copilot credential: only a model provider the worker can broker, for the model the native session is
+        // created with (sessionConfig.model). The grant lasts no longer than the binding, and an open that fails before a warm session on the bound
+        // client is stored drops it (getOrCreate).
+        const remoteProviderConfig = remoteRuntime ? this.remote.grantModel(sessionId, remoteRuntime.token, resolvedProviderConfig, sdkModelName) : undefined;
         if (remoteRuntime) {
             undo?.push(() => {
                 if (this.warmSessionClients.get(sessionId) !== remoteRuntime.binding.client) this.remote.dropGrant(sessionId, remoteRuntime.token);

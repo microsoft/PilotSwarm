@@ -5126,6 +5126,7 @@ export function registerActivities(
                         }
                     }
                     if (event.eventType === "assistant.usage") {
+                        // Reported by the runtime (for a session on a compute target, the remote runtime's own report; not metered on the worker).
                         const usageUpsert = buildUsageSummaryUpsert(event.data);
                         if (usageUpsert) {
                             turnTelemetry.tokensInput += usageUpsert.tokensInputIncrement ?? 0;

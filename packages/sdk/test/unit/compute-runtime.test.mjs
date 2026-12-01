@@ -1,7 +1,8 @@
 /**
  * Remote runtime credential brokerage unit tests: the provider config sent to a remote runtime holds placeholders only, the worker's request handler enforces the
- * session's grant (for the one binding it serves, current up to the send), a binding is used only for a target the worker has enabled, a remote client
- * serves one session at a time, and a compute target reference is exactly an opaque id. No network beyond a loopback server, no cloud services.
+ * session's grant (its endpoints, query and model, for the one binding it serves, current up to the send), a credential goes out only as exactly its
+ * placeholder's header value, a binding is used only for a target the worker has enabled, a remote client serves one session at a time, and a compute
+ * target reference is exactly an opaque id. No network beyond a loopback server, no cloud services.
  *
  * Run: node --test test/unit/compute-runtime.test.mjs   (requires a prior build)
  */
@@ -31,6 +32,10 @@ import fs from "node:fs";
 
 const REAL_KEY = "sk-real-key-value";
 const REAL_HEADER = "real-header-value";
+/** The session's model, as the worker resolved it for the turn: every model request body must name it. */
+const MODEL = "m-session";
+/** A chat request body for the session's model. */
+const CHAT_BODY = JSON.stringify({ model: MODEL, messages: [] });
 
 function provider(baseUrl = "https://models.example.test/v1") {
     return { type: "openai", baseUrl, apiKey: REAL_KEY, headers: { "x-api-token": REAL_HEADER } };
@@ -350,11 +355,11 @@ test("RemoteRuntimeRequestHandler: a request whose grant ends while its token is
     const open = () => {
         const handler = host.requestHandler("s1", undefined);
         const token = host.bind("s1", { client }, { targetId: "t1" });
-        const { provider: redacted } = host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base, bearerTokenProvider: tokenProvider } });
+        const { provider: redacted } = host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base, bearerTokenProvider: tokenProvider } }, MODEL);
         return { handler, token, redacted };
     };
     const send = async ({ handler, redacted }) => handler.sendRequest(new Request(`${base}/chat/completions`, {
-        method: "POST", body: "{}", headers: { authorization: `Bearer ${await redacted.bearerTokenProvider()}`, "content-type": "application/json" },
+        method: "POST", body: CHAT_BODY, headers: { authorization: `Bearer ${await redacted.bearerTokenProvider()}`, "content-type": "application/json" },
     }), context("s1"));
     const fetchStarted = async (count) => { while (fetches.length < count) await new Promise((resolve) => setImmediate(resolve)); };
 
@@ -397,7 +402,7 @@ test("RemoteRuntimeRequestHandler: a handler serves the binding whose grant it f
     const host = new RemoteRuntimeHost();
     const client = { createSession() {}, resumeSession() {} };
     // A model provider on the worker's own host that needs no credential: the grant alone admits a request.
-    const grant = (token) => host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base } });
+    const grant = (token) => host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base } }, MODEL);
     const listModels = (handler) => handler.sendRequest(new Request(`${base}/models`), context("s1"));
 
     const firstHandler = host.requestHandler("s1", undefined);
@@ -446,7 +451,7 @@ test("RemoteRuntimeRequestHandler: a binding released while the request body is 
             async pull(controller) {
                 pulled();
                 await gate;
-                controller.enqueue(new TextEncoder().encode(JSON.stringify({ model: "m", messages: [] })));
+                controller.enqueue(new TextEncoder().encode(CHAT_BODY));
                 controller.close();
             },
         }, { highWaterMark: 0 });
@@ -458,7 +463,7 @@ test("RemoteRuntimeRequestHandler: a binding released while the request body is 
     const turn = () => {
         const handler = host.requestHandler("s1", undefined);
         const token = host.bind("s1", { client }, { targetId: "t1" });
-        const { provider: redacted } = host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base, apiKey: REAL_KEY } });
+        const { provider: redacted } = host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base, apiKey: REAL_KEY } }, MODEL);
         return { handler, token, apiKey: redacted.apiKey };
     };
 
@@ -481,6 +486,67 @@ test("RemoteRuntimeRequestHandler: a binding released while the request body is 
     kept.finish();
     assert.equal((await sent).status, 200);
     assert.deepEqual(hits, ["/v1/chat/completions"]);
+});
+
+test("RemoteRuntimeRequestHandler: a request is for the session's model; another model, none, or a body that is not JSON sends nothing", async (t) => {
+    const received = [];
+    const server = http.createServer((req, res) => {
+        let body = "";
+        req.on("data", (chunk) => { body += chunk; });
+        req.on("end", () => {
+            received.push({ url: req.url, body });
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end("{}");
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    const base = `http://127.0.0.1:${server.address().port}/v1`;
+    const host = new RemoteRuntimeHost();
+    const handler = host.requestHandler("s1", undefined);
+    const token = host.bind("s1", { client: { createSession() {}, resumeSession() {} } }, { targetId: "t1" });
+    const { provider: redacted } = host.grantModel("s1", token, { provider: { type: "openai", baseUrl: base, apiKey: REAL_KEY } }, MODEL);
+    const send = (path, body, contentType = "application/json") => handler.sendRequest(new Request(`${base}${path}`, {
+        method: "POST", body, headers: { authorization: `Bearer ${redacted.apiKey}`, "content-type": contentType },
+    }), context("s1"));
+
+    // The session's model: sent, with its body intact after the check read it.
+    const body = JSON.stringify({ model: MODEL, messages: [{ role: "user", content: "hi" }], stream: false });
+    assert.equal((await send("/chat/completions", body)).status, 200);
+    assert.deepEqual(received, [{ url: "/v1/chat/completions", body }]);
+
+    // Another model, on every endpoint that takes a body.
+    for (const path of ["/chat/completions", "/responses", "/messages", "/messages/count_tokens"]) {
+        await assert.rejects(send(path, JSON.stringify({ model: "m-expensive", input: "hi" })), /names another model than this session's \(m-session\)/, path);
+    }
+    // The model compared exactly: no case folding, trimming, prefix or suffix.
+    for (const model of ["M-SESSION", ` ${MODEL}`, `${MODEL}:fast`, `other/${MODEL}`]) {
+        await assert.rejects(send("/chat/completions", JSON.stringify({ model, messages: [] })), /names another model/, model);
+    }
+    // No model, a model that is not a string, and a body that is not a JSON object, whatever its content type says.
+    for (const [refused, contentType] of [
+        [JSON.stringify({ messages: [] }), "application/json"],
+        [JSON.stringify({ model: [MODEL] }), "application/json"],
+        [JSON.stringify({ model: null }), "application/json"],
+        [JSON.stringify([{ model: MODEL }]), "application/json"],
+        ["not json", "text/plain"],
+        ["", "application/json"],
+        [`model=${MODEL}`, "application/x-www-form-urlencoded"],
+    ]) {
+        await assert.rejects(send("/chat/completions", refused, contentType), /its body names no model/, refused);
+    }
+    assert.equal(received.length, 1, "nothing but a request for the session's model reached the model provider");
+
+    // The model list takes no body.
+    const models = await handler.sendRequest(new Request(`${base}/models`, { headers: { authorization: `Bearer ${redacted.apiKey}` } }), context("s1"));
+    assert.equal(models.status, 200);
+    assert.equal(received.length, 2);
+
+    // A grant made without a model admits no request with a body.
+    const unpinned = new RemoteRuntimeRequestHandler("s2", () => remoteSessionGrant(base, new Map()));
+    await assert.rejects(unpinned.sendRequest(new Request(`${base}/chat/completions`, { method: "POST", body: CHAT_BODY }), context("s2")),
+        /names another model than this session's \(none granted\)/);
+    assert.equal(received.length, 2);
 });
 
 test("RemoteRuntimeRequestHandler: forwards inside the grant with the real credential and refuses a redirect to a live destination", async (t) => {
@@ -508,10 +574,10 @@ test("RemoteRuntimeRequestHandler: forwards inside the grant with the real crede
     t.after(() => server.close());
     const base = `http://127.0.0.1:${server.address().port}/v1`;
     const { provider: redacted, secrets } = redactProviderSecrets({ type: "openai", baseUrl: base, apiKey: REAL_KEY }, "s1");
-    const grant = remoteSessionGrant(base, secrets);
+    const grant = remoteSessionGrant(base, secrets, { model: MODEL });
     const handler = new RemoteRuntimeRequestHandler("s1", (sessionId) => (sessionId === "s1" ? grant : undefined));
     const send = (path) => handler.sendRequest(
-        new Request(`${base}${path}`, { method: "POST", body: "{}", headers: { authorization: `Bearer ${redacted.apiKey}`, "content-type": "application/json" } }),
+        new Request(`${base}${path}`, { method: "POST", body: CHAT_BODY, headers: { authorization: `Bearer ${redacted.apiKey}`, "content-type": "application/json" } }),
         context("s1"),
     );
     const ok = await send("/chat/completions");
@@ -533,7 +599,7 @@ test("RemoteRuntimeRequestHandler: routing and cookie headers the remote runtime
     t.after(() => server.close());
     const base = `http://127.0.0.1:${server.address().port}/v1`;
     const { provider: redacted, secrets } = redactProviderSecrets({ type: "openai", baseUrl: base, apiKey: REAL_KEY }, "s1");
-    const grant = remoteSessionGrant(base, secrets);
+    const grant = remoteSessionGrant(base, secrets, { model: MODEL });
     const handler = new RemoteRuntimeRequestHandler("s1", () => grant);
     const routing = {
         "x-forwarded-for": "10.0.0.1",
@@ -552,7 +618,7 @@ test("RemoteRuntimeRequestHandler: routing and cookie headers the remote runtime
     };
     const send = (path) => handler.sendRequest(new Request(`${base}${path}`, {
         method: "POST",
-        body: "{}",
+        body: CHAT_BODY,
         headers: { ...routing, authorization: `Bearer ${redacted.apiKey}`, "content-type": "application/json", "x-request-id": "r1" },
     }), context("s1"));
     const response = await send("/chat/completions");
@@ -630,8 +696,13 @@ test("RemoteRuntimeHost: admits only matching placements and refuses a model it 
         (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED" && err.terminal === true);
     assert.throws(() => host.admit("s1", undefined, false), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
     assert.throws(() => host.admit("s1", { targetId: "t1" }, true), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
-    assert.throws(() => host.grantModel("s1", token, { model: "gpt" }), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED");
-    const granted = host.grantModel("s1", token, { provider: provider(), gitHubToken: "gh-token" });
+    assert.throws(() => host.grantModel("s1", token, { model: "gpt" }, "gpt"), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED"
+        && /no model provider the worker can broker/.test(err.message));
+    for (const model of [undefined, "", 7]) {
+        assert.throws(() => host.grantModel("s1", token, { provider: provider() }, model), (err) => isRemoteRuntimeError(err)
+            && err.code === "REMOTE_RUNTIME_REFUSED" && err.terminal === true && /names no model/.test(err.message), String(model));
+    }
+    const granted = host.grantModel("s1", token, { provider: provider(), gitHubToken: "gh-token" }, MODEL);
     assert.ok(!JSON.stringify(granted).includes(REAL_KEY) && granted.gitHubToken === undefined);
     assert.equal(host.detach("s1", Symbol("stale")), false);
     assert.equal(host.detach("s1", undefined), false, "a release needs the binding's token");
@@ -708,7 +779,7 @@ test("RemoteRuntimeHost.grantModel: forwards the redacted provider and no other 
     const token = host.bind("s1", { client: { createSession() {}, resumeSession() {} } }, { targetId: "t1" });
     const granted = host.grantModel("s1", token, {
         provider: provider(), gitHubToken: "gh-token", modelCapabilities: { vision: true }, extra: { path: "/worker/only" },
-    });
+    }, MODEL);
     assert.deepEqual(Object.keys(granted), ["provider"]);
     assert.deepEqual(Object.keys(granted.provider).sort(), ["apiKey", "baseUrl", "headers", "type"]);
     assert.ok(containsWorkerPlaceholder(granted.provider.apiKey));
@@ -727,24 +798,24 @@ test("RemoteRuntimeHost: a model grant belongs to one binding: refused without i
         .then(() => "sent", (err) => (/refusing a model request to/.test(err.message) ? "granted" : "none"));
 
     // No binding: never bound, or cleared by a shutdown while an open was in flight.
-    assert.throws(() => host.grantModel("s1", Symbol("none"), { provider: provider() }), unavailable);
+    assert.throws(() => host.grantModel("s1", Symbol("none"), { provider: provider() }, MODEL), unavailable);
     const first = host.bind("s1", { client }, { targetId: "t1" });
-    host.grantModel("s1", first, { provider: provider() });
+    host.grantModel("s1", first, { provider: provider() }, MODEL);
     assert.equal(await grantState(), "granted");
     host.clear();
     assert.equal(await grantState(), "none");
-    assert.throws(() => host.grantModel("s1", first, { provider: provider() }), unavailable);
+    assert.throws(() => host.grantModel("s1", first, { provider: provider() }, MODEL), unavailable);
 
     // An open of a released binding gets no grant on the next binding, and a drop for another binding leaves the grant.
     const second = host.bind("s1", { client }, { targetId: "t1" });
-    assert.throws(() => host.grantModel("s1", first, { provider: provider() }), unavailable);
+    assert.throws(() => host.grantModel("s1", first, { provider: provider() }, MODEL), unavailable);
     assert.equal(await grantState(), "none");
-    host.grantModel("s1", second, { provider: provider() });
+    host.grantModel("s1", second, { provider: provider() }, MODEL);
     host.dropGrant("s1", first);
     assert.equal(await grantState(), "granted");
     host.dropGrant("s1", second);
     assert.equal(await grantState(), "none");
-    host.grantModel("s1", second, { provider: provider() });
+    host.grantModel("s1", second, { provider: provider() }, MODEL);
     assert.equal(host.detach("s1", second), true);
     assert.equal(await grantState(), "none");
 });

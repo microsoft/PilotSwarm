@@ -134,15 +134,19 @@ export class RemoteRuntimeHost {
 
     /**
      * The model provider config a remote runtime gets: `{ provider }`, the session's provider with its credentials swapped for placeholders, and no other
-     * field of `providerConfig`. Records the grant the request handler enforces, for the binding `token` only. Refused for a retry when that binding is no
-     * longer the session's (released, or cleared by a shutdown, while the turn was opening), and for good when the model has no provider the worker can
-     * broker (a GitHub Copilot model, or a base URL that is not https or loopback).
+     * field of `providerConfig`. Records the grant the request handler enforces, for the binding `token` only, and for `model` only: the model name the
+     * worker resolved for the turn, which the runtime is created with and every request body must name. Refused for a retry when that binding is no
+     * longer the session's (released, or cleared by a shutdown, while the turn was opening), and for good when the session names no model or its model has
+     * no provider the worker can broker (a GitHub Copilot model, or a base URL that is not https or loopback).
      */
-    grantModel(sessionId: string, token: RemoteRuntimeBindingToken, providerConfig: Record<string, any>): Record<string, any> {
+    grantModel(sessionId: string, token: RemoteRuntimeBindingToken, providerConfig: Record<string, any>, model: string): Record<string, any> {
         if (!this.isBound(sessionId, token)) throw remoteBindingEnded();
+        if (typeof model !== "string" || !model) {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", "the session names no model, so its remote runtime's model requests cannot be held to one");
+        }
         const provider = providerConfig.provider as Record<string, any> | undefined;
         const redacted = provider ? redactProviderSecrets(provider, sessionId) : undefined;
-        const grant = redacted ? remoteSessionGrant(provider!.baseUrl, redacted.secrets, { apiVersion: redacted.provider.azure?.apiVersion }) : null;
+        const grant = redacted ? remoteSessionGrant(provider!.baseUrl, redacted.secrets, { apiVersion: redacted.provider.azure?.apiVersion, model }) : null;
         if (!redacted || !grant) {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", "the session's model has no model provider the worker can broker to a remote runtime (an https base URL is required)");
         }

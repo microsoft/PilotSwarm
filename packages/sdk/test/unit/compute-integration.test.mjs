@@ -10,6 +10,7 @@
  *   - a release forgets only its own turn's warm session and waits for a hung disconnect no longer than its deadline, as a later open, a destroy
  *     and an invalidation do; an open whose binding ends (a shutdown, a release) while it opens publishes no warm session; a model grant ends
  *     with its binding and with an open that fails after it; a binding opened for one compute target is refused to a session on another;
+ *   - a model grant holds the model the worker resolved for the turn and its provider's API version, and a session that names no model gets none;
  *   - a compute provider is told about a deleted session only, with the target its stored creation config names;
  *   - spawn-tool capture and the external workspace check refuse a session on a compute target before any local work, and the workspace
  *     check on a worker with compute targets or providers refuses a session whose placement cannot be read;
@@ -35,6 +36,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -51,6 +53,7 @@ import { registerActivities } from "../../dist/session-proxy.js";
 import { createArtifactTools } from "../../dist/artifact-tools.js";
 import { REMOTE_TOOL_POLICY, REMOTE_WORKFLOW_REFUSAL, REMOTE_WORKFLOW_TOOLS } from "../../dist/remote-tool-policy.js";
 import { PgSessionCatalog, createChangesComputePlacement } from "../../dist/cms.js";
+import { ModelProviderRegistry } from "../../dist/model-providers.js";
 
 function sampleTarget(overrides = {}) {
     return {
@@ -411,6 +414,7 @@ test("SessionManager: remote binding strips worker paths/MCP/skills, enforces AB
 
         await manager.getOrCreate("s-remote", {
             computeTarget: { targetId: "target-remote-1" },
+            model: "remote-model",
             workingDirectory: "/worker/secret/path",
             workspaceAttach: {
                 path: "/worker/home",
@@ -468,7 +472,8 @@ test("SessionManager: remote binding strips worker paths/MCP/skills, enforces AB
     }
 });
 
-const REMOTE_TARGET = { computeTarget: { targetId: "target-remote-1" } };
+/** A session on the enabled compute target, with the model its remote runtime's requests are held to. */
+const REMOTE_TARGET = { computeTarget: { targetId: "target-remote-1" }, model: "remote-model" };
 
 /** A SessionManager with one enabled compute target, whose model provider the worker can broker. */
 function remoteManager(tmpDir, { factStore = true, sessionStore = null } = {}) {
@@ -679,6 +684,66 @@ test("SessionManager: a remote open that fails after its model grant drops the g
     }
 });
 
+test("SessionManager: a remote session's grant holds the model the worker resolved for its turn and its provider's API version", async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-model-"));
+    const received = [];
+    const server = http.createServer((req, res) => {
+        let body = "";
+        req.on("data", (chunk) => { body += chunk; });
+        req.on("end", () => {
+            received.push({ url: req.url, apiKey: req.headers["api-key"], body });
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end("{}");
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    try {
+        // A deployment-routed provider: the worker adds the deployment to the base URL, and the session's model is the deployment's name.
+        const base = `http://127.0.0.1:${server.address().port}/models`;
+        const manager = remoteManager(tmpDir);
+        manager.setModelProviders(new ModelProviderRegistry({ providers: [
+            { id: "p-deploy", type: "azure", baseUrl: base, apiKey: "sk-deploy-key", apiVersion: "2025-01-01", models: ["deploy-1"] },
+        ] }));
+        const created = [];
+        const token = manager.bindRemoteRuntime("s-model", { client: {
+            async createSession(cfg) { created.push(cfg); return remoteHandle(cfg.sessionId); },
+            async resumeSession() { throw new Error("unexpected resume"); },
+        } }, { targetId: "target-remote-1" });
+        await manager.getOrCreate("s-model", { ...REMOTE_TARGET, model: "p-deploy:deploy-1" }, { turnIndex: 0 });
+        assert.equal(created[0].model, "deploy-1");
+        assert.equal(created[0].provider.baseUrl, `${base}/deployments/deploy-1`);
+        assert.deepEqual(created[0].provider.azure, { apiVersion: "2025-01-01" });
+
+        const handler = manager.createRemoteModelRequestHandler("s-model");
+        const chat = `${base}/deployments/deploy-1/chat/completions`;
+        const send = (url, model) => handler.sendRequest(new Request(url, {
+            method: "POST", body: JSON.stringify({ model, messages: [] }), headers: { "api-key": created[0].provider.apiKey, "content-type": "application/json" },
+        }), { requestId: "r1", sessionId: "s-model", transport: "http", url: "", headers: {}, signal: new AbortController().signal });
+
+        assert.equal((await send(`${chat}?api-version=2025-01-01`, "deploy-1")).status, 200);
+        assert.deepEqual(received.map(({ url, apiKey }) => ({ url, apiKey })), [
+            { url: "/models/deployments/deploy-1/chat/completions?api-version=2025-01-01", apiKey: "sk-deploy-key" },
+        ]);
+        // Another model, the session's qualified reference (not the name its runtime was created with), another API version or none.
+        await assert.rejects(send(`${chat}?api-version=2025-01-01`, "deploy-2"), /names another model than this session's \(deploy-1\)/);
+        await assert.rejects(send(`${chat}?api-version=2025-01-01`, "p-deploy:deploy-1"), /names another model/);
+        await assert.rejects(send(`${chat}?api-version=2024-10-21`, "deploy-1"), /its query is not exactly/);
+        await assert.rejects(send(chat, "deploy-1"), /its query is not exactly/);
+        assert.equal(received.length, 1, "nothing else reached the model provider");
+        await manager.releaseRemoteRuntime("s-model", token);
+
+        // A session that names no model gets no grant: its runtime's requests could not be held to one.
+        const unnamed = remoteManager(tmpDir);
+        unnamed.bindRemoteRuntime("s-unnamed", { client: { async createSession() { throw new Error("unexpected create"); }, async resumeSession() {} } },
+            { targetId: "target-remote-1" });
+        await assert.rejects(unnamed.getOrCreate("s-unnamed", { computeTarget: REMOTE_TARGET.computeTarget }, { turnIndex: 0 }),
+            (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED" && /names no model/.test(err.message));
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
 test("SessionManager: a remote runtime bound for one compute target is refused to a session on another, before any local effect", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-target-"));
     try {
@@ -745,7 +810,7 @@ test("SessionManager: a remote session's task pids never select or signal a proc
             providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }],
         }));
         manager.bindRemoteRuntime("s-pid", { client: remoteClient }, { targetId: "target-remote-1" });
-        await manager.getOrCreate("s-pid", { computeTarget: { targetId: "target-remote-1" } }, { turnIndex: 0 });
+        await manager.getOrCreate("s-pid", REMOTE_TARGET, { turnIndex: 0 });
 
         // Teardown cancel: the cancel reaches the remote runtime, and nothing on this worker is signalled.
         await manager.invalidateWarmSession("s-pid");
@@ -1486,11 +1551,11 @@ test("spawnChildSession: a child of a session on a compute target is created on 
         const spawnChild = (config) => handlers.get("spawnChildSession")({ traceInfo() {} }, { parentSessionId: "p-1", config, task: "do it" });
         const folders = { workspaceDefaults: { home: { root: "home", required: false } }, workingDirectory: "/worker/dir" };
 
-        await spawnChild({ ...REMOTE_TARGET, ...folders });
+        await spawnChild({ computeTarget: REMOTE_TARGET.computeTarget, ...folders });
         assert.deepEqual(created[0].computeTarget, REMOTE_TARGET.computeTarget);
         assert.equal(created[0].workspaceDefaults, undefined);
         assert.equal(created[0].workingDirectory, undefined);
-        await assert.rejects(spawnChild({ ...REMOTE_TARGET, workspace: { root: "git", folder: "repo" } }), ComputeTargetError);
+        await assert.rejects(spawnChild({ computeTarget: REMOTE_TARGET.computeTarget, workspace: { root: "git", folder: "repo" } }), ComputeTargetError);
         assert.equal(created.length, 1, "refused before the child is created");
 
         // A local parent's child takes its folders, as before.
