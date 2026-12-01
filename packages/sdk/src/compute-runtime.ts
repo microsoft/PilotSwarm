@@ -103,9 +103,14 @@ export function redactProviderSecrets<T extends Record<string, any> | undefined>
         }
     }
     const out: Record<string, any> = {};
-    if (provider.type !== undefined) out.type = provider.type;
-    if (provider.baseUrl !== undefined) out.baseUrl = provider.baseUrl;
-    if (provider.wireApi !== undefined) out.wireApi = provider.wireApi;
+    for (const field of ["type", "baseUrl", "wireApi"] as const) {
+        const value = provider[field];
+        if (value === undefined) continue;
+        if (typeof value !== "string") {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", `remote model provider ${field} must be a string`);
+        }
+        out[field] = value;
+    }
     if (provider.azure !== undefined) {
         if (!isPlainRecord(provider.azure)) {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", "remote model provider azure options must be a plain object");
@@ -115,7 +120,11 @@ export function redactProviderSecrets<T extends Record<string, any> | undefined>
             if (!ALLOWED_REMOTE_AZURE_KEYS.has(key)) {
                 throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", `remote model provider azure field "${key}" is not allowed on a remote runtime`);
             }
-            safeAzure[key] = provider.azure[key];
+            const value = provider.azure[key];
+            if (typeof value !== "string") {
+                throw new RemoteRuntimeError("REMOTE_RUNTIME_REFUSED", `remote model provider azure ${key} must be a string`);
+            }
+            safeAzure[key] = value;
         }
         out.azure = safeAzure;
     }

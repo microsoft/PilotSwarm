@@ -23,6 +23,7 @@ import {
 import { COMPUTE_KIND_PATTERN, parseSessionComputeTargetRef } from "../../dist/compute-target.js";
 import { RemoteRuntimeError, assertRemoteRuntimeBinding, isRemoteRuntimeError } from "../../dist/remote-runtime.js";
 import { RemoteRuntimeHost } from "../../dist/remote-runtime-host.js";
+import { REMOTE_PROCESS_HOST, killProcessTree, taskProcessAlive } from "../../dist/process-tree.js";
 import { ModelProviderRegistry, applyReasoningEffortToProviderConfig } from "../../dist/model-providers.js";
 import { attachWorkloadIdentity } from "../../dist/wif-credentials.js";
 import fs from "node:fs";
@@ -61,6 +62,17 @@ test("redactProviderSecrets: the runtime sees placeholders, never the real crede
         () => redactProviderSecrets({ ...provider(), azure: { apiVersion: "2024-06-01", secretKey: "bad" } }, "s1"),
         (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED",
     );
+});
+
+test("redactProviderSecrets: an allowed field with a value of the wrong type is refused, not forwarded", () => {
+    const refused = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_REFUSED";
+    assert.throws(() => redactProviderSecrets({ ...provider(), type: { toString: () => "custom" } }, "s1"), (err) => refused(err) && /type must be a string/.test(err.message));
+    assert.throws(() => redactProviderSecrets({ ...provider(), baseUrl: new URL("https://models.example.test/v1") }, "s1"), (err) => refused(err) && /baseUrl must be a string/.test(err.message));
+    assert.throws(() => redactProviderSecrets({ ...provider(), wireApi: ["responses"] }, "s1"), (err) => refused(err) && /wireApi must be a string/.test(err.message));
+    assert.throws(() => redactProviderSecrets({ ...provider(), azure: { apiVersion: 2025 } }, "s1"), (err) => refused(err) && /azure apiVersion must be a string/.test(err.message));
+    const { provider: redacted } = redactProviderSecrets({ ...provider(), wireApi: "responses", azure: { apiVersion: "2025-01-01" } }, "s1");
+    assert.equal(redacted.wireApi, "responses");
+    assert.deepEqual(redacted.azure, { apiVersion: "2025-01-01" });
 });
 
 test("redactProviderSecrets: a bearer token provider answers with a placeholder; the real token stays on the worker", async () => {
@@ -437,6 +449,19 @@ test("RemoteRuntimeHost: admits only matching placements and refuses a model it 
     assert.equal(host.holds("s1"), false);
 });
 
+test("RemoteRuntimeHost.grantModel: forwards the redacted provider and no other field of the resolved config", () => {
+    const host = new RemoteRuntimeHost();
+    const token = host.bind("s1", { client: { createSession() {}, resumeSession() {} } }, { targetId: "t1" });
+    const granted = host.grantModel("s1", token, {
+        provider: provider(), gitHubToken: "gh-token", modelCapabilities: { vision: true }, extra: { path: "/worker/only" },
+    });
+    assert.deepEqual(Object.keys(granted), ["provider"]);
+    assert.deepEqual(Object.keys(granted.provider).sort(), ["apiKey", "baseUrl", "headers", "type"]);
+    assert.ok(containsWorkerPlaceholder(granted.provider.apiKey));
+    assert.ok(!JSON.stringify(granted).includes(REAL_KEY) && !JSON.stringify(granted).includes("/worker/only"));
+    assert.equal(host.holds("s1"), true);
+});
+
 test("RemoteRuntimeHost: a model grant belongs to one binding: refused without it, ended with it, never another binding's", async () => {
     const host = new RemoteRuntimeHost();
     const client = { createSession() {}, resumeSession() {} };
@@ -467,6 +492,13 @@ test("RemoteRuntimeHost: a model grant belongs to one binding: refused without i
     host.grantModel("s1", second, { provider: provider() });
     assert.equal(host.detach("s1", second), true);
     assert.equal(await grantState(), "none");
+});
+
+test("REMOTE_PROCESS_HOST: a remote task whose pid equals this worker's is that runtime's running task, and nothing here is signalled", () => {
+    assert.notEqual(REMOTE_PROCESS_HOST.selfPid, process.pid);
+    assert.equal(REMOTE_PROCESS_HOST.selfPid, 0);
+    assert.equal(taskProcessAlive(process.pid, new Date().toISOString(), REMOTE_PROCESS_HOST), true);
+    assert.equal(killProcessTree(process.pid, { host: REMOTE_PROCESS_HOST }), false);
 });
 
 // ─── Contract: the remote allowlist against the worker's real model catalog ─────────────────────────────

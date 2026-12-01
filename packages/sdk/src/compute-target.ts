@@ -103,7 +103,24 @@ function isComputeStatePolicy(value: unknown): value is ComputeStatePolicy {
     return typeof value === "string" && (COMPUTE_STATE_POLICIES as readonly string[]).includes(value);
 }
 
-/** Recursively validate and deep-clone plain JSON data (refusing functions, symbols, undefined, BigInt, non-finite numbers, class instances and cycles), then deep-freeze. */
+/**
+ * The elements of an array, read by index into a fresh array without calling any method of the input (an own `map` or iterator could run anything).
+ * Undefined when an element is a hole or an accessor: worker configuration is dense plain data.
+ */
+function denseArrayElements(value: readonly unknown[]): unknown[] | undefined {
+    const elements: unknown[] = [];
+    for (let i = 0; i < value.length; i++) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, i);
+        if (!descriptor || !("value" in descriptor)) return undefined;
+        elements.push(descriptor.value);
+    }
+    return elements;
+}
+
+/**
+ * Recursively validate and deep-clone plain JSON data (refusing functions, symbols, undefined, BigInt, non-finite numbers, sparse arrays, class instances
+ * and cycles), then deep-freeze.
+ */
 function cloneAndFreezeJsonValue(value: unknown, seen: Set<object>): unknown {
     if (value === null || typeof value === "boolean" || typeof value === "string") return value;
     if (typeof value === "number") {
@@ -112,9 +129,11 @@ function cloneAndFreezeJsonValue(value: unknown, seen: Set<object>): unknown {
     }
     if (Array.isArray(value)) {
         if (seen.has(value)) throw new ComputeTargetError("compute target config must not contain circular references");
+        const elements = denseArrayElements(value);
+        if (!elements) throw new ComputeTargetError("compute target config arrays must be dense lists of plain JSON values");
         seen.add(value);
         try {
-            return Object.freeze(value.map((entry) => cloneAndFreezeJsonValue(entry, seen)));
+            return Object.freeze(elements.map((entry) => cloneAndFreezeJsonValue(entry, seen)));
         } finally {
             seen.delete(value);
         }
@@ -250,9 +269,10 @@ function validateAndSnapshotComputeProvider(provider: ComputeProvider): Register
     if (typeof kind !== "string" || !COMPUTE_KIND_PATTERN.test(kind)) {
         throw new ComputeTargetError("a compute provider needs a lowercase kind matching COMPUTE_KIND_PATTERN");
     }
-    const policies = provider.supportedStatePolicies;
-    if (!Array.isArray(policies) || policies.length === 0 || !policies.every(isComputeStatePolicy)) {
-        throw new ComputeTargetError(`compute provider ${kind} must declare at least one valid supportedStatePolicies entry`);
+    const declared: unknown = provider.supportedStatePolicies;
+    const policies = Array.isArray(declared) ? denseArrayElements(declared) : undefined;
+    if (!policies || policies.length === 0 || !policies.every(isComputeStatePolicy)) {
+        throw new ComputeTargetError(`compute provider ${kind} must declare at least one valid supportedStatePolicies entry, as a dense array`);
     }
     if (provider.releaseSession !== undefined && typeof provider.releaseSession !== "function") {
         throw new ComputeTargetError(`compute provider ${kind} releaseSession must be a function when set`);
