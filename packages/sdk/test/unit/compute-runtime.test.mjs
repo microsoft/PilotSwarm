@@ -1,7 +1,7 @@
 /**
  * Remote runtime credential brokerage unit tests: the provider config sent to a remote runtime holds placeholders only, the worker's request handler enforces the
- * session's grant (for the one binding it serves, current up to the send), a binding is used only for a target the worker has enabled, and a compute target
- * reference is exactly an opaque id. No network beyond a loopback server, no cloud services.
+ * session's grant (for the one binding it serves, current up to the send), a binding is used only for a target the worker has enabled, a remote client
+ * serves one session at a time, and a compute target reference is exactly an opaque id. No network beyond a loopback server, no cloud services.
  *
  * Run: node --test test/unit/compute-runtime.test.mjs   (requires a prior build)
  */
@@ -554,6 +554,32 @@ test("RemoteRuntimeHost: admits only matching placements and refuses a model it 
     assert.equal(host.holds("s1"), true);
     assert.equal(host.detach("s1", token), true);
     assert.equal(host.holds("s1"), false);
+});
+
+test("RemoteRuntimeHost: a remote client is bound to one session at a time", () => {
+    const host = new RemoteRuntimeHost();
+    const client = { createSession() {}, resumeSession() {} };
+    const bound = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_BOUND" && err.terminal === false
+        && /already bound to another session/.test(err.message);
+    const first = host.bind("s1", { client }, { targetId: "t1" });
+    assert.throws(() => host.bind("s2", { client }, { targetId: "t1" }), bound);
+    assert.equal(host.has("s2"), false);
+    // Another client may serve the other session meanwhile.
+    const other = host.bind("s2", { client: { createSession() {}, resumeSession() {} } }, { targetId: "t1" });
+
+    // A release, a destroy and a shutdown each free the client.
+    assert.equal(host.detach("s1", first), true);
+    host.detach("s2", other);
+    const second = host.bind("s2", { client }, { targetId: "t1" });
+    assert.throws(() => host.bind("s3", { client }, { targetId: "t1" }), bound);
+    host.end("s2");
+    host.bind("s3", { client }, { targetId: "t1" });
+    assert.throws(() => host.bind("s1", { client }, { targetId: "t1" }), bound);
+    host.clear();
+    host.bind("s1", { client }, { targetId: "t1" });
+    // A stale release of an earlier binding frees nothing.
+    assert.equal(host.detach("s2", second), false);
+    assert.throws(() => host.bind("s2", { client }, { targetId: "t1" }), bound);
 });
 
 test("RemoteRuntimeHost.requireBinding: only a worker with compute targets refuses for good; a binding needs a target it has, enabled", () => {

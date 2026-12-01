@@ -34,12 +34,14 @@ export function remoteBindingEnded(): RemoteRuntimeError {
 export class RemoteRuntimeHost {
     private readonly bindings = new Map<string, RemoteRuntimeEntry>();
     private readonly grants = new Map<string, GrantEntry>();
+    /** The session each bound remote client serves: a client routes tool calls, permissions and hooks by the session id its remote reports. */
+    private readonly boundClients = new Map<object, string>();
     /** Worker-scoped compute targets and providers (opt-in). Null when unset. */
     registry: ComputeRegistry | null = null;
 
     /**
      * Bind a started remote client to a session for its turn on the compute target `options.targetId`. Returns the token that alone may release this
-     * binding.
+     * binding. A client serves one session at a time: one bound to another session is refused until that binding ends.
      */
     bind(sessionId: string, binding: RemoteRuntimeBinding, options: RemoteRuntimeBindOptions): RemoteRuntimeBindingToken {
         assertRemoteRuntimeBinding(binding);
@@ -52,8 +54,12 @@ export class RemoteRuntimeHost {
         if (this.bindings.has(sessionId)) {
             throw new RemoteRuntimeError("REMOTE_RUNTIME_BOUND", "a remote runtime is already bound for this session", { terminal: false });
         }
+        if (this.boundClients.has(binding.client)) {
+            throw new RemoteRuntimeError("REMOTE_RUNTIME_BOUND", "this remote runtime is already bound to another session", { terminal: false });
+        }
         const token: RemoteRuntimeBindingToken = Symbol(`remote-runtime:${sessionId}`);
         this.bindings.set(sessionId, { binding, token, targetId, ...(resume !== undefined ? { resume } : {}) });
+        this.boundClients.set(binding.client, sessionId);
         return token;
     }
 
@@ -118,8 +124,10 @@ export class RemoteRuntimeHost {
         return true;
     }
 
-    /** End the session's binding and grant, whichever turn bound it: the session is destroyed. */
+    /** End the session's binding and grant, whichever turn bound it: the session is destroyed. Its client may then be bound again. */
     end(sessionId: string): void {
+        const entry = this.bindings.get(sessionId);
+        if (entry) this.boundClients.delete(entry.binding.client);
         this.bindings.delete(sessionId);
         this.grants.delete(sessionId);
     }
@@ -225,5 +233,6 @@ export class RemoteRuntimeHost {
     clear(): void {
         this.bindings.clear();
         this.grants.clear();
+        this.boundClients.clear();
     }
 }
