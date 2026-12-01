@@ -12,6 +12,8 @@
  *   - spawn-tool capture and the external workspace check refuse a session on a compute target before any local work;
  *   - a remote session's task pids never select or signal a process of this worker (teardown cancel and shutdown);
  *   - runTurn refuses a session whose compute target this worker does not have enabled for good, and for a retry on a worker with no targets;
+ *   - the remote tool policy: a remote session is declared no workspace, load_agent or Workflow tool, and its handlers refuse an argument that
+ *     names a worker path;
  *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
  *     a start that fails after validation can be retried, and concurrent starts share one outcome; a worker whose compute providers
  *     stop() disposed does not start again.
@@ -28,6 +30,7 @@ import path from "node:path";
 import {
     ComputeRegistry,
     ComputeTargetError,
+    ManagedSession,
     PilotSwarmClient,
     PilotSwarmWorker,
     RemoteRuntimeError,
@@ -35,6 +38,8 @@ import {
     isRemoteRuntimeError,
 } from "../../dist/index.js";
 import { registerActivities } from "../../dist/session-proxy.js";
+import { createArtifactTools } from "../../dist/artifact-tools.js";
+import { REMOTE_TOOL_POLICY, REMOTE_WORKFLOW_REFUSAL, REMOTE_WORKFLOW_TOOLS } from "../../dist/remote-tool-policy.js";
 import { PgSessionCatalog, createChangesComputePlacement } from "../../dist/cms.js";
 
 function sampleTarget(overrides = {}) {
@@ -850,4 +855,107 @@ test("checkWorkspace: a session on a compute target is refused before the worksp
     // A session without a target is checked as before.
     await check("s-local");
     assert.deepEqual(calls, ["workspace provider"]);
+});
+
+/** A native session handle on a remote runtime, with no task or tool RPCs. */
+function remoteHandle(sessionId, log = [], tag = "remote") {
+    return {
+        sessionId,
+        on() { return () => {}; },
+        async disconnect() { log.push(`disconnect:${tag}`); },
+        async destroy() {},
+    };
+}
+
+test("remote tool policy: every Workflow tool a session can be declared, and spawn_workflow, is excluded for a remote session", () => {
+    const names = (opts) => new Set(ManagedSession.subAgentToolDefs(opts).map((tool) => tool.name));
+    const none = names({ workflowContext: "none" });
+    const workflowTools = [...names({ workflowMilestone: true, workflowAgentChild: true, workflowOnDemand: true })].filter((name) => !none.has(name));
+    assert.ok(workflowTools.length >= 8, workflowTools.join(", "));
+    for (const name of [...workflowTools, "spawn_workflow"]) {
+        assert.equal(REMOTE_TOOL_POLICY.get(name), "exclude", name);
+        assert.ok(REMOTE_WORKFLOW_TOOLS.includes(name), name);
+    }
+    const workspaceTools = ManagedSession.systemToolDefs({ workspaceTools: true }).map((tool) => tool.name)
+        .filter((name) => !ManagedSession.systemToolDefs().some((tool) => tool.name === name));
+    assert.deepEqual(workspaceTools.sort(), ["get_session_workspace", "load_agent", "set_session_workspace"]);
+    for (const name of workspaceTools) assert.equal(REMOTE_TOOL_POLICY.get(name), "exclude", name);
+    assert.deepEqual(REMOTE_TOOL_POLICY.get("write_artifact"), ["fromFile"]);
+    assert.deepEqual(REMOTE_TOOL_POLICY.get("read_artifact"), ["toFile"]);
+    assert.deepEqual(REMOTE_TOOL_POLICY.get("load_skill"), ["path", "unload"]);
+});
+
+test("SessionManager: a remote session is declared no workspace, load_agent or Workflow tool, and its handlers never read or write a worker file", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-tools-"));
+    try {
+        const store = [];
+        const blobStore = {
+            async uploadArtifactFromFile(sessionId, filename) { store.push("uploadArtifactFromFile"); return { filename, sha256: "s", sizeBytes: 1 }; },
+            async uploadArtifact(sessionId, filename) { store.push("uploadArtifact"); return { filename, sha256: "s", sizeBytes: 5 }; },
+            async downloadArtifact(sessionId, filename) {
+                store.push("downloadArtifact");
+                return { filename, body: Buffer.from("remote bytes"), contentType: "text/plain", sizeBytes: 12, isBinary: false, sha256: "s" };
+            },
+        };
+        const artifactTools = createArtifactTools({ blobStore });
+        const manager = remoteManager(tmpDir);
+        manager.setToolRegistry(new Map(artifactTools.map((tool) => [tool.name, tool])), { staticNames: new Set(artifactTools.map((tool) => tool.name)) });
+        const created = [];
+        const client = {
+            async createSession(cfg) { created.push(cfg); return remoteHandle(cfg.sessionId); },
+            async resumeSession() { throw new Error("unexpected resume"); },
+        };
+        manager.bindRemoteRuntime("s-tools", { client }, { targetId: "target-remote-1" });
+        // No default folders (null), and set_session_workspace among its tools: either declares the workspace tools to a local session.
+        const managed = await manager.getOrCreate("s-tools", {
+            ...REMOTE_TARGET,
+            workspaceDefaults: null,
+            toolNames: ["write_artifact", "read_artifact", "list_artifacts", "set_session_workspace"],
+        }, { turnIndex: 0 });
+
+        const declared = created[0].tools.map((tool) => tool.name);
+        for (const name of ["set_session_workspace", "get_session_workspace", "load_agent", ...REMOTE_WORKFLOW_TOOLS]) {
+            assert.equal(declared.includes(name), false, `${name} is declared to a remote runtime`);
+        }
+        for (const name of ["write_artifact", "read_artifact", "list_artifacts", "load_skill", "spawn_agent", "wait"]) assert.ok(declared.includes(name), name);
+        assert.equal(created[0].tools.find((tool) => tool.name === "load_skill").parameters.properties.path, undefined);
+        assert.equal(created[0].tools.find((tool) => tool.name === "spawn_agent").parameters.properties.workspace, undefined);
+        const config = manager.sessionConfigs.get("s-tools");
+        assert.equal(config.workspaceDefaults, undefined);
+        assert.equal(config.workspaceToolsBlocked, true);
+        assert.equal(config.workspaceTools, undefined);
+        assert.equal(config.workflowContext, "none");
+
+        const source = path.join(tmpDir, "worker.env");
+        fs.writeFileSync(source, "TOKEN=worker-only");
+        const target = path.join(tmpDir, "worker-file.txt");
+        fs.writeFileSync(target, "original");
+        const context = { durableSessionId: "s-tools" };
+        const refusedArg = (tool, arg) => `Error: ${tool} does not take ${arg} in a session on a compute target: `
+            + "no tool call of a remote runtime may name a path on this worker.";
+        const bridgeCalls = [];
+        const bridge = {
+            async spawnWorkflow() { bridgeCalls.push("spawnWorkflow"); return "started"; },
+            async workflowDefinition() { bridgeCalls.push("workflowDefinition"); return "started"; },
+        };
+        // The handlers the native session was created with, and the ones registered for each turn, refuse alike.
+        const turnHandlers = managed.buildToolHandlers({ pendingActions: [], queuedActions: [], session: null, waitThreshold: 30 }, { controlToolBridge: bridge });
+        for (const handlers of [created[0].tools, turnHandlers]) {
+            const handler = (name) => handlers.find((tool) => tool.name === name).handler;
+            assert.equal(await handler("write_artifact")({ fromFile: source, filename: "copy.env" }, context), refusedArg("write_artifact", "fromFile"));
+            assert.equal(await handler("read_artifact")({ sessionId: "s-tools", filename: "report.md", toFile: target }, context), refusedArg("read_artifact", "toFile"));
+            // A write of inline content still reaches the store.
+            assert.equal(JSON.parse(await handler("write_artifact")({ filename: "note.md", content: "hello" }, context)).success, true);
+        }
+        const handler = (name) => turnHandlers.find((tool) => tool.name === name).handler;
+        assert.equal(await handler("load_skill")({ path: source }), refusedArg("load_skill", "path"));
+        assert.equal(await handler("spawn_workflow")({ yaml: "name: w", start: true }), `Error: ${REMOTE_WORKFLOW_REFUSAL}`);
+        assert.equal(await handler("workflow_definition")({ operation: "start", name: "w" }), `Error: ${REMOTE_WORKFLOW_REFUSAL}`);
+        assert.equal(turnHandlers.some((tool) => tool.name === "set_session_workspace"), false);
+        assert.deepEqual(bridgeCalls, []);
+        assert.deepEqual(store, ["uploadArtifact", "uploadArtifact"], "only the inline writes reached the store");
+        assert.equal(fs.readFileSync(target, "utf8"), "original");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
 });
