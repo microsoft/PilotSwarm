@@ -118,4 +118,34 @@ for (const ctx of [
     assert.equal(ran.length, 4);
 }
 
+// M06. Without a per-user caller, resources and listings do not reach identity sessions either.
+{
+    const rows = [{ sessionId: "m1", identityMode: "managed" }, { sessionId: "ids", identityMode: "user" }];
+    const mgmt = {
+        getSession: async (id) => rows.find((r) => r.sessionId === id) ?? null,
+        listSessions: async () => rows.slice(),
+        listSessionsPage: async () => ({ sessions: rows.slice(), hasMore: false }),
+    };
+    const read = [];
+    const server = {
+        tools: new Map(), resources: new Map(),
+        registerTool(name, spec, handler) { this.tools.set(name, handler); },
+        registerResource(name, template, meta, handler) { this.resources.set(name, handler); },
+    };
+    guardIdentityContact(server, { identityCaller: false, mgmt });
+    server.registerResource("session-detail", {}, {}, async (uri, variables) => { read.push(variables.id); return { contents: [] }; });
+    const detail = server.resources.get("session-detail");
+    await assert.rejects(detail(new URL("pilotswarm://sessions/ids"), { id: "ids" }), /IDENTITY_SESSION_DENIED/);
+    assert.deepEqual(read, []);
+    await detail(new URL("pilotswarm://sessions/m1"), { id: "m1" });
+    assert.deepEqual(read, ["m1"]);
+    assert.deepEqual((await mgmt.listSessions()).map((r) => r.sessionId), ["m1"], "list hides identity sessions");
+    assert.deepEqual((await mgmt.listSessionsPage({})).sessions.map((r) => r.sessionId), ["m1"], "page hides identity sessions");
+
+    // The per-user caller lists its own sessions; the Web API scopes them to the owner.
+    const ownerMgmt = { listSessions: async () => rows.slice(), getSession: mgmt.getSession };
+    guardIdentityContact({ registerTool() {}, registerResource() {} }, { identityCaller: true, mgmt: ownerMgmt });
+    assert.equal((await ownerMgmt.listSessions()).length, 2);
+}
+
 console.log("identity-sessions.unit: MCP identity mode needs a per-user caller — OK");
