@@ -588,6 +588,7 @@ stored head. "Settled" means the turn ends as an error that is not retried.
 
 | Failure | What happens | Code |
 |---|---|---|
+| The session id is not 1 to 128 letters, digits, `-` or `_` | Settled before the store is read or a sandbox opened | `STORE_OWNED_SESSION_ID_UNSUPPORTED` |
 | No provider with `openStoreOwned` here, or the open throws | Retried; nothing runs on the worker | `STORE_OWNED_EXECUTOR_UNAVAILABLE`, `STORE_OWNED_OPEN_FAILED` |
 | The provider returns an unusable lease | Settled | `STORE_OWNED_LEASE_INVALID` |
 | The sandbox holds another head, or is warm when the store has none | Cache dropped; the turn does not run. Retried, or settled when the lease cannot drop its cache | `STORE_OWNED_HYDRATE_MISMATCH` |
@@ -604,7 +605,7 @@ stored head. "Settled" means the turn ends as an error that is not retried.
 | Crash after the head, before the activity finished | The retry finds the turn key on the head and answers from the record, with no sandbox contacted | None |
 | A phase deadline passes | Retried | `STORE_OWNED_DEADLINE` |
 | The sandbox cannot produce its archive | Cache dropped; retried | `STORE_OWNED_DEHYDRATE_FAILED` |
-| The archive is empty or over the cap | Nothing stored; settled | `ARCHIVE_INVALID`, `ARCHIVE_TOO_LARGE` |
+| The archive is empty or over the cap, or the turn's result is too large for its record (section 8.2) | Nothing stored; settled | `ARCHIVE_INVALID`, `ARCHIVE_TOO_LARGE` |
 | A stored archive does not match its SHA-256 | Refused on read; never handed to the provider | `ARCHIVE_CORRUPT` |
 | A workspace, or an orchestration older than the lifecycle protocol (1.0.57) | Settled | `STORE_OWNED_UNSUPPORTED`, `STORE_OWNED_PROTOCOL_REQUIRED` |
 
@@ -828,4 +829,4 @@ broker? When does the fleet need the orchestration-version fence?
 - [The deployment guide](../developer/deploy/aks.md): "Enabling compute
   targets (stop, deploy, start)".
 - [compute-providers.md](../developer/building/compute-providers.md): the
-  provider guide (to be added).
+  provider guide.

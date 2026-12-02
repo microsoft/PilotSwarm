@@ -553,8 +553,7 @@ new PilotSwarmWorker({
     duroxideSchema: "ps_duroxide",      // orchestration schema (default: "ps_duroxide")
     cmsSchema: "copilot_sessions",       // session catalog schema (default: "copilot_sessions")
 
-    // Remote compute targets (opt-in; see "Compute targets" below). No state
-    // policy is implemented yet, so a worker refuses to start with an enabled target.
+    // Remote compute targets (opt-in; see "Compute targets" below)
     computeTargets: ComputeTarget[],     // kinds of remote compute your deployment offers, by id (default: none)
     computeProviders: ComputeProvider[], // one provider per target kind
 });
@@ -577,7 +576,9 @@ particular sandbox. A **compute provider** is code you supply for one `kind`
 of target; for each turn it creates or reuses a sandbox. A session stores only
 the target id, so every worker that may serve it must define that target. A
 worker without targets and providers, and every session that names no target,
-behave as before. The design, with every rule and why, is
+behave as before. To write a provider, see
+[Writing a compute provider](../building/compute-providers.md). The design,
+with every rule and why, is
 [docs/proposals/remote-compute-targets.md](../../proposals/remote-compute-targets.md).
 
 ```typescript
@@ -588,7 +589,11 @@ const worker = new PilotSwarmWorker({
         kind: "my-provider",        // 1 to 64 lowercase letters, digits or -, starting with a letter or digit
         statePolicy: "store-owned", // how state survives between turns; the only policy so far
         displayName: "Sandboxes",   // optional label for people
-        enabled: false,
+        enabled: true,
+        storeOwned: {               // optional: lower bounds for the store-owned policy
+            maxArchiveBytes: 8 * 1024 * 1024,      // 1 byte to 16 MiB (default: 16 MiB)
+            deadlinesMs: { dehydrate: 180_000 },   // open, read, dehydrate, commit; 1 ms to 1 h
+        },
         config: {},                 // plain JSON that the provider reads
     }],
     computeProviders: [myProvider],
@@ -602,10 +607,24 @@ worker.registerComputeProvider(otherProvider);
   is refused (`ComputeTargetError`, code `COMPUTE_TARGET_INVALID`).
 - `registerComputeProvider()` works only before `start()`, and takes one
   provider per `kind`.
-- `start()` checks every enabled target before it starts the runtime: it needs
-  a provider of its `kind` that lists the target's `statePolicy` in
-  `supportedStatePolicies`. No state policy is implemented yet, so `start()`
-  refuses every enabled target. Disabled targets are accepted.
+- `start()` checks every enabled target before it starts the runtime. It
+  needs a provider of its `kind` that lists `"store-owned"` in
+  `supportedStatePolicies` and implements `openStoreOwned`, valid `storeOwned`
+  settings, and a session store that keeps opaque archives (the default blob
+  and filesystem stores do). Disabled targets are accepted.
+- With `statePolicy: "store-owned"`, the session store owns the session's
+  state. Each turn runs on a sandbox that the provider opens. After each turn
+  that was not stopped, cancelled or cut off by a lost connection, the sandbox
+  hands the worker one archive, which the worker stores and never unpacks.
+- `storeOwned` holds only `maxArchiveBytes` and `deadlinesMs`. The archive cap
+  is 16 MiB; a target may only lower it. The default deadlines
+  (`STORE_OWNED_DEFAULT_DEADLINES_MS`) are `open` 60 s, `read` 60 s,
+  `dehydrate` 120 s and `commit` 60 s; each may be set to an integer from 1 ms
+  to 1 h. [Writing a compute provider](../building/compute-providers.md#the-target)
+  says what each one covers.
+- The release that first lets workers enable a compute target is deployed by
+  stop, deploy, start: see
+  [Enabling compute targets](../deploy/aks.md#enabling-compute-targets-stop-deploy-start).
 
 A session chooses a target by id when it is created, as
 `computeTarget: { targetId }`. The provider picks the sandbox for each turn:
@@ -620,6 +639,10 @@ const agentSession = await client.createSessionForAgent("planner", {
 ```
 
 - `null` or absent means none: the session runs on the worker.
+- On a `store-owned` target, the session id must be 1 to 128 letters, digits,
+  `-` or `_`. The default random id meets this. A turn of a session with any
+  other id ends with `STORE_OWNED_SESSION_ID_UNSUPPORTED` before anything is
+  read or stored.
 - The client checks the option before it writes anything. It refuses it
   together with a `workspace`, non-null `workspaceDefaults` or a
   `workingDirectory`.
