@@ -274,9 +274,10 @@ async function callTool(name, args = {}) {
     if (args === null || typeof args !== "object" || __psIsArray(args)) throw new TypeError("arguments must be a JSON object");
     return __psPost("/tool", '{"name":' + __psStringify(name) + ',"arguments":' + __psEncode(args, "arguments", 0) + "}");
 }
-async function requestCredential(scope) {
+// A global property, not a declaration, so a script that declares its own requestCredential still parses.
+globalThis.requestCredential = async function requestCredential(scope) {
     return callTool("${SCRIPT_CREDENTIAL_TOOL}", { scope: typeof scope === "string" ? scope : null });
-}
+};
 function __psProblem(error) {
     // A script's trap or getter may throw anything, even an empty message;
     // the refusal it causes must still be reported as one.
