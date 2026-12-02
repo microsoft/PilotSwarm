@@ -1756,6 +1756,7 @@ export class PilotSwarmManagementClient {
             splash: row.splash ?? undefined,
             splashMobile: row.splashMobile ?? undefined,
             owner: row.owner ?? undefined,
+            identityMode: row.identityMode === "user" ? "user" : "managed",
             status: liveStatus,
             orchestrationStatus: orchStatus,
             orchestrationVersion,

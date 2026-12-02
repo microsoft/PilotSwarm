@@ -64,6 +64,8 @@ const ctx = await createContext({
     modelProvidersPath: values["model-providers"],
     pluginDirs: values.plugin,
     agentMgmt,
+    // Identity sessions need one person per process: the shared-key HTTP transport never qualifies.
+    transport: values.transport,
 });
 
 if (values.transport === "stdio") {

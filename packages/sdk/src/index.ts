@@ -143,6 +143,8 @@ export {
     rethrowIdentityError,
     IDENTITY_TRANSPORT_INCOMPATIBLE,
     IDENTITY_SESSION_TOOL_ALLOWLIST,
+    IDENTITY_SESSION_CREDENTIAL_TOOLS,
+    guardIdentitySessionToolHandlers,
     isIdentitySessionToolAllowed,
     assertIdentityTreeAccessStrict,
     assertIdentityContactAllowed,

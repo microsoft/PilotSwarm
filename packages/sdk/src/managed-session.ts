@@ -1,5 +1,5 @@
 import { CAPABILITY_TOOL_SPECS, capabilityToolDeclarations } from "./capability-runtime.js";
-import { isIdentitySessionToolAllowed } from "./identity-sessions.js";
+import { guardIdentitySessionToolHandlers } from "./identity-sessions.js";
 import { DURABLE_COMPOSITION_SPAWN_DESCRIPTION, DURABLE_SPAWN_DESCRIPTION } from "./base-agent-policy.js";
 import { isCapabilityToolGrant, isToolCeiling, TOOL_CEILING_PARAMETER, TOOL_GRANT_PARAMETER, type CapabilityToolGrant, type ToolCeiling } from "./tool-grant.js";
 import { isNativeChildEvent, settleNativeSubagents, guardNativeExternalTools } from "./native-subagents.js";
@@ -4145,8 +4145,8 @@ export class ManagedSession {
         // ships it unchanged in dist/session.js — cast until a public
         // handler-refresh API exists.
         // WO-SEC-6 (IDS-SEC-04a): an identity session dispatches only allowlisted tools, whatever was declared.
-        const turnTools = this.config.identityRestricted === true
-            ? allTools.filter((tool: any) => isIdentitySessionToolAllowed(tool?.name)) : allTools;
+        // Owner hard rule: any other tool's handler refuses at execution time, so no stamp-credential tool runs.
+        const turnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools) : allTools;
         (this.copilotSession as any).registerTools(this.config.nativeSubagents === "sync"
             ? guardNativeExternalTools(turnTools, this.copilotSession.sessionId, this.config.nativeTaskAccess) : turnTools);
 

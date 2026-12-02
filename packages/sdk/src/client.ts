@@ -238,11 +238,11 @@ export class PilotSwarmClient {
         identityAccess?: IdentityAccess;
     }): Promise<PilotSwarmSession> {
         // ── Policy enforcement (client-side) ─────────────────
-        const policy = this._sessionPolicy;
-        const isSubAgent = !!config?.parentSessionId;
         if (config?.parentSessionId) {
             await assertIdentityContactAllowed(this._catalog as any, config.parentSessionId, config.identityAccess, { action: "Spawn under" });
         }
+        const policy = this._sessionPolicy;
+        const isSubAgent = !!config?.parentSessionId;
 
         if (config?.identityMode === "user") {
             if (!identitySessionsEnabled()) {

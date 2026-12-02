@@ -154,7 +154,6 @@ export const IDENTITY_TRANSPORT_INCOMPATIBLE = "IDENTITY_TRANSPORT_INCOMPATIBLE"
  */
 export const IDENTITY_SESSION_TOOL_ALLOWLIST: readonly string[] = Object.freeze([
     "wait", "wait_on_worker", "cron", "cron_at", "ask_user", "report_cycle",
-    "draw_canvas", "update_canvas", "read_canvas", "show_canvas", "canvas_kv",
     "store_fact", "read_facts", "delete_fact",
     "spawn_agent", "message_agent", "check_agents", "wait_for_agents",
     "complete_agent", "cancel_agent", "delete_agent", "stop_agent_turn", "read_agent_events",
@@ -162,6 +161,47 @@ export const IDENTITY_SESSION_TOOL_ALLOWLIST: readonly string[] = Object.freeze(
 
 export function isIdentitySessionToolAllowed(toolName: string | null | undefined): boolean {
     return typeof toolName === "string" && IDENTITY_SESSION_TOOL_ALLOWLIST.includes(toolName);
+}
+
+/**
+ * Tools known to act with the cluster managed identity or another stamp/worker
+ * credential (blob artifacts and canvases, shells, files, web, MCP, packages,
+ * workspaces, Decision models, fleet/graph/admin reads, cross-session control).
+ * Never in the allowlist; tests check that the two lists do not meet. The
+ * allowlist stays the rule: a tool in neither list is denied too.
+ */
+export const IDENTITY_SESSION_CREDENTIAL_TOOLS: readonly string[] = Object.freeze([
+    "bash", "read_bash", "write_bash", "stop_bash", "list_bash", "view", "create", "edit", "str_replace_editor",
+    "apply_patch", "git_apply_patch", "glob", "rg", "grep", "web_fetch", "web_search", "task", "sql", "session_store_sql",
+    "write_artifact", "read_artifact", "list_artifacts", "show_artifact", "export_artifact",
+    "draw_canvas", "update_canvas", "read_canvas", "show_canvas", "canvas_kv", "publish_canvas_app", "find_canvas_app",
+    "decide", "use_package", "search_capabilities", "load_agent_guidelines", "list_session_capabilities", "load_agent",
+    "set_session_workspace", "get_session_workspace", "create_session_clone", "push_branch",
+    "send_session_message", "reply_session_message", "message_agent_session", "manage_agent_session",
+    "create_agent_session", "list_sessions", "list_all_sessions", "read_session_info", "read_user_stats",
+    "bulk_store_facts", "facts_search", "facts_similar", "search_skills", "graph_search_nodes", "graph_upsert_node",
+    "spawn_workflow", "enable_workflows", "send_workflow_input", "regenerate_context", "regenerate_agent",
+    "create_work_pod", "exec_in_pod", "send_email", "ado_rest", "github_repo_rest",
+]);
+
+/**
+ * Execution-time guard for an identity session's tool handlers (root, child or
+ * Workflow agent in the tree). Every tool is kept so a call never falls through
+ * to another dispatcher, but a tool outside the allowlist runs a handler that
+ * refuses with IDENTITY_SESSION_DENIED and never reaches the original.
+ */
+export function guardIdentitySessionToolHandlers<T extends { name: string; handler?: (...args: any[]) => any }>(tools: readonly T[]): T[] {
+    return tools.map(tool => {
+        if (isIdentitySessionToolAllowed(tool?.name)) return tool;
+        return {
+            ...tool,
+            handler: async () => {
+                throw new IdentitySessionError(
+                    `Tool ${String(tool?.name)} is not available in an identity session: it could act with stamp credentials.`,
+                );
+            },
+        };
+    });
 }
 
 /**
