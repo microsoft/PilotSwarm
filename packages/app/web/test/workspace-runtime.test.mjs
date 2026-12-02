@@ -19,6 +19,8 @@ test("set and retry workspace clamp the caller's wait", async () => {
     const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
     runtime.start = async () => {};
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
+        getSessionAccess: async () => ({ identityMode: "managed", canManage: true, canWrite: true, canRead: true }),
         setSessionWorkspace: async (sessionId, input, options) => { calls.push(["set", sessionId, input, options]); return { status: "unchanged" }; },
         retrySessionWorkspace: async (sessionId, options) => { calls.push(["retry", sessionId, options]); return { retried: false }; },
     };

@@ -19,6 +19,6 @@ for (const role of ["user", "admin"]) {
             viewer: { provider: "dev", subject: "forged" },
             isAdmin: true,
         }, { principal, authorization: { role } });
-        assert.deepEqual(calls, [["session", "nightly", { viewer: principal, isAdmin: role === "admin" }]]);
+        assert.deepEqual(calls, [["session", "nightly", { viewer: principal, isAdmin: role === "admin", identityAccess: { owner: { provider: "dev", subject: "rename-owner" } } }]]);
     });
 }

@@ -48,6 +48,7 @@ async function bootstrapHarness({ config, getter = true } = {}) {
         config: config ?? {},
         getWorkflowCapabilities() { return PilotSwarmManagementClient.prototype.getWorkflowCapabilities.call(this); },
         updateWorkflow(...args) { return PilotSwarmManagementClient.prototype.updateWorkflow.apply(this, args); },
+        _assertIdentityContact(...args) { return PilotSwarmManagementClient.prototype._assertIdentityContact.apply(this, args); },
         // The real method's body (batch 7, n-3: updateWorkflow wraps it to classify a store that cannot be reached).
         _updateWorkflow(...args) { return PilotSwarmManagementClient.prototype._updateWorkflow.apply(this, args); },
     };

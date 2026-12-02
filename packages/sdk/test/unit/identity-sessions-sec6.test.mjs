@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 import { PilotSwarmClient } from "../../dist/client.js";
+import { IDENTITY_SESSION_TOOL_ALLOWLIST } from "../../dist/identity-sessions.js";
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const ALICE = { provider: "test", subject: "alice" };
@@ -120,7 +121,8 @@ test("SEC6-03 (04a): a managed session keeps its tools", async (t) => {
     await manager.getOrCreate("m-alice", { toolNames: [] }, { turnIndex: 0 });
     const config = configs.at(-1);
     assert.equal(Object.hasOwn(config, "availableTools"), false);
-    assert.ok(declared(config).includes("write_artifact"));
+    assert.ok(declared(config).some((name) => !IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name)),
+        "a managed session declares tools outside the identity allowlist");
 });
 
 test("SEC6-04 (flag off): an existing identity session does not run, cold or warm", async (t) => {
@@ -212,7 +214,6 @@ test("SEC6-08 (04b): the SDK client refuses spawn-under an identity session from
         createSession: async (...args) => { created.push(args); },
     };
     client.duroxideClient = { startOrchestration: async (...args) => { created.push(args); }, enqueueEvent: async (...args) => { created.push(args); } };
-    client._sessionPolicy = null;
     for (const access of [undefined, { owner: BOB }, { owner: CAROL }, { sessionId: "ida2-root" }, { sessionId: "m-carol" }]) {
         await assert.rejects(client.createSession({ parentSessionId: "ida-root", identityAccess: access }), /Spawn under refused/);
     }

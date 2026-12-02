@@ -7018,6 +7018,8 @@ export function registerActivities(
             const clientStartAt = Date.now();
             await startInternalClient(sdkClient);
             trace(`sdkClient.start done (${Date.now() - clientStartAt}ms)`);
+            // WO-SEC-6 (IDS-SEC-04b): refuse spawn-under an identity session before any other spawn work.
+            const spawnCaller = await assertActivityIdentityAccess(activityCtx, sdkClient, input.parentSessionId, "Spawn under");
 
             if (isDeterministicSystemChild && catalog) {
                 const existingCheckAt = Date.now();
@@ -7110,7 +7112,6 @@ export function registerActivities(
             }
 
             // Create the child session via the SDK — handles CMS row + orchestration start
-            const spawnCaller = await assertActivityIdentityAccess(activityCtx, sdkClient, input.parentSessionId, "Spawn under");
             const createSessionAt = Date.now();
             const session = await sdkClient.createSession({
                 sessionId: childSessionId,
