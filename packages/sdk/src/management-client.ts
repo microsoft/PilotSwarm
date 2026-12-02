@@ -603,6 +603,8 @@ function sessionViewFromCmsRow(row: SessionRow): PilotSwarmSessionView {
         statusVersion: undefined,
         visibility: row.visibility ?? "private",
         rootSessionId: row.rootSessionId ?? row.sessionId,
+        identityMode: row.identityMode === "user" ? "user" : "managed",
+        identityOwner: row.identityMode === "user" ? (row.identity ?? null) : null,
     };
 }
 
@@ -670,6 +672,10 @@ export interface PilotSwarmSessionView {
     visibility?: SessionVisibility;
     /** Denormalized session-tree root id (self for top-level sessions). */
     rootSessionId?: string;
+    /** Identity sessions (S1): "user" = bound to its owner's identity, never shared. */
+    identityMode?: "managed" | "user";
+    /** The identity a user-mode session is bound to (null for managed sessions). */
+    identityOwner?: { provider: string; subject: string } | null;
     /**
      * Session turn control, detailed view only (`getSession`): the running
      * turn's index, or null between turns. List rows do not carry it.

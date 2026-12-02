@@ -82,6 +82,7 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
+import { IDENTITY_SESSIONS_DISABLED, IdentitySessionError, identitySessionsEnabled } from "./identity-sessions.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -1338,6 +1339,8 @@ export class SessionManager {
     private sessionLocks = new Map<string, Promise<void>>();
     /** Last local activity per session — feeds the autonomous eviction clock. */
     private sessionLastTouchedAt = new Map<string, number>();
+    /** Identity sessions (S1): a session's identity mode never changes once created, so it is read once. */
+    private sessionIdentityModes = new Map<string, "managed" | "user">();
     private readonly adminScope: AdminScope;
 
     constructor(
@@ -2732,6 +2735,23 @@ export class SessionManager {
         return open();
     }
 
+    /** Identity sessions (S1): with PILOTSWARM_IDENTITY_SESSIONS off, an existing identity session does not run. */
+    private async _refuseIdentitySessionWhenGateOff(sessionId: string): Promise<void> {
+        if (identitySessionsEnabled()) return;
+        let mode = this.sessionIdentityModes.get(sessionId);
+        if (!mode) {
+            const identity = await this.sessionCatalog?.getSessionIdentity?.(sessionId);
+            if (!identity) return;
+            mode = identity.mode;
+            this.sessionIdentityModes.set(sessionId, mode);
+        }
+        if (mode === "user") {
+            throw new IdentitySessionError(
+                `Session ${sessionId} is an identity session and identity sessions are disabled (PILOTSWARM_IDENTITY_SESSIONS).`,
+                IDENTITY_SESSIONS_DISABLED, 403);
+        }
+    }
+
     private async _getOrCreateUnlocked(
         sessionId: string,
         serializableConfig: SerializableSessionConfig,
@@ -2740,6 +2760,7 @@ export class SessionManager {
         leases?: Array<() => void>,
     ): Promise<ManagedSession> {
         this.sessionLastTouchedAt.set(sessionId, Date.now());
+        await this._refuseIdentitySessionWhenGateOff(sessionId);
         let agentBinding: WorkflowToolBinding | null = null;
         let agentBindingRefusal: string | null = null;
         const spawnBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
@@ -4751,6 +4772,7 @@ export class SessionManager {
      * client's own config and tools are kept (clientSessionConfigs, sessionApplicationTools) until the session ends.
      */
     private _forgetTurnState(sessionId: string): void {
+        this.sessionIdentityModes.delete(sessionId);
         this.sessions.get(sessionId)?.closeWorkflowTools();
         this.workflowBindingRecords.delete(sessionId);
         this.workflowSnapshots.delete(sessionId);

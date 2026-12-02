@@ -370,7 +370,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Create a session. Owner is the authenticated principal; visibility defaults to the deployment default. workspace { root, folder? } sets its working folder.
+     * Create a session. Owner is the authenticated principal; visibility defaults to the deployment default. workspace { root, folder? } sets its working folder. identityMode "user" binds it to the caller's identity for good (private, never shared; PILOTSWARM_IDENTITY_SESSIONS).
      * @remarks `POST /sessions` — access: `session:create`
      */
     createSession(params: {
@@ -380,6 +380,7 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         workspace?: any;
+        identityMode?: any;
     }): Promise<any>;
 
     /**

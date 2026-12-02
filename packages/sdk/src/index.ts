@@ -129,6 +129,20 @@ export { PgSessionCatalog, PgSessionCatalogProvider, computeCacheHitRatio } from
 export { normalizeUserRole } from "./cms.js";
 export type { SessionCatalog, SessionCatalogProvider, SessionRow, SessionRowUpdates, SessionEvent, PlacementViewer, SessionPlacementResult, TopEventEmitterRow, InsertTurnMetricInput, CompleteTurnWritebackInput, TurnMetricRow, HourlyTokenBucketRow, TokensByModelRow, SessionMetricSummary, SessionMetricSummaryUpsert, FleetStats, UserStats, UserStatsBucket, UserStatsModelBucket, UserStatsOwnerKind, SessionTreeStats, SkillKind, SkillUsageRow, SessionTreeSkillUsage, FleetSkillUsageRow, FleetSkillUsage, RetrievalSurface, RetrievalOperation, RetrievalUsageRow, SessionTreeRetrievalUsage, FleetRetrievalUsageRow, FleetRetrievalUsage, GraphNodeUsageKind, GraphNodeUsageRow, FleetGraphNodeUsageRow, FleetGraphNodeUsage, GraphEdgeSearchUsageRow, UserProfile, UserPrincipal, UserRoleInfo, UserRoleValue } from "./cms.js";
 export type { SessionShareAuditActor } from "./cms.js";
+export {
+    IDENTITY_SESSION_DENIED,
+    IDENTITY_SESSIONS_DISABLED,
+    IDENTITY_SESSIONS_ENV,
+    IdentitySessionError,
+    identitySessionsEnabled,
+    principalMatchesIdentity,
+    assertIdentityTreeAccess,
+    filterIdentityVisibleSessions,
+    identityDenialFor,
+    isIdentitySessionRefusal,
+    rethrowIdentityError,
+} from "./identity-sessions.js";
+export type { SessionIdentity, SessionIdentityMode, SessionIdentityCatalog } from "./identity-sessions.js";
 export type {
     FactStore,
     FactRecord,

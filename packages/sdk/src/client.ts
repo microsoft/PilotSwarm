@@ -44,6 +44,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, identitySessionsEnabled, type SessionIdentityMode } from "./identity-sessions.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
@@ -224,10 +225,28 @@ export class PilotSwarmClient {
          * and stays deleted; without it a create brings a deleted row back, as before.
          */
         refuseDeleted?: boolean;
+        /**
+         * Identity sessions (S1): "user" binds a new ROOT session to `owner`'s identity for good; it can never be
+         * shared. Requires an authenticated owner and PILOTSWARM_IDENTITY_SESSIONS. Children inherit it; never pass it
+         * with parentSessionId.
+         */
+        identityMode?: SessionIdentityMode;
     }): Promise<PilotSwarmSession> {
         // ── Policy enforcement (client-side) ─────────────────
         const policy = this._sessionPolicy;
         const isSubAgent = !!config?.parentSessionId;
+
+        if (config?.identityMode === "user") {
+            if (!identitySessionsEnabled()) {
+                throw new IdentitySessionError("Identity sessions are disabled (PILOTSWARM_IDENTITY_SESSIONS).", IDENTITY_SESSIONS_DISABLED, 403);
+            }
+            if (isSubAgent) {
+                throw new IdentitySessionError("An identity session must be a root session; children inherit their parent's identity.", IDENTITY_SESSION_DENIED, 400);
+            }
+            if (!config.owner?.provider || !config.owner?.subject) {
+                throw new IdentitySessionError("An identity session requires an authenticated owner.", IDENTITY_SESSION_DENIED, 400);
+            }
+        }
 
         // The "default" agent is a prompt overlay, not a session-level agent.
         // Reject it unconditionally regardless of policy mode.
@@ -324,7 +343,8 @@ export class PilotSwarmClient {
             ...(agentId ? { agentId } : {}),
             owner: config?.owner ?? null,
             groupId: config?.groupId ?? null,
-            visibility: config?.visibility ?? null,
+            visibility: config?.identityMode === "user" ? "private" : (config?.visibility ?? null),
+            ...(config?.identityMode === "user" ? { identityMode: "user" as const } : {}),
             creationConfig: configForRow
                 ? {
                     ...JSON.parse(JSON.stringify(projectSerializableSessionConfig(configForRow, this.config.waitThreshold))),
