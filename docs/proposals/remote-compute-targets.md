@@ -588,6 +588,7 @@ stored head. "Settled" means the turn ends as an error that is not retried.
 
 | Failure | What happens | Code |
 |---|---|---|
+| The session id is not 1 to 128 letters, digits, `-` or `_` | Settled before the store is read or a sandbox opened | `STORE_OWNED_SESSION_ID_UNSUPPORTED` |
 | No provider with `openStoreOwned` here, or the open throws | Retried; nothing runs on the worker | `STORE_OWNED_EXECUTOR_UNAVAILABLE`, `STORE_OWNED_OPEN_FAILED` |
 | The provider returns an unusable lease | Settled | `STORE_OWNED_LEASE_INVALID` |
 | The sandbox holds another head, or is warm when the store has none | Cache dropped; the turn does not run. Retried, or settled when the lease cannot drop its cache | `STORE_OWNED_HYDRATE_MISMATCH` |
@@ -828,4 +829,4 @@ broker? When does the fleet need the orchestration-version fence?
 - [The deployment guide](../developer/deploy/aks.md): "Enabling compute
   targets (stop, deploy, start)".
 - [compute-providers.md](../developer/building/compute-providers.md): the
-  provider guide (to be added).
+  provider guide.

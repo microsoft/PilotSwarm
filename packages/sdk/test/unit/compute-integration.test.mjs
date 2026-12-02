@@ -31,10 +31,18 @@
  *     answer in time fails the turn for a retry and sends no create), and only resumed later (a remote that lost it refuses the turn for a retry), a remote open that fails is a retryable REMOTE_RUNTIME_UNAVAILABLE, and
  *     neither runTurn's lossy replay, its connection-closed retry of a lost transport and its failure for missing state nor a state reset
  *     touches anything local for a session on a compute target;
+ *   - a store-owned turn passes the runTurn gate before its runtime is bound, binds it for its own target and commits the sandbox's archive; a session
+ *     whose id the store cannot carry is refused for good before the store is read or a sandbox opened; a
+ *     turn that ends without a commit drops the sandbox cache and settles for good only on a refusal that repeating cannot fix; it resumes
+ *     whenever the store holds a head (on a warm sandbox, or a cold one that hydrates it) and creates only without one; the handler it gives
+ *     its provider serves its own binding only, and a binding it did not make is refused before any sandbox opens; a lease's client
+ *     serves one session at a time; a native resume past the remote open deadline (the provider open's default too) fails for a retry; and
+ *     a cancelled attempt (#382) returns cancelled, commits nothing and drops the sandbox cache, so its retry runs the turn from the stored head;
  *   - a child spawned by a session on a compute target is created on that target, through spawnChildSession and through the turn's spawn_agent:
  *     a custom child in every lineage, with the parent's ceiling and no capture of its tools, and a named agent only in an ownerless lineage (an
  *     owned lineage's is refused up front); spawn_agent is declared to it without grant, tools or workspace, which its handler refuses;
- *   - PilotSwarmWorker fails closed at start() on missing provider or an unimplemented state policy and refuses late registerComputeProvider();
+ *   - PilotSwarmWorker fails closed at start() on a missing provider or a store-owned target it cannot serve (no openStoreOwned, bad storeOwned
+ *     settings, a session store without opaque archives) and refuses late registerComputeProvider();
  *     a start that fails after validation can be retried, and concurrent starts share one outcome; a start whose runtime fails to start
  *     keeps its compute providers and can be retried; a worker whose compute providers stop() disposed does not start again.
  *
@@ -50,15 +58,18 @@ import os from "node:os";
 import path from "node:path";
 import {
     ComputeTargetError,
+    FilesystemSessionStore,
     ManagedSession,
     PilotSwarmClient,
     PilotSwarmWorker,
     RemoteRuntimeError,
+    STORE_OWNED_DEFAULT_DEADLINES_MS,
     SessionManager,
     WebPilotSwarmClient,
     isRemoteRuntimeError,
 } from "../../dist/index.js";
 import { ComputeRegistry } from "../../dist/compute-target.js";
+import { parseStoreOwnedTarget, runStoreOwnedRemoteTurn } from "../../dist/remote-store-owned.js";
 import { registerActivities } from "../../dist/session-proxy.js";
 import { createArtifactTools } from "../../dist/artifact-tools.js";
 import { REMOTE_FILES_NOTE, REMOTE_NAMED_AGENT_REFUSAL, REMOTE_SPAWN_FORM, REMOTE_TOOL_POLICY, REMOTE_WORKFLOW_REFUSAL, REMOTE_WORKFLOW_TOOLS,
@@ -583,18 +594,69 @@ test("SessionManager: remote binding strips worker paths/MCP/skills, enforces AB
 /** A session on the enabled compute target, with the model its remote runtime's requests are held to. */
 const REMOTE_TARGET = { computeTarget: { targetId: "target-remote-1" }, model: "remote-model" };
 
-/** A SessionManager with one enabled compute target, whose model provider the worker can broker. */
-function remoteManager(tmpDir, { factStore = true, sessionStore = null } = {}) {
+/** A SessionManager with one enabled compute target, served by `provider`, whose model provider the worker can broker. */
+function remoteManager(tmpDir, { factStore = true, sessionStore = null, provider = { kind: "provider-alpha", supportedStatePolicies: ["store-owned"] } } = {}) {
     const manager = new SessionManager(undefined, sessionStore,
         { provider: { type: "openai", baseUrl: "https://models.example.test/v1", apiKey: "sk-secret-value" } }, tmpDir);
     if (factStore) {
         manager.setFactStore({ storeFact: async () => ({ stored: true }), readFacts: async () => [], deleteFact: async () => ({ deleted: true }) });
     }
-    manager.setComputeRegistry(new ComputeRegistry({
-        targets: [sampleTarget()],
-        providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }],
-    }));
+    manager.setComputeRegistry(new ComputeRegistry({ targets: [sampleTarget()], providers: [provider] }));
     return manager;
+}
+
+/**
+ * A store-owned compute provider: each open leases `provider.client` on a sandbox that holds the stored head, a warm one or, when `cold`, a new one
+ * that hydrates it from the stored archive. Opens, hydrates, invalidations and closes are logged; each open's request handler is kept in
+ * `provider.handlers`.
+ */
+function storeOwnedProvider(log, { cold = false } = {}) {
+    const provider = {
+        kind: "provider-alpha",
+        supportedStatePolicies: ["store-owned"],
+        client: { async createSession(cfg) { return remoteHandle(cfg.sessionId); }, async resumeSession(id) { return remoteHandle(id); } },
+        handlers: [],
+        async openStoreOwned(request) {
+            log.push("open");
+            provider.handlers.push(request.requestHandler);
+            if (cold && request.expectedHead) {
+                const archive = await request.readArchive();
+                log.push(`hydrate:v${archive.version}`);
+            }
+            return {
+                client: provider.client,
+                hostId: "host-1",
+                reusedWarm: !cold && request.expectedHead !== null,
+                hydratedHead: request.expectedHead,
+                async dehydrateArchive() { return { archiveBytes: new Uint8Array([1, 2, 3]), codec: "gzip" }; },
+                invalidateWarmCache(reason) { log.push(`invalidate:${reason}`); },
+                async close() { log.push("close"); },
+            };
+        },
+    };
+    return provider;
+}
+
+/**
+ * runTurn (or `activity`) on a SessionManager whose one enabled target is store-owned and served by `provider`, with a session store that keeps
+ * opaque archives. `run(sessionId, turnIndex, input)`: the session's turn `turnIndex`, under a turn key of its own; `input` adds to the activity's input.
+ */
+function storeOwnedTurns(tmpDir, provider, { catalog = null, storeUrl, activity = "runTurn", userAgents } = {}) {
+    const sessionStore = new FilesystemSessionStore(path.join(tmpDir, "store"), tmpDir);
+    const manager = remoteManager(tmpDir, { sessionStore, provider });
+    const handlers = new Map();
+    registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, sessionStore, undefined, catalog, undefined, storeUrl,
+        undefined, undefined, undefined, undefined, undefined, userAgents);
+    const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => false };
+    return {
+        manager,
+        sessionStore,
+        handlers,
+        ctx,
+        run: (sessionId, turnIndex, input = {}) => handlers.get(activity)(ctx, {
+            sessionId, prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex, snapshot: { turnKey: `${sessionId}-turn-${turnIndex}` }, ...input,
+        }),
+    };
 }
 
 /** A started remote Copilot client of its own; each native session's disconnect is logged and waits for `disconnect` when given. */
@@ -1007,7 +1069,7 @@ test("SessionManager: a worker shutdown does not wait for the shell list of a re
     }
 });
 
-test("PilotSwarmWorker: start() fails closed before duroxide starts on a missing compute provider or a state policy it does not implement", async () => {
+test("PilotSwarmWorker: start() fails closed before duroxide starts on a missing compute provider or one without openStoreOwned", async () => {
     const worker = new PilotSwarmWorker({
         store: "sqlite::memory:",
         computeTargets: [sampleTarget()],
@@ -1026,13 +1088,48 @@ test("PilotSwarmWorker: start() fails closed before duroxide starts on a missing
         () => worker.registerComputeProvider({ kind: "provider-alpha", supportedStatePolicies: ["store-owned"] }),
         ComputeTargetError,
     );
-    // This worker implements no state policy: an enabled target is refused, its settings never left unchecked.
+    // A store-owned target is served only by a provider that implements openStoreOwned.
     await assert.rejects(
         () => worker.start(),
         (err) => err instanceof ComputeTargetError
-            && /compute target target-remote-1 uses statePolicy store-owned, which this worker does not implement/.test(err.message),
+            && /compute provider provider-alpha declares statePolicy store-owned but does not implement openStoreOwned\(request\)/.test(err.message),
     );
     assert.equal(calls, 0, "nothing starts after either refusal");
+});
+
+test("PilotSwarmWorker: a store-owned target starts only with valid storeOwned settings and a session store that keeps opaque archives", async () => {
+    const startWith = async (options) => {
+        const worker = new PilotSwarmWorker({
+            store: "sqlite::memory:",
+            computeProviders: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"], async openStoreOwned() { throw new Error("not opened here"); } }],
+            ...options,
+        });
+        let calls = 0;
+        worker._createProvider = async () => { calls += 1; throw new Error("store unavailable"); };
+        try {
+            await worker.start();
+            return { error: null, calls };
+        } catch (error) {
+            return { error, calls };
+        }
+    };
+    const badSettings = await startWith({ computeTargets: [sampleTarget({ storeOwned: { maxArchiveBytes: 0 } })] });
+    assert.match(badSettings.error?.message ?? "", /^STORE_OWNED_INVALID: storeOwned\.maxArchiveBytes must be an integer/);
+    assert.equal(badSettings.calls, 0);
+    const noArchives = await startWith({
+        computeTargets: [sampleTarget()],
+        sessionStore: {
+            async dehydrate() {}, async hydrate() {}, async checkpoint() {}, async getSnapshotSizeBytes() { return undefined; },
+            async exists() { return false; }, async delete() {}, async deleteAllEpochs() {},
+        },
+    });
+    assert.ok(noArchives.error instanceof ComputeTargetError, String(noArchives.error));
+    assert.match(noArchives.error.message, /compute target target-remote-1 uses statePolicy store-owned, which needs a session store that keeps opaque archives/);
+    assert.equal(noArchives.calls, 0);
+    // With all three, the start goes on past the compute check.
+    const served = await startWith({ computeTargets: [sampleTarget({ storeOwned: { maxArchiveBytes: 4096 } })] });
+    assert.match(served.error?.message ?? "", /store unavailable/);
+    assert.equal(served.calls, 1);
 });
 
 test("PilotSwarmWorker: a disabled compute target passes the start check and the registry is sealed", async () => {
@@ -1305,12 +1402,10 @@ test("fast-path deletes: delete_agent, manage_agent_session and a retired sessio
     });
     try {
         const releases = [];
-        const manager = remoteManager(tmpDir);
-        manager.setComputeRegistry(new ComputeRegistry({
-            targets: [sampleTarget()],
-            providers: [{ kind: "provider-alpha", supportedStatePolicies: ["store-owned"], async releaseSession(req) { releases.push(req); } }],
-        }));
-        manager.bindRemoteRuntime("s-parent", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
+        const log = [];
+        const provider = storeOwnedProvider(log);
+        provider.releaseSession = async (req) => { releases.push(req); };
+        const { manager, handlers, ctx, run } = storeOwnedTurns(tmpDir, provider, { catalog, storeUrl: "sqlite::memory:" });
         const answers = [];
         manager.getOrCreate = async () => ({
             async runTurn(_prompt, opts) {
@@ -1320,11 +1415,7 @@ test("fast-path deletes: delete_agent, manage_agent_session and a retired sessio
                 throw new Error("the test ends the turn here");
             },
         });
-        const handlers = new Map();
-        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, catalog, undefined, "sqlite::memory:");
-        const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => false };
-        await assert.rejects(handlers.get("runTurn")(ctx, { sessionId: "s-parent", prompt: "hello", config: { ...remote }, turnIndex: 1 }),
-            /the test ends the turn here/);
+        await assert.rejects(run("s-parent", 0, { config: { ...remote } }), /the test ends the turn here/);
         assert.match(answers[0], /Sub-agent session-child-done has been deleted/);
         assert.match(answers[1], /was already completed and has been deleted/);
         assert.match(answers[2], /Sub-agent session-child-local has been deleted/);
@@ -1650,11 +1741,11 @@ test("SessionManager: a session on a compute target delegates no tools, to a Wor
 test("runTurn: a session on a compute target starts and changes no Workflow through its turn's bridge", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-wf-turn-"));
     try {
-        const manager = remoteManager(tmpDir);
+        const log = [];
+        const { manager, run } = storeOwnedTurns(tmpDir, storeOwnedProvider(log));
         const captures = [];
         manager.captureWorkflowToolBinding = async () => { captures.push("binding"); return {}; };
         manager.captureWorkflowWorkspace = async () => { captures.push("workspace"); return {}; };
-        manager.bindRemoteRuntime("s-wf-turn", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
         const answers = [];
         manager.getOrCreate = async () => ({
             async runTurn(_prompt, opts) {
@@ -1664,12 +1755,10 @@ test("runTurn: a session on a compute target starts and changes no Workflow thro
                 throw new Error("the test ends the turn here");
             },
         });
-        const handlers = new Map();
-        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, null);
-        await assert.rejects(handlers.get("runTurn")({ traceInfo() {}, traceWarn() {}, isCancelled: () => false },
-            { sessionId: "s-wf-turn", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 1 }), /the test ends the turn here/);
+        await assert.rejects(run("s-wf-turn", 0), /the test ends the turn here/);
         assert.deepEqual(answers, Array(3).fill(`Error: ${REMOTE_WORKFLOW_REFUSAL}`));
         assert.deepEqual(captures, []);
+        assert.deepEqual(log, ["open", "invalidate:turn-failed", "close"], "the turn ended without a commit: its sandbox cache is dropped");
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -1724,7 +1813,9 @@ test("runTurn: spawn_agent of a session on a compute target creates a custom chi
         return { sessionId: `child-${created.length}`, async send() {} };
     };
     try {
-        const manager = remoteManager(tmpDir);
+        // The current orchestration's turn: its spawn_agent composes the child's tools (tool composition).
+        const userAgents = [{ name: "researcher", prompt: "You research.", tools: ["read_facts"] }];
+        const { manager, run } = storeOwnedTurns(tmpDir, storeOwnedProvider([]), { storeUrl: "sqlite::memory:", activity: "runTurnV6", userAgents });
         let owner = null;
         // The parent's ceiling, which the owner's session holds.
         const ceiling = ["read_facts", "write_artifact"];
@@ -1735,7 +1826,6 @@ test("runTurn: spawn_agent of a session on a compute target creates a custom chi
         const captures = [];
         const captureBinding = manager.captureWorkflowToolBinding.bind(manager);
         manager.captureWorkflowToolBinding = async (...args) => { captures.push(args[0]); return captureBinding(...args); };
-        manager.bindRemoteRuntime("s-spawn", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
         const answers = [];
         let spawn = [];
         manager.getOrCreate = async () => ({
@@ -1744,13 +1834,7 @@ test("runTurn: spawn_agent of a session on a compute target creates a custom chi
                 throw new Error("the test ends the turn here");
             },
         });
-        const handlers = new Map();
-        const userAgents = [{ name: "researcher", prompt: "You research.", tools: ["read_facts"] }];
-        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, null, undefined, "sqlite::memory:",
-            undefined, undefined, undefined, undefined, undefined, userAgents);
-        // The current orchestration's turn: its spawn_agent composes the child's tools (tool composition).
-        const turn = () => assert.rejects(handlers.get("runTurnV6")({ traceInfo() {}, traceWarn() {}, isCancelled: () => false },
-            { sessionId: "s-spawn", prompt: "hello", config: { computeTarget: REMOTE_TARGET.computeTarget }, turnIndex: 1 }), /the test ends the turn here/);
+        const turn = () => assert.rejects(run("s-spawn", 0, { config: { computeTarget: REMOTE_TARGET.computeTarget } }), /the test ends the turn here/);
         const namedRefusal = `[SYSTEM: spawn_agent failed — ${REMOTE_NAMED_AGENT_REFUSAL}]`;
 
         // An owned lineage: every custom form spawns on the parent's compute target, within the parent's ceiling, with nothing captured.
@@ -1835,10 +1919,9 @@ test("remote tool policy: spawn_agent is declared to a remote session without gr
 test("runTurn: an image turn of a session on a compute target starts or leases no local client; its images follow the model's declared vision", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-image-"));
     try {
-        const manager = remoteManager(tmpDir);
+        const { manager, run } = storeOwnedTurns(tmpDir, storeOwnedProvider([]));
         let localClients = 0;
         manager.ensureClient = async () => { localClients += 1; throw new Error("no local client in this test"); };
-        manager.bindRemoteRuntime("s-img", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
         const sent = [];
         manager.getOrCreate = async () => ({
             async runTurn(prompt, opts) {
@@ -1846,10 +1929,8 @@ test("runTurn: an image turn of a session on a compute target starts or leases n
                 throw new Error("the test ends the turn here");
             },
         });
-        const handlers = new Map();
-        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, null);
-        await assert.rejects(handlers.get("runTurn")({ traceInfo() {}, traceWarn() {}, isCancelled: () => false }, {
-            sessionId: "s-img", prompt: "what is in the picture?", config: { ...REMOTE_TARGET, model: "remote-model" }, turnIndex: 1,
+        await assert.rejects(run("s-img", 0, {
+            prompt: "what is in the picture?", config: { ...REMOTE_TARGET, model: "remote-model" },
             attachments: [{ filename: "pic.png", contentType: "image/png", sizeBytes: 10 }],
         }), /the test ends the turn here/);
         assert.equal(localClients, 0, "no local client is started or leased to look up the model's vision");
@@ -1857,15 +1938,17 @@ test("runTurn: an image turn of a session on a compute target starts or leases n
         assert.equal(sent[0].attachments, undefined);
         assert.ok(sent[0].prompt.includes("[image attachment 'pic.png' omitted — model 'remote-model' does not support image input]"), sent[0].prompt);
 
-        // A model whose catalog entry declares vision is answered from the declaration, with no client either.
+        // A model whose catalog entry declares vision is answered from the declaration, with no client either (while the session's runtime is bound).
         manager.setModelProviders({
             defaultModel: undefined,
             allProviders: [],
             normalize: (ref) => ref,
             getDescriptor: (ref) => (ref === "seeing-model" ? { modelName: "seeing-model", vision: { maxImages: 2 } } : undefined),
         });
+        const token = manager.bindRemoteRuntime("s-img", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
         assert.deepEqual(await manager.getModelVisionInfo("seeing-model", { sessionId: "s-img" }), { modelId: "seeing-model", known: true, vision: true, maxImages: 2 });
         assert.deepEqual(await manager.getModelVisionInfo("remote-model", { sessionId: "s-img" }), { modelId: "remote-model", known: false, vision: false });
+        await manager.releaseRemoteRuntime("s-img", token);
         assert.equal(localClients, 0);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1959,10 +2042,230 @@ test("SessionManager: a fresh remote conversation is created after the delete of
     }
 });
 
-test("runTurn: a session on a compute target is never replayed, reset or failed for a lost conversation or transport", async () => {
+test("runTurn: a store-owned turn passes the gate before its runtime is bound, binds it for its own target, and commits the sandbox's archive", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-"));
+    try {
+        const log = [];
+        const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, storeOwnedProvider(log));
+        const binds = [];
+        const bind = manager.bindRemoteRuntime.bind(manager);
+        manager.bindRemoteRuntime = (sessionId, binding, options) => { binds.push({ ...options }); return bind(sessionId, binding, options); };
+        manager.getOrCreate = async (sessionId, config) => {
+            // The native session runs on the runtime bound for the session's own target only (RemoteRuntimeHost.requireBinding).
+            manager.requireRemoteRuntime(sessionId, config.computeTarget);
+            return { async runTurn() { return { type: "completed", content: "done" }; } };
+        };
+        const result = await run("s-own", 0);
+        assert.equal(result.type, "completed", JSON.stringify(result));
+        assert.equal(result.snapshotVersion, 1);
+        assert.deepEqual(binds, [{ targetId: "target-remote-1", resume: false }]);
+        assert.deepEqual(log, ["open", "close"]);
+        assert.equal(manager.hasRemoteRuntime("s-own"), false, "the binding is released");
+        const head = await sessionStore.probeSnapshotArchive("s-own", 0);
+        assert.equal(head.version, 1);
+        assert.equal(head.turnKey, "s-own-turn-0");
+        assert.equal(fs.existsSync(path.join(tmpDir, "s-own")), false, "nothing local was made for the session");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned session whose id the store cannot carry (a dot) is refused for good before the store is read, a sandbox opened or anything written", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-id-"));
+    try {
+        const log = [];
+        const provider = storeOwnedProvider(log);
+        const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, provider);
+        // Every call on the worker's session store is recorded.
+        const storeCalls = [];
+        const proto = Object.getPrototypeOf(sessionStore);
+        for (const name of Object.getOwnPropertyNames(proto)) {
+            const method = Object.getOwnPropertyDescriptor(proto, name)?.value;
+            if (name === "constructor" || typeof method !== "function") continue;
+            sessionStore[name] = (...args) => { storeCalls.push(name); return method.apply(sessionStore, args); };
+        }
+        const binds = [];
+        const bind = manager.bindRemoteRuntime.bind(manager);
+        manager.bindRemoteRuntime = (sessionId, binding, options) => { binds.push(sessionId); return bind(sessionId, binding, options); };
+        manager.getOrCreate = async () => { throw new Error("unexpected native session open"); };
+        const refused = /^STORE_OWNED_SESSION_ID_UNSUPPORTED: a store-owned session's id must be 1 to 128 letters, digits, '-' or '_'/;
+        for (const turnIndex of [0, 1]) {
+            const result = await run("s.dotted", turnIndex);
+            assert.equal(result.type, "error", JSON.stringify(result));
+            assert.equal(result.retryable, false, "settled, not retried");
+            assert.match(result.message, refused);
+        }
+        // The turn runner refuses it as well, before its probe.
+        await assert.rejects(runStoreOwnedRemoteTurn({
+            sessionId: "s.dotted", epoch: 0, turnKey: "s.dotted-turn-0", target: parseStoreOwnedTarget(sampleTarget()), store: sessionStore, provider,
+            requestHandler: {}, runBody: async () => { throw new Error("unexpected body"); },
+        }), (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_SESSION_ID_UNSUPPORTED" && err.terminal === true && refused.test(err.message));
+        assert.deepEqual(storeCalls, [], "the store is neither read nor written");
+        assert.deepEqual(log, [], "no sandbox is opened");
+        assert.deepEqual(binds, [], "no runtime is bound");
+        assert.equal(manager.hasRemoteRuntime("s.dotted"), false);
+        assert.deepEqual(fs.readdirSync(tmpDir, { recursive: true }).filter((name) => String(name).includes("dotted")), [], "nothing was written for the session");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn resumes whenever the store holds a head, on a warm or a cold sandbox; it creates only without one and holds a later turn without one", async () => {
+    for (const cold of [false, true]) {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-resume-"));
+        try {
+            const log = [];
+            const provider = storeOwnedProvider(log, { cold });
+            const opened = [];
+            provider.client = {
+                async createSession(cfg) { opened.push("create"); return remoteHandle(cfg.sessionId); },
+                async resumeSession(id) { opened.push("resume"); return remoteHandle(id); },
+                async deleteSession() { opened.push("delete"); },
+            };
+            const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, provider);
+            const binds = [];
+            const bind = manager.bindRemoteRuntime.bind(manager);
+            manager.bindRemoteRuntime = (sessionId, binding, options) => { binds.push(options.resume); return bind(sessionId, binding, options); };
+            // The native session opens on the bound client as every turn opens it (a later turn bound with resume: false is refused there as lost
+            // state); only the model run is faked.
+            const getOrCreate = manager.getOrCreate.bind(manager);
+            manager.getOrCreate = async (...args) => {
+                await getOrCreate(...args);
+                return { async runTurn() { return { type: "completed", content: "done" }; } };
+            };
+            const committed = async (turnIndex, input) => {
+                const result = await run("s-resume", turnIndex, input);
+                assert.equal(result.type, "completed", JSON.stringify(result));
+                return result.snapshotVersion;
+            };
+
+            assert.equal(await committed(0), 1);
+            // A later turn lands on a sandbox that holds the stored head, kept warm or hydrated from its archive: the native session is there, so it
+            // is resumed.
+            assert.equal(await committed(1), 2);
+            // The first turn of a new epoch: the epoch has no head yet, so its conversation is created on a fresh sandbox.
+            assert.equal(await committed(2, { epochStart: true, transcriptEpoch: 1 }), 1);
+            assert.equal(await committed(3, { transcriptEpoch: 1 }), 2);
+            assert.deepEqual(binds, [false, true, false, true], cold ? "cold" : "warm");
+            assert.deepEqual(opened, ["create", "resume", "create", "resume"], "no native session is deleted or created over a stored head");
+            const hydrate = cold ? ["hydrate:v1"] : [];
+            assert.deepEqual(log, ["open", "close", "open", ...hydrate, "close", "open", "close", "open", ...hydrate, "close"]);
+            assert.equal((await sessionStore.probeSnapshotArchive("s-resume", 0)).version, 2);
+            assert.equal((await sessionStore.probeSnapshotArchive("s-resume", 1)).version, 2);
+
+            // A later turn of a session whose store holds no head is held before any sandbox is opened or runtime bound: no empty conversation starts.
+            const opens = log.length;
+            const held = await run("s-none", 1);
+            assert.equal(held.type, "error");
+            assert.match(held.message, /^STORE_OWNED_STATE_MISSING: /);
+            assert.equal(log.length, opens);
+            assert.equal(binds.length, 4);
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
+    }
+});
+
+test("runTurn: the model handler a store-owned turn gives its provider serves that turn's binding; an earlier turn's handler is refused", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-pin-"));
+    try {
+        const provider = storeOwnedProvider([]);
+        const { manager, run } = storeOwnedTurns(tmpDir, provider);
+        // A request to another origin: refused by the grant's destination check when the handler serves the grant, before it when not.
+        const elsewhere = (handler) => handler.sendRequest(
+            new Request("https://elsewhere.example.test/v1/chat/completions", { method: "POST", body: "{}" }),
+            { requestId: "r1", sessionId: "s-pin", transport: "http", url: "", headers: {}, signal: new AbortController().signal },
+        ).then(() => "sent", (err) => err.message);
+        // Until the turn binds its lease's client the session holds no grant, so the turn's handler serves nothing and is pinned to nothing yet.
+        const beforeBind = [];
+        const bind = manager.bindRemoteRuntime.bind(manager);
+        manager.bindRemoteRuntime = (sessionId, binding, options) => {
+            beforeBind.push(elsewhere(provider.handlers.at(-1)));
+            return bind(sessionId, binding, options);
+        };
+        const probes = [];
+        const getOrCreate = manager.getOrCreate.bind(manager);
+        manager.getOrCreate = async (...args) => {
+            // The open grants the session's model to this turn's binding.
+            await getOrCreate(...args);
+            probes.push(await Promise.all(provider.handlers.map(elsewhere)));
+            return { async runTurn() { return { type: "completed", content: "done" }; } };
+        };
+        assert.equal((await run("s-pin", 0)).type, "completed");
+        assert.equal((await run("s-pin", 1)).type, "completed");
+        assert.equal(provider.handlers.length, 2);
+        assert.notEqual(provider.handlers[0], provider.handlers[1], "each turn gives its provider a handler of its own");
+        assert.deepEqual((await Promise.all(beforeBind)).map((message) => /holds no model grant on this worker/.test(message)), [true, true]);
+        // The handler made before the turn's bind serves that turn's grant.
+        assert.match(probes[0][0], /refusing a model request to/);
+        assert.match(probes[1][1], /refusing a model request to/);
+        // A client kept from turn 0 holds turn 0's handler: turn 1's grant is refused to it.
+        assert.match(probes[1][0], /bound for an earlier turn of this session/);
+        // Once the turn released its binding, its handler serves nothing.
+        assert.match(await elsewhere(provider.handlers[1]), /holds no model grant on this worker/);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned lease's client serves one session at a time: one another session's turn holds is refused for a retry, its lease closed", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-client-"));
+    try {
+        const log = [];
+        // Every lease gets the same client, as a provider that shares one client across the sessions of a sandbox host would.
+        const { manager, run } = storeOwnedTurns(tmpDir, storeOwnedProvider(log));
+        let nested;
+        manager.getOrCreate = async (sessionId) => {
+            if (sessionId === "s-a") nested = await run("s-b", 0).then((result) => result, (err) => err);
+            return { async runTurn() { return { type: "completed", content: "done" }; } };
+        };
+        assert.equal((await run("s-a", 0)).type, "completed");
+        assert.ok(isRemoteRuntimeError(nested) && nested.code === "REMOTE_RUNTIME_BOUND" && nested.terminal === false, String(nested?.message ?? nested));
+        assert.match(nested.message, /already bound to another session/);
+        assert.deepEqual(log.splice(0), ["open", "open", "invalidate:turn-failed", "close", "close"]);
+        // Once that turn released it, the client may serve the other session.
+        assert.equal((await run("s-b", 0)).type, "completed");
+        assert.deepEqual(log, ["open", "close"]);
+        assert.equal(manager.hasRemoteRuntime("s-a") || manager.hasRemoteRuntime("s-b"), false);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn whose native resume outlives the remote open deadline fails for a retry and drops its sandbox cache; the late handle is never published", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-open-deadline-"));
+    try {
+        const log = [];
+        const provider = storeOwnedProvider(log);
+        const { manager, sessionStore, run } = storeOwnedTurns(tmpDir, provider);
+        // The provider's open and the native create or resume that follows it have the same default deadline: the turn holds the session lock through
+        // both, and neither hung open holds it longer than the other.
+        assert.equal(STORE_OWNED_DEFAULT_DEADLINES_MS.open, manager.remoteOpenDeadlineMs);
+        manager.remoteOpenDeadlineMs = 50;
+        manager.remoteReleaseDeadlineMs = 50;
+        await sessionStore.commitSnapshotArchive("s-slow", { baseVersion: 0, turnKey: "s-slow-turn-0", archiveBytes: new Uint8Array([1]), codec: "gzip" }, 0);
+        let answer;
+        const late = [];
+        provider.client = {
+            async createSession() { throw new Error("unexpected create"); },
+            resumeSession: (id) => new Promise((resolve) => { answer = () => resolve(remoteHandle(id, late, "late")); }),
+        };
+        await assert.rejects(run("s-slow", 1), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false);
+        assert.deepEqual(log.splice(0), ["open", "invalidate:turn-failed", "close"], "the sandbox cache is dropped and the lease closed");
+        assert.equal(manager.hasRemoteRuntime("s-slow"), false, "the binding is released");
+        answer();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.equal(manager.get("s-slow"), null, "the late handle is never published");
+        assert.deepEqual(late, ["disconnect:late"], "the late handle is disconnected");
+        assert.equal((await sessionStore.probeSnapshotArchive("s-slow", 0)).version, 1, "the stored head stands");
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test("runTurn: a store-owned turn is never replayed, reset or failed for a lost conversation or transport, and drops its sandbox cache", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-recovery-"));
     try {
-        const manager = remoteManager(tmpDir);
         const calls = [];
         const catalog = {
             async getSession(id) { return { sessionId: id, owner: null, isSystem: false }; },
@@ -1970,34 +2273,42 @@ test("runTurn: a session on a compute target is never replayed, reset or failed 
             async updateSession(_id, patch) { calls.push(`update:${patch.state ?? "fields"}`); },
             async upsertSessionMetricSummary() { calls.push("metric-summary"); },
         };
+        const log = [];
+        const provider = storeOwnedProvider(log);
+        const { manager, sessionStore, run: runAt } = storeOwnedTurns(tmpDir, provider, { catalog });
         manager.resetSessionState = async () => { calls.push("resetSessionState"); };
         manager.invalidateWarmSession = async () => { calls.push("invalidateWarmSession"); };
-        const handlers = new Map();
-        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, catalog);
-        const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => false };
-        const run = () => handlers.get("runTurn")(ctx, { sessionId: "s-rec", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 1 });
+        // The store holds the session's turn 0: each attempt of turn 1 resumes it, on a sandbox that holds that head.
+        await sessionStore.commitSnapshotArchive("s-rec", { baseVersion: 0, turnKey: "s-rec-turn-0", archiveBytes: new Uint8Array([1]), codec: "gzip" }, 0);
+        const run = () => runAt("s-rec", 1);
         const unavailable = (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_UNAVAILABLE" && err.terminal === false;
         const noLocalRecovery = () => {
             for (const call of ["update:failed", "event:session.lossy_handoff", "event:system.message", "metric-summary", "resetSessionState", "invalidateWarmSession"]) {
                 assert.equal(calls.includes(call), false, `${call} for a session on a compute target`);
             }
         };
+        // Every attempt below ends before its commit: its sandbox cache is dropped, its lease closed and its binding released.
+        const cacheDropped = () => {
+            assert.deepEqual(log.splice(0), ["open", "invalidate:turn-failed", "close"]);
+            assert.equal(manager.hasRemoteRuntime("s-rec"), false, "the binding is released");
+        };
 
         // The open itself: the remote no longer holds the conversation. No fresh conversation is created to replay the turn.
         const opens = [];
-        const token = manager.bindRemoteRuntime("s-rec", { client: {
+        provider.client = {
             async createSession(cfg) { opens.push("create"); return remoteHandle(cfg.sessionId); },
             async resumeSession(id) { opens.push("resume"); throw new Error(`Session not found: ${id}`); },
-        } }, { targetId: "target-remote-1", resume: true });
+        };
         await assert.rejects(run(), unavailable);
         assert.deepEqual(opens, ["resume"]);
-        noLocalRecovery();
+        cacheDropped();
 
         // An open that fails in the words local recovery reads.
         const getOrCreate = manager.getOrCreate;
         for (const message of ["Session not found: s-rec", "SESSION_STATE_MISSING: turn 1 expected resumable Copilot session state for s-rec"]) {
             manager.getOrCreate = async () => { opens.push("open"); throw new Error(message); };
-            await assert.rejects(run(), unavailable);
+            await assert.rejects(run(), (err) => err?.name === "StoreOwnedError" && err.code === "STORE_OWNED_SESSION_UNAVAILABLE" && err.terminal === false);
+            cacheDropped();
         }
         // A run that loses its conversation or reports a broken transcript.
         for (const message of ["Session not found: s-rec", "assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'"]) {
@@ -2006,6 +2317,7 @@ test("runTurn: a session on a compute target is never replayed, reset or failed 
                 return { async runTurn() { return { type: "error", message }; } };
             };
             await assert.rejects(run(), unavailable);
+            cacheDropped();
         }
         // A run whose remote runtime connection is lost, returned or thrown: never the connection-closed wording, whose orchestration retry
         // recovers a local runtime (and after its retries records a lossy handoff).
@@ -2019,59 +2331,106 @@ test("runTurn: a session on a compute target is never replayed, reset or failed 
         ]) {
             manager.getOrCreate = async () => { opens.push("open"); return { runTurn }; };
             await assert.rejects(run(), (err) => unavailable(err) && !/Connection is closed/i.test(err.message));
+            cacheDropped();
         }
         assert.deepEqual(opens, ["resume", ...Array(9).fill("open")], "one open per attempt: no recovery opens again");
         noLocalRecovery();
 
-        // A binding opened for another target settles the turn for good.
+        // Refusals that repeating cannot fix settle the turn for good, its cache dropped all the same: the worker's broker refused a model request of
+        // the run, or the remote refused the session's tools as duplicates when it opened (the retryable open failure carries that cause).
+        manager.getOrCreate = async () => ({ async runTurn() { return { type: "error", message: "refusing a model request to https://elsewhere.example.test/v1/files" }; } });
+        const brokerRefused = await run();
+        assert.equal(brokerRefused.type, "error");
+        assert.equal(brokerRefused.retryable, false);
+        assert.match(brokerRefused.message, /^STORE_OWNED_BROKER_REFUSED: /);
+        cacheDropped();
         manager.getOrCreate = getOrCreate;
-        await manager.releaseRemoteRuntime("s-rec", token);
-        manager.bindRemoteRuntime("s-rec", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-other", resume: true });
-        const refused = await run();
-        assert.equal(refused.type, "error");
-        assert.equal(refused.retryable, false);
-        assert.match(refused.message, /^REMOTE_RUNTIME_REFUSED: the remote runtime bound for this session was opened for another compute target/);
+        provider.client = {
+            async createSession() { throw new Error("unexpected create"); },
+            async resumeSession() { throw new Error("Duplicate tool name: wait"); },
+        };
+        const toolsRefused = await run();
+        assert.equal(toolsRefused.type, "error");
+        assert.equal(toolsRefused.retryable, false);
+        assert.match(toolsRefused.message, /^STORE_OWNED_SESSION_UNAVAILABLE: the remote runtime refused the session's tool declarations as a duplicate/);
+        cacheDropped();
+
+        // A binding the turn did not make is never taken over: the turn is refused for a retry before any sandbox is opened, so its handler can never
+        // use that binding's grant.
+        const stale = manager.bindRemoteRuntime("s-rec", { client: provider.client }, { targetId: "target-remote-1", resume: true });
+        await assert.rejects(run(), (err) => isRemoteRuntimeError(err) && err.code === "REMOTE_RUNTIME_BOUND" && err.terminal === false);
+        assert.deepEqual(log.splice(0), [], "no sandbox was opened");
+        assert.equal(manager.hasRemoteRuntime("s-rec"), true, "the binding stands");
+        await manager.releaseRemoteRuntime("s-rec", stale);
+
+        noLocalRecovery();
+        assert.equal((await sessionStore.probeSnapshotArchive("s-rec", 0)).version, 1, "the stored head stands");
         assert.equal(fs.existsSync(path.join(tmpDir, "s-rec")), false, "nothing local was made for the session");
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });
 
-test("runTurn: a cancelled attempt of a session on a compute target returns cancelled, not a retryable remote failure (#382)", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-cancelled-"));
+test("runTurn: a cancelled store-owned attempt returns cancelled, commits no snapshot and drops its sandbox cache; its retry runs the turn from the stored head (#382)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ps-compute-store-owned-cancelled-"));
     try {
-        const manager = remoteManager(tmpDir);
+        const events = [];
         const calls = [];
         const catalog = {
             async getSession(id) { return { sessionId: id, owner: null, isSystem: false }; },
-            async recordEvents(_id, events) { calls.push(...events.map((event) => `event:${event.eventType}`)); },
+            async recordEvents(_id, list) { events.push(...list); calls.push(...list.map((event) => `event:${event.eventType}`)); },
             async updateSession(_id, patch) { calls.push(`update:${patch.state ?? "fields"}`); },
             async upsertSessionMetricSummary() { calls.push("metric-summary"); },
         };
+        const log = [];
+        const { manager, sessionStore, handlers } = storeOwnedTurns(tmpDir, storeOwnedProvider(log), { catalog });
         manager.resetSessionState = async () => { calls.push("resetSessionState"); };
-        manager.invalidateWarmSession = async () => { calls.push("invalidateWarmSession"); };
-        const handlers = new Map();
-        registerActivities({ registerActivity: (name, fn) => handlers.set(name, fn) }, manager, null, undefined, catalog);
+        // The store holds the session's turn 0; every attempt of turn 1 runs under the same turn key.
+        await sessionStore.commitSnapshotArchive("s-cut", { baseVersion: 0, turnKey: "s-cut-turn-0", archiveBytes: new Uint8Array([1]), codec: "gzip" }, 0);
         let cancelled = false;
         const ctx = { traceInfo() {}, traceWarn() {}, isCancelled: () => cancelled };
-        manager.bindRemoteRuntime("s-cut", { client: { async createSession() {}, async resumeSession() {} } }, { targetId: "target-remote-1", resume: true });
-        // The activity's lock is lost during the run, and the aborted run reports a lost remote conversation or transport.
-        for (const lost of [
+        const attempt = () => handlers.get("runTurn")(ctx, {
+            sessionId: "s-cut", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 1, snapshot: { turnKey: "s-cut-turn-1" },
+        });
+        // The activity's lock is lost during the run. The aborted run may still report a completion, a lost remote conversation or transport (not
+        // failed for a retry), or a refusal that would otherwise settle the turn for good (the worker's model broker refused a request).
+        const aborted = [
+            { type: "completed", content: "aborted" },
             { type: "error", message: "Connection is closed", transportLoss: true },
             { type: "error", message: "Execution failed: Connection is closed" },
             { type: "error", message: "Session not found: s-cut" },
             { type: "error", message: "assistant message with 'tool_calls' must be followed by tool messages responding to each 'tool_call_id'" },
-        ]) {
+            { type: "error", message: "refusing a model request to https://elsewhere.example.test/v1/files" },
+        ];
+        for (const ran of aborted) {
             cancelled = false;
             let runs = 0;
-            manager.getOrCreate = async () => ({ async runTurn() { runs += 1; cancelled = true; return lost; } });
-            const result = await handlers.get("runTurn")(ctx, { sessionId: "s-cut", prompt: "hello", config: { ...REMOTE_TARGET }, turnIndex: 1 });
-            assert.equal(result.type, "cancelled", lost.message);
+            manager.getOrCreate = async () => ({ async runTurn() { runs += 1; cancelled = true; return ran; } });
+            const result = await attempt();
+            assert.equal(result.type, "cancelled", JSON.stringify(ran));
             assert.equal(runs, 1, "no recovery runs the turn again");
+            assert.deepEqual(log.splice(0), ["open", "invalidate:turn-cancelled", "close"]);
+            assert.equal(manager.hasRemoteRuntime("s-cut"), false, "the binding is released");
+            const head = await sessionStore.probeSnapshotArchive("s-cut", 0);
+            assert.equal(head.version, 1, "nothing was committed");
+            assert.equal(head.turnKey, "s-cut-turn-0");
         }
+        assert.deepEqual(events.filter((event) => event.eventType === "session.snapshot_unpublished").map((event) => event.data.reason),
+            aborted.map(() => "cancelled"));
         for (const call of ["update:failed", "event:session.lossy_handoff", "event:system.message", "resetSessionState"]) {
             assert.equal(calls.includes(call), false, `${call} for a cancelled attempt on a compute target`);
         }
+
+        // The retry is not answered from a stored cancelled result: it runs the turn on the stored head and commits it.
+        cancelled = false;
+        manager.getOrCreate = async () => ({ async runTurn() { return { type: "completed", content: "done" }; } });
+        const retried = await attempt();
+        assert.equal(retried.type, "completed", JSON.stringify(retried));
+        assert.equal(retried.snapshotVersion, 2);
+        assert.deepEqual(log.splice(0), ["open", "close"]);
+        const head = await sessionStore.probeSnapshotArchive("s-cut", 0);
+        assert.equal(head.version, 2);
+        assert.equal(head.turnKey, "s-cut-turn-1");
         assert.equal(fs.existsSync(path.join(tmpDir, "s-cut")), false, "nothing local was made for the session");
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });

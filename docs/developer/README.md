@@ -14,6 +14,7 @@ and headless CLI apps). Both paths share the same plugin model —
 - [Durable workflows](./building/workflow-sessions.md) — durable workflow support: a session's Workflow Definitions (`kind: Workflow`) run scripts, waits, typed messages, agent and parallel steps without model turns; `workflow_definition`, Workflows on demand per session
 - [Workflows and GitHub Copilot](./building/workflows-and-github-copilot.md) — how durable Workflows compare with GitHub Actions, GitHub Agentic Workflows and Copilot dynamic workflows, and when to use which
 - [Writing a workspace provider](./building/workspace-providers.md) — give sessions git clones, shared folders and a folder per person
+- [Writing a compute provider](./building/compute-providers.md) — run a session's Copilot runtime in a sandbox your code manages, with its state in the session store
 - [Builder agent templates](./building/builder-agents.md) — reusable Copilot agents that scaffold PilotSwarm apps
 - [Examples](./building/examples.md) — runnable samples, including the DevOps Command Center
 
