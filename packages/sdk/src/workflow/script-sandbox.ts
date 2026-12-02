@@ -182,11 +182,9 @@ const WORK_DIR_PREFIX = "pilotswarm-script-";
  * file reads and writes only of the fresh work folder (a 0700 folder this process owns, directly under os.tmpdir(), holding
  * only the script and the socket), and no child-process, worker, addon or WASI grant.
  */
-export function scrubbedPermissionProblem(nodeArgs: readonly string[], workDir: string, allowedEntries: readonly string[],
-    options: { requirePermission?: boolean } = {}): string | null {
-    // requirePermission: false only when a test turned the permission model off (__setScriptSandboxForTests), so a test can
-    // prove the kernel (Landlock) boundary alone; the Landlock boundary is required either way.
-    if (options.requirePermission !== false && !nodeArgs.includes("--permission")) return "the permission model is not on";
+export function scrubbedPermissionProblem(nodeArgs: readonly string[], workDir: string, allowedEntries: readonly string[]): string | null {
+    // Node's permission model is always required; the kernel (Landlock) boundary is required on top of it, never instead.
+    if (!nodeArgs.includes("--permission")) return "the permission model is not on";
     for (const arg of nodeArgs) {
         const flag = arg.split("=")[0];
         if (FORBIDDEN_PERMISSION_FLAGS.includes(flag)) return `flag ${flag} is not allowed`;
@@ -297,8 +295,6 @@ export interface ScriptSandboxTestOptions {
     setpriv?: string;
     /** Replaces the preflight child: its answer is judged exactly as the real child's report is. */
     preflight?: (input: ScriptFsPreflightInput) => Promise<unknown>;
-    /** false: run the script WITHOUT Node's --permission, so a test proves the kernel boundary alone. */
-    nodePermission?: boolean;
 }
 
 let testOptions: ScriptSandboxTestOptions = {};
@@ -307,11 +303,6 @@ let testOptions: ScriptSandboxTestOptions = {};
 export function __setScriptSandboxForTests(options: ScriptSandboxTestOptions | null): void {
     testOptions = options ? { ...options } : {};
     probeSuccess = null;
-}
-
-/** Whether a scrubbed script runs with Node's permission model (always, unless a test turned it off). */
-export function scriptNodePermissionRequired(): boolean {
-    return testOptions.nodePermission !== false;
 }
 
 /**

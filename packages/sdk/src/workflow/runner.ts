@@ -11,7 +11,7 @@ import { retryWorkflowPackageCheck, WorkflowPackageToolError, WorkflowTemporaryT
 import {
     boundedSpawn, buildScrubbedScriptEnv, confirmScriptFsBoundary, CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE, IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE,
     looksLikeCredentialTool, SCRIPT_CREDENTIAL_TOOL, SCRIPT_FS_BOUNDARY_UNAVAILABLE_MESSAGE, SCRIPT_NETWORK_ISOLATION_UNAVAILABLE_MESSAGE,
-    scriptNodePermissionRequired, scriptSandboxAvailable, ScriptSandboxUnavailableError, scriptToolError, scrubbedEnvProblem,
+    scriptSandboxAvailable, ScriptSandboxUnavailableError, scriptToolError, scrubbedEnvProblem,
     scrubbedPermissionProblem, type ScriptFsBoundary,
 } from "./script-sandbox.js";
 
@@ -601,18 +601,15 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
                 PILOTSWARM_WORKFLOW_NODE_ID: node.id,
             });
         }
-        // Node's permission model stays on as defense in depth (only a test may turn it off for a scrubbed run, to prove the
-        // kernel boundary alone).
-        const nodePermission = !scrub || scriptNodePermissionRequired();
-        const args = nodePermission
-            ? ["--permission", `--allow-fs-read=${workDir}`, `--allow-fs-write=${workDir}`, ...NETWORK_GRANT, scriptPath]
-            : [scriptPath];
+        // Node's permission model is always on (no switch turns it off); a scrubbed run adds the kernel (Landlock) boundary on
+        // top of it.
+        const args = ["--permission", `--allow-fs-read=${workDir}`, `--allow-fs-write=${workDir}`, ...NETWORK_GRANT, scriptPath];
         // WO-DEV-7: a scrubbed script gets exactly these flags (checked), run by unshare in a new network namespace under the
         // confirmed Landlock boundary (setpriv), on the node that boundary names.
         let command = executable;
         let commandArgs = args;
         if (scrub) {
-            const problem = scrubbedPermissionProblem(args, workDir, ["script.mjs", SCRUBBED_SOCKET_NAME], { requirePermission: nodePermission });
+            const problem = scrubbedPermissionProblem(args, workDir, ["script.mjs", SCRUBBED_SOCKET_NAME]);
             if (problem !== null) throw new ScriptSandboxUnavailableError(`the script's file permissions were refused: ${problem}`);
             if (!boundary) throw new ScriptSandboxUnavailableError(`${SCRIPT_FS_BOUNDARY_UNAVAILABLE_MESSAGE}. The boundary was not confirmed.`);
             ({ command, args: commandArgs } = boundedSpawn(unshare!, boundary, args));

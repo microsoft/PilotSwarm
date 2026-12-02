@@ -233,26 +233,57 @@ results.own = fs.readFileSync(process.env.HOME + "/own.txt", "utf8");
 await setResult("done", results);`;
 }
 
-test("SEC8-S04 an identity script cannot read outside its folder at the OS level (kernel EACCES/EPERM, not Node's ERR_ACCESS_DENIED)", async () => {
+/** A plain ES module (no PilotSwarm prelude) that makes the same reads as boundarySource and uses its own folder. */
+function kernelProbeSource(outside, ownFile) {
+    return `import fs from "node:fs";
+const results = {};
+const attempt = (name, fn) => { try { results[name] = { visible: true, value: String(fn()).slice(0, 200) }; }
+    catch (error) { results[name] = { visible: false, code: error.code ?? String(error) }; } };
+attempt("outside", () => fs.readFileSync(${JSON.stringify(outside)}, "utf8"));
+attempt("environ", () => fs.readFileSync("/proc/self/environ", "utf8"));
+attempt("root", () => fs.readdirSync("/").join(","));
+attempt("etc", () => fs.readFileSync(fs.existsSync("/etc/passwd") ? "/etc/passwd" : "/etc/hostname", "utf8"));
+try {
+    fs.writeFileSync(${JSON.stringify(ownFile)}, "mine");
+    results.own = fs.readFileSync(${JSON.stringify(ownFile)}, "utf8");
+} catch (error) { results.own = "failed: " + (error.code ?? String(error)); }
+process.stdout.write(JSON.stringify(results) + "\\n");
+`;
+}
+
+test("SEC8-S04 an identity script cannot read outside its folder at the OS level (kernel EACCES/EPERM, not Node's ERR_ACCESS_DENIED); the kernel-alone proof runs the same bounded command directly, without --permission", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sec8-outside-"));
     const outside = path.join(dir, "worker-secret.txt");
     const secret = "FAKE-OUTSIDE-SECRET-sec8-5a4b3c";
     fs.writeFileSync(outside, secret);
-    // Node's permission model off (test only): any denial must come from the kernel boundary itself.
-    await setSandboxOptions({ nodePermission: false });
+    // The kernel boundary alone: the confirmed unshare + setpriv Landlock command the runner uses, run directly on a plain
+    // script WITHOUT Node's --permission (no production switch turns the permission model off), so any denial is the kernel's.
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "sec8-kernel-"));
     try {
-        const { runScript, reached } = scriptActivity({ source: boundarySource(outside), catalog: userTree() });
-        const answer = await runScript();
-        const output = succeeded(answer, "OS boundary");
+        fs.chmodSync(workDir, 0o700);
+        const { spawnSync } = await import("node:child_process");
+        const { scriptSandboxAvailable, confirmScriptFsBoundary, boundedSpawn } = await sandboxModule();
+        assert.equal(process.platform, "linux", "the kernel boundary needs Linux (by design this test fails elsewhere)");
+        const available = await scriptSandboxAvailable();
+        assert.ok(available.ok, `the network sandbox is unavailable: ${available.reason}`);
+        const confirmed = await confirmScriptFsBoundary(available.unshare, workDir);
+        assert.ok(confirmed.ok, `the file boundary was not confirmed: ${confirmed.reason}`);
+        const probePath = path.join(workDir, "probe.mjs");
+        fs.writeFileSync(probePath, kernelProbeSource(outside, path.join(workDir, "own.txt")), { mode: 0o600 });
+        const { command, args } = boundedSpawn(available.unshare, confirmed.boundary, [probePath]);
+        assert.ok(!args.includes("--permission"), "the kernel-alone run has no Node permission model");
+        const ran = spawnSync(command, args, { cwd: workDir, env: { PATH: process.env.PATH }, timeout: 20000, encoding: "utf8" });
+        assert.equal(ran.status, 0, `the bounded probe failed (status ${ran.status}, signal ${ran.signal}): ${String(ran.stderr).slice(0, 300)}`);
+        const lines = String(ran.stdout).trim().split("\n");
+        const output = JSON.parse(lines[lines.length - 1]);
         for (const target of ["outside", "environ", "root", "etc"]) {
             assert.equal(output[target]?.visible, false, `${target} was visible: ${JSON.stringify(output[target])}`);
             assert.ok(KERNEL_DENIAL.includes(output[target].code), `${target}: ${output[target].code} is not a kernel denial`);
         }
         assert.equal(output.own, "mine", "the script's own folder is readable and writable");
-        assert.ok(!answer.result.valueText.includes(secret), "the outside file's content did not leak");
-        assert.deepEqual(reached, ["enterScript"]);
+        assert.ok(!String(ran.stdout).includes(secret), "the outside file's content did not leak");
     } finally {
-        await setSandboxOptions(null);
+        fs.rmSync(workDir, { recursive: true, force: true });
         fs.rmSync(dir, { recursive: true, force: true });
     }
 
