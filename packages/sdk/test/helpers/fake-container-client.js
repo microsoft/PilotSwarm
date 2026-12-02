@@ -3,7 +3,8 @@
  * SessionBlobStore uses it for snapshots: block blobs with metadata, etags,
  * If-Match / If-None-Match conditions (412 / 409 like the service), listing by prefix,
  * and hooks that run before a read, upload or delete so a test can place another
- * writer exactly between two steps of the store. No credentials, no network.
+ * writer exactly between two steps of the store. Every storage operation is counted
+ * (`ops()`), so a test can prove a call touched nothing. No credentials, no network.
  */
 import fs from "node:fs";
 import { Readable } from "node:stream";
@@ -18,6 +19,8 @@ function storageError(statusCode, message) {
 export function makeFakeContainer() {
     const blobs = new Map();
     let counter = 0;
+    let operations = 0;
+    const op = () => { operations++; };
     const hooks = { beforeDelete: null, afterDelete: null, beforeRead: null, beforeList: null, beforeUpload: null, afterUpload: null, beforeSetMetadata: null, afterSetMetadata: null, afterList: null };
     const nextEtag = () => `"0x${(++counter).toString(16)}"`;
 
@@ -32,27 +35,32 @@ export function makeFakeContainer() {
 
     function blobClient(name) {
         return {
-            exists: async () => blobs.has(name),
+            exists: async () => { op(); return blobs.has(name); },
             getProperties: async () => {
+                op();
                 if (hooks.beforeRead) await hooks.beforeRead(name, "getProperties");
                 const entry = blobs.get(name);
                 if (!entry) throw storageError(404, `blob ${name} not found`);
                 return { etag: entry.etag, metadata: { ...entry.metadata }, contentLength: entry.body.length };
             },
             download: async () => {
+                op();
                 if (hooks.beforeRead) await hooks.beforeRead(name, "download");
                 const entry = blobs.get(name);
                 if (!entry) throw storageError(404, `blob ${name} not found`);
                 return { etag: entry.etag, metadata: { ...entry.metadata }, contentLength: entry.body.length, readableStreamBody: Readable.from([Buffer.from(entry.body)]) };
             },
             downloadToFile: async (filePath) => {
+                op();
                 const entry = blobs.get(name);
                 if (!entry) throw storageError(404, `blob ${name} not found`);
                 fs.writeFileSync(filePath, entry.body);
                 return { etag: entry.etag, metadata: { ...entry.metadata } };
             },
             upload: async (body, _length, options = {}) => {
-                if (hooks.beforeUpload) await hooks.beforeUpload(name);
+                op();
+                // The hook also sees what is about to be written, so a test can tell two writers of one name apart.
+                if (hooks.beforeUpload) await hooks.beforeUpload(name, { body: Buffer.from(body), metadata: { ...(options.metadata ?? {}) }, conditions: options.conditions });
                 checkConditions(name, options.conditions);
                 const etag = nextEtag();
                 blobs.set(name, { body: Buffer.from(body), metadata: { ...(options.metadata ?? {}) }, etag });
@@ -60,6 +68,7 @@ export function makeFakeContainer() {
                 return { etag };
             },
             setMetadata: async (metadata, options = {}) => {
+                op();
                 if (hooks.beforeSetMetadata) await hooks.beforeSetMetadata(name);
                 if (!blobs.has(name)) throw storageError(404, `blob ${name} not found`);
                 checkConditions(name, options.conditions);
@@ -71,6 +80,7 @@ export function makeFakeContainer() {
                 return { etag };
             },
             deleteIfExists: async (options = {}) => {
+                op();
                 if (hooks.beforeDelete) await hooks.beforeDelete(name);
                 if (!blobs.has(name)) return { succeeded: false };
                 checkConditions(name, options.conditions);
@@ -86,9 +96,10 @@ export function makeFakeContainer() {
         listBlobsFlat: (options = {}) => {
             const prefix = options.prefix ?? "";
             return (async function* () {
+                op();
                 if (hooks.beforeList) await hooks.beforeList(prefix);
                 const names = [...blobs.keys()].filter((name) => name.startsWith(prefix)).sort();
-                for (const name of names) yield { name };
+                for (const name of names) yield { name, properties: { contentLength: blobs.get(name)?.body.length ?? 0 } };
                 // After the names were taken (a snapshot) and handed over: whatever a hook does here is NOT in the answer the caller already has.
                 if (hooks.afterList) await hooks.afterList(prefix);
             })();
@@ -99,6 +110,8 @@ export function makeFakeContainer() {
         containerClient,
         hooks,
         names: (prefix = "") => [...blobs.keys()].filter((name) => name.startsWith(prefix)).sort(),
+        /** How many storage operations (reads, writes, deletes, listings) have been made so far. */
+        ops: () => operations,
         /** Give a blob a chosen ETag: lets a test make two different blobs share one, which a real service does not promise never to do. */
         forceEtag: (name, etag) => { const entry = blobs.get(name); if (entry) blobs.set(name, { ...entry, etag }); },
         /** A blob's body as text ("" when absent): for tests that look for text that must never be stored. */

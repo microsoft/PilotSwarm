@@ -201,10 +201,13 @@ export function supportsVersionedSnapshots(store: unknown): store is VersionedSn
 //
 // Objects (blob names; the filesystem store uses the same family with versioned file names):
 //   <session>[.e<epoch>].sandbox.bin                      the head: the opaque archive + `psver`, `psturnkey`, `pssha`, `pscodec`, `psopaque`, `psrec`, `psrecsha`
-//   <session>[.e<epoch>].turn-commit.<sha256(turnKey)[:32]>.json   the worker-owned turn record, written BEFORE the head, create-only
-// Neither name ends `.tar.gz` or `.meta.json`, and a worker that predates this contract never reads or unpacks a `.sandbox.bin`.
-// The turn record names its head (session, epoch, version, content hash, turn key) and the head stamps the record's SHA-256, so a record is trusted only for the exact
-// head that stamped it; a crash between the record and the head leaves an orphan that the next attempt of the same turn replaces.
+//   <session>[.e<epoch>].turn-commit.<sha256(turnKey)[:32]>.<sha256(record)>.json   the worker-owned turn record, written BEFORE the head, create-only
+// Neither name ends `.tar.gz` or `.meta.json`, and a worker that predates this contract never reads or unpacks a `.sandbox.bin`. Session ids on these paths are
+// `[A-Za-z0-9_-]{1,128}` (`isOpaqueSessionId`): no dot, so no session's names can alias another session's or another epoch's.
+// The turn record names its head (session, epoch, version, content hash, turn key) and is content-addressed: its name carries the SHA-256 of its bytes, which the head
+// stamps (`psrecsha`), so a record is never replaced, two attempts of one turn never share a name unless their records are identical, and a record is trusted only for
+// the exact head that stamped it. A crash between the record and the head (or a loser whose cleanup failed) leaves an orphan that no head stamps; session delete or the
+// resource-manager purge removes it.
 
 /** The hard cap on one opaque archive (16 MiB). A caller may lower it; nothing raises it and nothing is unbounded. */
 export const REMOTE_SNAPSHOT_ARCHIVE_MAX_BYTES = 16 * 1024 * 1024;
@@ -215,7 +218,7 @@ const TURN_KEY_MAX_LENGTH = 512;
 const COMPACT_TEXT_CHARS = 4096;
 
 export interface OpaqueArchiveProbe extends SnapshotProbe {
-    /** The head's ETag (blob store) or its content hash (filesystem store); pass it back as `expectedEtag` to pin this exact head. */
+    /** The head's ETag (blob store) or its content hash (filesystem store); set on every existing head. Pass it back as `expectedEtag` to pin this exact head. */
     etag?: string;
     codec?: SnapshotCodec;
 }
@@ -231,7 +234,10 @@ export interface SnapshotArchiveCommitInput {
     codec: SnapshotCodec;
     /** Uncompressed size the host reports, informational. */
     rawSizeBytes?: number;
-    /** Pins the exact head the commit is based on (the probe's `etag`): a head that is not that exact object, or no head at all, is a conflict. */
+    /**
+     * Pins the exact head the commit is based on (the probe's `etag`): a head that is not that exact object, or no head at all, is a conflict. Required when
+     * `baseVersion > 0` (refused as `ARCHIVE_INVALID` otherwise). A retry of a turn that already committed still answers `alreadyCommitted` first.
+     */
     expectedEtag?: string;
     /** The turn's result, kept in the worker-owned record. `turnKey` must equal the commit's. At most 64 KiB of JSON (see `fitTurnCommit`). */
     turnCommit?: TrustedTurnCommit;
@@ -296,25 +302,62 @@ export function effectiveArchiveCap(requested: number | undefined): number {
     return requested;
 }
 
+/** The session ids the opaque paths accept: letters, digits, `_` and `-`, at most 128 (no dot or slash, so names cannot alias and file names stay short). */
+export function isOpaqueSessionId(id: unknown): id is string {
+    return typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+}
+
+function isOpaqueEpoch(epoch: unknown): epoch is number | undefined {
+    return epoch === undefined || (Number.isSafeInteger(epoch) && (epoch as number) >= 0);
+}
+
+/** The session id and epoch of an opaque-archive call, refused (`ARCHIVE_INVALID`) BEFORE any storage access. */
+export function validateOpaqueTarget(sessionId: unknown, epoch: unknown): void {
+    if (!isOpaqueSessionId(sessionId)) throw new OpaqueArchiveError("ARCHIVE_INVALID", "the session id must be 1 to 128 letters, digits, '_' or '-'");
+    if (!isOpaqueEpoch(epoch)) throw new OpaqueArchiveError("ARCHIVE_INVALID", "the epoch must be a non-negative integer");
+}
+
+/** Whether a delete path may touch the opaque chain of this id and epoch: no opaque object can exist for anything else. */
+export function isOpaqueTarget(sessionId: unknown, epoch: unknown): boolean {
+    return isOpaqueSessionId(sessionId) && isOpaqueEpoch(epoch);
+}
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+export function isSha256Hex(value: unknown): value is string {
+    return typeof value === "string" && SHA256_HEX.test(value);
+}
+
 export interface ValidatedArchiveCommit {
     /** A private copy of the bytes (the caller's buffer may change after validation). */
     body: Buffer;
     contentHash: string;
     codec: SnapshotCodec;
     rawSizeBytes: number | undefined;
+    /** The validated scalars: the stores use these, never the caller's object, after validation. */
+    baseVersion: number;
+    turnKey: string;
+    expectedEtag: string | undefined;
+    /** A detached copy parsed from the validated JSON text: the record is encoded from this, never from the caller's live object. */
     turnCommit: TrustedTurnCommit | null;
 }
 
 /** Everything about a commit that can be checked without touching a store: refused BEFORE any storage access. The archive is never opened. */
-export function validateArchiveCommit(sessionId: string, input: SnapshotArchiveCommitInput): ValidatedArchiveCommit {
+export function validateArchiveCommit(sessionId: string, input: SnapshotArchiveCommitInput, epoch?: number): ValidatedArchiveCommit {
     const bad = (message: string) => new OpaqueArchiveError("ARCHIVE_INVALID", message);
-    if (typeof sessionId !== "string" || sessionId.length === 0) throw bad("the session id is required");
+    validateOpaqueTarget(sessionId, epoch);
     if (!input || typeof input !== "object") throw bad("the commit input is required");
-    if (!Number.isInteger(input.baseVersion) || input.baseVersion < 0) throw bad("the base version must be a non-negative integer");
-    if (typeof input.turnKey !== "string" || input.turnKey.length === 0 || input.turnKey.length > TURN_KEY_MAX_LENGTH) throw bad("the turn key must be a non-empty string of bounded length");
+    const { baseVersion, turnKey, expectedEtag } = input;
+    if (!Number.isSafeInteger(baseVersion) || baseVersion < 0) throw bad("the base version must be a non-negative integer");
+    // Printable ASCII without edge spaces: the key travels as blob metadata (an HTTP header value) and must come back byte-for-byte.
+    if (typeof turnKey !== "string" || turnKey.length > TURN_KEY_MAX_LENGTH || !/^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/.test(turnKey)) {
+        throw bad("the turn key must be a non-empty printable ASCII string of bounded length");
+    }
     if (input.codec !== "gzip" && input.codec !== "brotli") throw bad("the codec must be gzip or brotli");
     if (input.rawSizeBytes !== undefined && (!Number.isFinite(input.rawSizeBytes) || input.rawSizeBytes < 0)) throw bad("the raw size must be a non-negative number");
-    if (input.expectedEtag !== undefined && (typeof input.expectedEtag !== "string" || input.expectedEtag.length === 0 || input.expectedEtag.length > 256)) throw bad("the expected ETag must be a bounded string");
+    if (expectedEtag !== undefined && (typeof expectedEtag !== "string" || expectedEtag.length === 0 || expectedEtag.length > 256)) throw bad("the expected ETag must be a bounded string");
+    // A commit on an existing head pins that exact head; only a chain's first commit (base 0) has nothing to pin.
+    if (baseVersion > 0 && expectedEtag === undefined) throw bad("a commit on an existing head (base version > 0) requires the head's expected ETag");
     const cap = effectiveArchiveCap(input.maxArchiveBytes);
     const bytes = input.archiveBytes;
     if (!(bytes instanceof Uint8Array)) throw bad("the archive must be bytes");
@@ -323,9 +366,9 @@ export function validateArchiveCommit(sessionId: string, input: SnapshotArchiveC
     let turnCommit: TrustedTurnCommit | null = null;
     if (input.turnCommit !== undefined) {
         const tc = input.turnCommit;
-        if (!tc || typeof tc !== "object" || tc.turnKey !== input.turnKey) throw bad("the turn commit must carry the commit's own turn key");
-        turnCommitJson(tc);
-        turnCommit = { turnKey: tc.turnKey, result: tc.result };
+        if (!tc || typeof tc !== "object" || tc.turnKey !== turnKey) throw bad("the turn commit must carry the commit's own turn key");
+        const parsed = JSON.parse(turnCommitJson({ turnKey, result: tc.result })) as { result?: unknown };
+        turnCommit = { turnKey, result: parsed.result === undefined ? null : parsed.result };
     }
     const body = Buffer.from(bytes);
     return {
@@ -333,6 +376,9 @@ export function validateArchiveCommit(sessionId: string, input: SnapshotArchiveC
         contentHash: crypto.createHash("sha256").update(body).digest("hex"),
         codec: input.codec,
         rawSizeBytes: input.rawSizeBytes === undefined ? undefined : Math.floor(input.rawSizeBytes),
+        baseVersion,
+        turnKey,
+        expectedEtag,
         turnCommit,
     };
 }
@@ -374,16 +420,30 @@ function compactTurnResult(result: unknown): Record<string, unknown> {
 
 /**
  * The turn record that fits 64 KiB: the result itself; else the result without its `events`; else a bounded compact result (its `type`, `status`, `reason` and the first
- * part of its `content` or `message`, marked `truncated: true`). A turn is never left without a record because its result was large.
+ * part of its `content` or `message`, marked `truncated: true`). A turn is never left without a record because its result was large, and this never throws: a result
+ * that is not JSON data (a BigInt, a cycle, `undefined`, a function) also gets the compact record. The turn key is not checked here; the commit refuses a bad one.
  */
 export function fitTurnCommit(turnKey: string, result: unknown): { turnCommit: TrustedTurnCommit; record: "stored" | "compacted" } {
-    const size = (value: unknown) => Buffer.byteLength(JSON.stringify({ turnKey, result: value }), "utf8");
-    if (size(result) <= REMOTE_TURN_COMMIT_MAX_BYTES) return { turnCommit: { turnKey, result }, record: "stored" };
-    if (isPlainRecord(result) && Object.hasOwn(result, "events")) {
-        const { events: _events, ...rest } = result;
-        if (size(rest) <= REMOTE_TURN_COMMIT_MAX_BYTES) return { turnCommit: { turnKey, result: rest }, record: "compacted" };
+    // Infinity for anything JSON.stringify refuses or drops (a non-JSON value never counts as fitting).
+    const size = (value: unknown) => {
+        if (value === undefined || typeof value === "function" || typeof value === "symbol") return Infinity;
+        try {
+            return Buffer.byteLength(JSON.stringify({ turnKey, result: value }), "utf8");
+        } catch {
+            return Infinity;
+        }
+    };
+    try {
+        if (size(result) <= REMOTE_TURN_COMMIT_MAX_BYTES) return { turnCommit: { turnKey, result }, record: "stored" };
+        if (isPlainRecord(result) && Object.hasOwn(result, "events")) {
+            const { events: _events, ...rest } = result;
+            if (size(rest) <= REMOTE_TURN_COMMIT_MAX_BYTES) return { turnCommit: { turnKey, result: rest }, record: "compacted" };
+        }
+        return { turnCommit: { turnKey, result: compactTurnResult(result) }, record: "compacted" };
+    } catch {
+        // A getter or proxy that throws while the compact form is built.
+        return { turnCommit: { turnKey, result: { truncated: true } }, record: "compacted" };
     }
-    return { turnCommit: { turnKey, result: compactTurnResult(result) }, record: "compacted" };
 }
 
 /** The 32-hex scope of a turn's record name and head stamp. */
@@ -400,9 +460,13 @@ export function sandboxArchiveObjectName(sessionId: string, epoch?: number): str
     return `${opaquePrefix(sessionId, epoch)}.sandbox.bin`;
 }
 
-/** The turn record of one turn: create-only and scoped by the turn key, so it never names (or overwrites) another turn's record. */
-export function turnCommitObjectName(sessionId: string, epoch: number | undefined, turnKey: string): string {
-    return `${opaquePrefix(sessionId, epoch)}.turn-commit.${turnCommitSuffix(turnKey)}.json`;
+/**
+ * The turn record: scoped by the turn key and content-addressed by the SHA-256 of its own bytes (the digest the head stamps). Create-only and never replaced, so it never
+ * names (or overwrites) another turn's record, or another attempt's record of the same turn.
+ */
+export function turnCommitObjectName(sessionId: string, epoch: number | undefined, turnKey: string, recordSha256: string): string {
+    if (!isSha256Hex(recordSha256)) throw new OpaqueArchiveError("ARCHIVE_INVALID", "the turn record digest must be 64 lowercase hex characters");
+    return `${opaquePrefix(sessionId, epoch)}.turn-commit.${turnCommitSuffix(turnKey)}.${recordSha256}.json`;
 }
 
 /** The prefix every turn record of one chain starts with (for deletion). */
@@ -412,17 +476,18 @@ export function turnCommitObjectPrefix(sessionId: string, epoch?: number): strin
 
 /**
  * Fail-closed parse of an opaque-chain object name (blob head, filesystem versioned archive or meta, turn record). Deletion paths may remove ONLY names this
- * accepts; anything else under a prefix is left alone.
+ * accepts; anything else under a prefix is left alone. Only names a store writes: a conforming session id, canonical epoch and version numbers (no leading zero),
+ * and the content-addressed record shape. `archive` is a blob kind; `fs-archive` and `fs-meta` are filesystem kinds; each store deletes only its own.
  */
 export function parseOpaqueObjectName(
     sessionId: string,
     name: string,
 ): { epoch: number; kind: "archive" | "fs-archive" | "fs-meta" | "turn-commit"; version?: number } | null {
-    const escaped = sessionId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const match = name.match(new RegExp(`^${escaped}(?:\\.e(\\d+))?\\.(sandbox\\.bin|sandbox\\.v(\\d+)\\.bin|sandbox\\.meta\\.json|turn-commit\\.[0-9a-f]{32}\\.json)$`));
+    if (!isOpaqueSessionId(sessionId) || typeof name !== "string") return null;
+    const match = name.match(new RegExp(`^${sessionId}(?:\\.e([1-9]\\d*))?\\.(sandbox\\.bin|sandbox\\.v([1-9]\\d*)\\.bin|sandbox\\.meta\\.json|turn-commit\\.[0-9a-f]{32}\\.[0-9a-f]{64}\\.json)$`));
     if (!match) return null;
     const epoch = match[1] === undefined ? 0 : Number(match[1]);
-    if (match[1] !== undefined && epoch < 1) return null;
+    if (!Number.isSafeInteger(epoch) || (match[3] !== undefined && !Number.isSafeInteger(Number(match[3])))) return null;
     const tail = match[2];
     if (tail === "sandbox.bin") return { epoch, kind: "archive" };
     if (tail === "sandbox.meta.json") return { epoch, kind: "fs-meta" };

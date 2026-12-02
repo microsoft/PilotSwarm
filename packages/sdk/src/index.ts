@@ -131,9 +131,14 @@ export type {
     SnapshotArchiveCommitInput,
     SnapshotArchiveRead,
     SnapshotArchiveReadOptions,
+    SnapshotCommitInput,
+    SnapshotCommitResult,
+    SnapshotHydrateResult,
+    SnapshotProbe,
     TrustedTurnCommit,
     VersionedSnapshotStore,
 } from "./snapshot-protocol.js";
+export type { SnapshotCodec } from "./session-store.js";
 export { PgFactStore, createFactStoreForUrl, createGraphStoreForUrl, resolveFactsTarget, isEnhancedFactStore, EnhancedFactsUnsupportedError } from "./facts-store.js";
 // Convenience: map HORIZON_* env vars to worker enhanced-facts/graph config.
 export { horizonConfigFromEnv } from "./horizon-env.js";
