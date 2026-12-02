@@ -5,6 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
 import { killProcessGroup, killProcessTree } from "../process-tree.js";
 import { assertJsonValue, WorkflowJsonError } from "./json.js";
 import { retryWorkflowPackageCheck, WorkflowPackageToolError, WorkflowTemporaryToolError } from "./package-pins.js";
@@ -59,8 +60,17 @@ const NETWORK_GRANT = process.allowedNodeEnvironmentFlags.has("--allow-net") ? [
 export type ScriptResultSource = "reported" | "stdout" | "exit" | "timeout" | "cancelled" | "invalid" | "not_started";
 
 const CANCEL_POLL_MS = 250;
-/** A scrubbed script's endpoint socket, in its work folder. */
-const SCRUBBED_SOCKET_NAME = "pilotswarm.sock";
+/**
+ * WO-SEC-9: a scrubbed script's endpoint is an inherited pipe (fd 4), never a socket it could find in (or reach from) its
+ * work folder; the seccomp filter refuses it any new AF_UNIX socket. The script writes one JSON frame per line,
+ * {"id":n,"route":"/tool"|"/result","token":"...","body":{...}}, and reads {"id":n,"status":<int>,"body":<JSON or null>}.
+ */
+const SCRUBBED_ENDPOINT = "fd:4";
+const SCRUBBED_ENDPOINT_FD = 4;
+/** Largest frame a script may write on its endpoint pipe (a larger one is answered with an error frame). */
+const BRIDGE_MAX_FRAME_BYTES = 8 * 1024 * 1024;
+/** Most endpoint requests a script may have in flight at once. */
+const BRIDGE_MAX_INFLIGHT = 64;
 
 export interface ScriptToolCallRecord {
     name: string;
@@ -91,8 +101,8 @@ export interface RunScriptNodeRequest {
     /**
      * WO-DEV-7: run credential-scrubbed (an identity session tree): an allowlisted environment checked against a credential
      * denylist, file access only to the fresh work folder (Node's permission model plus a kernel Landlock boundary via
-     * setpriv, confirmed per run by a preflight), a private network namespace (unshare --net) and the endpoint on
-     * a Unix socket in the work folder. Any part that cannot be guaranteed refuses the run (ScriptSandboxUnavailableError)
+     * setpriv, confirmed per run by a preflight), a seccomp filter refusing AF_UNIX sockets, a private network namespace
+     * (unshare --net) and the endpoint on an inherited pipe (fd 4). Any part that cannot be guaranteed refuses the run (ScriptSandboxUnavailableError)
      * before the entry boundary is called. Credential requests are answered IDENTITY_USER_AUTH_UNAVAILABLE.
      */
     credentialScrub?: boolean;
@@ -130,6 +140,7 @@ export interface RunScriptNodeResult {
 const SCRIPT_PRELUDE = `import { readFileSync as __psReadFileSync, writeSync as __psWriteFailure } from "node:fs";
 import { createRequire as __psCreateRequire } from "node:module";
 import { request as __psHttpRequest } from "node:http";
+import { Socket as __psNetSocket } from "node:net";
 const require = __psCreateRequire(import.meta.url);
 const context = JSON.parse(__psReadFileSync(0, "utf8") || "{}");
 const __psStringify = JSON.stringify;
@@ -148,6 +159,7 @@ const __psFetch = globalThis.fetch;
 const __psEndpoint = process.env.PILOTSWARM_WORKFLOW_ENDPOINT;
 const __psToken = process.env.PILOTSWARM_WORKFLOW_TOKEN;
 const __psSocket = typeof __psEndpoint === "string" && __psEndpoint.startsWith("unix:") ? __psEndpoint.slice(5) : null;
+const __psChannelMode = __psEndpoint === "${SCRUBBED_ENDPOINT}";
 const __psParse = JSON.parse;
 const __psPromise = Promise;
 const __psFailures = new WeakMap();
@@ -251,9 +263,78 @@ function __psUnixPost(route, body) {
         request.end(body);
     });
 }
+// The fd 4 endpoint (credential-scrubbed scripts): one JSON frame per line each way, matched by id. The pipe is unref'd
+// while nothing is pending, so it never keeps the script alive on its own.
+const __psPending = Object.create(null);
+let __psPendingCount = 0;
+let __psNextId = 1;
+let __psChannel = null;
+let __psChannelClosed = false;
+let __psChannelText = "";
+function __psChannelFail(error) {
+    __psChannelClosed = true;
+    for (const id in __psPending) {
+        const waiting = __psPending[id];
+        delete __psPending[id];
+        waiting.reject(error);
+    }
+    __psPendingCount = 0;
+}
+function __psChannelOpen() {
+    if (__psChannel !== null) return __psChannel;
+    const channel = new __psNetSocket({ fd: ${SCRUBBED_ENDPOINT_FD}, readable: true, writable: true });
+    channel.setEncoding("utf8");
+    channel.on("data", chunk => {
+        __psChannelText += chunk;
+        let newline;
+        while ((newline = __psChannelText.indexOf("\\n")) !== -1) {
+            const line = __psChannelText.slice(0, newline);
+            __psChannelText = __psChannelText.slice(newline + 1);
+            let frame;
+            try { frame = __psParse(line); } catch { continue; }
+            if (frame === null || typeof frame !== "object" || typeof frame.id !== "number") continue;
+            const waiting = __psPending[frame.id];
+            if (!waiting) continue;
+            delete __psPending[frame.id];
+            __psPendingCount -= 1;
+            if (__psPendingCount === 0) channel.unref();
+            waiting.resolve(frame);
+        }
+    });
+    channel.on("error", error => __psChannelFail(error));
+    channel.on("close", () => __psChannelFail(new Error("the PilotSwarm endpoint closed")));
+    channel.unref();
+    __psChannel = channel;
+    return channel;
+}
+function __psChannelPost(route, body) {
+    return new __psPromise((resolve, reject) => {
+        if (__psChannelClosed) { reject(new Error("the PilotSwarm endpoint closed")); return; }
+        let channel;
+        try { channel = __psChannelOpen(); } catch (error) { reject(error); return; }
+        const id = __psNextId;
+        __psNextId += 1;
+        __psPending[id] = {
+            resolve: frame => {
+                const payload = frame.body;
+                if (payload === null || typeof payload !== "object") {
+                    reject(new Error("the PilotSwarm endpoint answered status " + __psString(frame.status) + " without a JSON body"));
+                } else {
+                    resolve(payload);
+                }
+            },
+            reject,
+        };
+        __psPendingCount += 1;
+        channel.ref();
+        channel.write('{"id":' + id + ',"route":' + __psStringify(route) + ',"token":' + __psStringify(__psToken) + ',"body":' + body + "}\\n");
+    });
+}
 async function __psPost(route, body) {
     let payload;
-    if (__psSocket !== null) {
+    if (__psChannelMode) {
+        payload = await __psChannelPost(route, body);
+    } else if (__psSocket !== null) {
         payload = await __psUnixPost(route, body);
     } else {
         const response = await __psFetch(__psEndpoint + route, {
@@ -410,6 +491,140 @@ function plainJsonProblem(value: unknown, path: string): string | null {
     }
 }
 
+function hasNonFiniteNumber(value: unknown): boolean {
+    const stack: unknown[] = [value];
+    while (stack.length) {
+        const item = stack.pop();
+        if (typeof item === "number") {
+            if (!Number.isFinite(item)) return true;
+        } else if (item !== null && typeof item === "object") {
+            for (const inner of Array.isArray(item) ? item : Object.values(item)) stack.push(inner);
+        }
+    }
+    return false;
+}
+
+/**
+ * WO-SEC-9: bridge a scrubbed script's endpoint pipe (its fd 4) to this run's HTTP endpoint on a private Unix socket. Each
+ * frame line {"id":n,"route":"/...","token":"...","body":{...}} becomes a POST to `route` with "Authorization: Bearer
+ * <token>" (so the endpoint's bearer check and handler stay the single authority), answered {"id":n,"status":s,"body":b}.
+ * A frame the prelude wrote ({"id":n,"route":...,"token":...,"body":<text>}) forwards its body text unchanged; any other
+ * frame forwards its re-encoded body (refused when it parsed to a non-finite number). Malformed or oversized frames get an
+ * error frame; nothing here throws into the worker. close() drops what is in flight.
+ */
+function bridgeEndpointPipe(channel: Duplex, socketPath: string): { close(): void } {
+    let closed = false;
+    let pieces: Buffer[] = [];
+    let pieceBytes = 0;
+    let oversized: { id: number | null } | null = null;
+    const inflight = new Set<http.ClientRequest>();
+    const send = (frame: { id: number | null; status: number; body: unknown }) => {
+        if (closed || channel.destroyed || !channel.writable) return;
+        let text: string;
+        try { text = JSON.stringify(frame); }
+        catch { text = JSON.stringify({ id: frame.id, status: 500, body: { ok: false, error: "the reply could not be encoded" } }); }
+        try { channel.write(`${text}
+`); } catch { /* the script is gone */ }
+    };
+    const refuse = (id: number | null, status: number, error: string) => send({ id, status, body: { ok: false, error } });
+    const frameId = (value: unknown): number | null => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const handle = (line: Buffer) => {
+        const text = line.toString("utf8");
+        if (text.trim() === "") return;
+        let frame: any;
+        try { frame = JSON.parse(text); } catch { refuse(null, 400, "malformed frame: not JSON"); return; }
+        if (frame === null || typeof frame !== "object" || Array.isArray(frame)) { refuse(null, 400, "malformed frame: not a JSON object"); return; }
+        const id = frameId(frame.id);
+        if (id === null) { refuse(null, 400, "malformed frame: id must be a non-negative integer"); return; }
+        const route = frame.route;
+        if (typeof route !== "string" || !/^\/[A-Za-z0-9_-]{1,64}$/.test(route)) { refuse(id, 400, "malformed frame: route"); return; }
+        const token = frame.token;
+        if (typeof token !== "string" || token.length > 512 || !/^[\x21-\x7e]*$/.test(token)) { refuse(id, 400, "malformed frame: token"); return; }
+        if (!Object.hasOwn(frame, "body")) { refuse(id, 400, "malformed frame: body"); return; }
+        let payload: string;
+        const prefix = `{"id":${id},"route":${JSON.stringify(route)},"token":${JSON.stringify(token)},"body":`;
+        if (text.startsWith(prefix) && text.endsWith("}")) {
+            payload = text.slice(prefix.length, -1);
+        } else {
+            if (hasNonFiniteNumber(frame.body)) { refuse(id, 400, "body: numbers must be finite"); return; }
+            payload = JSON.stringify(frame.body) ?? "null";
+        }
+        if (inflight.size >= BRIDGE_MAX_INFLIGHT) { refuse(id, 429, `at most ${BRIDGE_MAX_INFLIGHT} endpoint requests may be in flight`); return; }
+        let request: http.ClientRequest;
+        try {
+            request = http.request({
+                socketPath, path: route, method: "POST",
+                headers: { "content-type": "application/json", "content-length": Buffer.byteLength(payload), authorization: `Bearer ${token}` },
+            }, response => {
+                const chunks: Buffer[] = [];
+                let size = 0;
+                response.on("data", (chunk: Buffer) => {
+                    size += chunk.length;
+                    if (size <= BRIDGE_MAX_FRAME_BYTES) chunks.push(chunk);
+                });
+                response.on("end", () => {
+                    inflight.delete(request);
+                    if (size > BRIDGE_MAX_FRAME_BYTES) { refuse(id, 502, "the endpoint's answer is too large"); return; }
+                    let body: unknown = null;
+                    try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { body = null; }
+                    send({ id, status: response.statusCode ?? 502, body });
+                });
+                response.on("error", () => { inflight.delete(request); refuse(id, 502, "the endpoint failed"); });
+            });
+        } catch (error) {
+            refuse(id, 400, `malformed frame: ${errorText(error)}`);
+            return;
+        }
+        inflight.add(request);
+        request.on("error", error => { inflight.delete(request); refuse(id, 502, `the endpoint failed (${error.message})`); });
+        request.end(payload);
+    };
+    channel.on("data", (chunk: Buffer) => {
+        if (closed) return;
+        if (typeof chunk === "string") chunk = Buffer.from(chunk);
+        let start = 0;
+        while (start <= chunk.length) {
+            const newline = chunk.indexOf(0x0a, start);
+            const end = newline === -1 ? chunk.length : newline;
+            const piece = chunk.subarray(start, end);
+            if (oversized === null) {
+                if (pieceBytes + piece.length > BRIDGE_MAX_FRAME_BYTES) {
+                    const head = Buffer.concat([...pieces, piece.subarray(0, 64)]).subarray(0, 64).toString("latin1");
+                    const match = /^\{"id":(\d{1,15}),/.exec(head);
+                    oversized = { id: match ? frameId(Number(match[1])) : null };
+                    pieces = [];
+                    pieceBytes = 0;
+                } else if (piece.length) {
+                    pieces.push(Buffer.from(piece));
+                    pieceBytes += piece.length;
+                }
+            }
+            if (newline === -1) break;
+            if (oversized !== null) {
+                refuse(oversized.id, 413, `an endpoint frame may be at most ${BRIDGE_MAX_FRAME_BYTES} bytes`);
+                oversized = null;
+            } else {
+                const line = Buffer.concat(pieces);
+                pieces = [];
+                pieceBytes = 0;
+                try { handle(line); } catch (error) { refuse(null, 500, `the frame could not be handled (${errorText(error)})`); }
+            }
+            start = newline + 1;
+        }
+    });
+    channel.on("error", () => { /* the script closed its end; close() tears the bridge down */ });
+    return {
+        close() {
+            if (closed) return;
+            closed = true;
+            for (const request of inflight) request.destroy();
+            inflight.clear();
+            pieces = [];
+            channel.destroy();
+        },
+    };
+}
+
 /**
  * Run one script node as a child process on this worker: a Node ES module on
  * the worker's own Node, with the permission model (file reads and writes in
@@ -536,26 +751,35 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
 
     let workDir: string;
     let endpoint: string;
+    /** Scrubbed runs: the endpoint's private Unix socket (in endpointDir, outside the work folder), bridged to the script's fd 4. */
+    let endpointSocket: string | null = null;
+    let endpointDir: string | null = null;
     if (scrub) {
-        // WO-DEV-7: the loopback port is out of reach from the script's network namespace, so the endpoint is a Unix
-        // socket in its own (0700) work folder. The bearer token is still checked.
+        // WO-DEV-7 / WO-SEC-9: the loopback port is out of reach from the script's network namespace, and the script may
+        // not create Unix sockets (seccomp), so its endpoint is an inherited pipe (fd 4) that this process bridges to the
+        // HTTP endpoint listening on a Unix socket in a private (0700) folder outside the work folder, named in no
+        // Landlock rule. The bearer token is still checked by the endpoint.
         workDir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-script-"));
-        const socketPath = path.join(workDir, SCRUBBED_SOCKET_NAME);
         try {
+            endpointDir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-endpoint-"));
+            fs.chmodSync(endpointDir, 0o700);
+            const socketPath = path.join(endpointDir, "endpoint.sock");
             if (Buffer.byteLength(socketPath) > 100) {
-                throw new ScriptSandboxUnavailableError(`the script's socket path is too long (${Buffer.byteLength(socketPath)} bytes); use a shorter temp folder`);
+                throw new ScriptSandboxUnavailableError(`the script's endpoint socket path is too long (${Buffer.byteLength(socketPath)} bytes); use a shorter temp folder`);
             }
             await new Promise<void>((resolve, reject) => {
                 server.once("error", reject);
                 server.listen(socketPath, () => resolve());
             });
             fs.chmodSync(socketPath, 0o600);
+            endpointSocket = socketPath;
         } catch (error) {
             server.close();
             fs.rmSync(workDir, { recursive: true, force: true });
+            if (endpointDir) fs.rmSync(endpointDir, { recursive: true, force: true });
             throw error;
         }
-        endpoint = `unix:${socketPath}`;
+        endpoint = SCRUBBED_ENDPOINT;
     } else {
         await new Promise<void>((resolve, reject) => {
             server.once("error", reject);
@@ -566,25 +790,29 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
         endpoint = `http://127.0.0.1:${port}`;
     }
 
+    let boundaryCleanup: (() => void) | null = null;
     try {
-        // Security item 3: the Node permission model is not an OS boundary. A scrubbed script also runs under Landlock
-        // (setpriv inside the unshare'd namespace), confirmed for this work folder by a preflight before anything of the
-        // script is written or started; no confirmation refuses this run (never an unsandboxed fallback).
-        let boundary: ScriptFsBoundary | null = null;
-        if (scrub) {
-            const confirmed = await confirmScriptFsBoundary(unshare!, workDir, executable);
-            if (!confirmed.ok) throw new ScriptSandboxUnavailableError(`${SCRIPT_FS_BOUNDARY_UNAVAILABLE_MESSAGE}. ${confirmed.reason}`);
-            boundary = confirmed.boundary;
-        }
-        const scriptPath = path.join(workDir, "script.mjs");
-        fs.writeFileSync(scriptPath, `${SCRIPT_PRELUDE}\n${node.source}\n`, { mode: 0o600 });
-
         let env: Record<string, string> = {};
         if (scrub) {
             env = buildScrubbedScriptEnv({ workDir, endpoint, token, sessionId: request.sessionId, nodeId: node.id });
             const problem = scrubbedEnvProblem(env);
             if (problem !== null) throw new ScriptSandboxUnavailableError(`the script's environment was refused: ${problem}`);
-        } else {
+        }
+        // Security item 3: the Node permission model is not an OS boundary. A scrubbed script also runs under Landlock and a
+        // seccomp filter (setpriv inside the unshare'd namespace), confirmed for this work folder (with the script's own
+        // environment) by a preflight before anything of the script is written or started; no confirmation refuses this run
+        // (never an unsandboxed fallback).
+        let boundary: ScriptFsBoundary | null = null;
+        if (scrub) {
+            const confirmed = await confirmScriptFsBoundary(unshare!, workDir, executable, { env });
+            if (!confirmed.ok) throw new ScriptSandboxUnavailableError(`${SCRIPT_FS_BOUNDARY_UNAVAILABLE_MESSAGE}. ${confirmed.reason}`);
+            boundary = confirmed.boundary;
+            boundaryCleanup = confirmed.cleanup;
+        }
+        const scriptPath = path.join(workDir, "script.mjs");
+        fs.writeFileSync(scriptPath, `${SCRIPT_PRELUDE}\n${node.source}\n`, { mode: 0o600 });
+
+        if (!scrub) {
             for (const key of INHERITED_ENV) {
                 if (process.env[key] !== undefined) env[key] = process.env[key]!;
             }
@@ -609,7 +837,7 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
         let command = executable;
         let commandArgs = args;
         if (scrub) {
-            const problem = scrubbedPermissionProblem(args, workDir, ["script.mjs", SCRUBBED_SOCKET_NAME]);
+            const problem = scrubbedPermissionProblem(args, workDir, ["script.mjs"]);
             if (problem !== null) throw new ScriptSandboxUnavailableError(`the script's file permissions were refused: ${problem}`);
             if (!boundary) throw new ScriptSandboxUnavailableError(`${SCRIPT_FS_BOUNDARY_UNAVAILABLE_MESSAGE}. The boundary was not confirmed.`);
             ({ command, args: commandArgs } = boundedSpawn(unshare!, boundary, args));
@@ -634,14 +862,17 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
                 const child = spawn(command, commandArgs, {
                     cwd: workDir,
                     env,
-                    stdio: ["pipe", "pipe", "pipe", "pipe"],
+                    // fd 3: the failure pipe; fd 4 (scrubbed runs): the endpoint pipe.
+                    stdio: scrub ? ["pipe", "pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "pipe"],
                     windowsHide: true,
                     detached: groupLeader,
                 });
-                if (!child.stdin || !child.stdout || !child.stderr || !child.stdio[3]) {
+                const endpointPipe = scrub ? child.stdio[SCRUBBED_ENDPOINT_FD] as Duplex | null | undefined : null;
+                if (!child.stdin || !child.stdout || !child.stderr || !child.stdio[3] || (scrub && (!endpointPipe || !endpointSocket))) {
                     child.kill("SIGKILL");
                     throw new WorkflowExecutionError(`Script state '${node.id}' did not open its standard streams.`);
                 }
+                const bridge = scrub ? bridgeEndpointPipe(endpointPipe!, endpointSocket!) : null;
                 const stop = () => {
                     acceptingToolCalls = false;
                     const tree = killProcessTree(child.pid);
@@ -669,6 +900,8 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
                 const settle = () => {
                     clearTimeout(timer);
                     if (cancelWatch) clearInterval(cancelWatch);
+                    // The script is gone (every stdio, its endpoint pipe included, has closed): tear the bridge down.
+                    bridge?.close();
                 };
                 child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
                 child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
@@ -787,5 +1020,7 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
         server.close();
         server.closeAllConnections?.();
         fs.rmSync(workDir, { recursive: true, force: true });
+        if (endpointDir) fs.rmSync(endpointDir, { recursive: true, force: true });
+        boundaryCleanup?.();
     }
 }

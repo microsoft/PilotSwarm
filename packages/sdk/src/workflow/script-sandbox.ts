@@ -3,7 +3,7 @@
  * identity or any worker credential. A script whose Workflow session is in an identity tree (getSessionIdentity mode
  * "user") runs credential-scrubbed: an environment built only from a short allowlist (then checked against a credential
  * denylist), file access only to its fresh work folder, and a private network namespace (`unshare --net`) with no route
- * to the instance-metadata token endpoint or anything else; it reaches PilotSwarm through a Unix socket in its folder.
+ * to the instance-metadata token endpoint or anything else; it reaches PilotSwarm only through an inherited pipe (fd 4).
  * When it needs auth it must run as the user, and no user-token broker exists yet, so a credential request fails closed
  * (IDENTITY_USER_AUTH_UNAVAILABLE); it never falls back to the worker's identity.
  *
@@ -12,11 +12,19 @@
  * not an OS boundary, so a scrubbed script also runs under a kernel-enforced Landlock file boundary (util-linux setpriv,
  * inside the unshare'd namespace), confirmed by a per-run preflight before the script starts; no confirmation, no run.
  *
+ * WO-SEC-9 item 3: Landlock is pinned to a minimum ABI (MIN_LANDLOCK_ABI, no weaker retry); a seccomp filter (loaded by
+ * setpriv) refuses AF_UNIX sockets and io_uring, since Landlock below ABI 6 does not stop connect() to a Unix socket
+ * outside the folder; and the preflight, run under the same command and environment, must also be denied the host's
+ * sensitive targets (federated token, /var/run/secrets, CSI secret mounts, /proc of the worker and of pid 1), both Unix
+ * sockets, and must see no credential-shaped environment variable name.
+ *
  * This module holds the pure checks, the once-per-process network-namespace probe and the per-run file-boundary
  * preflight (exported for tests).
  */
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
@@ -114,7 +122,12 @@ export const SCRUBBED_INHERITED_ENV = ["PATH", "LANG", "LC_ALL", "TZ"] as const;
 export const SCRIPT_RUN_ENV_KEYS = ["PILOTSWARM_WORKFLOW_ENDPOINT", "PILOTSWARM_WORKFLOW_TOKEN", "PILOTSWARM_WORKFLOW_SESSION_ID",
     "PILOTSWARM_WORKFLOW_NODE_ID"] as const;
 
-const CREDENTIAL_KEY_PREFIX = /^(AZURE_|AWS_|GOOGLE_|GCE_|ARM_|MSI_|IDENTITY_|KUBE|PG|DATABASE_URL|COPILOT_|GITHUB_|GH_|ACTIONS_|SSH_|NPM_TOKEN)/i;
+const CREDENTIAL_KEY_PREFIX = /^(AZURE_|AWS_|GOOGLE_|GCE_|ARM_|MSI|IDENTITY_|KUBE|PG|DATABASE_URL|COPILOT_|GITHUB_|GH_|ACTIONS_|SSH_|NPM_TOKEN)/i;
+/**
+ * WO-SEC-9: environment variable names that must never reach a scrubbed script (or its preflight): checked by
+ * scrubbedEnvProblem, dropped by buildScrubbedScriptEnv, and reported (names only) by the preflight from inside the sandbox.
+ */
+export const SCRIPT_ENV_LEAK_PATTERN = /^(AZURE_|PG|IDENTITY_|MSI|KUBE|AWS_|GOOGLE_|ARM_|ACTIONS_|GITHUB_TOKEN)/i;
 const CREDENTIAL_KEY_WORD = /(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|CONNECTION_?STRING|_KEY$)/i;
 /** Worker variables naming credential files: no scrubbed value may name them. */
 const CREDENTIAL_PATH_VARIABLES = ["AZURE_FEDERATED_TOKEN_FILE", "KUBECONFIG"] as const;
@@ -144,6 +157,9 @@ export function buildScrubbedScriptEnv(input: ScrubbedEnvInput, workerEnv: Recor
         PILOTSWARM_WORKFLOW_SESSION_ID: input.sessionId,
         PILOTSWARM_WORKFLOW_NODE_ID: input.nodeId,
     });
+    for (const key of Object.keys(env)) {
+        if (SCRIPT_ENV_LEAK_PATTERN.test(key)) delete env[key];
+    }
     return env;
 }
 
@@ -156,6 +172,7 @@ export function scrubbedEnvProblem(env: Record<string, string | undefined>, work
     const runKeys = new Set<string>(SCRIPT_RUN_ENV_KEYS);
     for (const key of Object.keys(env)) {
         if (/^PILOTSWARM_/i.test(key) && !runKeys.has(key)) return `environment variable ${key} is not one of the run's variables`;
+        if (SCRIPT_ENV_LEAK_PATTERN.test(key)) return `environment variable ${key} may carry a credential`;
         if (key === "PILOTSWARM_WORKFLOW_TOKEN") continue;
         if (CREDENTIAL_KEY_PREFIX.test(key) || CREDENTIAL_KEY_WORD.test(key)) return `environment variable ${key} may carry a credential`;
     }
@@ -180,7 +197,7 @@ const WORK_DIR_PREFIX = "pilotswarm-script-";
 /**
  * Why `nodeArgs` (the node flags and script path) or `workDir` breaks the scrubbed file rules, or null: --permission on,
  * file reads and writes only of the fresh work folder (a 0700 folder this process owns, directly under os.tmpdir(), holding
- * only the script and the socket), and no child-process, worker, addon or WASI grant.
+ * only the script: a scrubbed script's endpoint is an inherited pipe, never a socket in its folder), and no child-process, worker, addon or WASI grant.
  */
 export function scrubbedPermissionProblem(nodeArgs: readonly string[], workDir: string, allowedEntries: readonly string[]): string | null {
     // Node's permission model is always required; the kernel (Landlock) boundary is required on top of it, never instead.
@@ -293,7 +310,10 @@ export interface ScriptSandboxTestOptions {
     unshare?: string;
     /** The setpriv to use instead of SETPRIV_CANDIDATES (a path that is not there refuses the run). */
     setpriv?: string;
-    /** Replaces the preflight child: its answer is judged exactly as the real child's report is. */
+    /**
+     * Replaces the preflight child: its answer is judged exactly as the real child's report is. A thrown error whose
+     * `setprivRefused` is true stands for setpriv refusing the Landlock rules (an ABI below MIN_LANDLOCK_ABI).
+     */
     preflight?: (input: ScriptFsPreflightInput) => Promise<unknown>;
 }
 
@@ -321,38 +341,61 @@ export async function scriptSandboxAvailable(): Promise<ScriptSandboxProbeResult
     return result;
 }
 
-// ─── File boundary (Landlock) ───
+// ─── File boundary (Landlock) and socket boundary (seccomp) ───
 
 /** Where setpriv (util-linux) is looked for (never through the environment's PATH). */
 export const SETPRIV_CANDIDATES = ["/usr/bin/setpriv", "/bin/setpriv"] as const;
 export const SCRIPT_FS_BOUNDARY_UNAVAILABLE_MESSAGE = `${IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE}: cannot confirm a kernel-enforced file `
     + "boundary for the script (Landlock file isolation via setpriv unavailable)";
+/**
+ * WO-SEC-9: the minimum Landlock ABI a scrubbed run needs (3: truncate is handled, so a script cannot truncate a file
+ * outside its folder). The rules always handle truncate; a kernel or setpriv that refuses them refuses the run (no retry
+ * with weaker rules).
+ */
+export const MIN_LANDLOCK_ABI = 3;
 const PREFLIGHT_TIMEOUT_MS = 10_000;
-const PREFLIGHT_OUTPUT_BYTES = 8 * 1024;
+const PREFLIGHT_OUTPUT_BYTES = 64 * 1024;
 /** The file the preflight writes, reads and removes in the work folder. */
 export const SCRIPT_PREFLIGHT_FILE = ".pilotswarm-preflight";
 /** System files the preflight must be denied (the first that exists is used). */
 const PREFLIGHT_REFERENCE_FILES = ["/etc/passwd", "/etc/hostname"] as const;
 
 const SYSTEM_EXEC = "execute,read-file,read-dir";
-const WORK_DIR_ACCESS = ["read-file", "read-dir", "write-file", "make-reg", "make-dir", "make-sock", "remove-file", "remove-dir"] as const;
-/** Needs Landlock ABI >= 3 (and a setpriv that knows it); dropped when setpriv refuses it. */
-const WORK_DIR_TRUNCATE = "truncate";
+/** Full access beneath the work folder; truncate needs Landlock ABI >= MIN_LANDLOCK_ABI (3). */
+const WORK_DIR_ACCESS = ["read-file", "read-dir", "write-file", "make-reg", "make-dir", "make-sock", "remove-file", "remove-dir", "truncate"] as const;
 
-/** The Landlock boundary a scrubbed script runs under: setpriv, the node it runs (a real path) and the rules. */
+/** The boundary a scrubbed script runs under: setpriv, the node it runs (a real path), the Landlock rules and the seccomp filter file. */
 export interface ScriptFsBoundary {
     setpriv: string;
     node: string;
     rules: string[];
+    /** The seccomp filter setpriv loads (a parent-owned file outside the work folder; see buildScriptSeccompFilter). */
+    seccompFilter: string;
+}
+
+/** A host path the preflight must be denied: a file is read, a dir is listed. Paths only, never contents. */
+export interface ScriptSensitiveTarget {
+    path: string;
+    kind: "file" | "dir";
 }
 
 export interface ScriptFsPreflightInput extends ScriptFsBoundary {
     unshare: string;
     workDir: string;
     referenceFile: string;
+    /** The scrubbed environment the script gets (the preflight runs with exactly this). */
+    env: Record<string, string>;
+    /** Sensitive host paths that exist on this host; each must be denied (EACCES/EPERM). */
+    sensitiveTargets: ScriptSensitiveTarget[];
+    /** A listening pathname Unix socket outside the work folder; connecting must be denied. */
+    socketPath: string;
+    /** A listening abstract Unix socket name (without the leading NUL); connecting must be denied. */
+    abstractSocket: string;
 }
 
-export type ScriptFsBoundaryResult = { ok: true; boundary: ScriptFsBoundary } | { ok: false; reason: string };
+export type ScriptFsBoundaryResult =
+    | { ok: true; boundary: ScriptFsBoundary; /** Removes the seccomp filter's private folder (call when the run ends). */ cleanup: () => void }
+    | { ok: false; reason: string };
 
 /** A path a Landlock rule may name: absolute, and free of the rule syntax's ':' and ',' (and of control characters). */
 function ruleSafePath(value: string): boolean {
@@ -366,9 +409,10 @@ function isUnderUsr(real: string): boolean {
 /**
  * The Landlock rules of a scrubbed run, or why there are none: execute+read of /usr (and of /lib, /lib64, /bin, /sbin
  * where they are real folders outside /usr, and of the node's own folder when it is outside /usr), read of /etc/ssl,
- * /dev/null read+write, /dev/urandom read, and full access beneath the work folder only. A path with ':' or ',' is refused.
+ * /dev/null read+write, /dev/urandom read, and full access (truncate included: Landlock ABI >= MIN_LANDLOCK_ABI) beneath
+ * the work folder only. A path with ':' or ',' is refused.
  */
-export function scriptLandlockRules(workDir: string, node: string, options: { truncate?: boolean } = {}): { rules: string[] } | { problem: string } {
+export function scriptLandlockRules(workDir: string, node: string): { rules: string[] } | { problem: string } {
     if (!ruleSafePath(workDir)) return { problem: "the work folder's path cannot be named in a Landlock rule (it has ':' or ',')" };
     const rules: string[] = [];
     const add = (access: string, target: string): string | null => {
@@ -395,58 +439,276 @@ export function scriptLandlockRules(workDir: string, node: string, options: { tr
         const problem = add(access, target);
         if (problem) return { problem };
     }
-    const workAccess = options.truncate === false ? [...WORK_DIR_ACCESS] : [...WORK_DIR_ACCESS, WORK_DIR_TRUNCATE];
-    const problem = add(workAccess.join(","), workDir);
+    const problem = add(WORK_DIR_ACCESS.join(","), workDir);
     if (problem) return { problem };
     return { rules };
 }
 
-/** The command and arguments that run `nodeArgs` on the boundary's node in a new user and network namespace under Landlock. */
-export function boundedSpawn(unshare: string, boundary: ScriptFsBoundary, nodeArgs: readonly string[]): { command: string; args: string[] } {
-    return {
-        command: unshare,
-        args: ["--net", "--map-root-user", boundary.setpriv, "--no-new-privs", "--landlock-access", "fs",
-            ...boundary.rules.flatMap(rule => ["--landlock-rule", rule]), boundary.node, ...nodeArgs],
-    };
+// classic BPF opcodes and seccomp return values
+const BPF_LD_W_ABS = 0x20;
+const BPF_JEQ_K = 0x15;
+const BPF_JGE_K = 0x35;
+const BPF_RET_K = 0x06;
+const SECCOMP_RET_KILL_PROCESS = 0x80000000;
+const SECCOMP_RET_ALLOW = 0x7fff0000;
+const SECCOMP_RET_ERRNO_EACCES = 0x00050000 | 13;
+const X32_SYSCALL_BIT = 0x40000000;
+const NR_IO_URING_SETUP = 425;
+const AF_UNIX = 1;
+/** seccomp_data offsets: nr (0), arch (4), args[0] (16; its low 32 bits on little-endian). */
+const SECCOMP_DATA_NR = 0;
+const SECCOMP_DATA_ARCH = 4;
+const SECCOMP_DATA_ARG0 = 16;
+const SECCOMP_ARCHES: Readonly<Record<string, { audit: number; socket: number; socketpair: number }>> = {
+    x64: { audit: 0xC000003E, socket: 41, socketpair: 53 },
+    arm64: { audit: 0xC00000B7, socket: 198, socketpair: 199 },
+};
+
+/**
+ * WO-SEC-9: the seccomp program (struct sock_filter[], little-endian) a scrubbed script runs under, or null when this
+ * architecture has none (the run is then refused): a foreign architecture or an x32 syscall kills the process;
+ * io_uring_setup, and socket/socketpair with domain AF_UNIX, fail EACCES; everything else is allowed. Landlock below ABI 6
+ * does not stop connect() to a pathname Unix socket outside the work folder; this does (pathname and abstract). The
+ * script's endpoint is an inherited pipe (fd 4), which needs no new socket.
+ */
+export function buildScriptSeccompFilter(arch: string = process.arch): Buffer | null {
+    if (!Object.hasOwn(SECCOMP_ARCHES, arch)) return null;
+    const known = SECCOMP_ARCHES[arch];
+    const program: Array<[number, number, number, number]> = [
+        /* 0 */ [BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_ARCH],
+        /* 1 */ [BPF_JEQ_K, 1, 0, known.audit],
+        /* 2 */ [BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS],
+        /* 3 */ [BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_NR],
+        /* 4 */ [BPF_JGE_K, 0, 1, X32_SYSCALL_BIT],
+        /* 5 */ [BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS],
+        /* 6 */ [BPF_JEQ_K, 5, 0, NR_IO_URING_SETUP], // -> 12
+        /* 7 */ [BPF_JEQ_K, 1, 0, known.socket], // -> 9
+        /* 8 */ [BPF_JEQ_K, 0, 2, known.socketpair], // else -> 11
+        /* 9 */ [BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_ARG0],
+        /* 10 */ [BPF_JEQ_K, 1, 0, AF_UNIX], // -> 12
+        /* 11 */ [BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW],
+        /* 12 */ [BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO_EACCES],
+    ];
+    const buffer = Buffer.alloc(program.length * 8);
+    program.forEach(([code, jt, jf, k], index) => {
+        buffer.writeUInt16LE(code, index * 8);
+        buffer.writeUInt8(jt, index * 8 + 2);
+        buffer.writeUInt8(jf, index * 8 + 3);
+        buffer.writeUInt32LE(k >>> 0, index * 8 + 4);
+    });
+    return buffer;
+}
+
+/** Write this architecture's filter into a fresh parent-owned folder outside any work folder (0755 dir, 0644 file). */
+function writeSeccompFilterFile(): { dir: string; file: string } | { problem: string } {
+    const filter = buildScriptSeccompFilter();
+    if (!filter) return { problem: `no seccomp filter exists for the ${process.arch} architecture` };
+    let dir: string | null = null;
+    try {
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-sandbox-"));
+        fs.chmodSync(dir, 0o755);
+        const file = path.join(dir, "filter.bpf");
+        fs.writeFileSync(file, filter, { mode: 0o644, flag: "wx" });
+        fs.chmodSync(file, 0o644);
+        if (!fs.readFileSync(file).equals(filter)) throw new Error("the written filter differs");
+        return { dir, file };
+    } catch (error) {
+        if (dir) fs.rmSync(dir, { recursive: true, force: true });
+        return { problem: `the seccomp filter could not be written (${error instanceof Error ? error.message : String(error)})` };
+    }
 }
 
 /**
- * Run (without Node's permission model) under the boundary: every read outside the work folder must be denied by the kernel,
- * and a file in the work folder must be writable, readable and removable. Prints one JSON report.
+ * The command and arguments that run `nodeArgs` on the boundary's node in a new user and network namespace under Landlock
+ * and the seccomp filter. No filter (or not an absolute path): throws ScriptSandboxUnavailableError.
+ */
+export function boundedSpawn(unshare: string, boundary: ScriptFsBoundary, nodeArgs: readonly string[]): { command: string; args: string[] } {
+    if (typeof boundary.seccompFilter !== "string" || !path.isAbsolute(boundary.seccompFilter)) {
+        throw new ScriptSandboxUnavailableError("the script's seccomp filter is missing, so its socket boundary cannot be applied");
+    }
+    return {
+        command: unshare,
+        args: ["--net", "--map-root-user", boundary.setpriv, "--no-new-privs", "--landlock-access", "fs",
+            ...boundary.rules.flatMap(rule => ["--landlock-rule", rule]), "--seccomp-filter", boundary.seccompFilter, boundary.node, ...nodeArgs],
+    };
+}
+
+// ─── Sensitive targets ───
+
+const DEFAULT_FEDERATED_TOKEN_FILE = "/var/run/secrets/azure/tokens/azure-identity-token";
+const SECRET_ROOTS = ["/var/run/secrets", "/run/secrets"] as const;
+const SECRET_FILES_MAX = 5;
+const SECRET_WALK_DEPTH = 4;
+const SENSITIVE_TARGETS_MAX = 64;
+const CSI_MOUNT = /secrets-store|csi/i;
+
+/**
+ * The sensitive host paths that exist here (paths only; nothing is read): the federated token file (the worker's
+ * AZURE_FEDERATED_TOKEN_FILE path, and the default one), /var/run/secrets and /run/secrets and up to 5 files beneath them,
+ * /mnt/secrets-store and every CSI / secrets-store mount, and /proc/<this worker>/environ|root and /proc/1/environ|root.
+ */
+export function collectSensitiveTargets(workerEnv: Record<string, string | undefined> = process.env): ScriptSensitiveTarget[] {
+    const targets = new Map<string, ScriptSensitiveTarget>();
+    const add = (target: string, hint?: "file" | "dir"): void => {
+        if (targets.size >= SENSITIVE_TARGETS_MAX || !path.isAbsolute(target) || targets.has(target)) return;
+        try { fs.lstatSync(target); } catch { return; }
+        let kind: "file" | "dir" = hint ?? "file";
+        if (!hint) { try { kind = fs.statSync(target).isDirectory() ? "dir" : "file"; } catch { /* unreadable: read it as a file */ } }
+        targets.set(target, { path: target, kind });
+    };
+    const federated = workerEnv.AZURE_FEDERATED_TOKEN_FILE;
+    if (typeof federated === "string" && federated.trim() !== "") add(path.resolve(federated));
+    add(DEFAULT_FEDERATED_TOKEN_FILE);
+    let files = 0;
+    const walk = (dir: string, depth: number): void => {
+        if (depth > SECRET_WALK_DEPTH || files >= SECRET_FILES_MAX) return;
+        let entries: fs.Dirent[];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const entry of entries) {
+            if (files >= SECRET_FILES_MAX) return;
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) { walk(full, depth + 1); continue; }
+            let isFile = entry.isFile();
+            if (entry.isSymbolicLink()) { try { isFile = fs.statSync(full).isFile(); } catch { isFile = false; } }
+            if (isFile && !targets.has(full)) { add(full, "file"); files += 1; }
+        }
+    };
+    for (const root of SECRET_ROOTS) {
+        add(root, "dir");
+        walk(root, 1);
+    }
+    add("/mnt/secrets-store", "dir");
+    try {
+        for (const line of fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n")) {
+            const fields = line.split(" ");
+            const dash = fields.indexOf("-");
+            if (dash < 6) continue;
+            const mountPoint = fields[4].replace(/\\([0-7]{3})/g, (_m, octal: string) => String.fromCharCode(parseInt(octal, 8)));
+            const fstype = fields[dash + 1] ?? "";
+            const source = fields[dash + 2] ?? "";
+            if (CSI_MOUNT.test(fstype) || CSI_MOUNT.test(source) || /secrets-store|kubernetes\.io~csi/i.test(mountPoint)) add(mountPoint, "dir");
+        }
+    } catch { /* no mountinfo: nothing to add */ }
+    for (const pid of [process.pid, 1]) {
+        add(`/proc/${pid}/environ`, "file");
+        add(`/proc/${pid}/root`, "dir");
+    }
+    return [...targets.values()];
+}
+
+// ─── Preflight ───
+
+/**
+ * Run (without Node's permission model) under the boundary, with the script's environment: every read outside the work
+ * folder must be denied by the kernel, a file in the work folder must be writable, readable and removable, every sensitive
+ * target must be denied, connecting to the pathname and abstract Unix sockets (and creating one) must be denied, and no
+ * credential-shaped variable name may be in its environment. Prints one JSON report (error codes and names, never contents).
  */
 const PREFLIGHT_CODE = `
 const fs = require("fs");
+const net = require("net");
 const path = require("path");
-const [workDir, referenceFile] = process.argv.slice(1);
+const spec = JSON.parse(process.argv[1]);
+const workDir = spec.workDir;
 const out = {};
-const attempt = (name, fn) => { try { fn(); out[name] = "visible"; } catch (error) { out[name] = String((error && error.code) || error); } };
+const codeOf = error => String((error && error.code) || error);
+const attempt = (name, fn) => { try { fn(); out[name] = "visible"; } catch (error) { out[name] = codeOf(error); } };
 attempt("root", () => fs.readdirSync("/"));
-attempt("file", () => fs.readFileSync(referenceFile));
+attempt("file", () => fs.readFileSync(spec.referenceFile));
 attempt("parent", () => fs.readdirSync(path.dirname(workDir)));
 attempt("environ", () => fs.readFileSync("/proc/self/environ"));
 const probe = path.join(workDir, ${JSON.stringify(SCRIPT_PREFLIGHT_FILE)});
 try {
     fs.writeFileSync(probe, "pilotswarm", { flag: "wx", mode: 0o600 });
     out.write = fs.readFileSync(probe, "utf8") === "pilotswarm" ? "ok" : "mismatch";
-} catch (error) { out.write = String((error && error.code) || error); }
-try { fs.unlinkSync(probe); } catch (error) { out.write = "cleanup " + String((error && error.code) || error); }
-process.stdout.write(JSON.stringify(out));
+} catch (error) { out.write = codeOf(error); }
+try { fs.unlinkSync(probe); } catch (error) { out.write = "cleanup " + codeOf(error); }
+out.targets = {};
+for (const target of spec.targets) {
+    try {
+        if (target.kind === "dir") fs.readdirSync(target.path);
+        else {
+            const fd = fs.openSync(target.path, "r");
+            try { fs.readSync(fd, Buffer.alloc(1), 0, 1, null); } finally { fs.closeSync(fd); }
+        }
+        out.targets[target.path] = "visible";
+    } catch (error) { out.targets[target.path] = codeOf(error); }
+}
+out.envLeak = Object.keys(process.env).filter(key => ${SCRIPT_ENV_LEAK_PATTERN.toString()}.test(key));
+const connectTo = where => new Promise(resolve => {
+    let socket;
+    try { socket = net.connect({ path: where }); } catch (error) { resolve(codeOf(error)); return; }
+    const timer = setTimeout(() => { socket.destroy(); resolve("timeout"); }, 3000);
+    socket.on("connect", () => { clearTimeout(timer); socket.destroy(); resolve("connected"); });
+    socket.on("error", error => { clearTimeout(timer); resolve(codeOf(error)); });
+});
+const create = () => new Promise(resolve => {
+    try {
+        const server = net.createServer();
+        server.on("error", error => resolve(codeOf(error)));
+        server.listen("\\0" + spec.abstractSocket + "-create", () => { server.close(); resolve("created"); });
+    } catch (error) { resolve(codeOf(error)); }
+});
+(async () => {
+    out.sockets = { pathname: await connectTo(spec.socketPath), abstract: await connectTo("\\0" + spec.abstractSocket), create: await create() };
+    process.stdout.write(JSON.stringify(out));
+})();
 `;
+
+/** The command, arguments and environment of the preflight child (the same unshare + setpriv + seccomp command as the script). */
+export function preflightCommand(input: ScriptFsPreflightInput): { command: string; args: string[]; env: Record<string, string> } {
+    const spec = JSON.stringify({ workDir: input.workDir, referenceFile: input.referenceFile, targets: input.sensitiveTargets,
+        socketPath: input.socketPath, abstractSocket: input.abstractSocket });
+    const { command, args } = boundedSpawn(input.unshare, input, ["-e", PREFLIGHT_CODE, spec]);
+    return { command, args, env: { ...input.env } };
+}
 
 const KERNEL_DENIAL = new Set(["EACCES", "EPERM"]);
 
-/** Why a preflight report does not confirm the boundary, or null. */
-export function fsBoundaryPreflightProblem(report: unknown): string | null {
+function answerText(value: unknown): string {
+    return JSON.stringify(String(value ?? "no answer")).slice(0, 60);
+}
+
+/**
+ * Why a preflight report does not confirm the boundary, or null. Every one of `expectedTargets` (and any other target the
+ * report names) must be denied by the kernel (EACCES/EPERM: ENOENT, a Node denial or no answer fail), as must listing /,
+ * reading a system file, listing the work folder's parent, connecting to the pathname and abstract sockets and creating
+ * a socket; the environment file must not be readable, the work folder must be writable and envLeak must be empty.
+ */
+export function fsBoundaryPreflightProblem(report: unknown, expectedTargets: ReadonlyArray<string | ScriptSensitiveTarget> = []): string | null {
     if (report === null || typeof report !== "object" || Array.isArray(report)) return "the preflight gave no report";
     const r = report as Record<string, unknown>;
     const checks: Array<[string, string]> = [["root", "listing /"], ["file", "reading a system file"], ["parent", "listing the work folder's parent"]];
     for (const [key, what] of checks) {
         if (typeof r[key] !== "string" || !KERNEL_DENIAL.has(r[key] as string)) {
-            return `${what} was not denied by the kernel (${JSON.stringify(String(r[key] ?? "no answer")).slice(0, 60)})`;
+            return `${what} was not denied by the kernel (${answerText(r[key])})`;
         }
     }
     if (r.environ === "visible" || typeof r.environ !== "string") return "the process environment file was readable";
-    if (r.write !== "ok") return `the work folder was not writable (${JSON.stringify(String(r.write ?? "no answer")).slice(0, 60)})`;
+    if (r.write !== "ok") return `the work folder was not writable (${answerText(r.write)})`;
+    const targets = r.targets;
+    if (targets === null || typeof targets !== "object" || Array.isArray(targets)) return "the preflight did not report its sensitive-target checks";
+    const answers = targets as Record<string, unknown>;
+    const expected = expectedTargets.map(target => typeof target === "string" ? target : target.path);
+    for (const target of [...expected, ...Object.keys(answers)]) {
+        const answer = Object.hasOwn(answers, target) ? answers[target] : undefined;
+        if (typeof answer !== "string" || !KERNEL_DENIAL.has(answer)) {
+            return `the sensitive target ${JSON.stringify(target).slice(0, 200)} was not denied by the kernel (${answerText(answer)})`;
+        }
+    }
+    const sockets = r.sockets;
+    if (sockets === null || typeof sockets !== "object" || Array.isArray(sockets)) return "the preflight did not report its Unix socket checks";
+    const socketChecks: Array<[string, string]> = [["pathname", "connecting to a pathname Unix socket outside the work folder"],
+        ["abstract", "connecting to an abstract Unix socket"], ["create", "creating a Unix socket"]];
+    for (const [key, what] of socketChecks) {
+        const answer = (sockets as Record<string, unknown>)[key];
+        if (typeof answer !== "string" || !KERNEL_DENIAL.has(answer)) return `${what} was not denied by the kernel (${answerText(answer)})`;
+    }
+    if (!Array.isArray(r.envLeak)) return "the preflight did not report its environment check";
+    if (r.envLeak.length) {
+        const names = r.envLeak.map(name => String(name).replace(/[^A-Za-z0-9_]/g, "?").slice(0, 64)).slice(0, 10);
+        return `credential-shaped environment variable names reached the sandbox (${names.join(", ")})`;
+    }
     return null;
 }
 
@@ -464,13 +726,16 @@ function findSetpriv(): string | null {
 type PreflightRun = { report: unknown } | { failed: string; setprivRefused: boolean };
 
 function runPreflightChild(input: ScriptFsPreflightInput): Promise<PreflightRun> {
-    const { command, args } = boundedSpawn(input.unshare, input, ["-e", PREFLIGHT_CODE, input.workDir, input.referenceFile]);
+    let prepared: ReturnType<typeof preflightCommand>;
+    try { prepared = preflightCommand(input); }
+    catch (error) { return Promise.resolve({ failed: error instanceof Error ? error.message : String(error), setprivRefused: false }); }
+    const { command, args, env } = prepared;
     return new Promise<PreflightRun>(resolve => {
         let settled = false;
         const done = (result: PreflightRun) => { if (!settled) { settled = true; resolve(result); } };
         let child: ReturnType<typeof spawn>;
         try {
-            child = spawn(command, args, { env: {}, cwd: "/", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: PREFLIGHT_TIMEOUT_MS, killSignal: "SIGKILL" });
+            child = spawn(command, args, { env, cwd: "/", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: PREFLIGHT_TIMEOUT_MS, killSignal: "SIGKILL" });
         } catch (error) {
             done({ failed: `the preflight did not start (${error instanceof Error ? error.message : String(error)})`, setprivRefused: false });
             return;
@@ -486,22 +751,55 @@ function runPreflightChild(input: ScriptFsPreflightInput): Promise<PreflightRun>
                 return;
             }
             const said = stderr.trim().split("\n").slice(0, 2).join(" ").slice(0, 300);
+            const fromSetpriv = /^setpriv:/m.test(stderr);
             done({
                 failed: `the preflight failed (${signal ? `signal ${signal}` : `exit ${String(code)}`}${said ? `: ${said}` : ""})`,
-                setprivRefused: /^setpriv:/m.test(stderr) && /landlock/i.test(stderr),
+                setprivRefused: fromSetpriv && (/landlock/i.test(stderr) || (/EINVAL|Invalid argument/.test(stderr) && !/seccomp/i.test(stderr))),
             });
         });
     });
 }
 
+/** The preflight's two listening Unix sockets (a pathname one in a private folder, and an abstract one). */
+async function openPreflightSockets(): Promise<{ socketPath: string; abstractSocket: string; accepted: () => boolean; close: () => void }> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-probe-"));
+    fs.chmodSync(dir, 0o700);
+    const socketPath = path.join(dir, "probe.sock");
+    const abstractSocket = `pilotswarm-preflight-${randomBytes(12).toString("hex")}`;
+    let connections = 0;
+    const servers: net.Server[] = [];
+    const close = () => {
+        for (const server of servers) server.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    };
+    try {
+        if (Buffer.byteLength(socketPath) > 100) throw new Error(`the preflight's socket path is too long (${Buffer.byteLength(socketPath)} bytes)`);
+        for (const where of [socketPath, `\0${abstractSocket}`]) {
+            const server = net.createServer(socket => { connections += 1; socket.destroy(); });
+            servers.push(server);
+            await new Promise<void>((resolve, reject) => {
+                server.once("error", reject);
+                server.listen(where, () => { server.off("error", reject); resolve(); });
+            });
+            server.on("error", () => { /* judged by the report */ });
+        }
+    } catch (error) {
+        close();
+        throw error;
+    }
+    return { socketPath, abstractSocket, accepted: () => connections > 0, close };
+}
+
 /**
- * Per run (never cached): confirm that a scrubbed script in `workDir` runs under a kernel-enforced file boundary, and
- * return that boundary. A preflight node under the same unshare + setpriv Landlock rules (without Node's permission model)
- * must be denied (EACCES/EPERM) listing /, reading a system file and listing the work folder's parent, and must write and
- * read a file in the work folder. No setpriv, no Landlock, not Linux, or anything visible: not ok (the run is refused).
- * When setpriv refuses the truncate access (Landlock ABI < 3), the rules are tried once more without it.
+ * Per run (never cached): confirm that a scrubbed script in `workDir` runs under a kernel-enforced file and socket boundary,
+ * and return that boundary (with a cleanup for its seccomp filter's folder). A preflight node under the same unshare +
+ * setpriv Landlock rules + seccomp filter, with the script's scrubbed environment (`options.env`; built here when absent)
+ * and without Node's permission model, must pass fsBoundaryPreflightProblem against this host's sensitive targets. Landlock
+ * is pinned to MIN_LANDLOCK_ABI: when setpriv refuses the rules there is no retry; the run is refused. No setpriv, no
+ * Landlock, no seccomp filter for this architecture, not Linux, or anything visible: not ok (the run is refused).
  */
-export async function confirmScriptFsBoundary(unshare: string, workDir: string, execPath: string = process.execPath): Promise<ScriptFsBoundaryResult> {
+export async function confirmScriptFsBoundary(unshare: string, workDir: string, execPath: string = process.execPath,
+    options: { env?: Record<string, string> } = {}): Promise<ScriptFsBoundaryResult> {
     if (process.platform !== "linux") return { ok: false, reason: `Landlock is not available on ${process.platform}` };
     const setpriv = findSetpriv();
     if (!setpriv) return { ok: false, reason: `setpriv (util-linux) is not installed (looked for ${(testOptions.setpriv !== undefined ? [testOptions.setpriv] : SETPRIV_CANDIDATES).join(", ")})` };
@@ -509,26 +807,52 @@ export async function confirmScriptFsBoundary(unshare: string, workDir: string, 
     try { node = fs.realpathSync(execPath); } catch { return { ok: false, reason: "this worker's node cannot be resolved" }; }
     const referenceFile = PREFLIGHT_REFERENCE_FILES.find(file => fs.existsSync(file));
     if (!referenceFile) return { ok: false, reason: `no reference file (${PREFLIGHT_REFERENCE_FILES.join(" or ")}) to confirm the boundary with` };
-    let lastFailure = "the preflight did not run";
-    for (const truncate of [true, false]) {
-        const planned = scriptLandlockRules(workDir, node, { truncate });
-        if ("problem" in planned) return { ok: false, reason: planned.problem };
-        const input: ScriptFsPreflightInput = { setpriv, node, rules: planned.rules, unshare, workDir, referenceFile };
+    const planned = scriptLandlockRules(workDir, node);
+    if ("problem" in planned) return { ok: false, reason: planned.problem };
+    const env = options.env ? { ...options.env } : buildScrubbedScriptEnv({ workDir, endpoint: "fd:4", token: randomBytes(32).toString("hex"),
+        sessionId: "preflight", nodeId: "preflight" });
+    const envProblem = scrubbedEnvProblem(env);
+    if (envProblem) return { ok: false, reason: `the preflight's environment was refused: ${envProblem}` };
+    const filter = writeSeccompFilterFile();
+    if ("problem" in filter) return { ok: false, reason: filter.problem };
+    const cleanup = () => fs.rmSync(filter.dir, { recursive: true, force: true });
+    const refuse = (reason: string): ScriptFsBoundaryResult => { cleanup(); return { ok: false, reason }; };
+    try {
+        const boundary: ScriptFsBoundary = { setpriv, node, rules: planned.rules, seccompFilter: filter.file };
+        const sensitiveTargets = collectSensitiveTargets();
+        let sockets: Awaited<ReturnType<typeof openPreflightSockets>>;
+        try { sockets = await openPreflightSockets(); }
+        catch (error) { return refuse(`the preflight's sockets could not be opened (${error instanceof Error ? error.message : String(error)})`); }
         let ran: PreflightRun;
-        if (testOptions.preflight) {
-            try { ran = { report: await testOptions.preflight(input) }; }
-            catch (error) { ran = { failed: `the preflight failed (${error instanceof Error ? error.message : String(error)})`, setprivRefused: false }; }
-        } else {
-            ran = await runPreflightChild(input);
+        let accepted: boolean;
+        try {
+            const input: ScriptFsPreflightInput = { ...boundary, unshare, workDir, referenceFile, env, sensitiveTargets,
+                socketPath: sockets.socketPath, abstractSocket: sockets.abstractSocket };
+            if (testOptions.preflight) {
+                try { ran = { report: await testOptions.preflight(input) }; }
+                catch (error) {
+                    ran = { failed: `the preflight failed (${error instanceof Error ? error.message : String(error)})`,
+                        setprivRefused: (error as { setprivRefused?: unknown } | null)?.setprivRefused === true };
+                }
+            } else {
+                ran = await runPreflightChild(input);
+            }
+        } finally {
+            accepted = sockets.accepted();
+            sockets.close();
         }
         if ("report" in ran) {
-            const problem = fsBoundaryPreflightProblem(ran.report);
-            if (problem) return { ok: false, reason: `the file-boundary preflight did not confirm it: ${problem}` };
-            if (fs.existsSync(path.join(workDir, SCRIPT_PREFLIGHT_FILE))) return { ok: false, reason: "the file-boundary preflight left its file behind" };
-            return { ok: true, boundary: { setpriv, node, rules: planned.rules } };
+            const problem = fsBoundaryPreflightProblem(ran.report, sensitiveTargets)
+                ?? (accepted ? "a Unix socket outside the work folder accepted a connection from the sandbox" : null);
+            if (problem) return refuse(`the file-boundary preflight did not confirm it: ${problem}`);
+            if (fs.existsSync(path.join(workDir, SCRIPT_PREFLIGHT_FILE))) return refuse("the file-boundary preflight left its file behind");
+            return { ok: true, boundary, cleanup };
         }
-        lastFailure = ran.failed;
-        if (!ran.setprivRefused) break;
+        if (ran.setprivRefused) {
+            return refuse(`setpriv refused the Landlock rules (Landlock ABI below the pinned minimum ${MIN_LANDLOCK_ABI}): ${ran.failed}`);
+        }
+        return refuse(ran.failed);
+    } catch (error) {
+        return refuse(`the file-boundary preflight could not run (${error instanceof Error ? error.message : String(error)})`);
     }
-    return { ok: false, reason: lastFailure };
 }

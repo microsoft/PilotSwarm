@@ -8,6 +8,8 @@
  *       denied EACCES/EPERM for /, a system file and the work folder's parent, and must write+read its work folder. No
  *       setpriv, no Landlock, or anything visible refuses the run (IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE); no fallback;
  *   (c) start, resume and recovery of a no-auth script in an identity tree still succeed under that boundary.
+ * WO-SEC-9 (identity-sandbox-sec9): Landlock ABI >= 3 is pinned (no weaker retry), a seccomp filter refuses AF_UNIX sockets,
+ * and the endpoint is the inherited pipe fd 4 ("fd:4"), not a socket in the work folder.
  *
  * Harness: the runScript activity (registerWorkflow) over a fake store whose enterScript really starts the script (the
  * real runner), as identity-workflows-sec7 does. "reached" records enterScript, so [] proves no script was spawned.
@@ -160,8 +162,9 @@ function runtimeErrorOf(answer, what) {
 }
 
 function assertScrubbedEndpoint(output, what) {
-    assert.match(String(output.endpoint), /^unix:\/.+\/pilotswarm\.sock$/, `${what}: the endpoint is a Unix socket (${output.endpoint})`);
-    assert.equal(path.dirname(output.endpoint.slice(5)), output.home, `${what}: the socket is in the script's own folder`);
+    // WO-SEC-9: the endpoint is the inherited pipe (fd 4), never a socket in (or reachable from) the script's folder.
+    assert.equal(output.endpoint, "fd:4", `${what}: the endpoint is the inherited pipe (${output.endpoint})`);
+    assert.ok(typeof output.home === "string" && output.home.length > 0, `${what}: the script has its own folder`);
 }
 
 // ── (a) Identity lookup: most restrictive wins ──
@@ -259,6 +262,7 @@ test("SEC8-S04 an identity script cannot read outside its folder at the OS level
     // The kernel boundary alone: the confirmed unshare + setpriv Landlock command the runner uses, run directly on a plain
     // script WITHOUT Node's --permission (no production switch turns the permission model off), so any denial is the kernel's.
     const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "sec8-kernel-"));
+    let confirmed = null;
     try {
         fs.chmodSync(workDir, 0o700);
         const { spawnSync } = await import("node:child_process");
@@ -266,7 +270,7 @@ test("SEC8-S04 an identity script cannot read outside its folder at the OS level
         assert.equal(process.platform, "linux", "the kernel boundary needs Linux (by design this test fails elsewhere)");
         const available = await scriptSandboxAvailable();
         assert.ok(available.ok, `the network sandbox is unavailable: ${available.reason}`);
-        const confirmed = await confirmScriptFsBoundary(available.unshare, workDir);
+        confirmed = await confirmScriptFsBoundary(available.unshare, workDir);
         assert.ok(confirmed.ok, `the file boundary was not confirmed: ${confirmed.reason}`);
         const probePath = path.join(workDir, "probe.mjs");
         fs.writeFileSync(probePath, kernelProbeSource(outside, path.join(workDir, "own.txt")), { mode: 0o600 });
@@ -283,6 +287,7 @@ test("SEC8-S04 an identity script cannot read outside its folder at the OS level
         assert.equal(output.own, "mine", "the script's own folder is readable and writable");
         assert.ok(!String(ran.stdout).includes(secret), "the outside file's content did not leak");
     } finally {
+        if (confirmed?.ok) confirmed.cleanup(); // WO-SEC-9: removes the seccomp filter's private folder
         fs.rmSync(workDir, { recursive: true, force: true });
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -305,7 +310,8 @@ test("SEC8-S04 an identity script cannot read outside its folder at the OS level
 test("SEC8-S05 a boundary that cannot be confirmed refuses the run (IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE); the script is not executed", async () => {
     const preflightInputs = [];
     const report = overrides => async input => { preflightInputs.push(input); return { root: "EACCES", file: "EACCES", parent: "EACCES",
-        environ: "EACCES", write: "ok", ...overrides }; };
+        environ: "EACCES", write: "ok", targets: Object.fromEntries(input.sensitiveTargets.map(target => [target.path, "EACCES"])),
+        sockets: { pathname: "EACCES", abstract: "EACCES", create: "EACCES" }, envLeak: [], ...overrides }; };
     for (const [label, options, reasonPattern] of [
         ["no setpriv", { setpriv: "/nonexistent/sec8/setpriv" }, /setpriv/],
         ["/ is visible", { preflight: report({ root: "visible" }) }, /listing \//],
@@ -358,16 +364,19 @@ test("SEC8-S05b helpers: Landlock rules refuse a work folder with ':' or ',', an
     assert.ok(!("problem" in good));
     assert.ok(good.rules.includes("path-beneath:execute,read-file,read-dir:/usr"));
     assert.ok(good.rules.some(rule => rule.startsWith("path-beneath:read-file,read-dir,write-file,") && rule.endsWith(":/tmp/pilotswarm-script-x")));
-    const noTruncate = sandbox.scriptLandlockRules("/tmp/pilotswarm-script-x", "/usr/bin/node", { truncate: false });
-    assert.ok(!noTruncate.rules.some(rule => rule.includes("truncate")), "truncate is dropped when asked");
-    const ok = { root: "EACCES", file: "EPERM", parent: "EACCES", environ: "EACCES", write: "ok" };
+    // WO-SEC-9: Landlock ABI >= 3 is pinned, so truncate is always handled on the work folder (no option drops it).
+    assert.ok(good.rules.some(rule => rule.endsWith(":/tmp/pilotswarm-script-x") && rule.split(":")[1].split(",").includes("truncate")));
+    const ok = { root: "EACCES", file: "EPERM", parent: "EACCES", environ: "EACCES", write: "ok", targets: {},
+        sockets: { pathname: "EACCES", abstract: "EACCES", create: "EACCES" }, envLeak: [] };
     assert.equal(sandbox.fsBoundaryPreflightProblem(ok), null);
     for (const change of [{ root: "visible" }, { root: "ERR_ACCESS_DENIED" }, { file: "ENOENT" }, { parent: undefined }, { environ: "visible" }, { write: "EACCES" }]) {
         assert.notEqual(sandbox.fsBoundaryPreflightProblem({ ...ok, ...change }), null, JSON.stringify(change));
     }
-    const spawned = sandbox.boundedSpawn("/usr/bin/unshare", { setpriv: "/usr/bin/setpriv", node: "/usr/bin/node", rules: ["path-beneath:read-file:/x"] }, ["a.mjs"]);
+    const spawned = sandbox.boundedSpawn("/usr/bin/unshare", { setpriv: "/usr/bin/setpriv", node: "/usr/bin/node", rules: ["path-beneath:read-file:/x"],
+        seccompFilter: "/tmp/pilotswarm-sandbox-x/filter.bpf" }, ["a.mjs"]);
     assert.deepEqual(spawned, { command: "/usr/bin/unshare", args: ["--net", "--map-root-user", "/usr/bin/setpriv", "--no-new-privs",
-        "--landlock-access", "fs", "--landlock-rule", "path-beneath:read-file:/x", "/usr/bin/node", "a.mjs"] });
+        "--landlock-access", "fs", "--landlock-rule", "path-beneath:read-file:/x", "--seccomp-filter", "/tmp/pilotswarm-sandbox-x/filter.bpf",
+        "/usr/bin/node", "a.mjs"] });
 });
 
 // ── (c) Start, resume, recovery of a no-auth script still succeed ──

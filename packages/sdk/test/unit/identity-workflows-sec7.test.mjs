@@ -6,7 +6,7 @@
  *   - no identity, or "managed": runs as always (loopback TCP endpoint, no namespace);
  *   - "user": runs credential-scrubbed: an allowlisted environment (PATH, LANG, LC_ALL, TZ, its folder as HOME/TMP and
  *     the run's four PILOTSWARM_WORKFLOW_* variables), file access only to its fresh folder, a private network namespace
- *     (unshare --net --map-root-user: no route to 169.254.169.254 or loopback) and the endpoint on a Unix socket;
+ *     (unshare --net --map-root-user: no route to 169.254.169.254 or loopback) and the endpoint on an inherited pipe (fd 4);
  *   - any other answer, no lookup, or a lookup that throws: this run only is refused, IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE.
  * A scrubbed script's credential request (requestCredential, or a tool named like one) fails IDENTITY_USER_AUTH_UNAVAILABLE
  * (user auth does not exist yet; never the worker's identity); any other tool fails IDENTITY_TOOL_DENIED. Both reach the
@@ -173,10 +173,9 @@ function runtimeErrorOf(answer, what) {
     return JSON.parse(answer.result.valueText);
 }
 
-/** The output of OBSERVE shows a scrubbed run: a Unix-socket endpoint in its own folder and only the allowlisted variables. */
+/** The output of OBSERVE shows a scrubbed run: the inherited-pipe endpoint (fd 4; WO-SEC-9) and only the allowlisted variables. */
 function assertScrubbed(output, what) {
-    assert.match(String(output.endpoint), /^unix:\/.+\/pilotswarm\.sock$/, `${what}: the endpoint is a Unix socket (${output.endpoint})`);
-    assert.equal(path.dirname(output.endpoint.slice(5)), output.home, `${what}: the socket is in the script's own folder`);
+    assert.equal(output.endpoint, "fd:4", `${what}: the endpoint is the inherited pipe (${output.endpoint})`);
     const extra = output.keys.filter(key => !SCRUBBED_KEYS.has(key));
     assert.deepEqual(extra, [], `${what}: variables outside the allowlist: ${extra.join(", ")}`);
 }
@@ -457,7 +456,7 @@ test("SEC7-W10 env denylist: a crafted scrubbed environment carrying a credentia
     const { buildScrubbedScriptEnv, scrubbedEnvProblem } = await sandboxModule();
     const worker = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", AZURE_CLIENT_ID: "x", AZURE_FEDERATED_TOKEN_FILE: "/var/run/token", KUBECONFIG: "/kube/config",
         DATABASE_URL: "postgres://x", GITHUB_TOKEN: "x", PILOTSWARM_CMS_FACTS_DATABASE_URL: "postgres://y" };
-    const env = buildScrubbedScriptEnv({ workDir: "/tmp/pilotswarm-script-x", endpoint: "unix:/tmp/pilotswarm-script-x/pilotswarm.sock",
+    const env = buildScrubbedScriptEnv({ workDir: "/tmp/pilotswarm-script-x", endpoint: "fd:4",
         token: "t", sessionId: "s", nodeId: "n" }, worker);
     assert.deepEqual(Object.keys(env).sort(), ["HOME", "LANG", "PATH", "PILOTSWARM_WORKFLOW_ENDPOINT", "PILOTSWARM_WORKFLOW_NODE_ID",
         "PILOTSWARM_WORKFLOW_SESSION_ID", "PILOTSWARM_WORKFLOW_TOKEN", "TEMP", "TMP", "TMPDIR"]);
