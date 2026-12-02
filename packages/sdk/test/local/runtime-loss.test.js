@@ -257,11 +257,12 @@ describe("issue 329: a dead Copilot runtime is not reused", () => {
         });
     });
 
-    it("issue 441 (Linux): copilotRuntimeOomScoreAdj scores each runtime the worker starts, not the worker, and the exit log names it", { timeout: TIMEOUT, skip: process.platform !== "linux" }, async () => {
+    it("issue 441 (Linux): copilotRuntimeOomScoreAdj scores each runtime the worker starts, not the worker, and the exit log names it", { timeout: TIMEOUT, skip: process.platform !== "linux" }, async (ctx) => {
         const score = (pid) => Number(readFileSync(`/proc/${pid}/oom_score_adj`, "utf8").trim());
         const own = score("self");
-        // Raising a score needs no privilege.
-        const target = own === 1000 ? 999 : 1000;
+        if (own >= 1000) ctx.skip(`this process already has oom_score_adj ${own}, so no runtime can be scored above it`);
+        // Raising a score needs no privilege, and 1000 is above this process's own score.
+        const target = 1000;
         const warnings = [];
         const warn = console.warn;
         vi.spyOn(console, "warn").mockImplementation((...args) => { warnings.push(args.map(String).join(" ")); warn(...args); });

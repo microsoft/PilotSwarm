@@ -518,7 +518,7 @@ export interface WorkerDefaults {
      */
     copilotClientIdleStopMs?: number;
     /**
-     * The Linux oom_score_adj (-1000 to 1000) each Copilot runtime this
+     * The Linux oom_score_adj (-999 to 1000) each Copilot runtime this
      * manager starts gets (issue 441). Undefined sets none.
      */
     copilotRuntimeOomScoreAdj?: number;

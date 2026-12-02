@@ -9,7 +9,7 @@ import { AGENT_HANDOFF_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY
 import { resolveNativeSubagents } from "./native-subagents.js";
 import { FeatureFlagCache } from "./feature-flag-cache.js";
 import { SessionManager, packageAgentKey, agentOwnerKey, DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS, type AgentCopyEntry, type AgentPromptEntry } from "./session-manager.js";
-import { parseOomScoreAdj } from "./oom-score.js";
+import { oomScorePreferenceWarning, parseOomScoreAdj, readOwnOomScoreAdj } from "./oom-score.js";
 import { loadAdminScope, ADMIN_SCOPE_POLICY_VERSION } from "../api/src/admin-scope.js";
 import { SessionBlobStore, createSessionBlobStore } from "./blob-store.js";
 import { FilesystemArtifactStore, FilesystemSessionStore, type ArtifactStore, type SessionStateStore } from "./session-store.js";
@@ -192,7 +192,8 @@ export function resolveCopilotClientIdleStopMs(
 
 /**
  * @internal Resolve the Copilot runtime's oom_score_adj (issue 441): explicit option > deployment env > none.
- * Only a whole number from -1000 to 1000 is accepted; anything else is ignored with a warning and sets none.
+ * Only a whole number from -999 to 1000 is accepted; anything else is ignored with a warning and sets none. An
+ * option of null or "" is unset and does not fall back to the env var.
  */
 export function resolveCopilotRuntimeOomScoreAdj(
     explicitValue: unknown,
@@ -201,11 +202,17 @@ export function resolveCopilotRuntimeOomScoreAdj(
     const [raw, name] = explicitValue !== undefined
         ? [explicitValue, "copilotRuntimeOomScoreAdj"]
         : [envValue, "PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ"];
-    if (raw === undefined || raw === null || raw === "") return undefined;
+    if (raw === undefined || raw === null || (typeof raw === "string" && raw.trim() === "")) return undefined;
     const value = parseOomScoreAdj(raw);
     if (value !== undefined) return value;
+    let shown: string;
+    try {
+        shown = typeof raw === "string" ? JSON.stringify(raw) : String(raw);
+    } catch {
+        shown = `(${typeof raw})`;
+    }
     console.warn(
-        `[PilotSwarmWorker] ignoring ${name}=${JSON.stringify(raw)}: expected a whole number from -1000 to 1000; ` +
+        `[PilotSwarmWorker] ignoring ${name}=${shown}: expected a whole number from -999 to 1000; ` +
         "the Copilot runtime keeps its inherited oom_score_adj.",
     );
     return undefined;
@@ -978,10 +985,15 @@ export class PilotSwarmWorker {
             `copilotRuntimeOomScoreAdj=${this.config.copilotRuntimeOomScoreAdj ?? "(unset)"}`,
         );
         if (this.config.copilotRuntimeOomScoreAdj !== undefined) {
+            const configured = this.config.copilotRuntimeOomScoreAdj;
+            const own = readOwnOomScoreAdj();
             console.log(
-                `[PilotSwarmWorker] Copilot runtimes get oom_score_adj ${this.config.copilotRuntimeOomScoreAdj}` +
-                (process.platform === "linux" ? "" : ` (ignored: ${process.platform} is not Linux)`),
+                `[PilotSwarmWorker] Copilot runtime oom_score_adj configured: ${configured}` +
+                (process.platform !== "linux" ? ` (ignored: ${process.platform} is not Linux)`
+                    : own === undefined ? " (this worker's own score is unreadable)" : ` (this worker's own: ${own})`),
             );
+            const warning = oomScorePreferenceWarning(configured, own);
+            if (warning) console.warn(warning);
         }
         this.sessionManager.setFactStore(this.factStore);
         this.sessionManager.setGraphStore(this.graphStore);

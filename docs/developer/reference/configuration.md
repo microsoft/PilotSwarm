@@ -336,20 +336,38 @@ Duroxide runtime concurrency, and process-wide worker limits.
   invalid option falls back to the default, not to the env var.
 - `PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ`
   Linux only. Gives each Copilot runtime the worker starts this
-  `oom_score_adj` (a whole number from -1000 to 1000). The kernel's OOM killer
-  picks a process with a higher score first. Unset by default: nothing is
-  written. `1000` is the useful value: a killed runtime is replaced and its
-  turns retry, while a killed worker drops every session. The runtime's tools
-  inherit the value; the worker's own score never changes. The short
-  runtimes that list models or write title summaries keep the worker's score.
-  It is a preference, not a guarantee: the kernel kills the process with the
-  highest memory use plus `oom_score_adj`/1000 of the memory limit. It has no
-  effect where the whole cgroup is killed together (`memory.oom.group=1`, which
-  Kubernetes 1.28+ sets on cgroup v2 unless the kubelet's
-  `singleProcessOOMKill` is true). A value below the container's starting
-  score needs `CAP_SYS_RESOURCE`. A failed write logs one warning and the
-  runtime keeps its score. The `PilotSwarmWorker({ copilotRuntimeOomScoreAdj })`
-  option takes precedence; an invalid value logs a warning and sets nothing.
+  `oom_score_adj`, a whole number from -999 to 1000. Unset by default: nothing
+  is written. When memory runs out, the kernel's OOM killer kills the process
+  with the highest memory use plus `oom_score_adj`/1000 of the memory limit.
+  `1000` is the useful value: a killed runtime is replaced and its turns
+  retry, while a killed worker drops every session. The score is written as
+  the runtime starts, so the tools it starts afterwards inherit it. The
+  worker's own score never changes. Limits:
+  - It is a preference, not a guarantee.
+  - Where the kernel kills a container's processes together
+    (`memory.oom.group=1`, which Kubernetes 1.28+ sets on cgroup v2 unless the
+    kubelet's `singleProcessOOMKill` is true), it does not help when the
+    container reaches its own limit. When the whole node runs out, a runtime
+    at `1000` can make the kernel pick the worker's container and kill all of
+    it.
+  - `-1000` (never kill) is refused. A value below the worker's own score is
+    not written, so a runtime is never harder to kill than its worker; the
+    worker warns at startup when the value is not above its own score.
+  - A killed runtime's turn is retried. A runtime killed again and again can
+    repeat a turn and its side effects. Tool processes of a killed runtime can
+    outlive it and run alongside the retry.
+  - It does not cover the short runtimes that list models or write title
+    summaries, tool handlers and workflow scripts that run in the worker, or
+    the optional regen distiller: they keep the worker's score. A tool that
+    uses a lot of memory is itself the likelier victim, which is a tool
+    failure, not a runtime loss.
+  - The worker writes only when `/proc` shows its own PID namespace. A failed
+    write logs a warning (repeats are counted, not logged each time) and the
+    runtime keeps its score.
+
+  The `PilotSwarmWorker({ copilotRuntimeOomScoreAdj })` option takes
+  precedence; `null` or `""` there means unset, without reading the env var.
+  An invalid value logs a warning and sets nothing.
 - Duroxide lock settings. Each has a matching `PilotSwarmWorker` option
   (`workerLockTimeoutMs`, `workerLockRenewalBufferMs`, `orchestratorLockTimeoutMs`,
   `orchestratorLockRenewalBufferMs`, `sessionLockTimeoutMs`,
@@ -516,7 +534,7 @@ new PilotSwarmWorker({
     workerNodeId: "pod-1",   // identifier for this worker (default: hostname)
     turnTimeoutMs: 1_200_000, // explicit override; 0 disables the cap
     copilotClientIdleStopMs: 30_000, // stop an unused pooled Copilot runtime after this long; 0 keeps it
-    copilotRuntimeOomScoreAdj: 1000, // Linux: make each Copilot runtime the OOM killer's first choice; unset by default
+    copilotRuntimeOomScoreAdj: 1000, // Linux: prefer Copilot runtimes over the worker as OOM victims; unset by default
     workflowScripts: { enabled: true },  // run workflow script states; on by default (env PILOTSWARM_WORKFLOW_SCRIPTS=0 turns them off)
 
     // Blob storage for session dehydration
