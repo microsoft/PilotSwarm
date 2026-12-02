@@ -9,6 +9,7 @@
 
 import { runFactsMigrations } from "./facts-migrator.js";
 import { DEFAULT_CMS_SCHEMA } from "./storage-config.js";
+import { IDENTITY_FACTS_NOT_RECONCILED, recordIdentityFactsRefusal } from "./identity-sessions.js";
 
 export interface FactRecord {
     /**
@@ -427,6 +428,7 @@ function sqlForSchema(schema: string) {
             factsTombstoneStats:       `${schema}.facts_tombstone_stats`,
             forcePurgeFacts:           `${schema}.facts_force_purge`,
             identityAttach:            `${schema}.facts_identity_attach`,
+            identityReconcile:         `${schema}.facts_identity_reconcile`,
         },
     };
 }
@@ -650,9 +652,25 @@ export class PgFactStore implements FactStore {
     async initialize(): Promise<void> {
         if (this.initialized) return;
         await runFactsMigrations(this.pool, this.sql.schema);
-        // IDS-SEC-08: register the CMS schema so identity facts are marked on
-        // write and hard-deleted with their identity session (facts 0014).
-        await this.pool.query(`SELECT ${this.sql.fn.identityAttach}($1)`, [this.cmsSchema]);
+        // IDS-SEC-08 / WO-SEC-9: register the CMS schema (identity facts marked on
+        // write, hard-deleted with their identity session, facts 0014), protect
+        // tombstoned session ids and quarantine identity-era orphan facts (0015).
+        // Not reconciled ⇒ identity mode is refused for this process (fail
+        // closed); managed use of the store is unaffected, so never throw here.
+        let detail: string;
+        try {
+            const { rows } = await this.pool.query(
+                `SELECT ${this.sql.fn.identityReconcile}($1) AS reconciled`, [this.cmsSchema]);
+            const reconciled = rows?.[0]?.reconciled;
+            detail = reconciled === true ? "" : `facts_identity_reconcile returned ${String(reconciled)}`;
+        } catch (err) {
+            detail = `facts_identity_reconcile failed: ${String((err as Error)?.message ?? err)}`;
+        }
+        if (detail) {
+            const reason = `facts schema ${this.sql.schema}, CMS schema ${this.cmsSchema}: ${detail}`;
+            recordIdentityFactsRefusal(reason);
+            console.warn(`[facts] ${IDENTITY_FACTS_NOT_RECONCILED}: identity sessions are refused (${reason})`);
+        }
         this.initialized = true;
     }
 

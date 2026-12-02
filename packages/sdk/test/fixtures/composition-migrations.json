@@ -5,7 +5,7 @@
   },
   {
     "path": "src/facts-migrations.ts",
-    "blob": "a6a655203dc275ab6791c113ab5c49bb4b73df34"
+    "blob": "d93542d097613ecdb845297c0a95cf4f2a0f0822"
   },
   {
     "path": "src/migrations/0002_facts_diff.md",

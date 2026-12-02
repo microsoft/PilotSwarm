@@ -84,7 +84,182 @@ export function FACTS_MIGRATIONS(schema: string): MigrationEntry[] {
             name: "identity_facts_privileged_paths",
             sql: migration_0014_identity_facts_privileged_paths(schema),
         },
+        {
+            version: "0015",
+            name: "identity_facts_orphans",
+            sql: migration_0015_identity_facts_orphans(schema),
+        },
     ];
+}
+
+// ─── Migration 0015: legacy orphan facts (WO-SEC-9) ──────────────────────────
+//
+// 0014 marks a fact identity-protected only when its CMS session row says
+// identity_mode = 'user' at write time. Two gaps remain:
+//
+// 1. Tombstones. A hard-deleted identity session leaves its session id in
+//    facts_identity_tombstones (the cascade records it before deleting the
+//    facts). The stamp trigger protects any later write for a tombstoned id —
+//    a write that raced the delete is protected, and with no identity row left
+//    the read paths (0014's orphan clause) hide it from everyone.
+// 2. Orphans from before 0014. A fact whose session_id has no row at all in
+//    any registered CMS (an identity session hard-deleted before the cascade
+//    existed) was stored unprotected. facts_identity_reconcile (run by
+//    PgFactStore.initialize) quarantines every such fact last touched
+//    (GREATEST of created_at, updated_at, deleted_at) on or after the identity
+//    era began — CMS migration 0106's applied_at, the earliest across the
+//    registered identity CMS schemas; when that cannot be read, every orphan:
+//    identity_protected = TRUE, identity_quarantined_at = now(), session id
+//    tombstoned. Older orphans predate identity sessions and stay as they are.
+//
+// facts_identity_reconcile also re-runs 0014's attach (registration + cascade
+// trigger) and the identity mark, and records reconciled_at. It returns TRUE
+// only when every step succeeded; anything else refuses identity mode for the
+// process (IDENTITY_FACTS_NOT_RECONCILED). Idempotent.
+function migration_0015_identity_facts_orphans(schema: string): string {
+    const s = `"${schema}"`;
+    const t = `${s}.facts`;
+    const tomb = `${s}.facts_identity_tombstones`;
+    const schemaLit = schema.replace(/'/g, "''");
+    return `
+ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS identity_quarantined_at TIMESTAMPTZ NULL;
+ALTER TABLE ${s}.facts_identity_cms ADD COLUMN IF NOT EXISTS reconciled_at TIMESTAMPTZ NULL;
+
+-- Session ids of identity sessions that were hard-deleted, and of quarantined orphans.
+CREATE TABLE IF NOT EXISTS ${tomb} (
+    session_id  TEXT PRIMARY KEY,
+    deleted_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_tombstoned(p_session_id TEXT) RETURNS BOOLEAN
+LANGUAGE sql STABLE AS $$
+    SELECT p_session_id IS NOT NULL AND length(p_session_id) > 0
+       AND EXISTS (SELECT 1 FROM ${tomb} tb WHERE tb.session_id = p_session_id);
+$$;
+
+-- 0014's stamp, plus: a tombstoned session id is always protected. A write that
+-- moves the row to another session replaces its content: re-evaluated, quarantine cleared.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_stamp() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.session_id IS DISTINCT FROM OLD.session_id THEN
+        NEW.identity_protected := ${s}.facts_is_identity_session(NEW.session_id)
+            OR ${s}.facts_identity_tombstoned(NEW.session_id);
+        NEW.identity_quarantined_at := NULL;
+        RETURN NEW;
+    END IF;
+    IF (TG_OP = 'UPDATE' AND OLD.identity_protected) OR NEW.identity_protected THEN
+        NEW.identity_protected := TRUE;
+        RETURN NEW;
+    END IF;
+    NEW.identity_protected := ${s}.facts_is_identity_session(NEW.session_id)
+        OR ${s}.facts_identity_tombstoned(NEW.session_id);
+    RETURN NEW;
+END $$;
+
+-- 0014's cascade, plus the tombstone (same transaction as the session row delete).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_session_purge() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.identity_mode = 'user' THEN
+        INSERT INTO ${tomb} (session_id) VALUES (OLD.session_id) ON CONFLICT (session_id) DO NOTHING;
+        DELETE FROM ${t} WHERE session_id = OLD.session_id;
+    END IF;
+    RETURN OLD;
+END $$;
+
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_reconcile(p_cms_schema TEXT) RETURNS BOOLEAN AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_lock_timeout TEXT := current_setting('lock_timeout');
+    v_cms TEXT;
+    v_rel REGCLASS;
+    v_mig REGCLASS;
+    v_applied TIMESTAMPTZ;
+    v_cutoff TIMESTAMPTZ;
+    v_cutoff_known BOOLEAN := TRUE;
+    v_identity_cms INT := 0;
+    v_no_row TEXT := '';
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN FALSE;
+    END IF;
+    -- Processes booting together reconcile one at a time (no deadlocks between the UPDATEs).
+    PERFORM pg_advisory_xact_lock(hashtext('facts_identity_reconcile:${schemaLit}'));
+
+    -- Registration, identity mark and cascade trigger (0014).
+    IF ${s}.facts_identity_attach(v_schema) IS DISTINCT FROM TRUE THEN
+        RETURN FALSE;
+    END IF;
+    -- attach shortens lock_timeout for its CREATE TRIGGER; the rest runs under the caller's.
+    PERFORM set_config('lock_timeout', v_lock_timeout, true);
+
+    FOR v_cms IN
+        SELECT DISTINCT q.x FROM (
+            SELECT v_schema AS x
+            UNION ALL
+            SELECT c.cms_schema FROM ${s}.facts_identity_cms c
+        ) q WHERE q.x IS NOT NULL
+    LOOP
+        v_rel := to_regclass(format('%I.sessions', v_cms));
+        CONTINUE WHEN v_rel IS NULL;
+        -- A session row in any catalog (any mode, soft-deleted included) means not an orphan.
+        v_no_row := v_no_row || format(' AND NOT EXISTS (SELECT 1 FROM %s s WHERE s.session_id = f.session_id)', v_rel);
+        CONTINUE WHEN NOT EXISTS (
+            SELECT 1 FROM pg_attribute a
+             WHERE a.attrelid = v_rel AND a.attname = 'identity_mode' AND NOT a.attisdropped
+        );
+        v_identity_cms := v_identity_cms + 1;
+
+        -- Mark every fact of an identity session (soft-deleted rows included).
+        EXECUTE format(
+            'UPDATE ${t} f SET identity_protected = TRUE WHERE f.identity_protected = FALSE AND f.session_id IN (SELECT s.session_id FROM %s s WHERE s.identity_mode = %L)',
+            v_rel, 'user');
+
+        -- Identity era: when this catalog applied CMS migration 0106.
+        v_applied := NULL;
+        v_mig := to_regclass(format('%I.schema_migrations', v_cms));
+        IF v_mig IS NOT NULL AND (
+            SELECT count(*) FROM pg_attribute a
+             WHERE a.attrelid = v_mig AND a.attname IN ('version', 'applied_at') AND NOT a.attisdropped
+        ) = 2 THEN
+            EXECUTE format('SELECT max(m.applied_at) FROM %s m WHERE m.version = %L', v_mig, '0106')
+               INTO v_applied;
+        END IF;
+        IF v_applied IS NULL THEN
+            v_cutoff_known := FALSE;
+        ELSIF v_cutoff IS NULL OR v_applied < v_cutoff THEN
+            v_cutoff := v_applied;
+        END IF;
+    END LOOP;
+    IF v_identity_cms = 0 THEN
+        RETURN FALSE;
+    END IF;
+    IF NOT v_cutoff_known THEN
+        v_cutoff := NULL;   -- era unknown: every orphan is quarantined
+    END IF;
+
+    -- Tombstoned session ids are protected.
+    UPDATE ${t} f SET identity_protected = TRUE
+     WHERE f.identity_protected = FALSE
+       AND EXISTS (SELECT 1 FROM ${tomb} tb WHERE tb.session_id = f.session_id);
+
+    -- Quarantine identity-era orphans; their session ids are tombstoned so later writes stay protected.
+    EXECUTE
+        'WITH q AS (UPDATE ${t} f SET identity_protected = TRUE, identity_quarantined_at = now()'
+        || ' WHERE f.identity_quarantined_at IS NULL'
+        || ' AND f.session_id IS NOT NULL AND length(f.session_id) > 0'
+        || ' AND ($1::timestamptz IS NULL OR GREATEST(f.created_at, f.updated_at, f.deleted_at) >= $1::timestamptz)'
+        || v_no_row
+        || ' RETURNING f.session_id)'
+        || ' INSERT INTO ${tomb} (session_id) SELECT DISTINCT q.session_id FROM q ON CONFLICT (session_id) DO NOTHING'
+      USING v_cutoff;
+
+    UPDATE ${s}.facts_identity_cms SET reconciled_at = now() WHERE cms_schema = v_schema;
+    RETURN TRUE;
+END;
+$$ LANGUAGE plpgsql;
+`;
 }
 
 // ─── Migration 0014: identity facts on privileged paths + hard delete ────────

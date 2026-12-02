@@ -151,9 +151,39 @@ export function recordIdentityPlatformRefusal(
 }
 
 /**
+ * WO-SEC-9: a facts store in this process could not reconcile identity
+ * protection with its session catalog (PgFactStore.initialize:
+ * facts_identity_reconcile returned FALSE or failed), so identity facts may be
+ * unprotected or legacy orphan facts unquarantined. Identity mode is refused for
+ * the whole process (fail closed); managed sessions are unaffected.
+ */
+export const IDENTITY_FACTS_NOT_RECONCILED = "IDENTITY_FACTS_NOT_RECONCILED";
+
+let identityFactsRefusalReason: string | null = null;
+
+/** Record that a facts store did not reconcile (process-global). Never cleared except by the test hook. */
+export function recordIdentityFactsRefusal(reason?: string | null): void {
+    if (identityFactsRefusalReason) return;
+    const detail = typeof reason === "string" && reason.trim() ? ` (${reason.trim()})` : "";
+    identityFactsRefusalReason = `${IDENTITY_FACTS_NOT_RECONCILED}: the facts store could not reconcile `
+        + `identity-session protection with the session catalog${detail}`;
+}
+
+/** The recorded facts refusal, or null. */
+export function identityFactsRefusal(): string | null {
+    return identityFactsRefusalReason;
+}
+
+/** Test-only: clear the process-global facts refusal. */
+export function __resetIdentityFactsRefusalForTests(): void {
+    identityFactsRefusalReason = null;
+}
+
+/**
  * Why identity mode cannot run on this platform, or null when the platform
  * allows it. Checks the environment, then the explicit options, then the
- * catalog. Independent of the PILOTSWARM_IDENTITY_SESSIONS flag.
+ * catalog, then this process's facts stores (WO-SEC-9). Independent of the
+ * PILOTSWARM_IDENTITY_SESSIONS flag.
  */
 export function identityPlatformRefusal(
     env: Record<string, string | undefined> = process.env,
@@ -162,7 +192,8 @@ export function identityPlatformRefusal(
     return identityPlatformRefusalFromEnv(env)
         ?? (opts?.useManagedIdentity === true ? IDENTITY_PLATFORM_MI_REASON : null)
         ?? identityPlatformRefusalForStorage(opts?.storage)
-        ?? catalogIdentityPlatformRefusal(opts?.catalog);
+        ?? catalogIdentityPlatformRefusal(opts?.catalog)
+        ?? identityFactsRefusal();
 }
 
 /**
