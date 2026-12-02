@@ -13,11 +13,23 @@
  */
 
 import { parseEpochSnapshotName } from "./session-store.js";
+import { parseOpaqueObjectName } from "./snapshot-protocol.js";
 import { defineTool } from "@github/copilot-sdk";
 import { execSync } from "node:child_process";
 import type { SessionCatalog } from "./cms.js";
 import type { SessionBlobStore } from "./blob-store.js";
 import type { Tool } from "@github/copilot-sdk";
+
+/**
+ * The owning session of an opaque-archive blob (`S[.e<N>].sandbox.bin`, `S[.e<N>].turn-commit.<hex>.<hex>.json`), via the fail-closed parser: null for anything
+ * else, including the filesystem-only kinds and look-alikes. Opaque session ids carry no dot, so the session is the part before the first one.
+ */
+function opaqueObjectSession(name: string): { sessionId: string; kind: "archive" | "turn-commit" } | null {
+    if (!name.includes(".sandbox.") && !name.includes(".turn-commit.")) return null;
+    const sessionId = name.slice(0, name.indexOf("."));
+    const parsed = parseOpaqueObjectName(sessionId, name);
+    return parsed && (parsed.kind === "archive" || parsed.kind === "turn-commit") ? { sessionId, kind: parsed.kind } : null;
+}
 
 /**
  * Create resource manager tools bound to the given dependencies.
@@ -218,8 +230,13 @@ export function createResourceManagerTools(opts: {
                             stats.byType.other.sizeBytes += size;
                         }
                     } else {
-                        stats.byType.other.count++;
-                        stats.byType.other.sizeBytes += size;
+                        // Opaque-archive chains (store-owned state): heads are session state, turn records metadata, attributed via the
+                        // fail-closed parser; anything unparseable is other.
+                        const opaque = opaqueObjectSession(name);
+                        const bucket = !opaque ? stats.byType.other : opaque.kind === "archive" ? stats.byType.sessionState : stats.byType.metadata;
+                        bucket.count++;
+                        bucket.sizeBytes += size;
+                        if (opaque) stats.sessionIds.add(opaque.sessionId);
                     }
                 }
 
@@ -432,7 +449,7 @@ export function createResourceManagerTools(opts: {
 
     const purgeOrphansTool = defineTool("purge_orphaned_blobs", {
         description:
-            "Delete unreferenced blobs (session state .tar.gz + .meta.json) whose session ID has no " +
+            "Delete unreferenced blobs (session state .tar.gz + .meta.json, opaque sandbox archives and turn records) whose session ID has no " +
             "matching CMS entry. Dry-run by default — returns what would be deleted. " +
             "Pass confirm=true to actually delete.",
         parameters: {
@@ -471,6 +488,11 @@ export function createResourceManagerTools(opts: {
                     } else if (name.startsWith("artifacts/")) {
                         const parts = name.split("/");
                         if (parts[1]) blobSessionIds.add(parts[1]);
+                    } else {
+                        // Opaque-archive chains (store-owned state): candidate ONLY when the fail-closed parser accepts a blob kind;
+                        // deleteAllEpochs then collects the head and turn records of every epoch.
+                        const opaque = opaqueObjectSession(name);
+                        if (opaque) blobSessionIds.add(opaque.sessionId);
                     }
                 }
 
