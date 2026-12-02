@@ -41,12 +41,31 @@ import os from "node:os";
 import path from "node:path";
 import { faultPoint } from "./fault-injection.js";
 import {
+    OpaqueArchiveError,
+    REMOTE_TURN_COMMIT_MAX_BYTES,
     SnapshotConflictError,
+    effectiveArchiveCap,
+    encodeTurnCommitRecord,
     isLegacyEpoch,
+    isOpaqueTarget,
+    isSha256Hex,
+    parseOpaqueObjectName,
+    parseTurnCommitRecord,
+    sandboxArchiveObjectName,
+    turnCommitObjectName,
+    turnCommitObjectPrefix,
+    turnCommitSuffix,
+    validateArchiveCommit,
+    validateOpaqueTarget,
+    type OpaqueArchiveProbe,
+    type SnapshotArchiveCommitInput,
+    type SnapshotArchiveRead,
+    type SnapshotArchiveReadOptions,
     type SnapshotCommitInput,
     type SnapshotCommitResult,
     type SnapshotHydrateResult,
     type SnapshotProbe,
+    type TrustedTurnCommit,
     type VersionedSnapshotStore,
 } from "./snapshot-protocol.js";
 import {
@@ -60,6 +79,7 @@ import {
     DEFAULT_SNAPSHOT_CODEC,
     archiveSessionDir,
     artifactAlreadyExistsError,
+    assertLocalArchiveHead,
     buildMetadata,
     extractSessionArchive,
     isBinaryArtifactContentType,
@@ -361,6 +381,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 blob: `${sessionId}.tar.gz`,
             });
             const response = await tarBlob.downloadToFile(tarPath);
+            assertLocalArchiveHead(sessionId, this.probeFromMetadata(response.metadata as Record<string, string> | undefined, undefined));
             const codec = resolveSnapshotCodec((response.metadata as Record<string, string> | undefined)?.pscodec);
             await extractSessionArchive(this.sessionStateDir, tarPath, codec);
             logBlobStore("info", sessionId, "hydrate complete", {
@@ -534,6 +555,14 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
 
     /** Delete a dehydrated session from blob storage (epoch >= 1: only that epoch's chain). */
     async delete(sessionId: string, epoch?: number): Promise<void> {
+        await this.deleteChain(sessionId, epoch, true);
+    }
+
+    /**
+     * One epoch's chains: the local tar chain, then the opaque chain (its head, then its turn records). `bestEffortRecords`: a failing record listing is logged, not
+     * thrown (single-epoch `delete` must not start depending on listing); `deleteAllEpochs` lists strictly, as for the epoch chains.
+     */
+    private async deleteChain(sessionId: string, epoch: number | undefined, bestEffortRecords: boolean): Promise<void> {
         logBlobStore("info", sessionId, "delete start", {
             container: this.containerName,
             ...(isLegacyEpoch(epoch) ? {} : { epoch }),
@@ -546,6 +575,9 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 // One blob per epoch chain, no meta.json mirror — nothing else to collect.
                 await this.containerClient.getBlockBlobClient(epochSnapshotBlobName(sessionId, epoch!)).deleteIfExists();
             }
+            // The opaque chain of the same epoch (its head and turn records), when there is one. A first commit paused across this delete can still create its head
+            // afterwards (see the opaque-archive section); the purge removes it once the session is gone from the catalog.
+            await this.deleteOpaqueChain(sessionId, epoch, bestEffortRecords);
             logBlobStore("info", sessionId, "delete complete", {
                 container: this.containerName,
                 ...(isLegacyEpoch(epoch) ? {} : { epoch }),
@@ -566,10 +598,12 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
      * under the prefix is logged and left alone.
      */
     async deleteAllEpochs(sessionId: string): Promise<void> {
-        await this.delete(sessionId);
+        await this.deleteChain(sessionId, undefined, false);
         const prefix = `${sessionId}.e`;
         for await (const blob of this.containerClient.listBlobsFlat({ prefix })) {
-            const parsed = parseEpochSnapshotName(sessionId, blob.name);
+            // Opaque names: only the blob kinds (the filesystem kinds are never written here).
+            const opaque = parseOpaqueObjectName(sessionId, blob.name);
+            const parsed = parseEpochSnapshotName(sessionId, blob.name) ?? (opaque && (opaque.kind === "archive" || opaque.kind === "turn-commit") ? opaque : null);
             if (!parsed) {
                 logBlobStore("warn", sessionId, "deleteAllEpochs leaving unparseable name alone", {
                     container: this.containerName,
@@ -607,8 +641,9 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         const codec = resolveSnapshotCodec(metadata?.pscodec);
         const raw = Number(metadata?.psraw);
         const version = Number(metadata?.psver);
+        const opaque = metadata?.psopaque === "1" ? { opaque: true as const } : {};
         if (!Number.isFinite(version) || version < 1) {
-            return { exists: true, version: 0, legacy: true, codec, ...(etag ? { etag } : {}) };
+            return { exists: true, version: 0, legacy: true, ...opaque, codec, ...(etag ? { etag } : {}) };
         }
         return {
             exists: true,
@@ -616,6 +651,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             ...(metadata?.psturnkey ? { turnKey: metadata.psturnkey } : {}),
             ...(metadata?.pssha ? { contentHash: metadata.pssha } : {}),
             ...(Number.isFinite(raw) ? { rawSizeBytes: raw } : {}),
+            ...opaque,
             codec,
             ...(etag ? { etag } : {}),
         };
@@ -666,6 +702,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
 
             for (let attempt = 1; attempt <= SessionBlobStore.COMMIT_MAX_ATTEMPTS; attempt++) {
                 const head = await this.headSnapshot(sessionId, epoch);
+                assertLocalArchiveHead(sessionId, head);
 
                 if (head.exists && head.version === input.baseVersion + 1 && head.turnKey === input.turnKey) {
                     logBlobStore("info", sessionId, "commit already landed (idempotent retry)", {
@@ -763,6 +800,299 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         }
     }
 
+    // ─── Opaque archives (state policy "store-owned") ───
+    //
+    // A separate chain from the local tar chain, under its own object names (`S.sandbox.bin`, `S.e<N>.sandbox.bin`): a worker that predates this contract never sees
+    // the bytes and so can never unpack them. The head is written by the same single-shot conditional put (`If-Match` / `If-None-Match`, `psver` chain, `turnKey`
+    // idempotency). The turn's record is written FIRST, create-only and content-addressed (its name carries the SHA-256 of its bytes); the head stamps that digest
+    // (`psrec`, `psrecsha`) and readers read exactly the stamped name. The worker never unpacks, parses or lists the archive.
+    //
+    // Known window, not fenced: a FIRST commit (`If-None-Match: *`) paused across a `delete` of the session recreates the head after the delete (its record may be
+    // gone). No delete marker is kept; the resource-manager purge removes the opaque objects of a session that is no longer in the catalog.
+
+    private opaqueHead(
+        sessionId: string,
+        metadata: Record<string, string> | undefined,
+        etag: string | undefined,
+    ): OpaqueArchiveProbe & { exists: true; recSuffix?: string; recSha?: string } {
+        if (metadata?.psopaque !== "1") {
+            throw new OpaqueArchiveError("ARCHIVE_REPRESENTATION_CONFLICT", `the object stored as the sandbox archive of ${sessionId} is not an opaque archive`);
+        }
+        const version = Number(metadata.psver);
+        if (!Number.isSafeInteger(version) || version < 1) throw new OpaqueArchiveError("ARCHIVE_CORRUPT", `the sandbox archive of ${sessionId} has no valid version`);
+        // The codec is declared, never sniffed: a missing or unknown one is damage, not gzip.
+        const codec = metadata.pscodec;
+        if (codec !== "gzip" && codec !== "brotli") throw new OpaqueArchiveError("ARCHIVE_CORRUPT", `the sandbox archive of ${sessionId} has no valid codec`);
+        const raw = Number(metadata.psraw);
+        return {
+            exists: true,
+            version,
+            ...(metadata.psturnkey ? { turnKey: metadata.psturnkey } : {}),
+            ...(metadata.pssha ? { contentHash: metadata.pssha } : {}),
+            ...(metadata.psraw !== undefined && Number.isFinite(raw) ? { rawSizeBytes: raw } : {}),
+            codec,
+            ...(etag ? { etag } : {}),
+            ...(metadata.psrec ? { recSuffix: metadata.psrec } : {}),
+            ...(metadata.psrecsha ? { recSha: metadata.psrecsha } : {}),
+        };
+    }
+
+    private async headArchive(sessionId: string, epoch?: number): Promise<{ exists: false; version: 0 } | (OpaqueArchiveProbe & { exists: true; recSuffix?: string; recSha?: string })> {
+        const blob = this.containerClient.getBlockBlobClient(sandboxArchiveObjectName(sessionId, epoch));
+        try {
+            const props = await blob.getProperties();
+            return this.opaqueHead(sessionId, props.metadata as Record<string, string> | undefined, props.etag);
+        } catch (error: any) {
+            if (error?.statusCode === 404) return { exists: false, version: 0 };
+            throw error;
+        }
+    }
+
+    /** The exact record name a head stamps, or null when it stamps none (or a malformed one). */
+    private stampedRecordName(sessionId: string, epoch: number | undefined, head: { exists: boolean; turnKey?: string; recSuffix?: string; recSha?: string }): string | null {
+        if (!head.exists || !head.turnKey || !isSha256Hex(head.recSha) || head.recSuffix !== turnCommitSuffix(head.turnKey)) return null;
+        return turnCommitObjectName(sessionId, epoch, head.turnKey, head.recSha);
+    }
+
+    async probeSnapshotArchive(sessionId: string, epoch?: number): Promise<OpaqueArchiveProbe> {
+        validateOpaqueTarget(sessionId, epoch);
+        const head = await this.headArchive(sessionId, epoch);
+        if (!head.exists) return { exists: false, version: 0 };
+        const { recSuffix: _recSuffix, recSha: _recSha, ...probe } = head;
+        return probe;
+    }
+
+    /** A blob's bytes up to `limit`; `bytes` is null when it is larger (never read past the bound). Null when the blob does not exist. */
+    private async readBlobBounded(name: string, limit: number): Promise<{ bytes: Buffer | null; etag?: string } | null> {
+        let response: Awaited<ReturnType<ReturnType<ContainerClient["getBlockBlobClient"]>["download"]>>;
+        try {
+            response = await this.containerClient.getBlockBlobClient(name).download(0);
+        } catch (error: any) {
+            if (error?.statusCode === 404) return null;
+            throw error;
+        }
+        const etag = response.etag ? { etag: response.etag } : {};
+        const stream = response.readableStreamBody as (NodeJS.ReadableStream & { destroy?: () => void }) | undefined;
+        if (!stream) return { bytes: null, ...etag };
+        if (typeof response.contentLength === "number" && response.contentLength > limit) {
+            stream.destroy?.();
+            return { bytes: null, ...etag };
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const chunk of stream) {
+            const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            total += piece.length;
+            if (total > limit) {
+                stream.destroy?.();
+                return { bytes: null, ...etag };
+            }
+            chunks.push(piece);
+        }
+        return { bytes: Buffer.concat(chunks), ...etag };
+    }
+
+    /**
+     * Create-only write of a turn record. The name carries the SHA-256 of the bytes, so an object already under it (409 or 412) is this same record, written by an
+     * earlier or concurrent attempt of this same turn: it counts as stored and is never replaced.
+     */
+    private async putTurnCommitRecord(name: string, body: Buffer): Promise<void> {
+        try {
+            await this.containerClient.getBlockBlobClient(name).upload(body, body.length, { conditions: { ifNoneMatch: "*" }, blobHTTPHeaders: { blobContentType: "application/json" } });
+        } catch (error: any) {
+            if (error?.statusCode !== 409 && error?.statusCode !== 412) throw error;
+        }
+    }
+
+    async commitSnapshotArchive(sessionId: string, input: SnapshotArchiveCommitInput, epoch?: number): Promise<SnapshotCommitResult> {
+        // Every input check runs before any storage access.
+        const valid = validateArchiveCommit(sessionId, input, epoch);
+        const blob = this.containerClient.getBlockBlobClient(sandboxArchiveObjectName(sessionId, epoch));
+        // A head is only ever written at base + 1, so this call's record (and its content-addressed name) is fixed before any I/O.
+        const version = valid.baseVersion + 1;
+        const record = valid.turnCommit
+            ? encodeTurnCommitRecord({ sessionId, epoch, version, contentHash: valid.contentHash, turnKey: valid.turnKey }, valid.turnCommit.result)
+            : null;
+        const recordName = record ? turnCommitObjectName(sessionId, epoch, valid.turnKey, record.sha256) : null;
+        let recordWritten = false;
+        // A record this call wrote that no head stamps (a lost race, or a racing attempt of this turn that stamped its own): best-effort removal by its exact name,
+        // never when the latest head read stamps that name. Never throws and never changes the outcome.
+        const dropUnstampedRecord = async (latest: { exists: boolean; turnKey?: string; recSha?: string } | null) => {
+            if (!recordWritten || !recordName || !record || !latest) return;
+            if (latest.exists && latest.turnKey === valid.turnKey && latest.recSha === record.sha256) return;
+            try {
+                await this.containerClient.getBlockBlobClient(recordName).deleteIfExists();
+            } catch (error: unknown) {
+                logBlobStore("warn", sessionId, "unstamped turn record not deleted", { error: errorMessage(error) });
+            }
+        };
+
+        for (let attempt = 1; attempt <= SessionBlobStore.COMMIT_MAX_ATTEMPTS; attempt++) {
+            const head = await this.headArchive(sessionId, epoch);
+            if (head.exists && head.version === version && head.turnKey === valid.turnKey) {
+                await dropUnstampedRecord(head);
+                return {
+                    version: head.version,
+                    contentHash: head.contentHash ?? "",
+                    ...(head.rawSizeBytes !== undefined ? { rawSizeBytes: head.rawSizeBytes } : {}),
+                    alreadyCommitted: true,
+                };
+            }
+            const storedVersion = head.exists ? head.version : 0;
+            const storedTurnKey = head.exists ? head.turnKey : undefined;
+            // A chain with no head only starts at 0: a deleted or lost head is never recreated at a later version.
+            if (storedVersion !== valid.baseVersion || (valid.expectedEtag !== undefined && (!head.exists || head.etag !== valid.expectedEtag))) {
+                await dropUnstampedRecord(head);
+                throw new SnapshotConflictError(sessionId, valid.baseVersion, storedVersion, storedTurnKey);
+            }
+
+            // 1. The turn record, BEFORE the head: a crash after it leaves an orphan no head stamps, never a head without its record. Written on every attempt (a
+            //    delete between attempts may have removed it); create-only, so a repeat is a no-op.
+            const metadata: Record<string, string> = {
+                psver: String(version),
+                psturnkey: valid.turnKey,
+                pssha: valid.contentHash,
+                pscodec: valid.codec,
+                psopaque: "1",
+                ...(valid.rawSizeBytes !== undefined ? { psraw: String(valid.rawSizeBytes) } : {}),
+                ...(isLegacyEpoch(epoch) ? {} : { psepoch: String(epoch) }),
+            };
+            if (record && recordName) {
+                await this.putTurnCommitRecord(recordName, Buffer.from(record.text, "utf8"));
+                recordWritten = true;
+                metadata.psrec = record.suffix;
+                metadata.psrecsha = record.sha256;
+            }
+            faultPoint("store.commit.record-written");
+
+            // 2. The head: the conditional write that makes the turn the stored state.
+            const conditions = head.exists && head.etag ? { ifMatch: head.etag } : { ifNoneMatch: "*" };
+            faultPoint("store.commit.before-write");
+            try {
+                await blob.upload(valid.body, valid.body.length, { conditions, metadata });
+            } catch (error: any) {
+                // 412 (If-Match lost the race) or 409 (If-None-Match create race): read the head again and decide again.
+                if (error?.statusCode === 412 || error?.statusCode === 409) continue;
+                // Anything else may be a lost response to a write that landed: the record is kept.
+                throw error;
+            }
+            faultPoint("store.commit.after-write");
+            // 3. The superseded head's record, by its exact stamped name (best-effort; a leftover is garbage, never trusted: no head stamps it).
+            const superseded = this.stampedRecordName(sessionId, epoch, head);
+            if (superseded && superseded !== recordName) {
+                try {
+                    await this.containerClient.getBlockBlobClient(superseded).deleteIfExists();
+                } catch (error: unknown) {
+                    logBlobStore("warn", sessionId, "superseded turn record not deleted", { error: errorMessage(error) });
+                }
+            }
+            logBlobStore("info", sessionId, "opaque archive commit complete", {
+                version,
+                turnKey: valid.turnKey,
+                archiveBytes: valid.body.length,
+                codec: valid.codec,
+                attempt,
+                ...(isLegacyEpoch(epoch) ? {} : { epoch }),
+            });
+            return {
+                version,
+                contentHash: valid.contentHash,
+                sizeBytes: valid.body.length,
+                ...(valid.rawSizeBytes !== undefined ? { rawSizeBytes: valid.rawSizeBytes } : {}),
+                alreadyCommitted: false,
+            };
+        }
+        // Retries exhausted: the head moved under every attempt. Read it once more so a racing attempt that stamped this exact record keeps it.
+        let latest: Awaited<ReturnType<SessionBlobStore["headArchive"]>> | null = null;
+        try { latest = await this.headArchive(sessionId, epoch); } catch {}
+        await dropUnstampedRecord(latest);
+        throw new Error(`Snapshot commit for ${sessionId} exhausted CAS retries`);
+    }
+
+    async readSnapshotArchive(sessionId: string, epoch?: number, options?: SnapshotArchiveReadOptions): Promise<SnapshotArchiveRead | null> {
+        validateOpaqueTarget(sessionId, epoch);
+        const cap = effectiveArchiveCap(options?.maxBytes);
+        const name = sandboxArchiveObjectName(sessionId, epoch);
+        // One download answer carries the bytes and the metadata that describes them.
+        let response: Awaited<ReturnType<ReturnType<ContainerClient["getBlockBlobClient"]>["download"]>>;
+        try {
+            response = await this.containerClient.getBlockBlobClient(name).download(0);
+        } catch (error: any) {
+            if (error?.statusCode === 404) return null;
+            throw error;
+        }
+        // Taken before anything can throw, and destroyed on every throw: a refused head never holds the connection open.
+        const stream = response.readableStreamBody as (NodeJS.ReadableStream & { destroy?: () => void }) | undefined;
+        try {
+            const head = this.opaqueHead(sessionId, response.metadata as Record<string, string> | undefined, response.etag);
+            if (!stream) throw new OpaqueArchiveError("ARCHIVE_CORRUPT", "the stored archive has no body");
+            const tooLarge = () => new OpaqueArchiveError("ARCHIVE_TOO_LARGE", `the stored archive is over the ${cap}-byte cap; it was not read`);
+            if (typeof response.contentLength === "number" && response.contentLength > cap) throw tooLarge();
+            const chunks: Buffer[] = [];
+            let total = 0;
+            for await (const chunk of stream) {
+                const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                total += piece.length;
+                if (total > cap) throw tooLarge();
+                chunks.push(piece);
+            }
+            const bytes = Buffer.concat(chunks);
+            const contentHash = crypto.createHash("sha256").update(bytes).digest("hex");
+            if (bytes.length === 0 || !head.contentHash || head.contentHash !== contentHash) {
+                throw new OpaqueArchiveError("ARCHIVE_CORRUPT", "the stored archive does not match its recorded SHA-256");
+            }
+            return {
+                version: head.version,
+                ...(head.turnKey ? { turnKey: head.turnKey } : {}),
+                contentHash,
+                codec: head.codec!,
+                sizeBytes: bytes.length,
+                ...(head.rawSizeBytes !== undefined ? { rawSizeBytes: head.rawSizeBytes } : {}),
+                ...(head.etag ? { etag: head.etag } : {}),
+                archiveBytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length),
+            };
+        } catch (error) {
+            stream?.destroy?.();
+            throw error;
+        }
+    }
+
+    async readTrustedTurnCommit(sessionId: string, epoch?: number): Promise<TrustedTurnCommit | null> {
+        validateOpaqueTarget(sessionId, epoch);
+        const head = await this.headArchive(sessionId, epoch);
+        if (!head.exists || !head.turnKey || !head.contentHash || !head.recSha) return null;
+        // Exactly the record the head stamps (turn key + record digest); nothing else is ever read.
+        const name = this.stampedRecordName(sessionId, epoch, head);
+        if (!name) return null;
+        const found = await this.readBlobBounded(name, REMOTE_TURN_COMMIT_MAX_BYTES + 4096);
+        // A record over its bound is not a record this protocol wrote.
+        if (!found?.bytes) return null;
+        return parseTurnCommitRecord(found.bytes.toString("utf8"), { sessionId, epoch, version: head.version, contentHash: head.contentHash, turnKey: head.turnKey }, head.recSha);
+    }
+
+    /**
+     * Delete the opaque chain of one epoch: the head first, then every turn record under its prefix (only names the fail-closed parser accepts). With `bestEffortRecords`
+     * a failing listing or record delete is logged and the call returns normally: the leftovers are orphans that no head stamps, and the purge collects them. A
+     * session id that is not an opaque id has no opaque chain: nothing is touched.
+     */
+    private async deleteOpaqueChain(sessionId: string, epoch: number | undefined, bestEffortRecords: boolean): Promise<void> {
+        if (!isOpaqueTarget(sessionId, epoch)) return;
+        await this.containerClient.getBlockBlobClient(sandboxArchiveObjectName(sessionId, epoch)).deleteIfExists();
+        try {
+            for await (const blob of this.containerClient.listBlobsFlat({ prefix: turnCommitObjectPrefix(sessionId, epoch) })) {
+                if (parseOpaqueObjectName(sessionId, blob.name)?.kind !== "turn-commit") continue;
+                await this.containerClient.getBlockBlobClient(blob.name).deleteIfExists();
+            }
+        } catch (error: unknown) {
+            if (!bestEffortRecords) throw error;
+            logBlobStore("warn", sessionId, "turn records not deleted; the purge collects them", {
+                container: this.containerName,
+                error: errorMessage(error),
+                ...(isLegacyEpoch(epoch) ? {} : { epoch }),
+            });
+        }
+    }
+
     async hydrateSnapshot(sessionId: string, epoch?: number): Promise<SnapshotHydrateResult> {
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         const blob = this.containerClient.getBlockBlobClient(this.snapshotBlobName(sessionId, epoch));
@@ -775,6 +1105,7 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
             const response = await blob.downloadToFile(tarPath, 0);
             metadata = response.metadata as Record<string, string> | undefined;
             try { tarSizeBytes = fs.statSync(tarPath).size; } catch {}
+            assertLocalArchiveHead(sessionId, this.probeFromMetadata(metadata, undefined));
             const codec = resolveSnapshotCodec(metadata?.pscodec);
 
             fs.mkdirSync(this.sessionStateDir, { recursive: true });
