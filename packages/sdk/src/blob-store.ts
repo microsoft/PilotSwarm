@@ -823,17 +823,20 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         // The codec is declared, never sniffed: a missing or unknown one is damage, not gzip.
         const codec = metadata.pscodec;
         if (codec !== "gzip" && codec !== "brotli") throw new OpaqueArchiveError("ARCHIVE_CORRUPT", `the sandbox archive of ${sessionId} has no valid codec`);
+        // A real digest, as the filesystem store requires: a head without one is damage, never an empty or foreign content hash.
+        if (!isSha256Hex(metadata.pssha)) throw new OpaqueArchiveError("ARCHIVE_CORRUPT", `the sandbox archive of ${sessionId} has no valid SHA-256`);
         const raw = Number(metadata.psraw);
         return {
             exists: true,
             version,
             ...(metadata.psturnkey ? { turnKey: metadata.psturnkey } : {}),
-            ...(metadata.pssha ? { contentHash: metadata.pssha } : {}),
+            contentHash: metadata.pssha,
             ...(metadata.psraw !== undefined && Number.isFinite(raw) ? { rawSizeBytes: raw } : {}),
             codec,
             ...(etag ? { etag } : {}),
             ...(metadata.psrec ? { recSuffix: metadata.psrec } : {}),
-            ...(metadata.psrecsha ? { recSha: metadata.psrecsha } : {}),
+            // A malformed record stamp is no record (readers return null), never a name to read or delete.
+            ...(isSha256Hex(metadata.psrecsha) ? { recSha: metadata.psrecsha } : {}),
         };
     }
 
@@ -916,7 +919,8 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
         const recordName = record ? turnCommitObjectName(sessionId, epoch, valid.turnKey, record.sha256) : null;
         let recordWritten = false;
         // A record this call wrote that no head stamps (a lost race, or a racing attempt of this turn that stamped its own): best-effort removal by its exact name,
-        // never when the latest head read stamps that name. Never throws and never changes the outcome.
+        // never when the latest head read stamps that name. Never throws and never changes the outcome. Assumes a record is never re-stamped after its chain was
+        // deleted (the record names its version and content hash, so only a byte-identical recommit of this turn on a recreated chain could stamp it again).
         const dropUnstampedRecord = async (latest: { exists: boolean; turnKey?: string; recSha?: string } | null) => {
             if (!recordWritten || !recordName || !record || !latest) return;
             if (latest.exists && latest.turnKey === valid.turnKey && latest.recSha === record.sha256) return;
@@ -963,11 +967,11 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 metadata.psrec = record.suffix;
                 metadata.psrecsha = record.sha256;
             }
-            faultPoint("store.commit.record-written");
+            faultPoint("store.opaque.commit.record-written");
 
             // 2. The head: the conditional write that makes the turn the stored state.
             const conditions = head.exists && head.etag ? { ifMatch: head.etag } : { ifNoneMatch: "*" };
-            faultPoint("store.commit.before-write");
+            faultPoint("store.opaque.commit.before-write");
             try {
                 await blob.upload(valid.body, valid.body.length, { conditions, metadata });
             } catch (error: any) {
@@ -976,8 +980,9 @@ export class SessionBlobStore implements SessionStateStore, ArtifactStore, Versi
                 // Anything else may be a lost response to a write that landed: the record is kept.
                 throw error;
             }
-            faultPoint("store.commit.after-write");
-            // 3. The superseded head's record, by its exact stamped name (best-effort; a leftover is garbage, never trusted: no head stamps it).
+            faultPoint("store.opaque.commit.after-write");
+            // 3. The superseded head's record, by its exact stamped name (best-effort; a leftover is garbage, never trusted: no head stamps it). As for the loser
+            //    cleanup, this assumes a record is never re-stamped after its chain was deleted.
             const superseded = this.stampedRecordName(sessionId, epoch, head);
             if (superseded && superseded !== recordName) {
                 try {

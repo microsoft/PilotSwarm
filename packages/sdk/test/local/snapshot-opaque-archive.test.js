@@ -11,8 +11,10 @@
  *     leaves an orphan that no head stamps (delete collects it);
  *   - a malformed call (session id, epoch, commit input) is refused before ANY storage operation; a stored archive that no longer matches its SHA-256, or a head
  *     whose meta or codec is damaged, is refused on read;
- *   - the filesystem store reads and deletes under its cross-process CAS lock;
- *   - deletion removes only names the fail-closed parser accepts for that session and that store;
+ *   - the filesystem store reads and deletes under its cross-process CAS lock (a delete takes it only when the session has an opaque object);
+ *   - deletion removes only names the fail-closed parser accepts for that session and that store, and no legacy name of any session id (dotted or not) is an
+ *     opaque name: deleting one session never touches another's files;
+ *   - the opaque commit has its own fault points, apart from the local tar chain's;
  *   - a large or non-JSON turn result is stored as a bounded compact record instead of being dropped.
  * Fakes only. These prove nothing about real Blob Storage or a real sandbox.
  */
@@ -24,6 +26,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { FilesystemSessionStore } from "../../src/session-store.ts";
 import { SessionBlobStore } from "../../src/blob-store.ts";
 import {
+    OPAQUE_NUMBER_MAX,
     REMOTE_SNAPSHOT_ARCHIVE_MAX_BYTES,
     REMOTE_TURN_COMMIT_MAX_BYTES,
     SnapshotConflictError,
@@ -68,7 +71,7 @@ function makeFs() {
     const records = (turnKey, epoch) => names().filter((name) => name.startsWith(recordPrefix(turnKey, epoch)));
     return {
         store, storeDir, sessionStateDir, names, records,
-        headName: (epoch) => (epoch ? `${SESSION}.e${epoch}.sandbox.meta.json` : `${SESSION}.sandbox.meta.json`),
+        headName: (epoch) => (epoch ? `${SESSION}.e${epoch}.sandbox.head.json` : `${SESSION}.sandbox.head.json`),
         /** Leave an orphan turn record exactly as a crash between the record and the head would (under its content-addressed name). */
         putOrphanRecord: (turnKey, content, epoch) => fs.writeFileSync(path.join(storeDir, turnCommitObjectName(SESSION, epoch, turnKey, sha256(content))), content),
         readRecord: (turnKey, epoch) => fs.readFileSync(path.join(storeDir, records(turnKey, epoch)[0]), "utf8"),
@@ -80,8 +83,13 @@ function makeFs() {
             fs.writeFileSync(path.join(storeDir, bin), "tampered");
         },
         damageHead: (change) => {
-            const file = path.join(storeDir, `${SESSION}.sandbox.meta.json`);
+            const file = path.join(storeDir, `${SESSION}.sandbox.head.json`);
             fs.writeFileSync(file, JSON.stringify(change(JSON.parse(fs.readFileSync(file, "utf8")))));
+        },
+        /** Set (or with undefined, drop) the head's content hash (`hash`) or record stamp (`recordStamp`). */
+        damageHeadField: (field, value) => {
+            const file = path.join(storeDir, `${SESSION}.sandbox.head.json`);
+            fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), [{ hash: "contentHash", recordStamp: "recSha" }[field]]: value }));
         },
         misplacedTar: (versionless = false) => {
             fs.writeFileSync(path.join(storeDir, versionless ? `${SESSION}.tar.gz` : `${SESSION}.v3.tar.br`), "not a tar");
@@ -110,6 +118,12 @@ function makeBlob() {
         writeRecord: (turnKey, content, epoch) => fake.replace(records(turnKey, epoch)[0], content),
         plant: (name, content = "planted") => fake.replace(name, content),
         tamperArchive: () => fake.replace(`${SESSION}.sandbox.bin`, "tampered", { psver: "1", psturnkey: "t1", pssha: "0".repeat(64), pscodec: "brotli", psopaque: "1" }),
+        damageHeadField: (field, value) => fake.editMetadata(`${SESSION}.sandbox.bin`, (metadata) => {
+            const key = { hash: "pssha", recordStamp: "psrecsha" }[field];
+            if (value === undefined) delete metadata[key];
+            else metadata[key] = value;
+            return metadata;
+        }),
         misplacedTar: (versionless = false) => fake.replace(`${SESSION}.tar.gz`, "not a tar", versionless
             ? { pscodec: "brotli", psopaque: "1" }
             : { psver: "3", psturnkey: "x", pssha: "1".repeat(64), pscodec: "brotli", psopaque: "1" }),
@@ -128,7 +142,7 @@ function rejectedCalls(store) {
     const calls = [];
     const targets = [
         ...[["", "empty id"], [`${SESSION}.e1`, "dotted id"], ["../x", "path id"], ["a/b", "slash id"], ["x".repeat(129), "129-char id"], [42, "number id"]].map(([id, label]) => [label, id, undefined]),
-        ...[-1, 1.5, NaN, Infinity, "1", null, 2 ** 53].map((epoch) => [`epoch ${String(epoch)}`, SESSION, epoch]),
+        ...[-1, 1.5, NaN, Infinity, "1", null, 2 ** 31, 2 ** 53].map((epoch) => [`epoch ${String(epoch)}`, SESSION, epoch]),
     ];
     for (const [label, id, epoch] of targets) {
         calls.push([`probe, ${label}`, () => store.probeSnapshotArchive(id, epoch), "ARCHIVE_INVALID"]);
@@ -142,6 +156,7 @@ function rejectedCalls(store) {
         ["base > 0 without a pin", { ...ok, baseVersion: 1 }],
         ["negative base", { ...ok, baseVersion: -1 }],
         ["fractional base", { ...ok, baseVersion: 1.5, expectedEtag: "e" }],
+        ["base whose next version is over the cap", { ...ok, baseVersion: OPAQUE_NUMBER_MAX, expectedEtag: "e" }],
         ["unknown codec", { ...ok, codec: "zip" }],
         ["no codec", { ...ok, codec: undefined }],
         ["empty archive", { ...ok, archiveBytes: new Uint8Array(0) }],
@@ -341,6 +356,10 @@ for (const [label, make] of [["filesystem", makeFs], ["blob", makeBlob]]) {
             await w.store.commitSnapshotArchive(SESSION, { baseVersion: 0, turnKey: "e1t1", archiveBytes: bytes("e1"), codec: "brotli", turnCommit: { turnKey: "e1t1", result: 3 } }, 1);
             expect(w.names().filter((name) => name.includes("turn-commit"))).toHaveLength(2);
             expect(w.records("t1")).toEqual([]);
+            // An epoch out of range has no opaque chain: its delete touches none.
+            const before = w.names();
+            await w.store.delete(SESSION, OPAQUE_NUMBER_MAX + 1);
+            expect(w.names()).toEqual(before);
             await w.store.deleteAllEpochs(SESSION);
             expect(w.names().filter((name) => /turn-commit|sandbox|\.tar\.|\.meta\.json/.test(name))).toEqual([]);
         });
@@ -355,7 +374,7 @@ for (const [label, make] of [["filesystem", makeFs], ["blob", makeBlob]]) {
                     await w.store.commitSnapshotArchive(id, { baseVersion: 0, turnKey: `${id}-t1`, archiveBytes: bytes(`state of ${id}`), codec: "brotli", turnCommit: { turnKey: `${id}-t1`, result: id } }, epoch);
                 }
             }
-            const otherKinds = label === "blob" ? ["A.sandbox.meta.json", "A.e1.sandbox.v1.bin"] : ["A.sandbox.bin", "A.e1.sandbox.bin"];
+            const otherKinds = label === "blob" ? ["A.sandbox.head.json", "A.e1.sandbox.v1.bin"] : ["A.sandbox.bin", "A.e1.sandbox.bin"];
             const lookAlikes = [
                 ...otherKinds, "A.e01.sandbox.bin", "A.e1.5.sandbox.bin", "A.sandbox.v01.bin", "A.sandbox.bin.bak",
                 `A.turn-commit.${"a".repeat(32)}.json`, `A.turn-commit.${"A".repeat(32)}.${"b".repeat(64)}.json`, `A.turn-commit.${"a".repeat(32)}.${"B".repeat(64)}.json`,
@@ -412,6 +431,69 @@ for (const [label, make] of [["filesystem", makeFs], ["blob", makeBlob]]) {
             expect(await committing).toMatchObject({ version: 1, alreadyCommitted: false });
             expect(await w.store.readTrustedTurnCommit(SESSION)).toEqual({ turnKey: "t1", result: { ok: 1, text: "validated" } });
         });
+
+        it("a head with a missing or malformed content hash is damage: the probe, a retry of its commit and the record read all refuse it", async () => {
+            for (const hash of [undefined, "ABC", "A".repeat(64), ""]) {
+                const w = make();
+                const input = { baseVersion: 0, turnKey: "t1", archiveBytes: bytes("one"), codec: "brotli", turnCommit: { turnKey: "t1", result: "first" } };
+                await w.store.commitSnapshotArchive(SESSION, input);
+                await w.damageHeadField("hash", hash);
+                const label = `hash ${JSON.stringify(hash)}`;
+                expect(await rejection(w.store.probeSnapshotArchive(SESSION)), label).toMatchObject({ name: "OpaqueArchiveError", code: "ARCHIVE_CORRUPT" });
+                expect(await rejection(w.store.commitSnapshotArchive(SESSION, input)), label).toMatchObject({ name: "OpaqueArchiveError", code: "ARCHIVE_CORRUPT" });
+                expect(await rejection(w.store.readTrustedTurnCommit(SESSION)), label).toMatchObject({ name: "OpaqueArchiveError", code: "ARCHIVE_CORRUPT" });
+                expect(await rejection(w.store.readSnapshotArchive(SESSION)), label).toMatchObject({ name: "OpaqueArchiveError", code: "ARCHIVE_CORRUPT" });
+            }
+            // A malformed record stamp is no record: the head stands and its record reads as absent.
+            for (const stamp of [undefined, "XYZ", "B".repeat(64)]) {
+                const w = make();
+                await w.store.commitSnapshotArchive(SESSION, { baseVersion: 0, turnKey: "t1", archiveBytes: bytes("one"), codec: "brotli", turnCommit: { turnKey: "t1", result: "first" } });
+                await w.damageHeadField("recordStamp", stamp);
+                expect(await w.store.probeSnapshotArchive(SESSION), String(stamp)).toMatchObject({ exists: true, version: 1, contentHash: sha256(Buffer.from("one")) });
+                expect(await w.store.readTrustedTurnCommit(SESSION), String(stamp)).toBeNull();
+            }
+        });
+
+        it("reads each field of the commit input exactly once: what was validated is what is stored", async () => {
+            const w = make();
+            const reads = {};
+            // Every field answers its first read with a valid value and any later read with one the commit would refuse.
+            const once = (prefix, values, later) => new Proxy(values, {
+                get: (target, key) => {
+                    const name = `${prefix}${String(key)}`;
+                    reads[name] = (reads[name] ?? 0) + 1;
+                    return reads[name] === 1 ? target[key] : later[key];
+                },
+            });
+            const turnCommit = once("turnCommit.", { turnKey: "t1", result: { ok: 1 } }, { turnKey: "other", result: { n: 1n } });
+            const input = once("", { baseVersion: 0, turnKey: "t1", archiveBytes: bytes("one"), codec: "gzip", rawSizeBytes: 7, maxArchiveBytes: 100, turnCommit },
+                { baseVersion: -1, turnKey: "t\n1", archiveBytes: "x", codec: "zip", rawSizeBytes: -1, maxArchiveBytes: 1, turnCommit: { turnKey: "other" } });
+            expect(await w.store.commitSnapshotArchive(SESSION, input)).toMatchObject({ version: 1, sizeBytes: 3, rawSizeBytes: 7, alreadyCommitted: false });
+            for (const key of ["baseVersion", "turnKey", "archiveBytes", "codec", "rawSizeBytes", "maxArchiveBytes", "expectedEtag", "turnCommit", "turnCommit.turnKey", "turnCommit.result"]) {
+                expect(reads[key], key).toBe(1);
+            }
+            expect(await w.store.probeSnapshotArchive(SESSION)).toMatchObject({ version: 1, turnKey: "t1", codec: "gzip", rawSizeBytes: 7 });
+            expect(text((await w.store.readSnapshotArchive(SESSION)).archiveBytes)).toBe("one");
+            expect(await w.store.readTrustedTurnCommit(SESSION)).toEqual({ turnKey: "t1", result: { ok: 1 } });
+        });
+
+        it("the opaque commit has its own fault points: the local tar chain's never fire in it, and its own never fire in a local tar commit", async () => {
+            const w = make();
+            const saved = process.env.PILOTSWARM_FAULT_INJECT;
+            try {
+                process.env.PILOTSWARM_FAULT_INJECT = ["before-write", "record-written", "tar-renamed", "after-write"].map((point) => `store.commit.${point}:throw`).join(",");
+                expect(await w.store.commitSnapshotArchive(SESSION, { baseVersion: 0, turnKey: "t1", archiveBytes: bytes("one"), codec: "brotli", turnCommit: { turnKey: "t1", result: 1 } })).toMatchObject({ version: 1, alreadyCommitted: false });
+                process.env.PILOTSWARM_FAULT_INJECT = ["before-write", "record-written", "archive-renamed", "after-write"].map((point) => `store.opaque.commit.${point}:throw`).join(",");
+                makeSessionLayout(w.sessionStateDir, SESSION);
+                expect(await w.store.commitSnapshot(SESSION, { baseVersion: 0, turnKey: "local-1" })).toMatchObject({ version: 1, alreadyCommitted: false });
+                const failed = await rejection(w.store.commitSnapshotArchive(SESSION, { baseVersion: 1, turnKey: "t2", archiveBytes: bytes("two"), codec: "brotli", expectedEtag: await pinOf(w) }));
+                expect(failed?.message).toMatch(/^fault-injection: store\.opaque\.commit\./);
+            } finally {
+                if (saved === undefined) delete process.env.PILOTSWARM_FAULT_INJECT;
+                else process.env.PILOTSWARM_FAULT_INJECT = saved;
+            }
+            expect(await w.store.probeSnapshotArchive(SESSION)).toMatchObject({ version: 1, turnKey: "t1" });
+        });
     });
 }
 
@@ -437,6 +519,59 @@ describe("the blob store, specifically", () => {
         // The same record bytes under the same name: the retry's create-only write found it and counted it as stored.
         expect(w.records("t2")).toHaveLength(1);
         expect(w.records("t1")).toEqual([]);
+    });
+
+    for (const base of [0, 1]) it(`a head write that lands but whose answer is lost (base ${base}): the retry answers alreadyCommitted from the landed head, with one record`, async () => {
+        const w = makeBlob();
+        if (base > 0) await w.store.commitSnapshotArchive(SESSION, { baseVersion: 0, turnKey: "t0", archiveBytes: bytes("zero"), codec: "brotli", turnCommit: { turnKey: "t0", result: "zero" } });
+        const input = { baseVersion: base, turnKey: "t1", archiveBytes: bytes("one"), codec: "brotli", turnCommit: { turnKey: "t1", result: "first" }, ...(base > 0 ? { expectedEtag: await pinOf(w) } : {}) };
+        w.fake.hooks.afterUpload = async (name) => {
+            if (name === `${SESSION}.sandbox.bin`) { w.fake.hooks.afterUpload = null; throw new Error("connection reset after the head write landed"); }
+        };
+        expect(await rejection(w.store.commitSnapshotArchive(SESSION, input))).toMatchObject({ message: "connection reset after the head write landed" });
+        expect(await w.store.probeSnapshotArchive(SESSION)).toMatchObject({ exists: true, version: base + 1, turnKey: "t1" });
+        const retry = await w.store.commitSnapshotArchive(SESSION, input);
+        expect(retry).toMatchObject({ version: base + 1, contentHash: sha256(Buffer.from("one")), alreadyCommitted: true });
+        expect(w.records("t1")).toHaveLength(1);
+        expect(await w.store.readTrustedTurnCommit(SESSION)).toEqual({ turnKey: "t1", result: "first" });
+    });
+
+    it("record deletes that fail during a commit change no outcome: a success stays a success and a lost race stays a conflict", async () => {
+        const w = makeBlob();
+        const input = (turnKey, base, pin, who = turnKey) => ({ baseVersion: base, turnKey, archiveBytes: bytes(`sandbox of ${who}`), codec: "brotli", turnCommit: { turnKey, result: `result of ${who}` }, ...(pin ? { expectedEtag: pin } : {}) });
+        await w.store.commitSnapshotArchive(SESSION, input("t1", 0));
+        w.fake.hooks.beforeDelete = async (name) => { if (name.includes(".turn-commit.")) throw new Error("record delete denied"); };
+
+        // The superseded record cannot be deleted: the commit still lands, and the record stays as an orphan no head stamps.
+        expect(await w.store.commitSnapshotArchive(SESSION, input("t2", 1, await pinOf(w)))).toMatchObject({ version: 2, alreadyCommitted: false });
+        expect(await w.store.readTrustedTurnCommit(SESSION)).toEqual({ turnKey: "t2", result: "result of t2" });
+        expect(w.records("t1")).toHaveLength(1);
+
+        // A loser to a foreign turn cannot delete its record: it still gets the conflict.
+        let pin = await pinOf(w);
+        w.fake.hooks.beforeUpload = async (name) => {
+            if (name !== `${SESSION}.sandbox.bin`) return;
+            w.fake.hooks.beforeUpload = null;
+            await w.store.commitSnapshotArchive(SESSION, input("foreign", 2, pin));
+        };
+        expect(await rejection(w.store.commitSnapshotArchive(SESSION, input("mine", 2, pin)))).toMatchObject({ name: "SnapshotConflictError", storedVersion: 3, storedTurnKey: "foreign" });
+        expect(await w.store.readTrustedTurnCommit(SESSION)).toEqual({ turnKey: "foreign", result: "result of foreign" });
+        expect(w.records("mine")).toHaveLength(1);
+
+        // A loser to another attempt of its own turn cannot delete its record: it still answers alreadyCommitted, and the winner's record is the one read back.
+        pin = await pinOf(w);
+        w.fake.hooks.beforeUpload = async (name) => {
+            if (name !== `${SESSION}.sandbox.bin`) return;
+            w.fake.hooks.beforeUpload = null;
+            await w.store.commitSnapshotArchive(SESSION, input("t4", 3, pin, "the winner"));
+        };
+        expect(await w.store.commitSnapshotArchive(SESSION, input("t4", 3, pin, "the loser"))).toMatchObject({ version: 4, alreadyCommitted: true });
+        expect(await w.store.readTrustedTurnCommit(SESSION)).toEqual({ turnKey: "t4", result: "result of the winner" });
+        expect(w.records("t4")).toHaveLength(2);
+
+        w.fake.hooks.beforeDelete = null;
+        await w.store.deleteAllEpochs(SESSION);
+        expect(w.names()).toEqual([]);
     });
 
     it("loses a head race cleanly: the foreign winner stands and the loser removes its own record", async () => {
@@ -596,7 +731,7 @@ describe("the filesystem store, specifically", () => {
         await scratch.store.commitSnapshotArchive(SESSION, { baseVersion: 0, turnKey: "t1", archiveBytes: bytes("one"), codec: "brotli", turnCommit: { turnKey: "t1", result: "first" } });
         await scratch.store.commitSnapshotArchive(SESSION, { baseVersion: 1, turnKey: "t2", archiveBytes: bytes("two"), codec: "brotli", expectedEtag: await pinOf(scratch), turnCommit: { turnKey: "t2", result: "second" } });
         return () => {
-            const meta = `${SESSION}.sandbox.meta.json`;
+            const meta = `${SESSION}.sandbox.head.json`;
             const previous = w.names();
             const next = scratch.names();
             // The record and the archive, then the meta rename (the commit point), then the superseded archive and record go.
@@ -666,7 +801,7 @@ describe("the filesystem store, specifically", () => {
         }
         expect(w.names()).toEqual([]);
         const opaque = unlinked.filter((name) => parseOpaqueObjectName(SESSION, name));
-        expect(opaque[0]).toBe(`${SESSION}.sandbox.meta.json`);
+        expect(opaque[0]).toBe(`${SESSION}.sandbox.head.json`);
         expect(opaque).toHaveLength(3);
         expect(await w.store.probeSnapshotArchive(SESSION)).toEqual({ exists: false, version: 0 });
     });
@@ -685,7 +820,7 @@ describe("the filesystem store, specifically", () => {
     });
 
     it("a damaged meta is ARCHIVE_CORRUPT (never an empty chain), a meta that names another file is refused, and other read errors propagate", async () => {
-        const meta = `${SESSION}.sandbox.meta.json`;
+        const meta = `${SESSION}.sandbox.head.json`;
         for (const [label, damage] of [
             ["not JSON", (w) => fs.writeFileSync(path.join(w.storeDir, meta), "{ torn")],
             ["not an object", (w) => fs.writeFileSync(path.join(w.storeDir, meta), "[1]")],
@@ -707,6 +842,167 @@ describe("the filesystem store, specifically", () => {
         fs.mkdirSync(path.join(w.storeDir, meta));
         expect(await rejection(w.store.probeSnapshotArchive(SESSION))).toMatchObject({ code: "EISDIR" });
     });
+
+    it("a dotted legacy session never shares a file with a store-owned session: deletes on either side leave the other's files", async () => {
+        const w = makeFs();
+        const legacy = ["A.sandbox", "A.e1.sandbox"];
+        const isOpaqueOfA = (name) => parseOpaqueObjectName("A", name) !== null;
+        // Two-version local tar chains: `<id>.meta.json` and `<id>.v2.tar.br`, so a lost meta would leave the chain unreadable.
+        const commitLegacy = async () => {
+            for (const id of legacy) {
+                makeSessionLayout(w.sessionStateDir, id, id);
+                await w.store.commitSnapshot(id, { baseVersion: 0, turnKey: `${id}-1` });
+                await w.store.commitSnapshot(id, { baseVersion: 1, turnKey: `${id}-2` });
+            }
+        };
+        const commitOpaque = async () => {
+            for (const epoch of [0, 1]) {
+                await w.store.commitSnapshotArchive("A", { baseVersion: 0, turnKey: `A-${epoch}`, archiveBytes: bytes(`A at ${epoch}`), codec: "brotli", turnCommit: { turnKey: `A-${epoch}`, result: epoch } }, epoch);
+            }
+        };
+        const files = (keep) => fs.readdirSync(w.storeDir).filter((name) => name.startsWith("A.") && !name.endsWith(".lock") && keep(name)).sort()
+            .map((name) => [name, fs.readFileSync(path.join(w.storeDir, name), "utf8")]);
+        const legacyFiles = () => files((name) => !isOpaqueOfA(name));
+        const opaqueFiles = () => files(isOpaqueOfA);
+        const expectLegacyReadable = async () => {
+            for (const id of legacy) {
+                expect(await w.store.probeSnapshot(id), id).toMatchObject({ exists: true, version: 2, turnKey: `${id}-2` });
+                fs.rmSync(path.join(w.sessionStateDir, id), { recursive: true, force: true });
+                expect(await w.store.hydrateSnapshot(id), id).toMatchObject({ version: 2, turnKey: `${id}-2` });
+                expect(fs.readFileSync(path.join(w.sessionStateDir, id, "session.db"), "utf8"), id).toBe(`db-${id}`);
+            }
+        };
+
+        await commitLegacy();
+        await commitOpaque();
+        const legacyBefore = legacyFiles();
+        expect(legacyBefore.map(([name]) => name)).toEqual(expect.arrayContaining(["A.sandbox.meta.json", "A.e1.sandbox.meta.json"]));
+        expect(opaqueFiles().map(([name]) => name)).toEqual(expect.arrayContaining(["A.sandbox.head.json", "A.e1.sandbox.head.json"]));
+
+        // Deleting the store-owned session, epoch by epoch and whole, leaves both legacy chains exactly as they were.
+        await w.store.delete("A");
+        await w.store.delete("A", 1);
+        expect(opaqueFiles()).toEqual([]);
+        expect(legacyFiles()).toEqual(legacyBefore);
+        await commitOpaque();
+        await w.store.deleteAllEpochs("A");
+        expect(opaqueFiles()).toEqual([]);
+        expect(legacyFiles()).toEqual(legacyBefore);
+        await expectLegacyReadable();
+
+        // Deleting the legacy sessions leaves the store-owned session's heads.
+        await commitOpaque();
+        const opaqueBefore = opaqueFiles();
+        for (const id of legacy) await w.store.deleteAllEpochs(id);
+        expect(legacyFiles()).toEqual([]);
+        expect(opaqueFiles()).toEqual(opaqueBefore);
+        for (const epoch of [0, 1]) {
+            expect(await w.store.probeSnapshotArchive("A", epoch)).toMatchObject({ exists: true, version: 1, turnKey: `A-${epoch}` });
+            expect(await w.store.readTrustedTurnCommit("A", epoch)).toEqual({ turnKey: `A-${epoch}`, result: epoch });
+        }
+
+        // A file under a head-meta name that is valid JSON without the opaque marker is not this store's: delete leaves it. A torn one (not JSON) is removed.
+        await w.store.deleteAllEpochs("A");
+        const foreign = JSON.stringify({ sessionId: "A.sandbox", version: 2, tarFile: "A.sandbox.v2.tar.br" });
+        w.plant("A.sandbox.head.json", foreign);
+        w.plant("A.e1.sandbox.head.json", "{ torn");
+        await w.store.delete("A");
+        await w.store.deleteAllEpochs("A");
+        expect(files(() => true)).toEqual([["A.sandbox.head.json", foreign]]);
+    });
+
+    it("deleting a session with no opaque object never waits for the lock: a tar-only delete returns at once while another process holds it", async () => {
+        const w = makeFs();
+        makeSessionLayout(w.sessionStateDir, SESSION);
+        await w.store.commitSnapshot(SESSION, { baseVersion: 0, turnKey: "local-1" });
+        await w.store.commitSnapshot(SESSION, { baseVersion: 0, turnKey: "e1-1" }, 1);
+        expect(w.names().length).toBeGreaterThanOrEqual(4);
+        const release = holdLock(w);
+        try {
+            const started = Date.now();
+            await w.store.delete(SESSION, 1);
+            await w.store.delete(SESSION);
+            await w.store.deleteAllEpochs(SESSION);
+            // Waiting would take the 10 s lock timeout and then throw.
+            expect(Date.now() - started).toBeLessThan(5_000);
+            expect(w.names()).toEqual([]);
+            expect(fs.existsSync(path.join(w.storeDir, `${SESSION}.cas.lock`))).toBe(true);
+        } finally {
+            release();
+        }
+        expect(await w.store.probeSnapshot(SESSION)).toEqual({ exists: false, version: 0 });
+        expect(await w.store.probeSnapshot(SESSION, 1)).toEqual({ exists: false, version: 0 });
+    });
+
+    for (const shape of ["versionless", "versioned"]) it(`a meta that carries the opaque marker is refused at epoch 1 too, never read as an absent chain (${shape})`, async () => {
+        const w = makeFs();
+        makeSessionLayout(w.sessionStateDir, SESSION);
+        if (shape === "versioned") {
+            w.plant(`${SESSION}.e1.v3.tar.br`, "not a tar");
+            w.plant(`${SESSION}.e1.meta.json`, JSON.stringify({ version: 3, turnKey: "x", tarFile: `${SESSION}.e1.v3.tar.br`, opaque: true, codec: "brotli", epoch: 1 }));
+        } else {
+            w.plant(`${SESSION}.e1.meta.json`, JSON.stringify({ opaque: true, codec: "brotli" }));
+        }
+        const stored = w.storedTar();
+        expect(await w.store.probeSnapshot(SESSION, 1)).toMatchObject({ exists: true, opaque: true });
+        expect(await rejection(w.store.hydrateSnapshot(SESSION, 1))).toMatchObject({ name: "OpaqueArchiveError", code: "ARCHIVE_REPRESENTATION_CONFLICT" });
+        expect(await rejection(w.store.commitSnapshot(SESSION, { baseVersion: shape === "versioned" ? 3 : 0, turnKey: "local" }, 1))).toMatchObject({ name: "OpaqueArchiveError", code: "ARCHIVE_REPRESENTATION_CONFLICT" });
+        expect(w.storedTar()).toEqual(stored);
+        expect(fs.readFileSync(path.join(w.sessionStateDir, SESSION, "session.db"), "utf8")).toBe("db-seed");
+    });
+
+    it("a commit that fails after its record was written leaves no record and the head unchanged; the retry lands", async () => {
+        const w = makeFs();
+        await first(w);
+        const pin = await pinOf(w);
+        const input = { baseVersion: 1, turnKey: "t2", archiveBytes: bytes("two"), codec: "brotli", expectedEtag: pin, turnCommit: { turnKey: "t2", result: "second" } };
+        const saved = process.env.PILOTSWARM_FAULT_INJECT;
+        let failed;
+        try {
+            process.env.PILOTSWARM_FAULT_INJECT = "store.opaque.commit.archive-renamed:throw";
+            failed = await rejection(w.store.commitSnapshotArchive(SESSION, input));
+        } finally {
+            if (saved === undefined) delete process.env.PILOTSWARM_FAULT_INJECT;
+            else process.env.PILOTSWARM_FAULT_INJECT = saved;
+        }
+        expect(failed).toMatchObject({ message: "fault-injection: store.opaque.commit.archive-renamed" });
+        expect(w.records("t2")).toEqual([]);
+        expect(await w.store.probeSnapshotArchive(SESSION)).toMatchObject({ exists: true, version: 1, turnKey: "t1", etag: pin });
+        expect(await w.store.readTrustedTurnCommit(SESSION)).toEqual({ turnKey: "t1", result: "first" });
+        expect(text((await w.store.readSnapshotArchive(SESSION)).archiveBytes)).toBe("one");
+
+        expect(await w.store.commitSnapshotArchive(SESSION, input)).toMatchObject({ version: 2, alreadyCommitted: false });
+        expect(await w.store.readTrustedTurnCommit(SESSION)).toEqual({ turnKey: "t2", result: "second" });
+        expect(w.names().filter((name) => name.includes(".turn-commit."))).toEqual(w.records("t2"));
+    });
+
+    for (const sameTurn of [false, true]) it(`two store instances on one folder commit on the same base at once (${sameTurn ? "two attempts of one turn" : "two turns"}): one winner, one record`, async () => {
+        const w = makeFs();
+        await first(w);
+        const other = new FilesystemSessionStore(w.storeDir, w.sessionStateDir);
+        const pin = await pinOf(w);
+        const attempt = (store, who) => {
+            const turnKey = sameTurn ? "t2" : `t2-${who}`;
+            return store.commitSnapshotArchive(SESSION, { baseVersion: 1, turnKey, archiveBytes: bytes(`sandbox of ${who}`), codec: "brotli", expectedEtag: pin, turnCommit: { turnKey, result: `result of ${who}` } })
+                .then((result) => ({ result }), (error) => ({ error }));
+        };
+        // Both stage their archives and wait on the lock; released together, they race for it.
+        const release = holdLock(w);
+        const racing = [attempt(w.store, "A"), attempt(other, "B")];
+        expect(await stillPending(...racing)).toBe(true);
+        release();
+        const outcomes = await Promise.all(racing);
+        const winners = outcomes.filter((outcome) => outcome.result && !outcome.result.alreadyCommitted);
+        expect(winners).toHaveLength(1);
+        const winner = outcomes.indexOf(winners[0]) === 0 ? "A" : "B";
+        const loser = outcomes.find((outcome) => outcome !== winners[0]);
+        if (sameTurn) expect(loser.result).toMatchObject({ version: 2, alreadyCommitted: true });
+        else expect(loser.error).toMatchObject({ name: "SnapshotConflictError", storedVersion: 2, storedTurnKey: `t2-${winner}` });
+        expect(text((await other.readSnapshotArchive(SESSION)).archiveBytes)).toBe(`sandbox of ${winner}`);
+        expect(await w.store.readTrustedTurnCommit(SESSION)).toMatchObject({ result: `result of ${winner}` });
+        expect(w.names().filter((name) => name.includes(".turn-commit."))).toHaveLength(1);
+        expect(w.names().filter((name) => name.includes(".staging-"))).toEqual([]);
+    });
 });
 
 describe("opaque names and session ids", () => {
@@ -717,12 +1013,17 @@ describe("opaque names and session ids", () => {
         const record = `S.turn-commit.${"a".repeat(32)}.${"b".repeat(64)}.json`;
         expect(parseOpaqueObjectName("S", "S.sandbox.bin")).toEqual({ epoch: 0, kind: "archive" });
         expect(parseOpaqueObjectName("S", "S.e12.sandbox.v3.bin")).toEqual({ epoch: 12, kind: "fs-archive", version: 3 });
-        expect(parseOpaqueObjectName("S", "S.e1.sandbox.meta.json")).toEqual({ epoch: 1, kind: "fs-meta" });
+        expect(parseOpaqueObjectName("S", "S.e1.sandbox.head.json")).toEqual({ epoch: 1, kind: "fs-meta" });
+        expect(parseOpaqueObjectName("S", "S.sandbox.head.json")).toEqual({ epoch: 0, kind: "fs-meta" });
         expect(parseOpaqueObjectName("S", record)).toEqual({ epoch: 0, kind: "turn-commit" });
+        expect(parseOpaqueObjectName("S", `S.e${OPAQUE_NUMBER_MAX}.sandbox.v${OPAQUE_NUMBER_MAX}.bin`)).toEqual({ epoch: OPAQUE_NUMBER_MAX, kind: "fs-archive", version: OPAQUE_NUMBER_MAX });
         for (const name of [
             "S.e01.sandbox.bin", "S.e0.sandbox.bin", "S.e1.5.sandbox.bin", "S.sandbox.v01.bin", "S.sandbox.v0.bin", "S.e99999999999999999.sandbox.bin",
+            `S.e${OPAQUE_NUMBER_MAX + 1}.sandbox.bin`, `S.sandbox.v${OPAQUE_NUMBER_MAX + 1}.bin`,
             `S.turn-commit.${"a".repeat(32)}.json`, `S.turn-commit.${"A".repeat(32)}.${"b".repeat(64)}.json`, `S.turn-commit.${"a".repeat(32)}.${"B".repeat(64)}.json`,
-            "S.sandbox.bin.bak", "S.sandbox.meta.json.tmp-1", "Sx.sandbox.bin", "S.tar.gz",
+            "S.sandbox.bin.bak", "S.sandbox.head.json.tmp-1", "Sx.sandbox.bin", "S.tar.gz",
+            // The legacy metas of the dotted sessions `S.sandbox` and `S.e1.sandbox` (and the earlier head-meta name): never an opaque name of `S`.
+            "S.sandbox.meta.json", "S.e1.sandbox.meta.json",
         ]) {
             expect(parseOpaqueObjectName("S", name), name).toBeNull();
         }
@@ -749,6 +1050,29 @@ describe("a large turn result is stored as a bounded compact record", () => {
         expect(fit.turnCommit.result.content.length).toBeLessThan(huge.content.length);
         expect(Buffer.byteLength(JSON.stringify(fit.turnCommit), "utf8")).toBeLessThanOrEqual(REMOTE_TURN_COMMIT_MAX_BYTES);
         expect(fitTurnCommit("k", "x".repeat(REMOTE_TURN_COMMIT_MAX_BYTES * 2)).turnCommit.result).toEqual({ truncated: true });
+    });
+
+    it("returns a detached copy parsed from the JSON it measured, never the caller's object", async () => {
+        const small = { type: "completed", content: "hello", nested: { n: 1 } };
+        const fit = fitTurnCommit("k", small);
+        expect(fit).toEqual({ turnCommit: { turnKey: "k", result: small }, record: "stored" });
+        expect(fit.turnCommit.result).not.toBe(small);
+        small.nested.n = 2;
+        expect(fit.turnCommit.result.nested.n).toBe(1);
+        const withEvents = { type: "completed", content: "answer", meta: { m: 1 }, events: [{ blob: "e".repeat(REMOTE_TURN_COMMIT_MAX_BYTES) }] };
+        const trimmed = fitTurnCommit("k", withEvents);
+        expect(trimmed.turnCommit.result).toEqual({ type: "completed", content: "answer", meta: { m: 1 } });
+        expect(trimmed.turnCommit.result.meta).not.toBe(withEvents.meta);
+        // A serializer that answers once and then throws: the fitted record is what was measured, and it stays committable.
+        let serialized = 0;
+        const once = { toJSON() { if (serialized++ > 0) throw new Error("serialized twice"); return { type: "completed", content: "once" }; } };
+        const fitOnce = fitTurnCommit("t1", once);
+        expect(fitOnce).toEqual({ turnCommit: { turnKey: "t1", result: { type: "completed", content: "once" } }, record: "stored" });
+        for (const make of [makeFs, makeBlob]) {
+            const w = make();
+            await w.store.commitSnapshotArchive(SESSION, { baseVersion: 0, turnKey: "t1", archiveBytes: bytes("one"), codec: "brotli", turnCommit: fitOnce.turnCommit });
+            expect(await w.store.readTrustedTurnCommit(SESSION)).toEqual({ turnKey: "t1", result: { type: "completed", content: "once" } });
+        }
     });
 
     it("the compact record is accepted by both stores", async () => {

@@ -3,7 +3,8 @@
  * SessionBlobStore uses it for snapshots: block blobs with metadata, etags,
  * If-Match / If-None-Match conditions (412 / 409 like the service), listing by prefix,
  * and hooks that run before a read, upload or delete so a test can place another
- * writer exactly between two steps of the store. Every storage operation is counted
+ * writer exactly between two steps of the store (and after an upload or delete: a hook
+ * that throws there is a lost response to a write that landed). Every storage operation is counted
  * (`ops()`), so a test can prove a call touched nothing. No credentials, no network.
  */
 import fs from "node:fs";
@@ -64,6 +65,7 @@ export function makeFakeContainer() {
                 checkConditions(name, options.conditions);
                 const etag = nextEtag();
                 blobs.set(name, { body: Buffer.from(body), metadata: { ...(options.metadata ?? {}) }, etag });
+                // After the write has happened: a hook that throws here is a lost response.
                 if (hooks.afterUpload) await hooks.afterUpload(name);
                 return { etag };
             },
@@ -116,6 +118,8 @@ export function makeFakeContainer() {
         forceEtag: (name, etag) => { const entry = blobs.get(name); if (entry) blobs.set(name, { ...entry, etag }); },
         /** A blob's body as text ("" when absent): for tests that look for text that must never be stored. */
         text: (name) => (blobs.get(name)?.body ?? Buffer.alloc(0)).toString("utf8"),
+        /** Change a blob's metadata in place (same body, new ETag): damage to a stored head. */
+        editMetadata: (name, change) => { const entry = blobs.get(name); if (entry) blobs.set(name, { ...entry, metadata: change({ ...entry.metadata }), etag: nextEtag() }); },
         /** Write a blob directly, bypassing conditions: another writer replacing an object. */
         replace: (name, body, metadata = {}) => { blobs.set(name, { body: Buffer.from(body), metadata: { ...metadata }, etag: nextEtag() }); },
     };

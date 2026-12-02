@@ -654,8 +654,9 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         return path.join(this.storeDir, tarFileName(sessionId));
     }
 
+    /** `.head.json`, never `.meta.json`: every legacy meta (of any session id, dotted or not) ends `.meta.json`, so no legacy name is ever an opaque head. */
     private opaqueMetaPath(sessionId: string, epoch?: number): string {
-        return path.join(this.storeDir, isLegacyEpoch(epoch) ? `${sessionId}.sandbox.meta.json` : `${sessionId}.e${epoch}.sandbox.meta.json`);
+        return path.join(this.storeDir, isLegacyEpoch(epoch) ? `${sessionId}.sandbox.head.json` : `${sessionId}.e${epoch}.sandbox.head.json`);
     }
 
     private opaqueBinName(sessionId: string, epoch: number | undefined, version: number): string {
@@ -752,9 +753,11 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         const meta = this.readStoredMeta(sessionId, epoch);
         // Epoch chains (>= 1) are always versioned and always tarFile-named;
         // there is no fixed-name fallback inside an epoch, so any other meta
-        // shape reads as an absent chain.
+        // shape reads as an absent chain. A marked meta is checked first: the
+        // local tar commit and hydrate refuse it at every epoch.
         if (!isLegacyEpoch(epoch)
             && (!meta?.tarFile || !Number.isFinite(Number(meta.version)) || Number(meta.version) < 1)) {
+            if (meta?.opaque === true) return { exists: true, version: 0, legacy: true, opaque: true, meta };
             return { exists: false, version: 0, meta: null };
         }
         const tarExists = fs.existsSync(this.currentTarPath(sessionId, meta));
@@ -879,7 +882,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
 
     // ─── Opaque archives (state policy "store-owned") ───
     //
-    // A separate chain from the local tar chain: its own versioned files (`<id>[.e<epoch>].sandbox.v<N>.bin`) and its own meta (`<id>[.e<epoch>].sandbox.meta.json`),
+    // A separate chain from the local tar chain: its own versioned files (`<id>[.e<epoch>].sandbox.v<N>.bin`) and its own meta (`<id>[.e<epoch>].sandbox.head.json`),
     // under the same CAS lock. The meta rename is the commit point, exactly as for tars. The turn's record is written FIRST, create-only and content-addressed (its
     // name carries the SHA-256 of its bytes), and the head stamps that digest; the worker never unpacks the bytes. The "ETag" of a head in this store is its content
     // hash. Every read and delete of the chain also takes the lock (an mkdir lock, so it holds across processes sharing the folder): a reader never sees a head whose
@@ -967,8 +970,11 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         const recordName = record ? turnCommitObjectName(sessionId, epoch, valid.turnKey, record.sha256) : null;
         const staged = path.join(this.storeDir, `${sessionId}.staging-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.bin`);
         try {
-            faultPoint("store.commit.before-write");
+            faultPoint("store.opaque.commit.before-write");
             fs.writeFileSync(staged, valid.body);
+            // Known window, as in the blob store: a FIRST commit (base 0) that has not written its head when a concurrent delete runs (the delete takes the lock only
+            // when it finds an opaque object) finds no head once it holds the lock, so it recreates the head after the delete. Nothing purges a filesystem store (the
+            // next delete collects it), and the session manager never deletes the store chain of a session on a compute target, whose turns use this contract.
             return await this.withCasLock(sessionId, () => {
                 const head = this.opaqueHeadUnlocked(sessionId, epoch);
                 if (head.exists && head.version === version && head.turnKey === valid.turnKey) {
@@ -990,10 +996,10 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
                 try {
                     // 1. The turn record, BEFORE the head: a crash after it leaves an orphan no head stamps, never a head without its record.
                     if (record && recordPath) this.putTurnCommitRecord(sessionId, recordPath, record.text);
-                    faultPoint("store.commit.record-written");
+                    faultPoint("store.opaque.commit.record-written");
                     // 2. The archive, then the meta rename: the single commit point.
                     fs.renameSync(staged, path.join(this.storeDir, binName));
-                    faultPoint("store.commit.tar-renamed");
+                    faultPoint("store.opaque.commit.archive-renamed");
                     const metadata: OpaqueMeta = {
                         sessionId,
                         dehydratedAt: new Date().toISOString(),
@@ -1018,7 +1024,7 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
                     if (recordPath) { try { fs.unlinkSync(recordPath); } catch {} }
                     throw error;
                 }
-                faultPoint("store.commit.after-write");
+                faultPoint("store.opaque.commit.after-write");
                 // 3. Superseded objects, by their exact names (best-effort; never the ones just written).
                 if (head.exists) {
                     if (head.binPath !== path.join(this.storeDir, binName)) { try { fs.unlinkSync(head.binPath); } catch {} }
@@ -1088,19 +1094,16 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
         });
     }
 
-    /**
-     * Unlink the opaque chain's objects, optionally narrowed to one epoch; only the filesystem kinds the fail-closed parser accepts. Call under the CAS lock. The
-     * metas (the commit points) go first, so a crash part-way leaves only orphans that read as absent, never a head without its archive.
-     */
-    private deleteOpaqueObjects(sessionId: string, onlyEpoch?: number): void {
+    /** This session's opaque-chain names in the store folder (only the filesystem kinds the fail-closed parser accepts), optionally narrowed to one epoch. */
+    private opaqueObjectNames(sessionId: string, onlyEpoch?: number): { metas: string[]; rest: string[] } {
+        const metas: string[] = [];
+        const rest: string[] = [];
         let names: string[];
         try {
             names = fs.readdirSync(this.storeDir);
         } catch {
-            return;
+            return { metas, rest };
         }
-        const metas: string[] = [];
-        const rest: string[] = [];
         for (const name of names) {
             if (!name.startsWith(`${sessionId}.`)) continue;
             const parsed = parseOpaqueObjectName(sessionId, name);
@@ -1108,14 +1111,49 @@ export class FilesystemSessionStore implements SessionStateStore, VersionedSnaps
             if (parsed.kind === "fs-meta") metas.push(name);
             else if (parsed.kind === "fs-archive" || parsed.kind === "turn-commit") rest.push(name);
         }
-        for (const name of [...metas, ...rest]) {
+        return { metas, rest };
+    }
+
+    /**
+     * Unlink the opaque chain's objects, optionally narrowed to one epoch. Call under the CAS lock. The metas (the commit points) go first, so a crash part-way leaves
+     * only orphans that read as absent, never a head without its archive. A meta is unlinked only when it is this store's (`opaque: true`) or is not JSON at all (a
+     * damaged one); any other JSON is not an opaque head and is left alone.
+     */
+    private deleteOpaqueObjects(sessionId: string, onlyEpoch?: number): void {
+        const { metas, rest } = this.opaqueObjectNames(sessionId, onlyEpoch);
+        for (const name of metas) {
+            const file = path.join(this.storeDir, name);
+            let own: boolean;
+            try {
+                const raw = fs.readFileSync(file, "utf8");
+                try {
+                    own = (JSON.parse(raw) as { opaque?: unknown } | null)?.opaque === true;
+                } catch {
+                    own = true;
+                }
+            } catch (error: any) {
+                if (error?.code === "ENOENT") continue;
+                own = false;
+            }
+            if (!own) {
+                console.warn(`[FilesystemSessionStore] delete(${sessionId}) leaving a head meta that is not an opaque head alone: ${name}`);
+                continue;
+            }
+            try { fs.unlinkSync(file); } catch {}
+        }
+        for (const name of rest) {
             try { fs.unlinkSync(path.join(this.storeDir, name)); } catch {}
         }
     }
 
-    /** The opaque part of a delete, under the CAS lock. A session id that is not an opaque id (or a malformed epoch) has no opaque chain: nothing is touched. */
+    /**
+     * The opaque part of a delete. A session id that is not an opaque id (or an invalid epoch) has no opaque chain: nothing is touched. The folder is scanned without
+     * the lock first, so a session with no opaque object in scope (every tar-only session) never waits for, or fails on, the lock; otherwise the delete runs under it.
+     */
     private async deleteOpaqueChain(sessionId: string, onlyEpoch?: number): Promise<void> {
-        if (!isOpaqueTarget(sessionId, onlyEpoch) || !fs.existsSync(this.storeDir)) return;
+        if (!isOpaqueTarget(sessionId, onlyEpoch)) return;
+        const { metas, rest } = this.opaqueObjectNames(sessionId, onlyEpoch);
+        if (metas.length === 0 && rest.length === 0) return;
         await this.withCasLock(sessionId, () => this.deleteOpaqueObjects(sessionId, onlyEpoch));
     }
 
