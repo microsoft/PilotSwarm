@@ -17,6 +17,7 @@ import { findCanvasApp } from "./canvas-app-catalog.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
+import { filterIdentityVisibleSessions } from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
@@ -4582,7 +4583,10 @@ export function registerActivities(
                     const groupFilter = typeof groupFilterRaw === "string" ? groupFilterRaw.trim() : undefined;
                     const includeChildren = effectiveArgs?.include_children === true;
                     const updatedSince = Date.parse(String(effectiveArgs?.updated_since || ""));
-                    const sessions = (await sdkClient.listSessions()).filter((session: any) => matchesSessionOwnerFilters(session, {
+                    // Identity sessions (S1): a managed caller sees no identity rows; a caller inside an identity tree
+                    // sees only its own tree. A failed identity lookup fails the listing (catch below).
+                    const callerIdentity = (await catalog?.getSessionIdentity?.(input.sessionId)) ?? null;
+                    const sessions = filterIdentityVisibleSessions(await sdkClient.listSessions(), callerIdentity).filter((session: any) => matchesSessionOwnerFilters(session, {
                         includeSystem: effectiveArgs?.include_system === true,
                         ownerQuery: effectiveArgs?.owner_query,
                         ownerKind: effectiveArgs?.owner_kind,
@@ -7384,7 +7388,9 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
-            const sessions = (await sdkClient.listSessions()).filter((session) => matchesSessionOwnerFilters(session, input));
+            // Identity sessions (S1): this activity carries no caller session, so it lists no identity session.
+            const sessions = filterIdentityVisibleSessions(await sdkClient.listSessions(), null)
+                .filter((session) => matchesSessionOwnerFilters(session, input));
             return JSON.stringify(sessions.map(s => ({
                 sessionId: s.sessionId,
                 title: s.title,

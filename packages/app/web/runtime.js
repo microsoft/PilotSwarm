@@ -142,6 +142,24 @@ function normalizeOwnerPrincipal(principal) {
     };
 }
 
+/** Identity sessions (S1): whether the principal is the identity owner. */
+function identityOwnedBy(identity, owner) {
+    const provider = String(identity?.provider || "").trim();
+    const subject = String(identity?.subject || "").trim();
+    if (!provider || !subject || !owner) return false;
+    return provider === owner.provider && subject === owner.subject;
+}
+
+/** The session a fact belongs to: its sessionId, else the id in a `session:<id>:...` scope key. */
+function factSessionId(fact) {
+    const direct = typeof fact?.sessionId === "string" && fact.sessionId ? fact.sessionId
+        : typeof fact?.session_id === "string" && fact.session_id ? fact.session_id : null;
+    if (direct) return direct;
+    const scopeKey = typeof fact?.scopeKey === "string" ? fact.scopeKey
+        : typeof fact?.scope_key === "string" ? fact.scope_key : "";
+    return scopeKey.startsWith("session:") ? scopeKey.split(":")[1] || null : null;
+}
+
 // Placement identity: group placements are keyed off the same principal as
 // owner stamping. No-auth deployments fall back to a shared anonymous user
 // (lazily registered by the placement proc) so grouping keeps working there.
@@ -533,7 +551,71 @@ export class PortalRuntime {
         }).allowed;
     }
 
+    /**
+     * Identity sessions (S1): refuse (404) when sessionId names an identity
+     * session the caller is not the identity owner of. For paths that skip
+     * the normal gate (admins, creation parents). A lookup failure throws
+     * (fail closed). Returns the snapshot.
+     */
+    async _assertIdentityReachable(sessionId, owner) {
+        if (sessionId == null || String(sessionId).trim() === "" || !this._accessSnapshotSupported()) return null;
+        const snapshot = await this._getAccessSnapshot(String(sessionId).trim(), owner);
+        if (snapshot?.identityMode === "user" && snapshot.viewerIsIdentityOwner !== true) throw notFoundError();
+        return snapshot;
+    }
+
+    /**
+     * Identity sessions (S1): Map<sessionId, identity> for the given ids, or
+     * null when the transport cannot report identities (legacy: no identity
+     * column to filter on). A lookup that throws propagates (fail closed).
+     */
+    async _sessionIdentities(ids) {
+        const unique = [...new Set((ids || []).filter((id) => typeof id === "string" && id).map(String))];
+        const transport = this.transport;
+        const lookup = typeof transport?.getSessionIdentities === "function"
+            ? (list) => transport.getSessionIdentities(list)
+            : typeof transport?.mgmt?.getSessionIdentities === "function"
+                ? (list) => transport.mgmt.getSessionIdentities(list)
+                : null;
+        if (!lookup) return null;
+        if (unique.length === 0) return new Map();
+        const result = await lookup(unique);
+        return result instanceof Map ? result : new Map(Object.entries(result || {}));
+    }
+
+    /** Identity sessions (S1): drop session rows bound to another identity (admins included). */
+    _filterIdentityRows(result, owner) {
+        const keep = (row) => row?.identityMode !== "user" || identityOwnedBy(row.identityOwner || row.identity, owner);
+        if (Array.isArray(result)) return result.filter(keep);
+        if (result && Array.isArray(result.sessions)) return { ...result, sessions: result.sessions.filter(keep) };
+        return result;
+    }
+
+    /** Identity sessions (S1): drop facts of identity sessions the caller does not own (admins included). */
+    async _filterIdentityFacts(result, owner) {
+        const facts = Array.isArray(result?.facts) ? result.facts : null;
+        if (!facts || facts.length === 0) return result;
+        const sessionOf = (f) => factSessionId(f);
+        const identities = await this._sessionIdentities(facts.map(sessionOf));
+        if (!identities) return result;
+        const kept = facts.filter((f) => {
+            const sid = sessionOf(f);
+            const identity = sid ? identities.get(sid) : null;
+            return identity?.mode !== "user" || identityOwnedBy(identity, owner);
+        });
+        if (kept.length === facts.length) return result;
+        const removed = facts.length - kept.length;
+        return {
+            ...result,
+            facts: kept,
+            ...(typeof result.count === "number" ? { count: Math.max(0, result.count - removed) } : {}),
+        };
+    }
+
     _decideSessionAccess(method, accessClass, snapshot, sessionId, authContext, { isAdmin, effectiveEnforce }) {
+        // Identity sessions (S1) are enforced whatever the ownership switch
+        // says: no dark launch and no admin break-glass for them.
+        if (snapshot?.identityMode === "user") effectiveEnforce = true;
         const decision = evaluateSessionAccess(accessClass, snapshot, {
             isAdmin,
             adminScope: this.authz.adminScope,
@@ -576,8 +658,15 @@ export class PortalRuntime {
      * other sessions' private facts — is denied.
      */
     async _authorizeFactsWrite(method, safeParams, authContext, { owner, isAdmin }) {
-        if (this._resourceAdmin(isAdmin)) return;
+        const resourceAdmin = this._resourceAdmin(isAdmin);
         const inputs = Array.isArray(safeParams.input) ? safeParams.input : [safeParams.input];
+        if (resourceAdmin) {
+            // Identity sessions (S1): admins pass, except into another identity's session.
+            for (const input of inputs) {
+                await this._assertIdentityReachable(factSessionId(input), owner);
+            }
+            return;
+        }
         for (const input of inputs) {
             const sessionId = typeof input?.sessionId === "string" && input.sessionId.trim() ? input.sessionId.trim() : null;
             const scopeKey = typeof input?.scopeKey === "string" ? input.scopeKey : "";
@@ -836,12 +925,17 @@ export class PortalRuntime {
             });
             throw systemSessionSharingError();
         }
+        if (gate.snapshot?.identityMode === "user" && getMethodAccess(method)?.access === "session:share") {
+            // Identity sessions (S1) are never shared — the owner included.
+            throw forbiddenError("Identity sessions cannot be shared.");
+        }
         const listViewer = this._listViewer(owner, isAdmin);
         switch (method) {
             case "listSessions":
-                return listViewer
+                // Identity sessions (S1): only their owner lists them, admins included.
+                return this._filterIdentityRows(await (listViewer
                     ? this.transport.mgmt.listSessionsVisible(listViewer, placementPrincipal(authContext))
-                    : this.transport.mgmt.listSessions(placementPrincipal(authContext));
+                    : this.transport.mgmt.listSessions(placementPrincipal(authContext))), owner);
             case "listSessionGroups":
                 // Viewer-scoped: everyone (admins included) sees only their
                 // own groups — a group is a user's private organization.
@@ -869,11 +963,11 @@ export class PortalRuntime {
                 const pageViewer = safeParams.viewerOnly === true && owner
                     ? this._listViewer(owner, isAdmin, true)
                     : listViewer;
-                return this.transport.mgmt.listSessionsPage({
+                return this._filterIdentityRows(await this.transport.mgmt.listSessionsPage({
                     ...normalizeSessionPageOptions(safeParams),
                     ...(pageViewer ? { viewer: pageViewer } : {}),
                     placement: placementPrincipal(authContext),
-                });
+                }), owner);
             case "getSession":
                 return this.transport.mgmt.getSession(safeParams.sessionId, placementPrincipal(authContext));
             case "getOrchestrationStats":
@@ -1161,20 +1255,27 @@ export class PortalRuntime {
             case "factsCapabilities":
                 return this.transport.factsCapabilities();
             case "readFacts":
+                // Identity sessions (S1): another identity's facts never leave, admins included.
                 if (!resourceAdmin && typeof safeParams.sessionId === "string" && safeParams.sessionId.trim()) {
                     const sessionId = safeParams.sessionId.trim();
                     await this._gateSession(method, "session:read", sessionId, authContext, { owner, isAdmin });
-                    return this.transport.readFacts(safeParams, { admin: false, sessionId });
+                    return this._filterIdentityFacts(await this.transport.readFacts(safeParams, { admin: false, sessionId }), owner);
                 }
-                return this.transport.readFacts(safeParams, { admin: resourceAdmin });
+                if (typeof safeParams.sessionId === "string" && safeParams.sessionId.trim()) {
+                    await this._assertIdentityReachable(safeParams.sessionId, owner);
+                }
+                return this._filterIdentityFacts(await this.transport.readFacts(safeParams, { admin: resourceAdmin }), owner);
             case "storeFact":
                 return this.transport.storeFact(safeParams.input);
             case "deleteFact":
                 return this.transport.deleteFactRecord(safeParams.input);
             case "searchFacts":
-                return this.transport.searchFacts(safeParams.query, safeParams.opts, { admin: resourceAdmin });
-            case "similarFacts":
-                return this.transport.similarFacts(safeParams.scopeKey, safeParams.opts, { admin: resourceAdmin });
+                return this._filterIdentityFacts(await this.transport.searchFacts(safeParams.query, safeParams.opts, { admin: resourceAdmin }), owner);
+            case "similarFacts": {
+                const anchorSessionId = factSessionId({ scopeKey: safeParams.scopeKey });
+                if (anchorSessionId) await this._assertIdentityReachable(anchorSessionId, owner);
+                return this._filterIdentityFacts(await this.transport.similarFacts(safeParams.scopeKey, safeParams.opts, { admin: resourceAdmin }), owner);
+            }
             case "getEmbedderStatus":
                 return this.transport.getFactsEmbedderStatus();
             case "startFactsEmbedder":
@@ -1214,6 +1315,18 @@ export class PortalRuntime {
             case "getExecutionHistory":
                 return this.transport.getExecutionHistory(safeParams.sessionId, safeParams.executionId);
             case "createSession": {
+                // Identity sessions (S1): bound to the AUTHENTICATED caller
+                // (never to params), always private.
+                const identityMode = safeParams.identityMode == null || safeParams.identityMode === "managed" ? null : safeParams.identityMode;
+                if (identityMode !== null && identityMode !== "user") {
+                    throw Object.assign(new Error("identityMode must be managed | user"), { code: "INVALID_REQUEST", status: 400 });
+                }
+                if (identityMode === "user") {
+                    if (!owner) {
+                        throw Object.assign(new Error("An identity session requires a signed-in user."), { code: "UNAUTHORIZED", status: 401 });
+                    }
+                    if (role === "anonymous") throw forbiddenError("An identity session requires a signed-in user.");
+                }
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 const created = await this.transport.createSession({
                     model: safeParams.model,
@@ -1221,8 +1334,9 @@ export class PortalRuntime {
                     contextTier: safeParams.contextTier,
                     groupId: safeParams.groupId,
                     owner,
-                    visibility: normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
+                    visibility: identityMode === "user" ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
                     ...(safeParams.workspace != null ? { workspace: safeParams.workspace } : {}),
+                    ...(identityMode === "user" ? { identityMode: "user" } : {}),
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }
@@ -1254,6 +1368,10 @@ export class PortalRuntime {
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 if (typeof safeParams.ref !== "string" || !safeParams.ref.includes("/")) {
                     throw Object.assign(new Error("createSessionForWorkflow requires ref: <package>/<name>"), { code: "INVALID_REQUEST", status: 400 });
+                }
+                // Identity sessions (S1): another identity's session cannot originate anything.
+                if (typeof safeParams.originatingSessionId === "string") {
+                    await this._assertIdentityReachable(safeParams.originatingSessionId, owner);
                 }
                 const created = await this.transport.createSessionForWorkflow(safeParams.ref, {
                     model: safeParams.model,
@@ -2034,7 +2152,12 @@ export class PortalRuntime {
         const { createHash } = await import("node:crypto");
         const hash = createHash("sha256").update(token, "utf8").digest("hex");
         try {
-            return await this.transport.resolveCanvasShareTokenHash(hash);
+            const scope = await this.transport.resolveCanvasShareTokenHash(hash);
+            if (!scope?.sessionId) return scope ?? null;
+            // Identity sessions (S1) have no public links; a failed lookup is a dead link (fail closed).
+            const identities = await this._sessionIdentities([String(scope.sessionId)]);
+            if (identities?.get(String(scope.sessionId))?.mode === "user") return null;
+            return scope;
         } catch {
             return null;
         }

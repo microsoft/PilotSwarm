@@ -5931,6 +5931,8 @@ export class SessionManager {
             // artifact to) the artifact store, so fact bytes never ride the
             // model's context.
             artifactStore: this.artifactStore ?? null,
+            // Identity sessions (S1): tree checks on foreign session ids and identity facts.
+            catalog: this.sessionCatalog ?? null,
             isCrawler: opts.isCrawler,
             // Enhanced tools light up only when the store is an EnhancedFactStore.
             // Pass it when EITHER capability is present: search powers

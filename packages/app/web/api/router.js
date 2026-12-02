@@ -48,6 +48,9 @@ const ERROR_STATUS_BY_CODE = {
     CONFLICT: 409,
     SYSTEM_SESSION_PROTECTED: 409,
     ORCHESTRATION_VERSION_RETIRED: 409,
+    // Identity sessions (S1). IDENTITY_SESSION_DENIED carries its own status
+    // (403 refusal, 400 bad create request); creating with the gate off is 403.
+    IDENTITY_SESSIONS_DISABLED: 403,
 };
 
 // Domain/lifecycle errors the runtime throws with actionable, non-sensitive
@@ -61,6 +64,8 @@ function statusForError(error) {
     if (byCode) return byCode;
     if (Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599) return error.status;
     const message = String(error?.message || "");
+    // A 0106 trigger RAISE that reached here unwrapped is a refusal, not a bad request.
+    if (/^IDENTITY_SESSION_(DENIED|IMMUTABLE):/.test(message)) return 403;
     if (/is not started|terminal orchestration|cannot accept new messages|already/i.test(message)) return 409;
     if (CLIENT_ERROR_MESSAGE.test(message)) return 400;
     return 500;

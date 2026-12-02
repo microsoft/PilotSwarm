@@ -63,6 +63,7 @@ const LEGACY_RPC_STATUS_BY_CODE = {
     CONFLICT: 409,
     ORCHESTRATION_VERSION_RETIRED: 409,
     PAYLOAD_TOO_LARGE: 413,
+    IDENTITY_SESSIONS_DISABLED: 403,
 };
 
 export function createJsonRpcError(error, fallbackStatus = 500) {

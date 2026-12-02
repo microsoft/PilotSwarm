@@ -2665,8 +2665,8 @@ export class PgSessionCatalog implements SessionCatalog {
         visibility: SessionVisibility,
         auditActor?: SessionShareAuditActor | null,
     ): Promise<void> {
-        await this.refuseIdentitySharing(sessionId, "Visibility change");
         try {
+            await this.refuseIdentitySharing(sessionId, "Visibility change");
             await this.pool.query(
                 `SELECT ${this.sql.fn.setSessionVisibility}($1, $2)`,
                 [sessionId, visibility],
@@ -2688,8 +2688,8 @@ export class PgSessionCatalog implements SessionCatalog {
         grantedBy?: SessionOwnerInfo | null,
         auditActor?: SessionShareAuditActor | null,
     ): Promise<void> {
-        await this.refuseIdentitySharing(sessionId, "Share");
         try {
+            await this.refuseIdentitySharing(sessionId, "Share");
             await this.pool.query(
                 `SELECT ${this.sql.fn.grantSessionShare}($1, $2, $3, $4, $5, $6, $7, $8)`,
                 [

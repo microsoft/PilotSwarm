@@ -1231,6 +1231,10 @@ export interface PilotSwarmSessionInfo {
     owner?: SessionOwnerInfo;
     /** Latest known context-window usage snapshot for this session. */
     contextUsage?: SessionContextUsage;
+    /** Root of this session's spawn tree (worker-side listings). */
+    rootSessionId?: string;
+    /** Identity sessions (S1): "user" = bound to its owner's identity; reachable only from its own tree. */
+    identityMode?: "managed" | "user";
 }
 
 export interface CronSchedule {

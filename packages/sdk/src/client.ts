@@ -664,6 +664,8 @@ export class PilotSwarmClient {
             shortSummary: row.shortSummary ?? undefined,
             summaryState: row.summaryState ?? undefined,
             summaryUpdatedAt: row.summaryUpdatedAt ?? undefined,
+            rootSessionId: row.rootSessionId ?? row.sessionId,
+            identityMode: row.identityMode === "user" ? "user" as const : "managed" as const,
         }));
     }
 

@@ -26,6 +26,7 @@ import { CANVAS_SLOT_ERROR, WORKFLOW_SCRIPT_MUST_NAME_CANVAS, canvasArtifactFile
 import { CANVAS_EVENT_WINDOW } from "../api/src/canvas-slots.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
+import { assertIdentityTreeAccess, IDENTITY_SESSION_DENIED } from "./identity-sessions.js";
 
 export interface CanvasOperationDeps {
     catalog: SessionCatalog | null;
@@ -374,6 +375,21 @@ export type CanvasOperations = Pick<ReturnType<typeof createCanvasOperations>,
 
 export function createCanvasOperations(deps: CanvasOperationDeps) {
     const { catalog, artifactStore, factStore, workerNodeId } = deps;
+    /** Identity sessions (S1): refusal for a session outside the writer's identity tree, or null. Fails closed. */
+    const identityRefusal = async (targetSessionId: string, action: string): Promise<{ error: string; code: string } | null> => {
+        if (!targetSessionId || targetSessionId === deps.writerSessionId) return null;
+        try {
+            await assertIdentityTreeAccess(catalog, deps.writerSessionId, targetSessionId, { action });
+            return null;
+        } catch (err: any) {
+            return {
+                error: err?.code === IDENTITY_SESSION_DENIED
+                    ? `${err.message} Nothing was drawn.`
+                    : `${action} refused: the identity check for session ${targetSessionId} failed (${err?.message || String(err)}). Nothing was drawn.`,
+                code: IDENTITY_SESSION_DENIED,
+            };
+        }
+    };
     return {
         // ATOMICITY: drawCanvas persists the canvas_updated event HERE,
         // awaited, immediately after the byte write — derive, write, and
@@ -388,6 +404,11 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
             // them. Refused before anything is read or written, in read_artifact's words, whatever the source session.
             if (args.fromArtifact && isOwnerOnlyArtifact(args.fromArtifact.filename)) {
                 return { error: `${ARTIFACT_OWNER_ONLY}: ${ownerOnlyArtifactMessage(args.fromArtifact.filename)} Nothing was drawn.` };
+            }
+            // Identity sessions (S1): no artifact is pulled across an identity tree boundary.
+            if (args.fromArtifact?.sessionId) {
+                const refused = await identityRefusal(String(args.fromArtifact.sessionId), "draw_canvas");
+                if (refused) return refused;
             }
             const slot = normalizeCanvasSlot(args.slot);
             if (slot === null) return { error: CANVAS_SLOT_ERROR };
@@ -772,6 +793,24 @@ export function createCanvasOperations(deps: CanvasOperationDeps) {
         publishCanvasApp: async (args: { name?: string; description?: string; tags?: string[]; slot?: number; session_id?: string }) => {
             const slot = normalizeCanvasSlot(args.slot);
             if (slot === null) return { error: CANVAS_SLOT_ERROR };
+            // Identity sessions (S1): publishing writes a shared catalog fact and a public app; an identity tree
+            // keeps its canvases to itself. A failed lookup refuses.
+            if (typeof catalog?.getSessionIdentity === "function") {
+                try {
+                    const identity = await catalog?.getSessionIdentity?.(deps.writerSessionId);
+                    if (identity?.mode === "user") {
+                        return {
+                            error: `publish_canvas_app refused: session ${deps.writerSessionId} is an identity session; its canvases cannot be published outside its own tree.`,
+                            code: IDENTITY_SESSION_DENIED,
+                        };
+                    }
+                } catch (err: any) {
+                    return {
+                        error: `publish_canvas_app refused: the identity check for session ${deps.writerSessionId} failed (${err?.message || String(err)}).`,
+                        code: IDENTITY_SESSION_DENIED,
+                    };
+                }
+            }
             const resolved = await resolveCanvasTarget(deps, args.session_id);
             if ("error" in resolved) return { error: resolved.error };
             return publishCanvasApp(

@@ -92,6 +92,7 @@ import type {
     AgentPackageScope, AgentPackageSummary, AgentPackageDetail, AgentPackageEditorInfo, AgentWorkerStateRow, WorkerRow,
 } from "./cms.js";
 import { SYSTEM_USER_PRINCIPAL } from "./cms.js";
+import type { SessionIdentity } from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { readCanvasKv, writeCanvasKv, CanvasKvError } from "./canvas-kv.js";
 import type { CanvasKvStore, CanvasKvPrincipal, CanvasKvReadResult, CanvasKvWriteOp, CanvasKvWriteResult, CanvasKvMe } from "./canvas-kv.js";
@@ -1454,6 +1455,27 @@ export class PilotSwarmManagementClient {
     async getSessionAccess(sessionId: string, viewer: { provider: string; subject: string }): Promise<SessionAccessSnapshot | null> {
         this._ensureStarted();
         return this._catalog!.getSessionAccess(sessionId, viewer);
+    }
+
+    /**
+     * Identity sessions (S1): the identity binding of one session (null = missing/deleted).
+     * Throws when the catalog cannot report identities, so callers fail closed.
+     */
+    async getSessionIdentity(sessionId: string): Promise<SessionIdentity | null> {
+        this._ensureStarted();
+        if (typeof this._catalog!.getSessionIdentity !== "function") {
+            throw new Error("Session identity lookup is unavailable on this catalog.");
+        }
+        return this._catalog!.getSessionIdentity(sessionId);
+    }
+
+    /** Identity sessions (S1): identity bindings of many sessions (missing ids are absent from the map). */
+    async getSessionIdentities(sessionIds: string[]): Promise<Map<string, SessionIdentity>> {
+        this._ensureStarted();
+        if (typeof this._catalog!.getSessionIdentities !== "function") {
+            throw new Error("Session identity lookup is unavailable on this catalog.");
+        }
+        return this._catalog!.getSessionIdentities(sessionIds);
     }
 
     /** Set the sharing level on the ROOT of the given session's tree. */

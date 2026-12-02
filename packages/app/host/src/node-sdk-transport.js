@@ -1090,6 +1090,16 @@ export class NodeSdkTransport {
         } : null;
     }
 
+    /** Identity sessions (S1): identity binding of a session (null = missing). Throws when unavailable (fail closed). */
+    async getSessionIdentity(sessionId) {
+        return this.mgmt.getSessionIdentity(sessionId);
+    }
+
+    /** Identity sessions (S1): Map<sessionId, identity> for the given ids. Throws when unavailable (fail closed). */
+    async getSessionIdentities(sessionIds) {
+        return this.mgmt.getSessionIdentities(sessionIds);
+    }
+
     /** What a person may send to a session by its workflow lineage (workflow agent states refuse human input). */
     async getWorkflowInputPolicy(sessionId) {
         return typeof this.mgmt.getWorkflowInputPolicy === "function" ? this.mgmt.getWorkflowInputPolicy(sessionId) : null;
