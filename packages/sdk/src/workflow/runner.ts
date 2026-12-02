@@ -9,9 +9,10 @@ import { killProcessGroup, killProcessTree } from "../process-tree.js";
 import { assertJsonValue, WorkflowJsonError } from "./json.js";
 import { retryWorkflowPackageCheck, WorkflowPackageToolError, WorkflowTemporaryToolError } from "./package-pins.js";
 import {
-    buildScrubbedScriptEnv, CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE, IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE, looksLikeCredentialTool,
-    sandboxedSpawn, SCRIPT_CREDENTIAL_TOOL, SCRIPT_NETWORK_ISOLATION_UNAVAILABLE_MESSAGE, scriptSandboxAvailable, ScriptSandboxUnavailableError,
-    scriptToolError, scrubbedEnvProblem, scrubbedPermissionProblem,
+    boundedSpawn, buildScrubbedScriptEnv, confirmScriptFsBoundary, CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE, IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE,
+    looksLikeCredentialTool, SCRIPT_CREDENTIAL_TOOL, SCRIPT_FS_BOUNDARY_UNAVAILABLE_MESSAGE, SCRIPT_NETWORK_ISOLATION_UNAVAILABLE_MESSAGE,
+    scriptNodePermissionRequired, scriptSandboxAvailable, ScriptSandboxUnavailableError, scriptToolError, scrubbedEnvProblem,
+    scrubbedPermissionProblem, type ScriptFsBoundary,
 } from "./script-sandbox.js";
 
 /** The script state the runner runs: its id, its source (a Node ES module) and its timeout. */
@@ -89,7 +90,8 @@ export interface RunScriptNodeRequest {
     enter?: (start: (context: Record<string, unknown>) => void) => Promise<boolean>;
     /**
      * WO-DEV-7: run credential-scrubbed (an identity session tree): an allowlisted environment checked against a credential
-     * denylist, file access only to the fresh work folder, a private network namespace (unshare --net) and the endpoint on
+     * denylist, file access only to the fresh work folder (Node's permission model plus a kernel Landlock boundary via
+     * setpriv, confirmed per run by a preflight), a private network namespace (unshare --net) and the endpoint on
      * a Unix socket in the work folder. Any part that cannot be guaranteed refuses the run (ScriptSandboxUnavailableError)
      * before the entry boundary is called. Credential requests are answered IDENTITY_USER_AUTH_UNAVAILABLE.
      */
@@ -565,6 +567,15 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
     }
 
     try {
+        // Security item 3: the Node permission model is not an OS boundary. A scrubbed script also runs under Landlock
+        // (setpriv inside the unshare'd namespace), confirmed for this work folder by a preflight before anything of the
+        // script is written or started; no confirmation refuses this run (never an unsandboxed fallback).
+        let boundary: ScriptFsBoundary | null = null;
+        if (scrub) {
+            const confirmed = await confirmScriptFsBoundary(unshare!, workDir, executable);
+            if (!confirmed.ok) throw new ScriptSandboxUnavailableError(`${SCRIPT_FS_BOUNDARY_UNAVAILABLE_MESSAGE}. ${confirmed.reason}`);
+            boundary = confirmed.boundary;
+        }
         const scriptPath = path.join(workDir, "script.mjs");
         fs.writeFileSync(scriptPath, `${SCRIPT_PRELUDE}\n${node.source}\n`, { mode: 0o600 });
 
@@ -590,14 +601,21 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
                 PILOTSWARM_WORKFLOW_NODE_ID: node.id,
             });
         }
-        const args = ["--permission", `--allow-fs-read=${workDir}`, `--allow-fs-write=${workDir}`, ...NETWORK_GRANT, scriptPath];
-        // WO-DEV-7: a scrubbed script gets exactly these flags (checked), run by unshare in a new network namespace.
+        // Node's permission model stays on as defense in depth (only a test may turn it off for a scrubbed run, to prove the
+        // kernel boundary alone).
+        const nodePermission = !scrub || scriptNodePermissionRequired();
+        const args = nodePermission
+            ? ["--permission", `--allow-fs-read=${workDir}`, `--allow-fs-write=${workDir}`, ...NETWORK_GRANT, scriptPath]
+            : [scriptPath];
+        // WO-DEV-7: a scrubbed script gets exactly these flags (checked), run by unshare in a new network namespace under the
+        // confirmed Landlock boundary (setpriv), on the node that boundary names.
         let command = executable;
         let commandArgs = args;
         if (scrub) {
-            const problem = scrubbedPermissionProblem(args, workDir, ["script.mjs", SCRUBBED_SOCKET_NAME]);
+            const problem = scrubbedPermissionProblem(args, workDir, ["script.mjs", SCRUBBED_SOCKET_NAME], { requirePermission: nodePermission });
             if (problem !== null) throw new ScriptSandboxUnavailableError(`the script's file permissions were refused: ${problem}`);
-            ({ command, args: commandArgs } = sandboxedSpawn(unshare!, executable, args));
+            if (!boundary) throw new ScriptSandboxUnavailableError(`${SCRIPT_FS_BOUNDARY_UNAVAILABLE_MESSAGE}. The boundary was not confirmed.`);
+            ({ command, args: commandArgs } = boundedSpawn(unshare!, boundary, args));
         }
 
         const stdout = new StreamTail();
@@ -662,7 +680,8 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
                     settle();
                     reject(error.code === "ENOENT"
                         ? (scrub
-                            ? new ScriptSandboxUnavailableError(`${SCRIPT_NETWORK_ISOLATION_UNAVAILABLE_MESSAGE}. unshare ('${command}') is not there.`)
+                            ? new ScriptSandboxUnavailableError(`${SCRIPT_NETWORK_ISOLATION_UNAVAILABLE_MESSAGE}. unshare ('${command}') `
+                                + "or the sandbox's setpriv or node is not there.")
                             : new WorkflowExecutionError(`Script state '${node.id}' did not start: this worker's Node ('${executable}') is not there.`))
                         : error);
                 });

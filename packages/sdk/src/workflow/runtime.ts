@@ -3412,8 +3412,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         if (!deps.enabled()) return { kind: "result", result: runtimeError("unavailable", WORKFLOW_SCRIPTS_DISABLED_MESSAGE) };
         // WO-DEV-7 (owner correction): scripts run in identity session trees too, but never with the worker's credentials. Each
         // run (however it was started, resumed, woken or recovered) is classified here, before its tool grant is read, its
-        // entry is stored or any process starts: no identity or "managed", as always; "user" (an identity tree), credential-
-        // scrubbed (runner.ts, script-sandbox.ts) with no tools; anything else, or no answer, refuses this run only.
+        // entry is stored or any process starts: an explicit "managed" answer, as always; "user" (an identity tree), credential-
+        // scrubbed (runner.ts, script-sandbox.ts) with no tools; anything else, no answer or a failed lookup refuses this run only (WO-DEV-8).
         const identityClass = await classifyScriptIdentity(deps.catalog, run.workflowSessionId);
         if (identityClass.kind === "refused") return { kind: "result", result: runtimeError("unavailable", identityClass.message) };
         const scrubbed = identityClass.kind === "user";
