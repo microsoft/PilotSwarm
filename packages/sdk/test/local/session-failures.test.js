@@ -19,6 +19,11 @@ import { dirname, join } from "node:path";
 import { rmSync } from "node:fs";
 
 const TIMEOUT = 180_000;
+// The first turn after worker A stops runs on worker B only after A's duroxide
+// locks expire, because a graceful stop does not release them: the session lock
+// (30 s by default) and, if A stopped during an orchestration turn, that turn's
+// lock (60 s here). The deadline covers that wait plus the replayed model turn.
+const HANDOFF_TURN_TIMEOUT = TIMEOUT;
 const getEnv = useSuiteEnv(import.meta.url);
 
 // Capture progress before teardown removes the isolated schema. A response
@@ -116,7 +121,7 @@ async function testMissingStateRecoversViaLossyReplay(env) {
         const resumed = await recovered.client.resumeSession(recovered.sessionId);
         const response = await resumed.sendAndWait(
             "State may have been lost. Explain briefly how you will proceed carefully.",
-            60_000,
+            HANDOFF_TURN_TIMEOUT,
         );
         assert(response && response.length > 0, "lossy replay should still return a response");
 
@@ -158,7 +163,7 @@ async function testRecoveredSessionsAcceptFutureMessages(env) {
         const resumed = await recovered.client.resumeSession(recovered.sessionId);
         const first = await resumed.sendAndWait(
             "You may have lost some state. In one short sentence, say you will continue carefully.",
-            60_000,
+            HANDOFF_TURN_TIMEOUT,
         );
         assert(first && first.length > 0, "recovery turn should succeed");
 
