@@ -320,7 +320,11 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
                 embedding: horizon.horizonEmbed,
             });
         } else {
-            facts = await createFactStoreForUrl(opts.store);
+            // IDS-SEC-07: the same CMS schema the management client resolves, so the
+            // store keeps identity-session facts with their owner.
+            facts = await createFactStoreForUrl(opts.store, undefined, {
+                cmsSchema: process.env.PILOTSWARM_CMS_SCHEMA?.trim() || undefined,
+            });
         }
         await facts.initialize();
 

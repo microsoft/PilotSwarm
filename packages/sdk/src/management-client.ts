@@ -5134,14 +5134,29 @@ export class PilotSwarmManagementClient {
         return { search: caps.search, embedder: caps.embedder, graph: Boolean(this._graphStore) };
     }
 
-    async readFacts(query: ReadFactsQuery, opts?: { admin?: boolean; sessionId?: string }): Promise<{ count: number; facts: FactRecord[] }> {
+    /**
+     * Identity sessions (IDS-SEC-07): the authenticated caller principal, stamped
+     * by the authenticated surface (never from request params). The store returns
+     * identity-session facts only to their owner. Absent ⇒ no principal.
+     */
+    private _principalAccess(principal?: { provider?: string | null; subject?: string | null } | null): Pick<AccessContext, "principal"> {
+        const provider = typeof principal?.provider === "string" ? principal.provider.trim() : "";
+        const subject = typeof principal?.subject === "string" ? principal.subject.trim() : "";
+        return provider && subject ? { principal: { provider, subject } } : {};
+    }
+
+    async readFacts(
+        query: ReadFactsQuery,
+        opts?: { admin?: boolean; sessionId?: string; principal?: { provider?: string | null; subject?: string | null } | null },
+    ): Promise<{ count: number; facts: FactRecord[] }> {
         const admin = opts?.admin === true;
+        const principal = this._principalAccess(opts?.principal);
         // sessionId is stamped by the authenticated surface after a READ gate.
         // It grants one session, never unrestricted access to caller-supplied keys.
         if (!admin && opts?.sessionId) {
-            return this._requireFactStore().readFacts({ ...query, sessionId: opts.sessionId }, { readerSessionId: opts.sessionId, grantedSessionIds: [opts.sessionId] });
+            return this._requireFactStore().readFacts({ ...query, sessionId: opts.sessionId }, { readerSessionId: opts.sessionId, grantedSessionIds: [opts.sessionId], ...principal });
         }
-        return this._requireFactStore().readFacts(this._scopeReadForRole(query, admin), this._apiAccessContext(admin));
+        return this._requireFactStore().readFacts(this._scopeReadForRole(query, admin), { ...this._apiAccessContext(admin), ...principal });
     }
 
     async storeFact(input: StoreFactInput | StoreFactInput[]): Promise<StoredFactResult | { stored: number; facts: StoredFactResult[] }> {
@@ -5166,15 +5181,15 @@ export class PilotSwarmManagementClient {
         return this._requireFactStore().deleteFact(safe);
     }
 
-    async searchFacts(query: string, opts?: SearchOpts, roleOpts?: { admin?: boolean }): Promise<SearchResult> {
+    async searchFacts(query: string, opts?: SearchOpts, roleOpts?: { admin?: boolean; principal?: { provider?: string | null; subject?: string | null } | null }): Promise<SearchResult> {
         const admin = roleOpts?.admin === true;
         const scopedOpts = admin ? opts : { ...(opts ?? {}), scope: "shared" as const };
-        return this._requireEnhancedFactStore("searchFacts").searchFacts(query, scopedOpts, this._apiAccessContext(admin));
+        return this._requireEnhancedFactStore("searchFacts").searchFacts(query, scopedOpts, { ...this._apiAccessContext(admin), ...this._principalAccess(roleOpts?.principal) });
     }
 
-    async similarFacts(scopeKey: string, opts?: SimilarOpts, roleOpts?: { admin?: boolean }): Promise<SearchResult> {
+    async similarFacts(scopeKey: string, opts?: SimilarOpts, roleOpts?: { admin?: boolean; principal?: { provider?: string | null; subject?: string | null } | null }): Promise<SearchResult> {
         const admin = roleOpts?.admin === true;
-        return this._requireEnhancedFactStore("similarFacts").similarFacts(scopeKey, opts, this._apiAccessContext(admin));
+        return this._requireEnhancedFactStore("similarFacts").similarFacts(scopeKey, opts, { ...this._apiAccessContext(admin), ...this._principalAccess(roleOpts?.principal) });
     }
 
     // ─── Graph data-plane (Web API surface) ──────────────────────────

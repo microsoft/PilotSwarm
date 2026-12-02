@@ -82,7 +82,7 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
-import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsEnabled, isIdentitySessionToolAllowed } from "./identity-sessions.js";
+import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, isIdentitySessionToolAllowed } from "./identity-sessions.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -2757,15 +2757,19 @@ export class SessionManager {
 
     /**
      * Identity sessions: with PILOTSWARM_IDENTITY_SESSIONS off, an existing
-     * identity session does not run. Returns true for an identity session
-     * (which then runs only the identity tool allowlist, WO-SEC-6).
+     * identity session does not run. WO-SEC-7: nor does it run when the
+     * platform uses managed identity (Entra) database auth or a facts store
+     * outside the catalog's database (env, or as the catalog reports it).
+     * Returns true for an identity session (which then runs only the identity
+     * tool allowlist, WO-SEC-6).
      */
     private async _identityRestrictedSession(sessionId: string): Promise<boolean> {
         const mode = await this._identityModeOf(sessionId);
         if (mode !== "user") return false;
-        if (!identitySessionsEnabled()) {
+        const disabled = identitySessionsDisabledReason(process.env, { catalog: this.sessionCatalog });
+        if (disabled) {
             throw new IdentitySessionError(
-                `Session ${sessionId} is an identity session and identity sessions are disabled (PILOTSWARM_IDENTITY_SESSIONS).`,
+                `Session ${sessionId} is an identity session and ${disabled}.`,
                 IDENTITY_SESSIONS_DISABLED, 403);
         }
         return true;

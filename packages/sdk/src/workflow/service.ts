@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { requireWorkflowScripts } from "./scripts-gate.js";
+import { requireNoIdentityWorkflow, requireWorkflowScripts, type IdentityWorkflowCatalog } from "./scripts-gate.js";
 import { WORKFLOW_TEST_BENCH_KIND } from "./test-bench.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "../cms.js";
 import type { SessionOwnerInfo, WorkflowWorkspace } from "../types.js";
@@ -89,7 +89,7 @@ export { WORKFLOW_INPUT_TTL_SECONDS } from "./store.js";
 export interface WorkflowHost {
     readPackagePins?: (workflowSessionId: string) => Promise<import("./package-pins.js").WorkflowPackagePin[]>;
     catalog: Pick<SessionCatalog, "getSession" | "getSessionCreationConfig" | "createWorkflowSession">
-        & Partial<Pick<SessionCatalog, "getChildOutcome" | "softDeleteSession" | "getSessionCapabilities">>;
+        & Partial<Pick<SessionCatalog, "getChildOutcome" | "softDeleteSession" | "getSessionCapabilities" | "getSessionIdentity">>;
     store: WorkflowStore;
     duroxideClient: {
         startOrchestrationVersioned(instanceId: string, name: string, input: unknown, version: string): Promise<void>;
@@ -602,6 +602,9 @@ export async function dispatchWorkflowRun(host: WorkflowHost, receipt: WorkflowD
     if (run.workflowSessionId !== receipt.workflowSessionId || run.controllerInstanceId !== admitted.controllerInstanceId) {
         throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", "The stored run no longer matches its admission receipt.");
     }
+    // IDS-SEC-04a: no Workflow controller starts in an identity session tree (every fresh start and receipt replay ends here,
+    // session-definitions.ts's replay included).
+    await requireNoIdentityWorkflow(host.catalog, [run.workflowSessionId], "starting this Workflow run");
     const input: ControllerInput = { v: 1, workflowSessionId: receipt.workflowSessionId, runId: admitted.runId };
     // At the version the run was admitted for (a replayed admission may reach a host that does not run it: refused).
     await host.duroxideClient.startOrchestrationVersioned(admitted.controllerInstanceId, WORKFLOW_CONTROLLER_NAME, input, requireRunsController(run));
@@ -724,8 +727,11 @@ async function finishRecoveredRun(host: Pick<WorkflowHost, "store" | "duroxideCl
  * after an interruption; duroxide ignores a second start of an instance, and
  * the run's stored controller instance id never changes.
  */
-async function dispatchRecoveredRun(host: Pick<WorkflowHost, "duroxideClient">, run: WorkflowRunRow): Promise<void> {
+async function dispatchRecoveredRun(host: Pick<WorkflowHost, "duroxideClient"> & { catalog?: IdentityWorkflowCatalog },
+    run: WorkflowRunRow): Promise<void> {
     if (!runNotBegun(run)) return;
+    // IDS-SEC-04a: a recovered run of an identity session tree is not started again (a replayed receipt included).
+    await requireNoIdentityWorkflow(host.catalog, [run.workflowSessionId], "recovering this Workflow run");
     const input: ControllerInput = { v: 1, workflowSessionId: run.workflowSessionId, runId: run.runId };
     await host.duroxideClient.startOrchestrationVersioned(run.controllerInstanceId, WORKFLOW_CONTROLLER_NAME, input, requireRunsController(run));
 }
@@ -774,7 +780,7 @@ async function notifyCancelledBeforeBegin(host: { store: WorkflowStore; duroxide
  * dispatch or the notification that receipt implies. The dispatch and the
  * notification are at least once, not exactly once.
  */
-export async function recoverWorkflowRun(host: Pick<WorkflowHost, "store" | "duroxideClient">, runId: string,
+export async function recoverWorkflowRun(host: Pick<WorkflowHost, "store" | "duroxideClient"> & { catalog?: IdentityWorkflowCatalog }, runId: string,
     request: { requestedBy: string | null; operationId: string }): Promise<StoredOperation<WorkflowRecoverReceipt>> {
     requireOperationId(request.operationId);
     const run = await host.store.readRun(runId);
@@ -805,6 +811,8 @@ export async function recoverWorkflowRun(host: Pick<WorkflowHost, "store" | "dur
     if (controller.needsRecovery && controller.status === "NotFound" && runNotBegun(run)) {
         // Only a host that runs the run's controller version starts it; nothing is recorded otherwise.
         requireRunsController(run);
+        // IDS-SEC-04a: nor in an identity session tree (ending a dead run, below, stays allowed: it stops work).
+        await requireNoIdentityWorkflow(host.catalog, [workflowSessionId], "recovering this Workflow run");
         const dispatching: WorkflowRecoverReceipt = { runId, action: "dispatched", status: run.status, controller };
         let intent: { recorded: boolean; run: WorkflowRunRow };
         try {
@@ -1051,6 +1059,10 @@ export async function createWorkflow(host: WorkflowHost, request: CreateWorkflow
     // The session row is claimed exclusively: an existing row of any kind,
     // or one a concurrent creator inserts first, is never modified here.
     if (!host.catalog.createWorkflowSession) throw new WorkflowStoreError("WORKFLOW_UNAVAILABLE", "This session catalog cannot create Workflows.");
+    // IDS-SEC-04a: no Workflow (saved or started) is created in an identity session tree: its owner, its parent and the
+    // Workflow's own id (a row that exists already) are checked before the claim, so nothing is written or dispatched.
+    await requireNoIdentityWorkflow(host.catalog, [request.sessionPin?.ownerSessionId, request.parentSessionId, request.workflowSessionId],
+        "creating this Workflow");
     const claim = await host.catalog.createWorkflowSession(request.workflowSessionId, {
         parentSessionId: request.parentSessionId,
         owner: request.owner ?? null,
@@ -1286,6 +1298,8 @@ export async function applyWorkflowUpdate(
         if (agentModels) await startCatalogCheck(host, agentModels, revisionIr, () => workflowSpendingOwner(host, { workflowSessionId }));
         const decisionProviderBindings = startInputs
             ? await startDecisionProviderBindings(host, agentModels, revisionIr) : null;
+        // IDS-SEC-04a: no run is admitted in an identity session tree (nothing is published or started).
+        if (startInputs) await requireNoIdentityWorkflow(host.catalog, [workflowSessionId], "starting this Workflow");
         stored = await host.store.publish({
             workflowSessionId, expectedRevision: command.expectedRevision, definitionHash: command.definitionHash,
             operationId: context.operationId,
@@ -1329,6 +1343,8 @@ export async function applyWorkflowUpdate(
             `revision ${definition?.publishedRevision ?? "(none published)"}`);
         if (agentModels) await startCatalogCheck(host, agentModels, publishedIr, () => workflowSpendingOwner(host, { workflowSessionId }));
         const decisionProviderBindings = await startDecisionProviderBindings(host, agentModels, publishedIr);
+        // IDS-SEC-04a: no run is admitted in an identity session tree.
+        await requireNoIdentityWorkflow(host.catalog, [workflowSessionId], "starting this Workflow");
         stored = await host.store.startLive({
             workflowSessionId, definitionHash: command.definitionHash, operationId: context.operationId,
             requestSha256: startSha256,
@@ -1377,7 +1393,7 @@ async function commandRun(host: Pick<WorkflowHost, "store">, workflowSessionId: 
  *   receipt says the stop was accepted, not that the run has ended.
  */
 export async function controlWorkflowRun(
-    host: Pick<WorkflowHost, "store" | "duroxideClient">,
+    host: Pick<WorkflowHost, "store" | "duroxideClient"> & { catalog?: IdentityWorkflowCatalog },
     workflowSessionId: string,
     command: WorkflowRunCommand,
     /** `aboveParent`: the agent caller is a session above the Workflow's parent (I2); its default cancel reason says so. */
@@ -1437,6 +1453,8 @@ export async function controlWorkflowRun(
         }
         return { receipt: stored.receipt, replayed: stored.replayed };
     }
+    // IDS-SEC-04a: a run of an identity session tree is not resumed (pause, stop and cancel, which stop work, stay allowed).
+    if (command.operation === "resume") await requireNoIdentityWorkflow(host.catalog, [workflowSessionId], "resuming this Workflow run");
     const stored = await host.store.setRunPaused({
         workflowSessionId, runId: run.runId, pause: command.operation === "pause", operationId: context.operationId,
         requestSha256, actor: context.actor, reason: command.reason,
@@ -1809,6 +1827,8 @@ async function wakeRun(host: Pick<WorkflowHost, "duroxideClient">, run: Pick<Wor
 
 export async function respondWorkflowApproval(host: WorkflowHost, workflowSessionId: string,
     command: import("./approval.js").ApprovalCommand, actor: WorkflowActor, viaSessionId: string | null = null): Promise<{ [key: string]: JsonValue }> {
+    // IDS-SEC-04a: an approval wakes the run; a run of an identity session tree is not woken (nothing is answered).
+    await requireNoIdentityWorkflow(host.catalog, [workflowSessionId], "answering this Workflow approval");
     const receipt = await host.store.approvals.respond(workflowSessionId, command, actor, viaSessionId);
     const run = await host.store.readRun(command.runId);
     if (run && ACTIVE_RUN_STATUSES.includes(run.status) && run.stop === null) await wakeRun(host, run, "approval");
@@ -1946,6 +1966,8 @@ export async function startWorkflowTest(host: WorkflowHost, workflowSessionId: s
     if (prior === null) await startCatalogCheck(host, agentModels, ir, () => workflowSpendingOwner(host, { workflowSessionId }));
     const testAgentPinsText = command.agentMode === "real" && prior === null
         ? await testAgentPins(host, workflowSessionId, command.expectedRevision, ir) : null;
+    // IDS-SEC-04a: no test run is admitted in an identity session tree.
+    await requireNoIdentityWorkflow(host.catalog, [workflowSessionId, context.bench?.ownerSessionId], "testing this Workflow");
     const runId = randomUUID();
     const stored = await host.store.startTest({
         workflowSessionId, expectedRevision: command.expectedRevision, definitionHash: command.definitionHash, operationId: context.operationId,
@@ -2010,11 +2032,13 @@ async function testRun(host: Pick<WorkflowHost, "store">, workflowSessionId: str
  * TEST_RESPONSE_CONFLICT; an answer to an effect whose state was decided
  * otherwise (a virtual deadline, a cancel) is refused.
  */
-export async function respondWorkflowTest(host: Pick<WorkflowHost, "store" | "duroxideClient">, workflowSessionId: string,
+export async function respondWorkflowTest(host: Pick<WorkflowHost, "store" | "duroxideClient"> & { catalog?: IdentityWorkflowCatalog }, workflowSessionId: string,
     command: { runId: string; interceptionId: string; response: WorkflowTestResponse }, context: { actor: WorkflowActor; operationId: string })
     : Promise<{ replayed: boolean; interception: WorkflowTestInterception; node: WorkflowNodeExecutionRow }> {
     requireOperationId(context.operationId);
     const run = await testRun(host, workflowSessionId, command.runId);
+    // IDS-SEC-04a: an answer wakes the test run; one of an identity session tree is not woken (nothing is answered).
+    await requireNoIdentityWorkflow(host.catalog, [workflowSessionId], "answering this Workflow test");
     const intercepted = await host.store.readInterception(command.interceptionId);
     if (!intercepted || intercepted.runId !== run.runId) {
         throw new WorkflowStoreError("INTERCEPTION_NOT_FOUND", `Interception ${command.interceptionId} is not one of test run ${run.runId}.`);
@@ -2039,10 +2063,12 @@ export async function respondWorkflowTest(host: Pick<WorkflowHost, "store" | "du
  * operation id: what became due is decided in the same transaction, in
  * deadline order (store.advanceTestClock), and the controller is told.
  */
-export async function advanceWorkflowTest(host: Pick<WorkflowHost, "store" | "duroxideClient">, workflowSessionId: string,
+export async function advanceWorkflowTest(host: Pick<WorkflowHost, "store" | "duroxideClient"> & { catalog?: IdentityWorkflowCatalog }, workflowSessionId: string,
     command: { runId: string; seconds: number }, context: { actor: WorkflowActor; operationId: string }): Promise<StoredOperation<WorkflowTestAdvanceReceipt>> {
     requireOperationId(context.operationId);
     const run = await testRun(host, workflowSessionId, command.runId);
+    // IDS-SEC-04a: advancing the clock wakes the test run; one of an identity session tree is not advanced.
+    await requireNoIdentityWorkflow(host.catalog, [workflowSessionId], "advancing this Workflow test");
     const stored = await host.store.advanceTestClock({
         workflowSessionId, runId: run.runId, seconds: command.seconds, operationId: context.operationId,
         requestSha256: jsonSha256({ kind: "test_advance", runId: run.runId, seconds: command.seconds }),

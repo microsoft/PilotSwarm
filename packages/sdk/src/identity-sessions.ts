@@ -6,7 +6,9 @@
  * (agent tools). Children inherit the identity.
  *
  * Gate: PILOTSWARM_IDENTITY_SESSIONS ("1" | "true") enables CREATING identity
- * sessions. Isolation of rows that already are identity sessions applies
+ * sessions, unless the platform refuses identity mode (WO-SEC-7: managed
+ * identity database auth, or a facts store outside the session catalog's
+ * database; see identityPlatformRefusal). Isolation of rows that already are identity sessions applies
  * regardless of the gate (fail closed).
  */
 
@@ -27,10 +29,162 @@ export class IdentitySessionError extends Error {
     }
 }
 
-/** True when creating identity sessions is enabled (PILOTSWARM_IDENTITY_SESSIONS = "1" | "true"). */
-export function identitySessionsEnabled(env: Record<string, string | undefined> = process.env): boolean {
+/** True when the PILOTSWARM_IDENTITY_SESSIONS flag itself is on ("1" | "true"); see identitySessionsEnabled. */
+function identityFlagOn(env: Record<string, string | undefined> | null | undefined): boolean {
     const value = String(env?.[IDENTITY_SESSIONS_ENV] ?? "").trim().toLowerCase();
     return value === "1" || value === "true";
+}
+
+/**
+ * WO-SEC-7 (owner rule: no cluster managed identity in identity mode). Identity
+ * mode refuses to enable, and identity sessions refuse to start, when:
+ * - the platform database uses managed identity (Entra) auth
+ *   (PILOTSWARM_USE_MANAGED_IDENTITY, or the useManagedIdentity option seen by
+ *   the session catalog); or
+ * - the facts store cannot enforce identity ownership by joining the CMS
+ *   sessions table: the Horizon facts provider, or a facts store URL that
+ *   differs from the session catalog URL.
+ */
+export const IDENTITY_PLATFORM_MI_ENV = "PILOTSWARM_USE_MANAGED_IDENTITY";
+export const IDENTITY_PLATFORM_MI_REASON = "the platform database uses managed identity (Entra) auth";
+export const IDENTITY_PLATFORM_HORIZON_FACTS_REASON =
+    "the facts store uses the Horizon provider, which cannot enforce identity ownership against the session catalog";
+export const IDENTITY_PLATFORM_SEPARATE_FACTS_REASON =
+    "the facts store is a separate database from the session catalog, so it cannot enforce identity ownership";
+
+/** Same truthiness as storage-config.ts boolFromEnv. */
+const PLATFORM_TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
+
+function envValue(env: Record<string, string | undefined> | null | undefined, name: string): string | undefined {
+    const value = env?.[name];
+    const t = typeof value === "string" ? value.trim() : "";
+    return t ? t : undefined;
+}
+
+function firstEnv(env: Record<string, string | undefined> | null | undefined, ...names: string[]): string | undefined {
+    for (const name of names) {
+        const value = envValue(env, name);
+        if (value) return value;
+    }
+    return undefined;
+}
+
+function isHorizonProvider(value: string | undefined | null): boolean {
+    const t = String(value ?? "").trim().toLowerCase();
+    return t === "horizon" || t === "horizondb";
+}
+
+/** The resolved runtime storage settings this check reads (RuntimeStorageConfig). */
+export interface IdentityPlatformStorage {
+    provider?: string;
+    url?: string;
+    sessionCatalogUrl?: string;
+    factStoreUrl?: string;
+    useManagedIdentity?: boolean;
+}
+
+/** Refusal reason for resolved storage settings (the options path), or null. */
+export function identityPlatformRefusalForStorage(
+    runtime: IdentityPlatformStorage | null | undefined,
+    duroxide?: { useManagedIdentity?: boolean } | null,
+): string | null {
+    if (!runtime) return null;
+    if (runtime.useManagedIdentity === true || duroxide?.useManagedIdentity === true) return IDENTITY_PLATFORM_MI_REASON;
+    if (isHorizonProvider(runtime.provider)) return IDENTITY_PLATFORM_HORIZON_FACTS_REASON;
+    const factsUrl = runtime.factStoreUrl?.trim();
+    const cmsUrl = (runtime.sessionCatalogUrl ?? runtime.url)?.trim();
+    if (factsUrl && factsUrl !== cmsUrl) return IDENTITY_PLATFORM_SEPARATE_FACTS_REASON;
+    return null;
+}
+
+/** Refusal reason from the environment (mirrors resolveStorageConfig's env resolution), or null. */
+function identityPlatformRefusalFromEnv(env: Record<string, string | undefined> | null | undefined): string | null {
+    const mi = envValue(env, IDENTITY_PLATFORM_MI_ENV)?.toLowerCase();
+    if (mi !== undefined && PLATFORM_TRUE_VALUES.has(mi)) return IDENTITY_PLATFORM_MI_REASON;
+    const explicitProvider = envValue(env, "PILOTSWARM_RUNTIME_PROVIDER");
+    const horizon = explicitProvider
+        ? isHorizonProvider(explicitProvider)
+        : !!envValue(env, "HORIZON_DATABASE_URL");
+    if (horizon) return IDENTITY_PLATFORM_HORIZON_FACTS_REASON;
+    const factsUrl = firstEnv(env, "PILOTSWARM_FACTSTORE_URL", "PILOTSWARM_RUNTIME_FACTS_URL");
+    if (factsUrl) {
+        const cmsUrl = firstEnv(env, "PILOTSWARM_SESSION_CATALOG_URL", "PILOTSWARM_RUNTIME_SESSION_CATALOG_URL",
+            "PILOTSWARM_RUNTIME_URL", "DATABASE_URL");
+        if (factsUrl !== cmsUrl) return IDENTITY_PLATFORM_SEPARATE_FACTS_REASON;
+    }
+    return null;
+}
+
+/** A session catalog that reports how the platform reaches its database (PgSessionCatalog). */
+export interface IdentityPlatformCatalog {
+    /** True when the catalog's pool authenticates with managed identity (Entra). */
+    readonly platformUsesManagedIdentity?: boolean;
+    /** A refusal recorded by the worker from its resolved storage settings (recordIdentityPlatformRefusal). */
+    identityPlatformRefusalReason?: string | null;
+}
+
+/** Refusal reason the catalog reports, or null. Duck-typed: legacy doubles report nothing. */
+export function catalogIdentityPlatformRefusal(catalog: unknown): string | null {
+    if (!catalog || typeof catalog !== "object") return null;
+    const c = catalog as IdentityPlatformCatalog & { usesManagedIdentity?: () => boolean };
+    if (c.platformUsesManagedIdentity === true) return IDENTITY_PLATFORM_MI_REASON;
+    if (typeof c.usesManagedIdentity === "function" && c.usesManagedIdentity() === true) return IDENTITY_PLATFORM_MI_REASON;
+    const recorded = typeof c.identityPlatformRefusalReason === "string" ? c.identityPlatformRefusalReason.trim() : "";
+    return recorded || null;
+}
+
+/** Record on the catalog a refusal derived from resolved storage settings (worker boot). Never clears one. */
+export function recordIdentityPlatformRefusal(
+    catalog: unknown,
+    storage: { runtime?: IdentityPlatformStorage | null; duroxide?: { useManagedIdentity?: boolean } | null } | null | undefined,
+): void {
+    if (!catalog || typeof catalog !== "object") return;
+    const reason = identityPlatformRefusalForStorage(storage?.runtime, storage?.duroxide);
+    if (!reason) return;
+    const c = catalog as IdentityPlatformCatalog;
+    if (catalogIdentityPlatformRefusal(c)) return;
+    try {
+        c.identityPlatformRefusalReason = reason;
+    } catch {
+        // A frozen catalog double cannot record; the env check still applies.
+    }
+}
+
+/**
+ * Why identity mode cannot run on this platform, or null when the platform
+ * allows it. Checks the environment, then the explicit options, then the
+ * catalog. Independent of the PILOTSWARM_IDENTITY_SESSIONS flag.
+ */
+export function identityPlatformRefusal(
+    env: Record<string, string | undefined> = process.env,
+    opts?: { useManagedIdentity?: boolean; storage?: IdentityPlatformStorage | null; catalog?: unknown },
+): string | null {
+    return identityPlatformRefusalFromEnv(env)
+        ?? (opts?.useManagedIdentity === true ? IDENTITY_PLATFORM_MI_REASON : null)
+        ?? identityPlatformRefusalForStorage(opts?.storage)
+        ?? catalogIdentityPlatformRefusal(opts?.catalog);
+}
+
+/**
+ * Null when identity sessions may be created/started; otherwise the refusal,
+ * always containing "identity sessions are disabled".
+ */
+export function identitySessionsDisabledReason(
+    env: Record<string, string | undefined> = process.env,
+    opts?: { useManagedIdentity?: boolean; storage?: IdentityPlatformStorage | null; catalog?: unknown },
+): string | null {
+    if (!identityFlagOn(env)) return `identity sessions are disabled (${IDENTITY_SESSIONS_ENV})`;
+    const refusal = identityPlatformRefusal(env, opts);
+    return refusal ? `identity sessions are disabled: ${refusal}` : null;
+}
+
+/**
+ * True when creating identity sessions is enabled: PILOTSWARM_IDENTITY_SESSIONS
+ * = "1" | "true" AND the platform (per the environment) allows identity mode
+ * (WO-SEC-7: no managed-identity database auth, no separate/Horizon facts store).
+ */
+export function identitySessionsEnabled(env: Record<string, string | undefined> = process.env): boolean {
+    return identityFlagOn(env) && identityPlatformRefusal(env) === null;
 }
 
 export interface SessionIdentity {

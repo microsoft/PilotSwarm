@@ -16,6 +16,8 @@ function commandHost() {
     const run = { runId: "run", workflowSessionId: "wf", mode: "live", status: "running", controllerInstanceId: "controller" };
     const queue = [], order = [], receipts = new Map();
     const host = {
+        // IDS-SEC-04a: a resume reads the session's identity first (none: not an identity session).
+        catalog: { getSessionIdentity: async () => null },
         store: {
             listRuns: async () => [run],
             readRun: async () => run,

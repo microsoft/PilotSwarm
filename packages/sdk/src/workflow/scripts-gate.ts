@@ -9,6 +9,7 @@
  */
 import { compileWorkflow, type WorkflowIR } from "./compiler.js";
 import { WorkflowStoreError } from "./store.js";
+import { IdentitySessionError, IDENTITY_SESSION_DENIED } from "../identity-sessions.js";
 
 export const WORKFLOW_SCRIPTS_DISABLED = "WORKFLOW_SCRIPTS_DISABLED";
 
@@ -97,4 +98,45 @@ export function requireWorkflowScriptsInYaml(scripts: boolean | undefined, yaml:
     let ir: WorkflowIR | null = null;
     try { ir = compileWorkflow(yaml).ir; } catch { return; }
     requireWorkflowScripts({ scripts }, ir, when);
+}
+
+/** The catalog read the identity gate needs: optional, because a catalog without it is refused (fail closed). */
+export interface IdentityWorkflowCatalog {
+    getSessionIdentity?(sessionId: string): Promise<{ mode: string } | null>;
+}
+
+/**
+ * IDS-SEC-04a: a Workflow run executes script nodes (and spawns, tools and children) with this worker's authority, not the
+ * person's, so no Workflow runs in an identity session tree (mode "user"; children inherit it). The words of a refusal, or
+ * null when every session given may run Workflows: unknown or deleted (null identity) and "managed" sessions keep today's
+ * behavior. It fails closed: a catalog that cannot tell (no getSessionIdentity) or a lookup that throws is a refusal.
+ * Reading the catalog's property is left unguarded on purpose: a test double that throws on any read keeps its own error.
+ */
+export async function identityWorkflowRefusal(catalog: IdentityWorkflowCatalog | null | undefined,
+    sessionIds: readonly (string | null | undefined)[], when: string): Promise<string | null> {
+    const ids = [...new Set(sessionIds.filter((id): id is string => typeof id === "string" && id.length > 0))];
+    if (!ids.length) return null;
+    const lookup = catalog?.getSessionIdentity;
+    for (const id of ids) {
+        if (typeof lookup !== "function") {
+            return `${IDENTITY_SESSION_DENIED}: Workflows cannot run in an identity session tree, and this server cannot check `
+                + `session ${id}'s identity, so ${when} was refused.`;
+        }
+        let identity: { mode: string } | null;
+        try { identity = await lookup.call(catalog, id); } catch {
+            return `${IDENTITY_SESSION_DENIED}: Workflows cannot run in an identity session tree, and the identity lookup for `
+                + `session ${id} failed, so ${when} was refused.`;
+        }
+        if (identity && identity.mode !== "managed") {
+            return `${IDENTITY_SESSION_DENIED}: Workflows cannot run in an identity session tree (session ${id}), so ${when} was refused.`;
+        }
+    }
+    return null;
+}
+
+/** identityWorkflowRefusal as a throw: an IdentitySessionError (IDENTITY_SESSION_DENIED, 403) before anything is written. */
+export async function requireNoIdentityWorkflow(catalog: IdentityWorkflowCatalog | null | undefined,
+    sessionIds: readonly (string | null | undefined)[], when: string): Promise<void> {
+    const refusal = await identityWorkflowRefusal(catalog, sessionIds, when);
+    if (refusal !== null) throw new IdentitySessionError(refusal, IDENTITY_SESSION_DENIED, 403);
 }

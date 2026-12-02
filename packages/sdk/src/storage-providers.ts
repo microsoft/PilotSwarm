@@ -100,6 +100,10 @@ const postgresRuntimeStorageProvider: RuntimeStorageProvider = {
             useManagedIdentity: args.useManagedIdentity,
             aadUser: args.aadDbUser,
             provider: "pg",
+            // Identity sessions (IDS-SEC-07): reads consult this CMS schema's
+            // sessions table (same database by default) to keep identity facts
+            // with their owner.
+            cmsSchema: args.cmsSchema,
         });
     },
 };

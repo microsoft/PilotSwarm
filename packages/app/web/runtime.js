@@ -1285,27 +1285,31 @@ export class PortalRuntime {
             // ── Facts data-plane ────────────────────────────────────────
             case "factsCapabilities":
                 return this.transport.factsCapabilities();
-            case "readFacts":
+            case "readFacts": {
                 // Identity sessions (S1): another identity's facts never leave, admins included.
+                // IDS-SEC-07: the store also gets the authenticated principal (never params) and
+                // returns identity-session facts only to their owner; the post-filter stays.
+                const principal = owner ? { provider: owner.provider, subject: owner.subject } : null;
                 if (!resourceAdmin && typeof safeParams.sessionId === "string" && safeParams.sessionId.trim()) {
                     const sessionId = safeParams.sessionId.trim();
                     await this._gateSession(method, "session:read", sessionId, authContext, { owner, isAdmin });
-                    return this._filterIdentityFacts(await this.transport.readFacts(safeParams, { admin: false, sessionId }), owner);
+                    return this._filterIdentityFacts(await this.transport.readFacts(safeParams, { admin: false, sessionId, principal }), owner);
                 }
                 if (typeof safeParams.sessionId === "string" && safeParams.sessionId.trim()) {
                     await this._assertIdentityReachable(safeParams.sessionId, owner);
                 }
-                return this._filterIdentityFacts(await this.transport.readFacts(safeParams, { admin: resourceAdmin }), owner);
+                return this._filterIdentityFacts(await this.transport.readFacts(safeParams, { admin: resourceAdmin, principal }), owner);
+            }
             case "storeFact":
                 return this.transport.storeFact(safeParams.input);
             case "deleteFact":
                 return this.transport.deleteFactRecord(safeParams.input);
             case "searchFacts":
-                return this._filterIdentityFacts(await this.transport.searchFacts(safeParams.query, safeParams.opts, { admin: resourceAdmin }), owner);
+                return this._filterIdentityFacts(await this.transport.searchFacts(safeParams.query, safeParams.opts, { admin: resourceAdmin, principal: owner ? { provider: owner.provider, subject: owner.subject } : null }), owner);
             case "similarFacts": {
                 const anchorSessionId = factSessionId({ scopeKey: safeParams.scopeKey });
                 if (anchorSessionId) await this._assertIdentityReachable(anchorSessionId, owner);
-                return this._filterIdentityFacts(await this.transport.similarFacts(safeParams.scopeKey, safeParams.opts, { admin: resourceAdmin }), owner);
+                return this._filterIdentityFacts(await this.transport.similarFacts(safeParams.scopeKey, safeParams.opts, { admin: resourceAdmin, principal: owner ? { provider: owner.provider, subject: owner.subject } : null }), owner);
             }
             case "getEmbedderStatus":
                 return this.transport.getFactsEmbedderStatus();

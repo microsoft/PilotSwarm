@@ -74,7 +74,175 @@ export function FACTS_MIGRATIONS(schema: string): MigrationEntry[] {
             name: "apps_namespace",
             sql: migration_0012_apps_namespace(schema),
         },
+        {
+            version: "0013",
+            name: "identity_session_facts",
+            sql: migration_0013_identity_session_facts(schema),
+        },
     ];
+}
+
+// ─── Migration 0013: identity-session facts never leave their owner ──────────
+//
+// IDS-SEC-07. A fact whose session_id is an identity session (CMS
+// sessions.identity_mode = 'user', soft-deleted rows included) is returned
+// ONLY when (i) the caller principal {provider, subject} is the identity
+// owner, or (ii) the trusted reader session is in the same identity tree
+// (same root). This holds for unrestricted reads, granted ids, and shared
+// rows carrying such a session_id. A reader that IS an identity session reads
+// tree-only: non-shared facts of its own identity tree, nothing global.
+//
+// The CMS lives in the same database as the facts table by default (different
+// schema). p_cms_schema names it (default copilot_sessions). When that schema
+// has no sessions table, or the table predates identity sessions (CMS 0106),
+// no identity row can exist there and the identity predicates are skipped.
+// The previous 10-arg overload is dropped; a 10-arg call now resolves to this
+// function with the default CMS schema and no principal (fail closed).
+function migration_0013_identity_session_facts(schema: string): string {
+    const s = `"${schema}"`;
+    const t = `${s}.facts`;
+    return `
+DROP FUNCTION IF EXISTS ${s}.facts_read_facts(TEXT, TEXT, TEXT[], TEXT, TEXT[], TEXT, TEXT, INT, BOOLEAN, TEXT[]) CASCADE;
+CREATE OR REPLACE FUNCTION ${s}.facts_read_facts(
+    p_scope              TEXT,
+    p_reader_session_id  TEXT,
+    p_granted_ids        TEXT[],
+    p_key_pattern        TEXT,
+    p_tags               TEXT[],
+    p_session_id         TEXT,
+    p_agent_id           TEXT,
+    p_limit              INT,
+    p_unrestricted       BOOLEAN DEFAULT FALSE,
+    p_scope_keys         TEXT[]  DEFAULT NULL,
+    p_cms_schema         TEXT    DEFAULT NULL,
+    p_principal_provider TEXT    DEFAULT NULL,
+    p_principal_subject  TEXT    DEFAULT NULL
+) RETURNS TABLE (
+    scope_key  TEXT,
+    key        TEXT,
+    value      JSONB,
+    agent_id   TEXT,
+    session_id TEXT,
+    shared     BOOLEAN,
+    tags       TEXT[],
+    created_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ,
+    deleted_at TIMESTAMPTZ,
+    etag       BIGINT
+) AS $$
+DECLARE
+    base_sql TEXT;
+    where_clauses TEXT[] := ARRAY[]::TEXT[];
+    final_sql TEXT;
+    v_cms_schema TEXT := COALESCE(NULLIF(btrim(p_cms_schema), ''), 'copilot_sessions');
+    v_sessions_rel REGCLASS;
+    v_sessions TEXT;
+    v_provider TEXT := NULLIF(btrim(p_principal_provider), '');
+    v_subject TEXT := NULLIF(btrim(p_principal_subject), '');
+    v_reader_root TEXT;
+    v_owner_pred TEXT;
+    v_tree_pred TEXT;
+BEGIN
+    base_sql := 'SELECT f.scope_key, f.key, f.value, f.agent_id, f.session_id, f.shared, f.tags, f.created_at, f.updated_at, f.deleted_at, f.etag FROM ${t} f WHERE f.deleted_at IS NULL AND ';
+
+    IF p_unrestricted THEN
+        where_clauses := array_append(where_clauses, 'TRUE');
+    ELSIF p_scope = 'shared' THEN
+        where_clauses := array_append(where_clauses, 'f.shared = TRUE');
+    ELSIF p_scope = 'session' THEN
+        IF p_reader_session_id IS NULL THEN
+            RETURN;
+        END IF;
+        where_clauses := array_append(where_clauses,
+            'f.shared = FALSE AND f.session_id = ' || quote_literal(p_reader_session_id));
+    ELSIF p_reader_session_id IS NOT NULL THEN
+        DECLARE
+            vis_parts TEXT[] := ARRAY[
+                'f.shared = TRUE',
+                '(f.shared = FALSE AND f.session_id = ' || quote_literal(p_reader_session_id) || ')'
+            ];
+        BEGIN
+            IF p_granted_ids IS NOT NULL AND array_length(p_granted_ids, 1) > 0 THEN
+                vis_parts := array_append(vis_parts,
+                    '(f.shared = FALSE AND f.session_id = ANY(' || quote_literal(p_granted_ids)::TEXT || '::TEXT[]))');
+            END IF;
+            where_clauses := array_append(where_clauses, '(' || array_to_string(vis_parts, ' OR ') || ')');
+        END;
+    ELSE
+        where_clauses := array_append(where_clauses, 'f.shared = TRUE');
+    END IF;
+
+    -- Identity sessions (IDS-SEC-07): applied after visibility, unrestricted included.
+    v_sessions_rel := to_regclass(format('%I.sessions', v_cms_schema));
+    IF v_sessions_rel IS NOT NULL AND EXISTS (
+        SELECT 1 FROM pg_attribute a
+         WHERE a.attrelid = v_sessions_rel
+           AND a.attname = 'identity_mode'
+           AND NOT a.attisdropped
+    ) THEN
+        v_sessions := format('%I.sessions', v_cms_schema);
+
+        -- R: the reader's identity tree root, when the reader is an identity session.
+        IF p_reader_session_id IS NOT NULL THEN
+            EXECUTE format(
+                'SELECT COALESCE(r.root_session_id, r.session_id) FROM %s r WHERE r.session_id = $1 AND r.identity_mode = %L',
+                v_sessions, 'user')
+               INTO v_reader_root
+              USING p_reader_session_id;
+        END IF;
+
+        IF v_provider IS NOT NULL AND v_subject IS NOT NULL THEN
+            v_owner_pred := format('(s.identity_provider = %L AND s.identity_subject = %L)', v_provider, v_subject);
+        ELSE
+            v_owner_pred := 'FALSE';
+        END IF;
+        IF v_reader_root IS NOT NULL THEN
+            v_tree_pred := format('COALESCE(s.root_session_id, s.session_id) = %L', v_reader_root);
+        ELSE
+            v_tree_pred := 'FALSE';
+        END IF;
+
+        -- Ownership: a fact of an identity session needs its owner or its own tree.
+        where_clauses := array_append(where_clauses, format(
+            'NOT EXISTS (SELECT 1 FROM %s s WHERE s.session_id = f.session_id AND s.identity_mode = %L AND NOT (%s OR %s))',
+            v_sessions, 'user', v_owner_pred, v_tree_pred));
+
+        -- Tree-only: an identity reader sees non-shared facts of its own tree, nothing else.
+        IF v_reader_root IS NOT NULL THEN
+            where_clauses := array_append(where_clauses, format(
+                'f.shared = FALSE AND f.session_id IN (SELECT t.session_id FROM %s t WHERE COALESCE(t.root_session_id, t.session_id) = %L)',
+                v_sessions, v_reader_root));
+        END IF;
+    END IF;
+
+    IF p_scope_keys IS NOT NULL THEN
+        where_clauses := array_append(where_clauses,
+            'f.scope_key = ANY(' || quote_literal(p_scope_keys)::TEXT || '::TEXT[])');
+    END IF;
+    IF p_key_pattern IS NOT NULL THEN
+        where_clauses := array_append(where_clauses,
+            'f.key LIKE ' || quote_literal(p_key_pattern));
+    END IF;
+    IF p_tags IS NOT NULL AND array_length(p_tags, 1) > 0 THEN
+        where_clauses := array_append(where_clauses,
+            'f.tags @> ' || quote_literal(p_tags)::TEXT || '::TEXT[]');
+    END IF;
+    IF p_session_id IS NOT NULL THEN
+        where_clauses := array_append(where_clauses,
+            'f.session_id = ' || quote_literal(p_session_id));
+    END IF;
+    IF p_agent_id IS NOT NULL THEN
+        where_clauses := array_append(where_clauses,
+            'f.agent_id = ' || quote_literal(p_agent_id));
+    END IF;
+
+    final_sql := base_sql || array_to_string(where_clauses, ' AND ')
+        || ' ORDER BY f.updated_at DESC LIMIT ' || p_limit;
+
+    RETURN QUERY EXECUTE final_sql;
+END;
+$$ LANGUAGE plpgsql;
+`;
 }
 
 // ─── Migration 0012: the `apps` namespace in stats ───────────────

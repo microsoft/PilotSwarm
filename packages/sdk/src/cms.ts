@@ -28,7 +28,7 @@ import {
     IDENTITY_SESSIONS_DISABLED,
     IdentitySessionError,
     identityRequestValue,
-    identitySessionsEnabled,
+    identitySessionsDisabledReason,
     isIdentitySessionRefusal,
     rethrowIdentityError,
     type SessionIdentity,
@@ -1751,8 +1751,16 @@ export class PgSessionCatalog implements SessionCatalog {
     readonly motds: MotdStore;
     /** Connection settings of the pool, without pool-only fields: reused for the turn-control LISTEN client. */
     private listenConfig: Record<string, unknown> | null = null;
+    /**
+     * WO-SEC-7: true when this catalog's pool authenticates with managed
+     * identity (Entra). Identity mode refuses to run on such a platform.
+     */
+    readonly platformUsesManagedIdentity: boolean;
+    /** WO-SEC-7: a refusal recorded from the worker's resolved storage settings (recordIdentityPlatformRefusal). */
+    identityPlatformRefusalReason: string | null = null;
 
-    private constructor(pool: any, schema: string) {
+    private constructor(pool: any, schema: string, platformUsesManagedIdentity = false) {
+        this.platformUsesManagedIdentity = platformUsesManagedIdentity;
         this.pool = pool;
         this.sql = sqlForSchema(schema);
         this._providers = new ProviderStore(pool, schema);
@@ -1806,7 +1814,7 @@ export class PgSessionCatalog implements SessionCatalog {
             console.error('[cms] pool idle client error (non-fatal):', err.message);
         });
 
-        const catalog = new PgSessionCatalog(pool, schema ?? DEFAULT_SCHEMA);
+        const catalog = new PgSessionCatalog(pool, schema ?? DEFAULT_SCHEMA, opts.useManagedIdentity === true);
         const { max: _max, idleTimeoutMillis: _idle, ...listenConfig } = poolConfig as Record<string, unknown>;
         catalog.listenConfig = listenConfig;
         return catalog;
@@ -2003,7 +2011,7 @@ export class PgSessionCatalog implements SessionCatalog {
         /** Identity sessions (migration 0106); see the interface. */
         identityMode?: SessionIdentityMode;
     }): Promise<void> {
-        const identityOwner = opts?.identityMode === "user" ? assertIdentityRootRequest(sessionId, opts) : null;
+        const identityOwner = opts?.identityMode === "user" ? assertIdentityRootRequest(sessionId, opts, this) : null;
         const explicitGroupId = typeof opts?.groupId === "string" && opts.groupId.trim()
             ? opts.groupId.trim()
             : null;
@@ -4616,10 +4624,14 @@ function toTurnControls(raw: unknown): TurnControl[] {
 function assertIdentityRootRequest(
     sessionId: string,
     opts: { parentSessionId?: string; isSystem?: boolean; owner?: SessionOwnerInfo | null },
+    catalog?: unknown,
 ): { provider: string; subject: string } {
-    if (!identitySessionsEnabled()) {
+    // WO-SEC-7: also refused when the platform uses managed identity (Entra) database auth or a facts store
+    // outside this catalog's database, by env or by this catalog's own settings.
+    const disabled = identitySessionsDisabledReason(process.env, { catalog });
+    if (disabled) {
         throw new IdentitySessionError(
-            `Create refused: identity sessions are disabled (PILOTSWARM_IDENTITY_SESSIONS); session ${sessionId} was not created.`,
+            `Create refused: ${disabled}; session ${sessionId} was not created.`,
             IDENTITY_SESSIONS_DISABLED, 403);
     }
     if (opts.parentSessionId) {

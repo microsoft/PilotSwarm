@@ -8,6 +8,7 @@
  */
 
 import { runFactsMigrations } from "./facts-migrator.js";
+import { DEFAULT_CMS_SCHEMA } from "./storage-config.js";
 
 export interface FactRecord {
     /**
@@ -87,6 +88,14 @@ export interface AccessContext {
     readerSessionId?: string | null;
     grantedSessionIds?: string[];
     unrestricted?: boolean;
+    /**
+     * Identity sessions (IDS-SEC-07): the authenticated person behind the read,
+     * set only by a surface that authenticated them (the Web API). Facts of an
+     * identity session are returned only to its owner principal or to a reader
+     * session in the same identity tree — unrestricted reads included. A
+     * service/direct caller has no principal.
+     */
+    principal?: { provider: string; subject: string } | null;
 }
 
 /**
@@ -455,6 +464,11 @@ export async function createFactStoreForUrl(
         provider?: "pg" | "horizon";
         /** Embedding endpoint for the horizon provider's durable embedder. */
         embedding?: EmbeddingEndpointConfig;
+        /**
+         * CMS schema (same database) holding `sessions`, used by the pg provider
+         * to keep identity-session facts with their owner. Default: copilot_sessions.
+         */
+        cmsSchema?: string;
     } = {},
 ): Promise<FactStore> {
     if (!(storeUrl.startsWith("postgres://") || storeUrl.startsWith("postgresql://"))) {
@@ -506,6 +520,7 @@ export async function createFactStoreForUrl(
     return PgFactStore.create(storeUrl, schema, {
         useManagedIdentity: opts.useManagedIdentity,
         aadUser: opts.aadUser,
+        cmsSchema: opts.cmsSchema,
     });
 }
 
@@ -591,10 +606,13 @@ export class PgFactStore implements FactStore {
     private pool: any;
     private initialized = false;
     private sql: ReturnType<typeof sqlForSchema>;
+    /** CMS schema (same database) consulted for identity sessions on reads. */
+    private cmsSchema: string;
 
-    private constructor(pool: any, schema: string) {
+    private constructor(pool: any, schema: string, cmsSchema: string) {
         this.pool = pool;
         this.sql = sqlForSchema(schema);
+        this.cmsSchema = cmsSchema;
     }
 
     static readonly DEFAULT_POOL_MAX = 3;
@@ -602,7 +620,7 @@ export class PgFactStore implements FactStore {
     static async create(
         connectionString: string,
         schema?: string,
-        opts: { useManagedIdentity?: boolean; aadUser?: string } = {},
+        opts: { useManagedIdentity?: boolean; aadUser?: string; cmsSchema?: string } = {},
     ): Promise<PgFactStore> {
         const { default: pg } = await import("pg");
         const { buildPgPoolConfig } = await import("./pg-pool-factory.js");
@@ -625,7 +643,7 @@ export class PgFactStore implements FactStore {
             console.error("[facts] pool idle client error (non-fatal):", err.message);
         });
 
-        return new PgFactStore(pool, schema ?? DEFAULT_SCHEMA);
+        return new PgFactStore(pool, schema ?? DEFAULT_SCHEMA, opts.cmsSchema?.trim() || DEFAULT_CMS_SCHEMA);
     }
 
     async initialize(): Promise<void> {
@@ -683,9 +701,14 @@ export class PgFactStore implements FactStore {
         // these facts" (an array — even empty → narrows). An empty array must
         // return nothing, never widen the read (governance: scopeKeys only narrows).
         const scopeKeys = query.scopeKeys === undefined ? null : query.scopeKeys;
+        // Identity sessions (IDS-SEC-07): the proc keeps identity-session facts
+        // with their owner principal / identity tree, whatever the scope.
+        const principalProvider = typeof access?.principal?.provider === "string" ? access.principal.provider.trim() : "";
+        const principalSubject = typeof access?.principal?.subject === "string" ? access.principal.subject.trim() : "";
+        const hasPrincipal = principalProvider !== "" && principalSubject !== "";
 
         const { rows } = await this.pool.query(
-            `SELECT * FROM ${this.sql.fn.readFacts}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+            `SELECT * FROM ${this.sql.fn.readFacts}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
             [
                 scope,
                 readerSessionId,
@@ -697,6 +720,9 @@ export class PgFactStore implements FactStore {
                 maxRows,
                 unrestricted,
                 scopeKeys,
+                this.cmsSchema,
+                hasPrincipal ? principalProvider : null,
+                hasPrincipal ? principalSubject : null,
             ],
         );
 

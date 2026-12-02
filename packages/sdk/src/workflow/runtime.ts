@@ -67,7 +67,8 @@ import { bindingWithDefaultShown, evaluateBindingTemplate, WorkflowBindingError,
 import { redactErrorThenClip, redactThenClip, redactWorkflowSecrets, workflowOutputTail } from "./redact.js";
 import { workflowErrorWords } from "./error-words.js";
 import { isWorkflowTestBench } from "./test-bench.js";
-import { WORKFLOW_SCRIPTS_DISABLED_MESSAGE } from "./scripts-gate.js";
+import { identityWorkflowRefusal, WORKFLOW_SCRIPTS_DISABLED_MESSAGE } from "./scripts-gate.js";
+import { IDENTITY_SESSION_DENIED } from "../identity-sessions.js";
 import { TYPED_INPUT_REFUSALS } from "./authority.js";
 import {
     MESSAGE_SENT,
@@ -577,7 +578,7 @@ export interface WorkflowRuntimeDeps {
      * turn stopped when the visit is decided (session: continue; formal Q2); without it, the turn runs on and only binding
      * by node execution id keeps its late answer from deciding the next visit.
      */
-    catalog: Pick<SessionCatalog, "getSession" | "getSessionEvents"> & Partial<Pick<SessionCatalog, "turnControlAdd" | "getSessionCreationConfig" | "createWorkflowSession" | "softDeleteSession">>;
+    catalog: Pick<SessionCatalog, "getSession" | "getSessionEvents"> & Partial<Pick<SessionCatalog, "turnControlAdd" | "getSessionCreationConfig" | "createWorkflowSession" | "softDeleteSession" | "getSessionIdentity">>;
     /** Optional WorkflowHost builder for spawn states; defaults to one built from store, catalog, and the activity client. */
     spawnChildHost?: (client: NonNullable<ReturnType<ActivityContext["getClient"]>>) => WorkflowHost | Promise<WorkflowHost>;
     /**
@@ -3396,6 +3397,18 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         }
     });
 
+    /**
+     * IDS-SEC-04a: a script runs with this worker's authority, so none runs in an identity session tree, however its run was
+     * started, resumed, woken or recovered. The refusal's words, or null; fails closed (no lookup, or one that throws).
+     */
+    const scriptIdentityRefusal = async (workflowSessionId: string): Promise<string | null> => {
+        try {
+            return await identityWorkflowRefusal(deps.catalog, [workflowSessionId], "running this script state");
+        } catch {
+            return `${IDENTITY_SESSION_DENIED}: Workflows cannot run in an identity session tree, and the identity lookup for `
+                + `session ${workflowSessionId} failed, so running this script state was refused.`;
+        }
+    };
     register("runScript", async (actx, rawInput) => {
         const input = parseEffectInput(rawInput);
         const executed = await store.readNodeExecution(input.nodeExecutionId);
@@ -3406,6 +3419,9 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const node = nodeOf(ir, executed.nodeId);
         if (node.type !== "script") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a script state.`);
         if (!deps.enabled()) return { kind: "result", result: runtimeError("unavailable", WORKFLOW_SCRIPTS_DISABLED_MESSAGE) };
+        // IDS-SEC-04a: refused before its tool grant is read, its entry is stored or any process starts.
+        const identityRefused = await scriptIdentityRefusal(run.workflowSessionId);
+        if (identityRefused !== null) return { kind: "result", result: runtimeError("forbidden", identityRefused) };
         // Everything the script needs is prepared before its entry, so the
         // entry decision and the process start are one step (store.enterScript).
         const binding = await deps.resolveToolBinding(run.workflowSessionId);
@@ -3499,6 +3515,9 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
             if (!binding && call.name !== "child_workflows") throw new Error(NO_TOOL_GRANT_MESSAGE);
             if (scriptDone || tools.stop.signal.aborted) throw new Error("The script ended before its tool call ran.");
             if (call.name === "child_workflows") {
+                // IDS-SEC-04a (defense in depth): checked again at the call.
+                const refused = await scriptIdentityRefusal(run.workflowSessionId);
+                if (refused !== null) throw Object.assign(new Error(refused), { code: IDENTITY_SESSION_DENIED });
                 const client = actx.getClient();
                 if (!client) throw new Error("child_workflows requires the durable client.");
                 const { childWorkflowsFromTool } = await import("./tools.js");
@@ -3515,6 +3534,11 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 return parsed;
             }
             if (!binding) throw new Error(NO_TOOL_GRANT_MESSAGE);
+            // IDS-SEC-04a (defense in depth): no tool session is opened for an identity session tree.
+            if (!tools.opening) {
+                const refused = await scriptIdentityRefusal(run.workflowSessionId);
+                if (refused !== null) throw Object.assign(new Error(refused), { code: IDENTITY_SESSION_DENIED });
+            }
             tools.opening ??= deps.openToolExecutor(run.workflowSessionId, binding, executed.ordinal, { signal: tools.stop.signal })
                 .catch(error => {
                     if (error instanceof WorkflowPackageCheckError) tools.opening = null;

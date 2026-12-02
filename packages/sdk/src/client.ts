@@ -44,7 +44,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
-import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, assertIdentityContactAllowed, identitySessionsEnabled, type IdentityAccess, type SessionIdentityMode } from "./identity-sessions.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, assertIdentityContactAllowed, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode } from "./identity-sessions.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
@@ -245,8 +245,10 @@ export class PilotSwarmClient {
         const isSubAgent = !!config?.parentSessionId;
 
         if (config?.identityMode === "user") {
-            if (!identitySessionsEnabled()) {
-                throw new IdentitySessionError("Identity sessions are disabled (PILOTSWARM_IDENTITY_SESSIONS).", IDENTITY_SESSIONS_DISABLED, 403);
+            // WO-SEC-7: also refused on a managed identity (Entra) database or a separate facts store (env or catalog).
+            const disabled = identitySessionsDisabledReason(process.env, { catalog: this._catalog });
+            if (disabled) {
+                throw new IdentitySessionError(`Create refused: ${disabled}.`, IDENTITY_SESSIONS_DISABLED, 403);
             }
             if (isSubAgent) {
                 throw new IdentitySessionError("An identity session must be a root session; children inherit their parent's identity.", IDENTITY_SESSION_DENIED, 400);
