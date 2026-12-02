@@ -241,7 +241,6 @@ export class PilotSwarmClient {
         if (config?.parentSessionId) {
             await assertIdentityContactAllowed(this._catalog as any, config.parentSessionId, config.identityAccess, { action: "Spawn under" });
         }
-        const policy = this._sessionPolicy;
         const isSubAgent = !!config?.parentSessionId;
 
         if (config?.identityMode === "user") {
@@ -257,6 +256,8 @@ export class PilotSwarmClient {
                 throw new IdentitySessionError("An identity session requires an authenticated owner.", IDENTITY_SESSION_DENIED, 400);
             }
         }
+
+        const policy = this._sessionPolicy;
 
         // The "default" agent is a prompt overlay, not a session-level agent.
         // Reject it unconditionally regardless of policy mode.
