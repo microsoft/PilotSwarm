@@ -64,7 +64,8 @@ const ctx = await createContext({
     modelProvidersPath: values["model-providers"],
     pluginDirs: values.plugin,
     agentMgmt,
-    // Identity sessions need one person per process: the shared-key HTTP transport never qualifies.
+    // Identity sessions need one person per process: the shared-key HTTP transport never qualifies, and
+    // its identity-session calls go through the per-request user-auth step (src/identity-guard.ts).
     transport: values.transport,
 });
 
@@ -211,7 +212,11 @@ if (values.transport === "stdio") {
     }));
 
     // Bearer token auth middleware — constant-time comparison to avoid leaking
-    // the token via timing side-channels.
+    // the token via timing side-channels. The shared key admits the connection;
+    // it is never a person. Each request's headers reach tool/resource handlers
+    // as extra.requestInfo.headers, where the identity guard hands this
+    // request's Authorization header to the user-auth step (pilotswarm-sdk
+    // authenticateIdentityUser: per-request Entra validation goes there).
     app.use("/mcp", async (c, next) => {
         const auth = c.req.header("authorization") ?? "";
         const authBuf = Buffer.from(auth);

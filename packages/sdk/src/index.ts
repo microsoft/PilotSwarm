@@ -150,6 +150,14 @@ export {
     assertIdentityContactAllowed,
 } from "./identity-sessions.js";
 export type { SessionIdentity, SessionIdentityMode, SessionIdentityCatalog, IdentityAccess } from "./identity-sessions.js";
+export {
+    USER_AUTH_NOT_IMPLEMENTED,
+    USER_AUTH_NOT_IMPLEMENTED_MESSAGE,
+    UserAuthNotImplementedError,
+    authenticateIdentityUser,
+    userAuthNotImplemented,
+} from "./identity-user-auth.js";
+export type { UserAuthRequest, UserAuthResult, UserAuthPrincipal, UserAuthSurface } from "./identity-user-auth.js";
 export type {
     FactStore,
     FactRecord,

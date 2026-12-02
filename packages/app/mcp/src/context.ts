@@ -128,6 +128,12 @@ interface ServerContextBase {
      * a person.
      */
     identityCaller?: boolean;
+    /**
+     * The MCP transport this context serves: "stdio" (one process per caller) or "http" (the hosted
+     * transport behind the shared key, many callers). Absent means stdio. Over HTTP every
+     * identity-session operation goes through the per-request user-auth step (identity-guard.ts).
+     */
+    transport?: string;
     models: ModelProviderRegistry | null;
     skills: Array<{ name: string; description: string; prompt: string }>;
     /**
@@ -433,6 +439,7 @@ export async function createContext(opts: CreateContextOptions): Promise<ServerC
         ...(originatingSessionIdFromEnv() ? { originatingSessionId: originatingSessionIdFromEnv()! } : {}),
         webMode: Boolean(opts.apiUrl),
         identityCaller: identityCallerFor({ webMode: Boolean(opts.apiUrl), transport: opts.transport ?? "stdio", credentialKind }),
+        transport: opts.transport ?? "stdio",
         models,
         skills,
         registeredAgents,
