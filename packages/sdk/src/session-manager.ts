@@ -6043,6 +6043,8 @@ export class SessionManager {
             agentIdentity: opts.agentIdentity,
             isCrawler: opts.isCrawler,
             agentId: opts.agentIdentity,
+            // IDS-SEC-08: the crawl queue and its backlog never carry identity facts.
+            catalog: this.sessionCatalog ?? null,
             // Graph reads use the SAME lineage visibility as read_facts. The
             // tuner branch inside createGraphTools forces unrestricted; for
             // everyone else this resolves their granted lineage sessions.

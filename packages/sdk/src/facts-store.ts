@@ -426,6 +426,7 @@ function sqlForSchema(schema: string) {
             purgeExpiredFacts:         `${schema}.facts_purge_expired`,
             factsTombstoneStats:       `${schema}.facts_tombstone_stats`,
             forcePurgeFacts:           `${schema}.facts_force_purge`,
+            identityAttach:            `${schema}.facts_identity_attach`,
         },
     };
 }
@@ -649,6 +650,9 @@ export class PgFactStore implements FactStore {
     async initialize(): Promise<void> {
         if (this.initialized) return;
         await runFactsMigrations(this.pool, this.sql.schema);
+        // IDS-SEC-08: register the CMS schema so identity facts are marked on
+        // write and hard-deleted with their identity session (facts 0014).
+        await this.pool.query(`SELECT ${this.sql.fn.identityAttach}($1)`, [this.cmsSchema]);
         this.initialized = true;
     }
 
@@ -740,17 +744,18 @@ export class PgFactStore implements FactStore {
             const keyPattern = normalizeLikePattern(input.key);
             if (!keyPattern) throw new Error("deleteFact pattern mode requires key");
             const scope = input.scope ?? (input.shared === true ? "shared" : "session");
+            // IDS-SEC-08: shared/all pattern deletes skip identity facts (row-level, in the proc).
             const { rows } = await this.pool.query(
-                `SELECT ${this.sql.fn.deleteFact}($1, $2, $3, $4, $5) AS deleted_count`,
-                [keyPattern, true, scope, input.sessionId ?? null, input.unrestricted === true],
+                `SELECT ${this.sql.fn.deleteFact}($1, $2, $3, $4, $5, $6) AS deleted_count`,
+                [keyPattern, true, scope, input.sessionId ?? null, input.unrestricted === true, this.cmsSchema],
             );
             return { keyPattern, scope, deleted: Number(rows[0]?.deleted_count) || 0 };
         }
         const shared = input.shared === true;
         const scopeKey = computeScopeKey(input.key, shared, input.sessionId);
         const { rows } = await this.pool.query(
-            `SELECT ${this.sql.fn.deleteFact}($1, $2, $3, $4, $5) AS deleted_count`,
-            [scopeKey, false, null, null, false],
+            `SELECT ${this.sql.fn.deleteFact}($1, $2, $3, $4, $5, $6) AS deleted_count`,
+            [scopeKey, false, null, null, false, this.cmsSchema],
         );
         return {
             key: input.key,

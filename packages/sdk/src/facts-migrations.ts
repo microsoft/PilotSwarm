@@ -79,7 +79,452 @@ export function FACTS_MIGRATIONS(schema: string): MigrationEntry[] {
             name: "identity_session_facts",
             sql: migration_0013_identity_session_facts(schema),
         },
+        {
+            version: "0014",
+            name: "identity_facts_privileged_paths",
+            sql: migration_0014_identity_facts_privileged_paths(schema),
+        },
     ];
+}
+
+// ─── Migration 0014: identity facts on privileged paths + hard delete ────────
+//
+// IDS-SEC-08. 0013 protects identity facts only while their CMS sessions row
+// exists, and only in facts_read_facts. This migration closes the rest:
+//
+// 1. A protection mark on the fact itself: facts.identity_protected, stamped by
+//    the facts_identity_stamp trigger on every write from the CMS schemas
+//    registered in facts_identity_cms (facts_identity_attach, called by
+//    PgFactStore.initialize). The mark is sticky while session_id is unchanged,
+//    so it survives a hard delete of the session row.
+// 2. Fail closed on orphans: facts_read_facts returns an identity-protected
+//    fact only through 0013's owner/tree rule, which needs the CMS row. No row
+//    (hard-deleted) or no CMS ⇒ hidden from everyone, owner included.
+// 3. Cascade: facts_identity_attach installs an AFTER DELETE trigger on the
+//    CMS sessions table that hard-deletes every fact (shared rows and
+//    tombstones included) of a hard-deleted identity session.
+// 4. The crawler queue (facts_read_uncrawled) and the backlog stats
+//    (facts_tombstone_stats, facts_get_shared_facts_stats) never include an
+//    identity-protected fact: those callers have no trusted owner.
+// 5. Privileged deletes: pattern scope 'shared' / 'all' and exact shared deletes
+//    never touch an identity fact, whoever asks (an identity tree changes its
+//    own facts through session-scope deletes only). facts_delete_fact gains
+//    p_cms_schema; the 5-arg overload is dropped (a 5-arg call resolves to the
+//    new function with the registered CMS schemas only).
+function migration_0014_identity_facts_privileged_paths(schema: string): string {
+    const s = `"${schema}"`;
+    const t = `${s}.facts`;
+    const schemaLit = schema.replace(/'/g, "''");
+    return `
+ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS identity_protected BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- CMS schemas (same database) whose identity sessions protect facts in this store.
+CREATE TABLE IF NOT EXISTS ${s}.facts_identity_cms (
+    cms_schema  TEXT PRIMARY KEY,
+    attached_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- TRUE when p_session_id is an identity session (identity_mode = 'user', soft-deleted
+-- rows included) in p_cms_schema or any registered CMS schema.
+CREATE OR REPLACE FUNCTION ${s}.facts_is_identity_session(
+    p_session_id TEXT,
+    p_cms_schema TEXT DEFAULT NULL
+) RETURNS BOOLEAN AS $$
+DECLARE
+    v_schema TEXT;
+    v_rel REGCLASS;
+    v_found BOOLEAN;
+BEGIN
+    IF p_session_id IS NULL OR p_session_id = '' THEN
+        RETURN FALSE;
+    END IF;
+    FOR v_schema IN
+        SELECT DISTINCT q.x FROM (
+            SELECT NULLIF(btrim(p_cms_schema), '') AS x
+            UNION ALL
+            SELECT c.cms_schema FROM ${s}.facts_identity_cms c
+        ) q WHERE q.x IS NOT NULL
+    LOOP
+        v_rel := to_regclass(format('%I.sessions', v_schema));
+        CONTINUE WHEN v_rel IS NULL;
+        CONTINUE WHEN NOT EXISTS (
+            SELECT 1 FROM pg_attribute a
+             WHERE a.attrelid = v_rel AND a.attname = 'identity_mode' AND NOT a.attisdropped
+        );
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s s WHERE s.session_id = $1 AND s.identity_mode = %L)', v_rel, 'user')
+           INTO v_found
+          USING p_session_id;
+        IF v_found THEN
+            RETURN TRUE;
+        END IF;
+    END LOOP;
+    RETURN FALSE;
+END;
+$$ LANGUAGE plpgsql STABLE;
+
+-- Stamp the protection mark on every write. Sticky while session_id is unchanged
+-- (the CMS row may be gone); a write that moves the row to another session
+-- replaces its content and is re-evaluated.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_stamp() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND NEW.session_id IS DISTINCT FROM OLD.session_id THEN
+        NEW.identity_protected := ${s}.facts_is_identity_session(NEW.session_id);
+        RETURN NEW;
+    END IF;
+    IF (TG_OP = 'UPDATE' AND OLD.identity_protected) OR NEW.identity_protected THEN
+        NEW.identity_protected := TRUE;
+        RETURN NEW;
+    END IF;
+    NEW.identity_protected := ${s}.facts_is_identity_session(NEW.session_id);
+    RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS facts_identity_stamp ON ${t};
+CREATE TRIGGER facts_identity_stamp
+    BEFORE INSERT OR UPDATE OF session_id, identity_protected ON ${t}
+    FOR EACH ROW EXECUTE FUNCTION ${s}.facts_identity_stamp();
+
+-- Cascade target: a hard-deleted identity session takes all of its facts with it.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_session_purge() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.identity_mode = 'user' THEN
+        DELETE FROM ${t} WHERE session_id = OLD.session_id;
+    END IF;
+    RETURN OLD;
+END $$;
+
+-- Register a CMS schema: backfill the mark and install the cascade trigger on its
+-- sessions table. Idempotent. FALSE when the CMS has no identity sessions table
+-- (nothing to protect) or the trigger cannot be installed (no privilege — the
+-- read path still fails closed on orphans).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_attach(p_cms_schema TEXT) RETURNS BOOLEAN AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_rel REGCLASS;
+    v_trigger TEXT := 'facts_identity_cascade_' || substr(md5('${schemaLit}'), 1, 16);
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN FALSE;
+    END IF;
+    INSERT INTO ${s}.facts_identity_cms (cms_schema) VALUES (v_schema) ON CONFLICT (cms_schema) DO NOTHING;
+    v_rel := to_regclass(format('%I.sessions', v_schema));
+    IF v_rel IS NULL OR NOT EXISTS (
+        SELECT 1 FROM pg_attribute a
+         WHERE a.attrelid = v_rel AND a.attname = 'identity_mode' AND NOT a.attisdropped
+    ) THEN
+        RETURN FALSE;
+    END IF;
+
+    EXECUTE format(
+        'UPDATE ${t} f SET identity_protected = TRUE WHERE f.identity_protected = FALSE AND f.session_id IN (SELECT s.session_id FROM %s s WHERE s.identity_mode = %L)',
+        v_rel, 'user');
+
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger tg WHERE tg.tgrelid = v_rel AND tg.tgname = v_trigger) THEN
+        -- CREATE TRIGGER locks the sessions table against writes: never queue behind a
+        -- long transaction. A miss is retried by the next initialize; until then the
+        -- read path keeps orphans hidden.
+        PERFORM set_config('lock_timeout', '2s', true);
+        BEGIN
+            EXECUTE format(
+                'CREATE TRIGGER %I AFTER DELETE ON %s FOR EACH ROW WHEN (OLD.identity_mode = %L) EXECUTE FUNCTION ${s}.facts_identity_session_purge()',
+                v_trigger, v_rel, 'user');
+        EXCEPTION
+            WHEN duplicate_object THEN NULL;
+            WHEN insufficient_privilege OR lock_not_available THEN
+                RAISE WARNING 'facts_identity_attach: identity cascade trigger not installed on %: %', v_rel, SQLERRM;
+                RETURN FALSE;
+        END;
+    END IF;
+    RETURN TRUE;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Read: 0013's rule, plus fail closed on identity-protected facts without a CMS row.
+CREATE OR REPLACE FUNCTION ${s}.facts_read_facts(
+    p_scope              TEXT,
+    p_reader_session_id  TEXT,
+    p_granted_ids        TEXT[],
+    p_key_pattern        TEXT,
+    p_tags               TEXT[],
+    p_session_id         TEXT,
+    p_agent_id           TEXT,
+    p_limit              INT,
+    p_unrestricted       BOOLEAN DEFAULT FALSE,
+    p_scope_keys         TEXT[]  DEFAULT NULL,
+    p_cms_schema         TEXT    DEFAULT NULL,
+    p_principal_provider TEXT    DEFAULT NULL,
+    p_principal_subject  TEXT    DEFAULT NULL
+) RETURNS TABLE (
+    scope_key  TEXT,
+    key        TEXT,
+    value      JSONB,
+    agent_id   TEXT,
+    session_id TEXT,
+    shared     BOOLEAN,
+    tags       TEXT[],
+    created_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ,
+    deleted_at TIMESTAMPTZ,
+    etag       BIGINT
+) AS $$
+DECLARE
+    base_sql TEXT;
+    where_clauses TEXT[] := ARRAY[]::TEXT[];
+    final_sql TEXT;
+    v_cms_schema TEXT := COALESCE(NULLIF(btrim(p_cms_schema), ''), 'copilot_sessions');
+    v_sessions_rel REGCLASS;
+    v_sessions TEXT;
+    v_provider TEXT := NULLIF(btrim(p_principal_provider), '');
+    v_subject TEXT := NULLIF(btrim(p_principal_subject), '');
+    v_reader_root TEXT;
+    v_owner_pred TEXT;
+    v_tree_pred TEXT;
+BEGIN
+    base_sql := 'SELECT f.scope_key, f.key, f.value, f.agent_id, f.session_id, f.shared, f.tags, f.created_at, f.updated_at, f.deleted_at, f.etag FROM ${t} f WHERE f.deleted_at IS NULL AND ';
+
+    IF p_unrestricted THEN
+        where_clauses := array_append(where_clauses, 'TRUE');
+    ELSIF p_scope = 'shared' THEN
+        where_clauses := array_append(where_clauses, 'f.shared = TRUE');
+    ELSIF p_scope = 'session' THEN
+        IF p_reader_session_id IS NULL THEN
+            RETURN;
+        END IF;
+        where_clauses := array_append(where_clauses,
+            'f.shared = FALSE AND f.session_id = ' || quote_literal(p_reader_session_id));
+    ELSIF p_reader_session_id IS NOT NULL THEN
+        DECLARE
+            vis_parts TEXT[] := ARRAY[
+                'f.shared = TRUE',
+                '(f.shared = FALSE AND f.session_id = ' || quote_literal(p_reader_session_id) || ')'
+            ];
+        BEGIN
+            IF p_granted_ids IS NOT NULL AND array_length(p_granted_ids, 1) > 0 THEN
+                vis_parts := array_append(vis_parts,
+                    '(f.shared = FALSE AND f.session_id = ANY(' || quote_literal(p_granted_ids)::TEXT || '::TEXT[]))');
+            END IF;
+            where_clauses := array_append(where_clauses, '(' || array_to_string(vis_parts, ' OR ') || ')');
+        END;
+    ELSE
+        where_clauses := array_append(where_clauses, 'f.shared = TRUE');
+    END IF;
+
+    v_sessions_rel := to_regclass(format('%I.sessions', v_cms_schema));
+    IF v_sessions_rel IS NOT NULL AND EXISTS (
+        SELECT 1 FROM pg_attribute a
+         WHERE a.attrelid = v_sessions_rel
+           AND a.attname = 'identity_mode'
+           AND NOT a.attisdropped
+    ) THEN
+        v_sessions := format('%I.sessions', v_cms_schema);
+
+        IF p_reader_session_id IS NOT NULL THEN
+            EXECUTE format(
+                'SELECT COALESCE(r.root_session_id, r.session_id) FROM %s r WHERE r.session_id = $1 AND r.identity_mode = %L',
+                v_sessions, 'user')
+               INTO v_reader_root
+              USING p_reader_session_id;
+        END IF;
+
+        IF v_provider IS NOT NULL AND v_subject IS NOT NULL THEN
+            v_owner_pred := format('(s.identity_provider = %L AND s.identity_subject = %L)', v_provider, v_subject);
+        ELSE
+            v_owner_pred := 'FALSE';
+        END IF;
+        IF v_reader_root IS NOT NULL THEN
+            v_tree_pred := format('COALESCE(s.root_session_id, s.session_id) = %L', v_reader_root);
+        ELSE
+            v_tree_pred := 'FALSE';
+        END IF;
+
+        -- Orphan (IDS-SEC-08): a protected fact whose identity row is gone is hidden from everyone.
+        where_clauses := array_append(where_clauses, format(
+            '(f.identity_protected = FALSE OR EXISTS (SELECT 1 FROM %s s WHERE s.session_id = f.session_id AND s.identity_mode = %L))',
+            v_sessions, 'user'));
+
+        -- Ownership: a fact of an identity session needs its owner or its own tree.
+        where_clauses := array_append(where_clauses, format(
+            'NOT EXISTS (SELECT 1 FROM %s s WHERE s.session_id = f.session_id AND s.identity_mode = %L AND NOT (%s OR %s))',
+            v_sessions, 'user', v_owner_pred, v_tree_pred));
+
+        IF v_reader_root IS NOT NULL THEN
+            where_clauses := array_append(where_clauses, format(
+                'f.shared = FALSE AND f.session_id IN (SELECT t.session_id FROM %s t WHERE COALESCE(t.root_session_id, t.session_id) = %L)',
+                v_sessions, v_reader_root));
+        END IF;
+    ELSE
+        -- No identity CMS to prove ownership against: protected facts stay hidden.
+        where_clauses := array_append(where_clauses, 'f.identity_protected = FALSE');
+    END IF;
+
+    IF p_scope_keys IS NOT NULL THEN
+        where_clauses := array_append(where_clauses,
+            'f.scope_key = ANY(' || quote_literal(p_scope_keys)::TEXT || '::TEXT[])');
+    END IF;
+    IF p_key_pattern IS NOT NULL THEN
+        where_clauses := array_append(where_clauses,
+            'f.key LIKE ' || quote_literal(p_key_pattern));
+    END IF;
+    IF p_tags IS NOT NULL AND array_length(p_tags, 1) > 0 THEN
+        where_clauses := array_append(where_clauses,
+            'f.tags @> ' || quote_literal(p_tags)::TEXT || '::TEXT[]');
+    END IF;
+    IF p_session_id IS NOT NULL THEN
+        where_clauses := array_append(where_clauses,
+            'f.session_id = ' || quote_literal(p_session_id));
+    END IF;
+    IF p_agent_id IS NOT NULL THEN
+        where_clauses := array_append(where_clauses,
+            'f.agent_id = ' || quote_literal(p_agent_id));
+    END IF;
+
+    final_sql := base_sql || array_to_string(where_clauses, ' AND ')
+        || ' ORDER BY f.updated_at DESC LIMIT ' || p_limit;
+
+    RETURN QUERY EXECUTE final_sql;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Crawler queue: privileged, no trusted owner ⇒ never an identity fact (tombstones included).
+CREATE OR REPLACE FUNCTION ${s}.facts_read_uncrawled(
+    p_key_prefix TEXT,
+    p_limit      INT
+) RETURNS TABLE (
+    scope_key    TEXT,
+    key          TEXT,
+    value        JSONB,
+    agent_id     TEXT,
+    session_id   TEXT,
+    shared       BOOLEAN,
+    tags         TEXT[],
+    created_at   TIMESTAMPTZ,
+    updated_at   TIMESTAMPTZ,
+    deleted_at   TIMESTAMPTZ,
+    etag         BIGINT
+) LANGUAGE sql STABLE AS $$
+    SELECT f.scope_key, f.key, f.value, f.agent_id, f.session_id, f.shared,
+           f.tags, f.created_at, f.updated_at, f.deleted_at, f.etag
+    FROM ${t} f
+    WHERE f.last_crawled_at IS NULL
+      AND f.identity_protected = FALSE
+      AND (p_key_prefix IS NULL
+           OR f.key LIKE ${s}.facts_like_prefix(p_key_prefix) ESCAPE chr(92))
+    ORDER BY f.key, f.id
+    LIMIT p_limit;
+$$;
+
+-- Backlog stats never count identity facts.
+CREATE OR REPLACE FUNCTION ${s}.facts_tombstone_stats(
+    p_ttl_seconds INT DEFAULT 21600
+) RETURNS TABLE (
+    pending_total BIGINT,
+    unreconciled BIGINT,
+    ttl_blocked BIGINT,
+    oldest_unreconciled_age_seconds DOUBLE PRECISION,
+    reconciled_unswept BIGINT
+) LANGUAGE sql STABLE AS $$
+    SELECT
+        count(*) FILTER (WHERE deleted_at IS NOT NULL)::BIGINT AS pending_total,
+        count(*) FILTER (WHERE deleted_at IS NOT NULL AND last_crawled_at IS NULL)::BIGINT AS unreconciled,
+        count(*) FILTER (
+            WHERE deleted_at IS NOT NULL
+              AND last_crawled_at IS NULL
+              AND deleted_at >= now() - make_interval(secs => GREATEST(p_ttl_seconds, 0))
+        )::BIGINT AS ttl_blocked,
+        EXTRACT(EPOCH FROM (now() - MIN(deleted_at) FILTER (
+            WHERE deleted_at IS NOT NULL AND last_crawled_at IS NULL
+        )))::DOUBLE PRECISION AS oldest_unreconciled_age_seconds,
+        count(*) FILTER (WHERE deleted_at IS NOT NULL AND last_crawled_at IS NOT NULL)::BIGINT AS reconciled_unswept
+    FROM ${t}
+    WHERE identity_protected = FALSE;
+$$;
+
+CREATE OR REPLACE FUNCTION ${s}.facts_get_shared_facts_stats()
+RETURNS TABLE (
+    namespace          TEXT,
+    fact_count         BIGINT,
+    total_value_bytes  BIGINT,
+    oldest_created_at  TIMESTAMPTZ,
+    newest_updated_at  TIMESTAMPTZ
+) AS $$
+BEGIN
+    RETURN QUERY
+    SELECT
+        ${s}.facts_namespace_for_key(f.key)               AS namespace,
+        COUNT(*)::BIGINT                                  AS fact_count,
+        COALESCE(SUM(pg_column_size(f.value)), 0)::BIGINT AS total_value_bytes,
+        MIN(f.created_at)                                 AS oldest_created_at,
+        MAX(f.updated_at)                                 AS newest_updated_at
+    FROM ${t} f
+    WHERE f.shared = TRUE
+      AND f.deleted_at IS NULL
+      AND f.identity_protected = FALSE
+    GROUP BY 1
+    ORDER BY fact_count DESC, namespace;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Delete: shared / all scopes (and exact shared deletes) skip identity facts.
+DROP FUNCTION IF EXISTS ${s}.facts_delete_fact(TEXT, BOOLEAN, TEXT, TEXT, BOOLEAN);
+CREATE OR REPLACE FUNCTION ${s}.facts_delete_fact(
+    p_key_or_pattern TEXT,
+    p_pattern BOOLEAN DEFAULT FALSE,
+    p_scope TEXT DEFAULT NULL,
+    p_session_id TEXT DEFAULT NULL,
+    p_unrestricted BOOLEAN DEFAULT FALSE,
+    p_cms_schema TEXT DEFAULT NULL
+) RETURNS BIGINT AS $$
+DECLARE
+    deleted_count BIGINT;
+    v_scope TEXT;
+BEGIN
+    IF p_pattern THEN
+        IF p_key_or_pattern IS NULL OR p_key_or_pattern = '' THEN
+            RAISE EXCEPTION 'facts_delete_fact pattern mode requires key';
+        END IF;
+        v_scope := coalesce(p_scope, 'session');
+        IF v_scope NOT IN ('session', 'shared', 'all') THEN
+            RAISE EXCEPTION 'facts_delete_fact scope must be session, shared, or all';
+        END IF;
+        IF v_scope = 'all' AND p_unrestricted IS DISTINCT FROM TRUE THEN
+            RAISE EXCEPTION 'facts_delete_fact scope=all requires unrestricted=true';
+        END IF;
+        IF v_scope = 'session' AND p_session_id IS NULL THEN
+            RAISE EXCEPTION 'facts_delete_fact scope=session requires sessionId';
+        END IF;
+
+        UPDATE ${t} f
+           SET deleted_at = now(), updated_at = now()
+         WHERE f.deleted_at IS NULL
+           AND f.key LIKE p_key_or_pattern
+           AND (
+            (v_scope = 'shared' AND f.shared = TRUE)
+            OR (v_scope = 'session' AND f.shared = FALSE AND f.session_id = p_session_id)
+            OR (v_scope = 'all' AND p_unrestricted = TRUE)
+          )
+           AND (
+            v_scope = 'session'
+            OR (f.identity_protected = FALSE
+                AND NOT ${s}.facts_is_identity_session(f.session_id, p_cms_schema))
+          );
+    ELSE
+        UPDATE ${t} f
+           SET deleted_at = now(), updated_at = now()
+         WHERE f.scope_key = p_key_or_pattern
+           AND f.deleted_at IS NULL
+           AND (
+            f.shared = FALSE
+            OR (f.identity_protected = FALSE
+                AND NOT ${s}.facts_is_identity_session(f.session_id, p_cms_schema))
+          );
+    END IF;
+    GET DIAGNOSTICS deleted_count = ROW_COUNT;
+    RETURN deleted_count;
+END;
+$$ LANGUAGE plpgsql;
+`;
 }
 
 // ─── Migration 0013: identity-session facts never leave their owner ──────────
