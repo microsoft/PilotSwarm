@@ -102,14 +102,19 @@ for (const ctx of [
     guardIdentityContact(server, { identityCaller: false, mgmt });
     server.registerTool("send_message", {}, async (args) => { ran.push(args); return { content: [{ type: "text", text: "ok" }] }; });
     const send = server.tools.get("send_message");
-    for (const args of [{ session_id: "ids" }, { agent_id: "ids" }, { parent_session_id: "ids" }, { session_ids: ["m1", "ids"] }, { session_id: "boom" }]) {
-        assert.equal(parse(await send({ ...args, prompt: "x" })).code, "IDENTITY_SESSION_DENIED", JSON.stringify(args));
+    // SEC-8: a missing session ("gone") gets the very same answer as an identity session (no existence oracle).
+    const answers = [];
+    for (const args of [{ session_id: "ids" }, { agent_id: "ids" }, { parent_session_id: "ids" }, { session_ids: ["m1", "ids"] }, { session_id: "boom" }, { session_id: "gone" }]) {
+        const result = await send({ ...args, prompt: "x" });
+        assert.equal(parse(result).code, "IDENTITY_SESSION_DENIED", JSON.stringify(args));
+        answers.push(JSON.stringify(result));
     }
+    for (const a of answers) assert.equal(a, answers[0], "byte-identical refusals");
+    assert.equal(answers[0].includes("ids"), false, "no session id in the refusal");
     assert.equal(ran.length, 0);
     await send({ session_id: "m1", prompt: "x" });
-    await send({ session_id: "gone", prompt: "x" });
     await send({ prompt: "no session" });
-    assert.equal(ran.length, 3);
+    assert.equal(ran.length, 2);
 
     // The per-user caller is not intercepted: the Web API enforces the owner.
     const ownerServer = { tools: new Map(), registerTool(name, spec, handler) { this.tools.set(name, handler); } };
@@ -118,7 +123,7 @@ for (const ctx of [
     ownerServer.registerTool("send_message", {}, async (args) => { ran.push(args); return { content: [] }; });
     await ownerServer.tools.get("send_message")({ session_id: "ids", prompt: "x" });
     assert.equal(lookups.length, 0);
-    assert.equal(ran.length, 4);
+    assert.equal(ran.length, 3);
 }
 
 // M06. Without a per-user caller, resources and listings do not reach identity sessions either.
@@ -481,6 +486,115 @@ await caseOf("M11 stdio + user caller still reaches its identity sessions", asyn
     assert.ok(Array.isArray(out?.contents));
     // The owner path is not intercepted: no guard lookup before the tool's own.
     assert.ok(lookups.length >= 1);
+});
+
+// ── SEC-8: session discovery ────────────────────────────────────────────────
+
+// M12. Direct stdio (no person): a hidden identity session answers byte-identically to a missing id.
+await caseOf("M12 direct stdio: identity session vs missing vs lookup error are byte-identical", async () => {
+    const { SESSION_UNREACHABLE_MESSAGE } = guardModule;
+    for (const notFound of ["throw", "null"]) {
+        const { ctx, calls } = fakeContext({ transport: "stdio", notFound });
+        ctx.webMode = false; // legacy direct mode: the service store, no Web API
+        const { tools, resources } = captureServer(ctx);
+        calls.length = 0;
+        const perId = [];
+        for (const id of [IDS, MISSING, BOOM]) {
+            const answers = [];
+            answers.push(JSON.stringify(await tools.get("send_message").handler({ session_id: id, message: "x" }, {})));
+            answers.push(JSON.stringify(await tools.get("get_session_detail").handler({ session_id: id }, {})));
+            answers.push(JSON.stringify(await tools.get("read_facts").handler({ session_id: id }, {})));
+            perId.push(answers);
+        }
+        for (let i = 0; i < perId[0].length; i++) {
+            assert.equal(perId[1][i], perId[0][i], `${notFound}: tool ${i}: identity session and missing id answer byte-identically`);
+            assert.equal(perId[2][i], perId[0][i], `${notFound}: tool ${i}: lookup error answers byte-identically`);
+        }
+        const shared = JSON.parse(perId[0][0]);
+        assert.equal(shared.isError, true);
+        const body = JSON.parse(shared.content[0].text);
+        assert.equal(body.code, "IDENTITY_SESSION_DENIED");
+        assert.equal(typeof SESSION_UNREACHABLE_MESSAGE, "string");
+        assert.equal(body.error, SESSION_UNREACHABLE_MESSAGE);
+        assert.equal("session_id" in body, false, "no session id in the answer");
+        for (const id of [IDS, MISSING, BOOM]) assert.equal(perId[0][0].includes(id), false, `${notFound}: the answer names no session`);
+        assert.deepEqual(calls, [], `${notFound}: no tool ran`);
+
+        const errors = [];
+        for (const id of [IDS, MISSING, BOOM]) {
+            try {
+                await resources.get("session-detail").handler(new URL(`pilotswarm://sessions/${id}`), { id }, {});
+                errors.push("resolved");
+            } catch (err) {
+                errors.push(JSON.stringify({ message: err.message, code: err.code }));
+            }
+        }
+        assert.deepEqual(errors, [errors[0], errors[0], errors[0]], `${notFound}: identical resource errors`);
+        assert.equal(errors[0], JSON.stringify({ message: SESSION_UNREACHABLE_MESSAGE, code: "IDENTITY_SESSION_DENIED" }));
+    }
+});
+
+// A keyset-paged source (updated_at DESC, session_id DESC) whose cursor is its last raw row,
+// as the management client / Web API page: identity rows are interleaved, some pages end on one.
+function keysetSource() {
+    const rows = [];
+    let t = 1_700_000_100_000;
+    const plan = ["m", "u", "m", "u", "u", "u", "m", "m", "u", "m", "u", "u"];
+    plan.forEach((kind, i) => {
+        const id = `${kind === "u" ? "hidden" : "visible"}-${String(i).padStart(2, "0")}`;
+        rows.push({ sessionId: id, updatedAt: (t -= 1000), identityMode: kind === "u" ? "user" : "managed", title: id });
+    });
+    const after = (c) => (r) => r.updatedAt < c.updatedAt || (r.updatedAt === c.updatedAt && r.sessionId < c.sessionId);
+    const listSessionsPage = async (opts = {}) => {
+        const limit = opts.limit ?? 50;
+        const pool = opts.cursor ? rows.filter(after(opts.cursor)) : rows;
+        const page = pool.slice(0, limit);
+        const last = page[page.length - 1];
+        const hasMore = pool.length > limit;
+        return { sessions: page.map((r) => ({ ...r })), hasMore, ...(hasMore && last ? { nextCursor: { updatedAt: last.updatedAt, sessionId: last.sessionId } } : {}) };
+    };
+    return { rows, listSessionsPage };
+}
+
+// M13. Listing pages: the next cursor never carries a hidden identity row; paging still reaches every visible row.
+await caseOf("M13 listing cursor never carries a hidden identity session", async () => {
+    for (const transport of ["stdio", "http"]) {
+        for (const limit of [1, 2, 3]) {
+            const source = keysetSource();
+            const hidden = source.rows.filter((r) => r.identityMode === "user");
+            const visible = source.rows.filter((r) => r.identityMode !== "user").map((r) => r.sessionId);
+            const mgmt = { getSession: async () => null, listSessionsPage: source.listSessionsPage };
+            guardIdentityContact({ registerTool() {}, registerResource() {} }, { identityCaller: false, transport, mgmt });
+            const seen = [];
+            let cursor;
+            for (let n = 0; n < 50; n++) {
+                const page = await mgmt.listSessionsPage({ limit, ...(cursor ? { cursor } : {}) });
+                for (const row of page.sessions) {
+                    assert.notEqual(row.identityMode, "user", `${transport}/${limit}: identity row listed`);
+                    seen.push(row.sessionId);
+                }
+                assert.ok(page.sessions.length <= limit, `${transport}/${limit}: page within limit`);
+                const text = JSON.stringify(page.nextCursor ?? null);
+                for (const h of hidden) {
+                    assert.equal(text.includes(h.sessionId), false, `${transport}/${limit}: cursor carries hidden id ${h.sessionId}`);
+                    assert.equal(text.includes(String(h.updatedAt)), false, `${transport}/${limit}: cursor carries a hidden row's updatedAt`);
+                }
+                if (!page.hasMore) break;
+                const last = page.sessions[page.sessions.length - 1];
+                assert.ok(last, `${transport}/${limit}: hasMore with an empty page`);
+                assert.deepEqual(page.nextCursor, { updatedAt: last.updatedAt, sessionId: last.sessionId }, `${transport}/${limit}: cursor is the last row shown`);
+                cursor = page.nextCursor;
+            }
+            assert.deepEqual(seen, visible, `${transport}/${limit}: every visible row exactly once, in order`);
+        }
+    }
+    // A page whose raw rows are all hidden still moves on (no empty page with hasMore, no hidden cursor).
+    const source = keysetSource();
+    const mgmt = { getSession: async () => null, listSessionsPage: source.listSessionsPage };
+    guardIdentityContact({ registerTool() {}, registerResource() {} }, { identityCaller: false, mgmt });
+    const page = await mgmt.listSessionsPage({ limit: 2, cursor: { updatedAt: source.rows[2].updatedAt, sessionId: source.rows[2].sessionId } });
+    assert.deepEqual(page.sessions.map((r) => r.sessionId), ["visible-06", "visible-07"]);
+    assert.deepEqual(page.nextCursor, { updatedAt: source.rows[7].updatedAt, sessionId: "visible-07" });
 });
 
 if (failures.length) {

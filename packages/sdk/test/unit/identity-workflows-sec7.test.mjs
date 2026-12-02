@@ -429,12 +429,13 @@ test("SEC7-W08 fail closed for one run: no namespace, or no identity, refuses th
     }
 });
 
-test("SEC7-W09 control: a managed (or unknown) session's script runs as before: loopback TCP endpoint, no namespace, no probe", async () => {
+test("SEC7-W09 control: a managed session's script runs as before: loopback TCP endpoint, no namespace, no probe", async () => {
     const sandbox = await sandboxModule();
     // A failing probe changes nothing for a run that is not scrubbed.
     sandbox.__setScriptSandboxProbeForTests(async () => ({ ok: false, reason: "test: must not be consulted" }));
     try {
-        for (const [label, identity] of [["managed", MANAGED], ["unknown", null]]) {
+        // WO-DEV-8 (SEC8): an unknown (null) identity no longer runs as managed; identity-workflows-sec8 S01 covers its refusal.
+        for (const [label, identity] of [["managed", MANAGED]]) {
             const source = `let credential;
 try { await requestCredential("scope"); credential = "resolved"; } catch (error) { credential = error.message; }
 await setResult("done", { keys: Object.keys(process.env).sort(), endpoint: process.env.PILOTSWARM_WORKFLOW_ENDPOINT, credential });`;
@@ -474,10 +475,9 @@ test("SEC7-W10 env denylist: a crafted scrubbed environment carrying a credentia
 
 test("SEC7-W11 helpers: identity classification, credential-like tool names and the permission flags", async () => {
     const { classifyScriptIdentity, looksLikeCredentialTool, scrubbedPermissionProblem } = await sandboxModule();
-    assert.equal((await classifyScriptIdentity({ getSessionIdentity: async () => null }, "s")).kind, "managed");
     assert.equal((await classifyScriptIdentity({ getSessionIdentity: async () => MANAGED }, "s")).kind, "managed");
     assert.equal((await classifyScriptIdentity({ getSessionIdentity: async () => USER }, "s")).kind, "user");
-    for (const catalog of [{}, null, { getSessionIdentity: async () => { throw new Error("down"); } }, { getSessionIdentity: async () => ({ mode: "service" }) }]) {
+    for (const catalog of [{}, null, { getSessionIdentity: async () => null }, { getSessionIdentity: async () => { throw new Error("down"); } }, { getSessionIdentity: async () => ({ mode: "service" }) }]) {
         const result = await classifyScriptIdentity(catalog, "s");
         assert.equal(result.kind, "refused");
         assert.match(result.message, SANDBOX_UNAVAILABLE);

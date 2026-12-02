@@ -434,3 +434,89 @@ test("P18 IDS-SEC-07: facts reads hand the authenticated principal to the store 
     assert.equal(called("readFacts").length, 4);
     assert.equal(principalOf(called("readFacts").at(-1)), null);
 });
+
+// ── SEC-8: session discovery — a listing page's next cursor never carries a hidden row ──
+//
+// A keyset source (updated_at DESC, session_id DESC) whose own cursor is its last raw row, as the
+// management client pages. Identity rows are interleaved; several raw pages end on a hidden one.
+function keysetFixture() {
+    const f = fixture();
+    const plan = ["m1", "ida", "m2", "idb", "ida-child", "ida", "m3", "m4", "idb", "m5", "ida", "idb"];
+    let t = 1_700_000_100_000;
+    const rows = plan.map((key, i) => {
+        const base = rowOf(key.startsWith("m") ? "m1" : key);
+        const sessionId = `${key}-${String(i).padStart(2, "0")}`;
+        return { ...base, sessionId, rootSessionId: sessionId, updatedAt: (t -= 1000) };
+    });
+    const after = (c) => (r) => r.updatedAt < c.updatedAt || (r.updatedAt === c.updatedAt && r.sessionId < c.sessionId);
+    const sourceCalls = [];
+    f.runtime.transport.mgmt.listSessionsPage = async (opts = {}) => {
+        sourceCalls.push(opts);
+        const limit = opts.limit ?? 50;
+        const pool = opts.cursor ? rows.filter(after(opts.cursor)) : rows;
+        const page = pool.slice(0, limit);
+        const last = page[page.length - 1];
+        const hasMore = pool.length > limit;
+        return { sessions: page.map((r) => ({ ...r })), hasMore, ...(hasMore && last ? { nextCursor: { updatedAt: last.updatedAt, sessionId: last.sessionId } } : {}) };
+    };
+    return { ...f, rows, sourceCalls };
+}
+
+async function walkPages(runtime, viewer, limit) {
+    const pages = [];
+    let cursor;
+    for (let n = 0; n < 50; n++) {
+        const page = await runtime.call("listSessionsPage", { limit, ...(cursor ? { cursor } : {}) }, viewer);
+        pages.push(page);
+        if (!page.hasMore) return pages;
+        cursor = page.nextCursor;
+    }
+    throw new Error("pagination did not terminate");
+}
+
+test("P19 SEC-8: listSessionsPage never puts a hidden identity row in the next cursor", async () => {
+    for (const [label, viewer, ownIdentity] of [["admin", admin, null], ["bob", bob, "idb"], ["alice", alice, "ida"]]) {
+        for (const limit of [1, 2, 3]) {
+            const { runtime, rows } = keysetFixture();
+            const isHidden = (r) => r.identityMode === "user" && !r.sessionId.startsWith(`${ownIdentity}-`);
+            const hidden = rows.filter(isHidden);
+            assert.ok(hidden.length > 0);
+            for (const page of await walkPages(runtime, viewer, limit)) {
+                const text = JSON.stringify(page.nextCursor ?? null);
+                for (const h of hidden) {
+                    assert.equal(text.includes(h.sessionId), false, `${label}/${limit}: cursor carries hidden id ${h.sessionId}`);
+                    assert.equal(text.includes(String(h.updatedAt)), false, `${label}/${limit}: cursor carries a hidden row's updatedAt`);
+                }
+                for (const row of page.sessions) assert.equal(isHidden(row), false, `${label}/${limit}: hidden row ${row.sessionId} listed`);
+                if (page.hasMore) {
+                    const last = page.sessions.at(-1);
+                    assert.ok(last, `${label}/${limit}: hasMore on an empty page`);
+                    assert.deepEqual(page.nextCursor, { updatedAt: last.updatedAt, sessionId: last.sessionId }, `${label}/${limit}: cursor is the last row shown`);
+                }
+            }
+        }
+    }
+});
+
+test("P20 SEC-8: paging past hidden identity rows still reaches every visible row exactly once, in order", async () => {
+    for (const [label, viewer, ownIdentity] of [["admin", admin, null], ["bob", bob, "idb"], ["alice", alice, "ida"]]) {
+        for (const limit of [1, 2, 3, 50]) {
+            const { runtime, rows } = keysetFixture();
+            const expected = rows
+                .filter((r) => r.identityMode !== "user" || (ownIdentity && r.sessionId.startsWith(`${ownIdentity}-`)))
+                .map((r) => r.sessionId);
+            const pages = await walkPages(runtime, viewer, limit);
+            const seen = pages.flatMap((p) => p.sessions.map((r) => r.sessionId));
+            assert.deepEqual(seen, expected, `${label}/${limit}`);
+            for (const p of pages) assert.ok(p.sessions.length <= limit, `${label}/${limit}: page within limit`);
+            // Full pages: every page but the last is filled (hidden rows do not shrink pages).
+            for (const p of pages.slice(0, -1)) assert.equal(p.sessions.length, limit, `${label}/${limit}: page filled`);
+        }
+    }
+    // A raw page made only of hidden rows (for admin, rows 3..5 after m2) is skipped, not returned empty.
+    const { runtime, rows } = keysetFixture();
+    const page = await runtime.call("listSessionsPage", { limit: 2, cursor: { updatedAt: rows[2].updatedAt, sessionId: rows[2].sessionId } }, admin);
+    assert.deepEqual(page.sessions.map((r) => r.sessionId), ["m3-06", "m4-07"]);
+    assert.equal(page.hasMore, true);
+    assert.deepEqual(page.nextCursor, { updatedAt: rows[7].updatedAt, sessionId: "m4-07" });
+});
