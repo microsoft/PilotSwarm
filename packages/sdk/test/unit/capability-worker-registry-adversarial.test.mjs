@@ -4,8 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PilotSwarmWorker } from '../../dist/worker.js';
-import { CapabilityCatalog, capabilityRef } from '../../dist/capability-catalog.js';
-import { packageAgentKey } from '../../dist/session-manager.js';
+import { CapabilityCatalog, capabilityRef, liveSkillDirectoryScope } from '../../dist/capability-catalog.js';
+import { agentOwnerKey, baseV2SessionScope, packageAgentKey, pickAgentCopyForOwner } from '../../dist/session-manager.js';
+import { fileURLToPath } from 'node:url';
+
+const sdkPluginsDir = fileURLToPath(new URL('../../plugins', import.meta.url));
 import { validateAgentPackageDir } from '../../dist/agent-package-format.js';
 
 const alice = { provider: 'oidc', subject: 'alice' };
@@ -95,6 +98,60 @@ test('V2 SDK skill directories and declared-agent bodies exclude unrelated share
         assert.doesNotMatch(deploymentCopy.baseV2Prompt, /FOREIGN_METHOD|OWNED_METHOD/);
         assert.match(ownedCopy.baseV2Prompt, /OWNED_METHOD/, 'explicitly selected package agent keeps its own declared skills');
         assert.doesNotMatch(ownedCopy.baseV2Prompt, /FOREIGN_METHOD/);
+    } finally {
+        if (worker) await worker.sessionManager.shutdown();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('issue #442: the worker scopes V2 skill directories to the platform and the bound agent copy\'s own package', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ps-v2-scope-dirs-'));
+    let worker;
+    try {
+        const deployment = plugin(root, 'deployment', 'STATIC_METHOD');
+        const mine = plugin(root, 'mine', 'OWNED_METHOD');
+        const other = plugin(root, 'other', 'OTHER_METHOD', false);
+        const foreign = plugin(root, 'foreign', 'FOREIGN_METHOD', false);
+        worker = new PilotSwarmWorker({ sessionStateDir: path.join(root, 'sessions'), disableManagementAgents: true });
+        worker._packageDirOwners = new Map([
+            [mine, { packageId: 'mine-private', scope: 'user', owner: alice, revision: '1' }],
+            [other, { packageId: 'other-private', scope: 'user', owner: alice, revision: '1' }],
+            [foreign, { packageId: 'bob-private', scope: 'user', owner: bob, revision: '1' }],
+        ]);
+        worker._resetLoadedPluginState();
+        worker.config.pluginDirs = [deployment, mine, other, foreign];
+        worker._loadPlugins();
+        // The callback the session manager calls in production.
+        const skillDirectories = worker.sessionManager.workerDefaults.getBaseV2SkillDirectories;
+
+        const sources = worker._getCapabilitySources();
+        const system = sources.find(source => source.name === 'system');
+        assert.equal(system?.platform, true, 'the SDK system plugin is a platform source');
+        const deploymentSource = sources.find(source => source.name === 'deployment');
+        assert.equal(deploymentSource.platform, undefined, 'a deployment plugin is not a platform source');
+        const entry = worker._agentPromptLookup['incident-review'];
+        assert.equal(entry.copies.find(copy => !copy.packageId).capabilitySourceId, deploymentSource.id);
+        const own = pickAgentCopyForOwner(entry, agentOwnerKey(alice));
+        assert.equal(own.capabilitySourceId, 'mine-private');
+
+        const bound = baseV2SessionScope(sources, alice, 'incident-review', own);
+        const dirs = skillDirectories(alice, liveSkillDirectoryScope(bound, sources, sources));
+        assert.ok(dirs.includes(path.join(mine, 'skills')));
+        assert.ok(dirs.includes(path.join(sdkPluginsDir, 'system', 'skills')), 'platform skills stay available');
+        for (const absent of [deployment, other, foreign]) assert.ok(!dirs.includes(path.join(absent, 'skills')), `${absent} is out of scope`);
+
+        const unbound = skillDirectories(alice, baseV2SessionScope(sources, alice, undefined, undefined).sourceIds);
+        for (const present of [deployment, mine, other]) assert.ok(unbound.includes(path.join(present, 'skills')));
+        assert.ok(!unbound.includes(path.join(foreign, 'skills')), 'another owner\'s private package never reaches the SDK');
+
+        // R18: a copy pinned to an earlier revision matches only that revision, and never gets the live revision's directory.
+        const sha = 'a'.repeat(64);
+        const snapshot = sources.map(source => source.id === 'mine-private' ? { ...source, revision: sha } : source);
+        const pinned = baseV2SessionScope(snapshot, alice, 'incident-review', { ...own, capabilitySourceId: `mine-private@${sha}` });
+        assert.equal(pinned.ownSourceId, 'mine-private');
+        assert.equal(baseV2SessionScope(sources, alice, 'incident-review', { ...own, capabilitySourceId: `mine-private@${sha}` }).ownSourceId,
+            undefined, 'the live revision is not the pinned one');
+        assert.ok(!skillDirectories(alice, liveSkillDirectoryScope(pinned, snapshot, sources)).includes(path.join(mine, 'skills')));
     } finally {
         if (worker) await worker.sessionManager.shutdown();
         fs.rmSync(root, { recursive: true, force: true });

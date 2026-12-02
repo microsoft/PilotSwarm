@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+**Upgrade: rolling deploy from 0.8.22 works.** No migration and no
+orchestration or Workflow controller version.
+
+### Base V2 sessions list only the packages they need
+
+**Behavior change:** a Base V2 session bound to a named agent now lists and
+loads only the PilotSwarm platform packages (system, management, the SDK skill
+directories and the bundled default agents) and the agent's own package
+(#442). Before, it listed every deployment package and every package its owner
+published, whatever its agent. The capability index, the `load_skill` catalog
+and the SDK skill directories now use the same scope. A session that is not
+bound to an agent still lists the deployment packages and its owner's
+packages, but only one copy of each owner package: the private copy when the
+owner also shares it.
+
+Other packages stay reachable: find them with `search_capabilities` and load
+them by the returned reference. `load_skill` still serves a deployment skill by
+its exact name, unlisted, because app base instructions name deployment skills
+for every agent. It never serves an out-of-scope owner skill by name, so an
+unrelated private skill no longer shadows a deployment skill. A bound agent's
+own package is listed even when another user published it as a shared package;
+such a package never replaces a deployment skill of the same name. A Workflow
+child pinned to an earlier package revision lists that revision's skills.
+
 ## 0.8.22 — 2026-12-01
 
 **Upgrade: rolling deploy from 0.8.21 works.** No migration and no
