@@ -412,3 +412,25 @@ test("P17 REST over HTTP: the caller creates and talks to its identity session; 
     assert.equal((await call("alice", "POST", "/sessions/ida/shares", { user: BOB, access: "write" })).status, 403);
     assert.equal(called("setSessionVisibility").length + called("grantSessionShare").length, 0);
 });
+
+test("P18 IDS-SEC-07: facts reads hand the authenticated principal to the store (never params); no principal without auth", async () => {
+    const { runtime, called } = fixture();
+    const principalOf = (call) => call?.[call.length - 1]?.principal ?? null;
+    const subjects = (name) => called(name).map((c) => principalOf(c)).map((p) => (p ? `${p.provider}/${p.subject}` : null));
+
+    await runtime.call("readFacts", { principal: { provider: "dev", subject: "alice" } }, bob);
+    await runtime.call("readFacts", {}, admin);
+    await runtime.call("readFacts", { sessionId: "ida" }, alice);
+    assert.deepEqual(subjects("readFacts"), ["dev/bob", "dev/carol", "dev/alice"]);
+    assert.deepEqual(Object.keys(principalOf(called("readFacts")[0])).sort(), ["provider", "subject"]);
+
+    await runtime.call("searchFacts", { query: "f" }, alice);
+    await runtime.call("similarFacts", { scopeKey: "shared:fs" }, bob);
+    assert.deepEqual(subjects("searchFacts"), ["dev/alice"]);
+    assert.deepEqual(subjects("similarFacts"), ["dev/bob"]);
+
+    // No authenticated principal: the store gets none (identity facts stay hidden).
+    await runtime.call("readFacts", {}, { authorization: { role: "admin" } });
+    assert.equal(called("readFacts").length, 4);
+    assert.equal(principalOf(called("readFacts").at(-1)), null);
+});
