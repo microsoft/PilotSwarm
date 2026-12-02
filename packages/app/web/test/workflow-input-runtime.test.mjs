@@ -167,7 +167,8 @@ test("answer, steer and event to an agent state's subtree keep the SDK refusal; 
     const event = calls.find(([m, s]) => m === "sendSessionEvent" && s === "plain");
     assert.deepEqual(event.slice(0, 4), ["sendSessionEvent", "plain", "nudge", { a: 1 }]);
     // F-FU9-2: the event carries the server-stamped person (client.ts sendEvent drops any sender inside its data).
-    assert.deepEqual(Object.keys(event[4]), ["sender"]);
+    assert.deepEqual(Object.keys(event[4]).sort(), ["identityAccess", "sender"]);
+    assert.deepEqual(event[4].identityAccess, { owner: { provider: "dev", subject: "alice" } });
     assert.equal(event[4].sender.kind, "user");
     assert.equal(event[4].sender.subject, "alice");
 });
