@@ -184,6 +184,7 @@ Typical `createSession()` fields:
 - `model` — default model for the session
 - `systemMessage` — optional per-session overlay
 - `workingDirectory` — where the worker should operate
+- `computeTarget` — `{ targetId }` of the [compute target](../reference/configuration.md#compute-targets) the session runs on; fixed at creation, direct mode only
 
 In web mode (`{ apiUrl }`), `createSession()` takes only `model`, `reasoningEffort`, and `groupId` (an initial placement into one of *your* session groups — groups are private per-user organization, and a foreign/unknown group id is rejected with 403); worker-side fields such as `toolNames`, `systemMessage`, and `workingDirectory` are direct-mode only. To bind a session to a specific agent (and the tools it declares), use `createSessionForAgent(name, opts)`.
 
