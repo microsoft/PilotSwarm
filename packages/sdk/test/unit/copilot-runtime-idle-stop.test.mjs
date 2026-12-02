@@ -682,13 +682,267 @@ test("a runtime that exits takes its session's shells with it: those listed whil
     h.hooks.list = () => { throw new Error("Connection is closed."); };
     exited = { pid: 900, code: null, signal: "SIGKILL", requested: false, duringStartup: false };
     for (const listener of [...exitListeners]) listener(exited);
+    assert.deepEqual(host.kills.sort(), [500, 600], "the shell, then the daemon left in its session, are killed at the exit itself");
     const listsBefore = h.sequence("lost").filter((e) => e === "list").length;
     h.manager._onRuntimeLost(client, exited);
-    assert.deepEqual(host.kills.sort(), [500, 600], "the shell, then the daemon left in its session, are killed at the exit");
+    assert.deepEqual(host.kills.sort(), [500, 600], "the manager hearing of the loss kills nothing more");
 
     await h.manager.invalidateWarmSession("lost");
     assert.equal(h.sequence("lost").filter((e) => e === "list").length, listsBefore, "the teardown sends the dead runtime no task list");
     assert.equal(h.manager.sessions.has("lost"), false);
+});
+
+/** Issue 385: CopilotRuntimeMonitor.watch replaced by one watch per client, whose runtime exit the test fires. */
+function fakeRuntimeWatches(manager) {
+    const watches = new Map();
+    manager.runtimeMonitor.watch = (client) => {
+        if (!watches.has(client)) {
+            let exited = null;
+            const listeners = new Set();
+            watches.set(client, {
+                bound: true,
+                exit: () => exited,
+                onExit(listener) {
+                    if (exited) { listener(exited); return () => {}; }
+                    listeners.add(listener);
+                    return () => { listeners.delete(listener); };
+                },
+                fire(fields = {}) {
+                    exited = { pid: 900, code: null, signal: "SIGKILL", requested: false, duringStartup: false, ...fields };
+                    for (const listener of [...listeners]) listener(exited);
+                    listeners.clear();
+                    return exited;
+                },
+            });
+        }
+        return watches.get(client);
+    };
+    return (client) => watches.get(client);
+}
+
+/**
+ * Issue 385: a warm session on a watched runtime whose CLI (`cli`) runs one listed shell (`pid`, leading its own
+ * session) and a daemon (`pid + 100`) that the shell started and that left its tree. `die()` ends the CLI: the shell is
+ * re-parented and every request to the runtime fails. `fire()` then reports the exit.
+ */
+async function listedShellFixture(t, { id = "s", config = {}, pid = 500, cli = 900, h = fixture(t) } = {}) {
+    const watchOf = h.watchOf ?? (h.watchOf = fakeRuntimeWatches(h.manager));
+    const startedAt = Date.now();
+    const host = shellHost([{ cli, pid, startedAt }]);
+    host.add({ pid: pid + 100, ppid: 1, pgid: pid + 100, sid: pid, start: startedAt });
+    await h.manager.getOrCreate(id, config, { turnIndex: 0 });
+    const managed = h.manager.sessions.get(id);
+    managed.processHost = host;
+    const handle = h.handles.get(id);
+    handle.tasks.set("shell-1", { id: "shell-1", type: "shell", status: "running", pid, startedAt: new Date(startedAt).toISOString() });
+    await relist(h, id);
+    assert.equal(managed.listedShells().length, 1, `${id}'s shell is listed`);
+    const client = h.runtimeOf(id).client;
+    return {
+        h, id, host, managed, handle, client, startedAt,
+        shellAndDaemon: [pid, pid + 100],
+        die: () => {
+            host.remove(cli);
+            for (const info of host.table.values()) if (info.ppid === cli) info.ppid = 1;
+            h.hooks.list = () => { throw new Error("Connection is closed."); };
+        },
+        fire: (fields) => watchOf(client).fire(fields),
+        lists: () => h.sequence(id).filter((e) => e === "list").length,
+    };
+}
+/** Issue 385: the CLI reports a shell change; wait for the session's listing to finish. */
+async function relist(h, id) {
+    const lists = h.sequence(id).filter((e) => e === "list").length;
+    h.handles.get(id).emit("session.background_tasks_changed");
+    await waitFor(() => h.sequence(id).filter((e) => e === "list").length > lists, `${id}'s shell listing`);
+    await flush();
+}
+
+test("#385: shells still running when last listed, and the daemons left in their sessions, end at the exit; a shell that ended before that listing does not take its daemon along", async (t) => {
+    const s = await listedShellFixture(t);
+    // A second shell starts a daemon and ends before the last listing: only shells still running are known.
+    const startedAt = Date.now();
+    s.host.add({ pid: 510, ppid: 900, start: startedAt - 100 });
+    s.host.add({ pid: 610, ppid: 1, pgid: 610, sid: 510, start: startedAt });
+    s.handle.tasks.set("shell-2", { id: "shell-2", type: "shell", status: "running", pid: 510, startedAt: new Date(startedAt).toISOString() });
+    await relist(s.h, s.id);
+    s.host.remove(510);
+    await relist(s.h, s.id);
+    assert.deepEqual(s.managed.listedShells().map((shell) => shell.pid), [500]);
+
+    s.die();
+    s.fire();
+    assert.deepEqual(s.host.kills.sort(), s.shellAndDaemon, "the listed shell and its session");
+    assert.ok(s.host.table.has(610), "the daemon of a shell that ended before the last listing is out of reach");
+});
+
+test("#385 (review T3a): a shell list answered after the runtime exited binds nothing, and the exit reports it", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const s = await listedShellFixture(t);
+    const held = deferred();
+    s.h.hooks.list = () => held.promise;
+    const startedAt = Date.now();
+    s.host.add({ pid: 520, ppid: 900, start: startedAt - 100 });
+    s.handle.tasks.set("shell-2", { id: "shell-2", type: "shell", status: "running", pid: 520, startedAt: new Date(startedAt).toISOString() });
+    s.handle.emit("session.background_tasks_changed");
+    await waitFor(() => s.lists() === 2, "the listing in flight");
+
+    s.die();
+    s.fire();
+    held.resolve();
+    await flush();
+    assert.deepEqual(s.host.kills.sort(), s.shellAndDaemon, "the shells listed while the runtime ran end at the exit");
+    assert.deepEqual(s.managed.listedShells(), [], "the late list binds nothing");
+    assert.ok(s.host.table.has(520), "a shell first listed after the exit is not bound or killed");
+    const traces = warn.mock.calls.map((call) => String(call.arguments[0])).filter((line) => line.includes(`session=${s.id} `));
+    assert.equal(traces.length, 1, "the exit is traced once for the session, as a warning: its last list had not finished");
+
+    await s.h.manager.invalidateWarmSession(s.id);
+    assert.deepEqual(s.host.kills.sort(), s.shellAndDaemon, "the teardown kills nothing new");
+});
+
+test("#385 (review SF-1): a teardown whose cancel fails as the runtime dies still ends the shells, at the exit or from the listed ones", async (t) => {
+    const teardowns = {
+        invalidate: (s) => s.h.manager.invalidateWarmSession(s.id),
+        release: (s) => s.h.manager.releaseWorkspace(s.id, { reason: "test", workerNodeId: "w" }),
+        shutdown: (s) => s.h.manager.shutdown(),
+    };
+    const config = { workspace: WORKSPACE, workspaceAttach: attach("a") };
+    for (const [name, teardown] of Object.entries(teardowns)) {
+        // The connection closes first: the cancel (or the shutdown's list) fails before the process's exit is heard.
+        const before = await listedShellFixture(t, { id: `${name}-before`, config });
+        before.die();
+        await teardown(before);
+        assert.equal(before.h.manager.sessions.has(before.id), false, `${name}: the handle is dropped`);
+        if (name !== "shutdown") {
+            assert.deepEqual(before.host.kills, [], `${name}: nothing is killed while the runtime may still run`);
+            before.fire();
+        }
+        assert.deepEqual(before.host.kills.sort(), before.shellAndDaemon, `${name}: connection closed, then exit`);
+
+        // The exit is heard first: the teardown sends the dead runtime nothing.
+        const after = await listedShellFixture(t, { id: `${name}-after`, config });
+        after.die();
+        after.fire();
+        after.h.manager._onRuntimeLost(after.client, after.h.watchOf(after.client).exit());
+        const lists = after.lists();
+        await teardown(after);
+        assert.equal(after.lists(), lists, `${name}: no task list after the exit`);
+        assert.deepEqual(after.host.kills.sort(), after.shellAndDaemon, `${name}: exit, then teardown`);
+    }
+});
+
+test("#385 (review SF-3): a shell whose kill at the exit could not be checked stays listed, and the next teardown ends it", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const s = await listedShellFixture(t);
+    s.die();
+    const snapshot = s.host.snapshot;
+    s.host.snapshot = () => undefined;
+    s.fire();
+    assert.deepEqual(s.host.kills, [], "the process table could not be read");
+    assert.equal(s.managed.listedShells().length, 1, "the shell stays listed");
+    assert.ok(warn.mock.calls.some((call) => String(call.arguments[0]).includes(`session=${s.id} `)), "the exit warns of the unconfirmed shell");
+
+    s.host.snapshot = snapshot;
+    await s.h.manager.invalidateWarmSession(s.id);
+    assert.deepEqual(s.host.kills.sort(), s.shellAndDaemon);
+});
+
+test("#385 (review SF-4): an exit ends the shells of every session on that runtime only, and one session's failed kill does not stop the others", async (t) => {
+    const h = fixture(t);
+    const a1 = await listedShellFixture(t, { h, id: "a1", pid: 500, cli: 900 });
+    const a2 = await listedShellFixture(t, { h, id: "a2", pid: 501, cli: 900 });
+    const b1 = await listedShellFixture(t, { h, id: "b1", pid: 502, cli: 902, config: { workspace: WORKSPACE, workspaceAttach: attach("a") } });
+    assert.equal(a1.client, a2.client);
+    assert.notEqual(a1.client, b1.client);
+    const snapshot = a1.host.snapshot;
+    a1.host.snapshot = () => { throw new Error("ps failed"); };
+    a1.die();
+    a2.die();
+    a1.fire();
+    assert.deepEqual(a2.host.kills.sort(), a2.shellAndDaemon, "the other session on the runtime");
+    assert.deepEqual(b1.host.kills, [], "a session on another runtime");
+    assert.deepEqual(a1.host.kills, []);
+    assert.equal(a1.managed.listedShells().length, 1, "a kill that threw keeps the shell for the next teardown");
+
+    a1.host.snapshot = snapshot;
+    await h.manager.invalidateWarmSession("a1");
+    assert.deepEqual(a1.host.kills.sort(), a1.shellAndDaemon);
+});
+
+test("#385 (review SF-2): listings coalesce, a failed one is retried, and they stop with the handle or on Windows", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const s = await listedShellFixture(t);
+    const held = deferred();
+    let failNext = true;
+    s.h.hooks.list = async () => {
+        await held.promise;
+        if (failNext) {
+            failNext = false;
+            throw new Error("list failed");
+        }
+    };
+    for (let i = 0; i < 3; i++) s.handle.emit("session.background_tasks_changed");
+    await waitFor(() => s.lists() === 2, "one listing in flight");
+    held.resolve();
+    await waitFor(() => s.lists() === 3, "one more listing for the changes heard meanwhile");
+    await flush();
+    assert.equal(s.lists(), 3, "three changes during a listing cost one more listing");
+    s.die();
+    s.fire();
+    assert.deepEqual(s.host.kills.sort(), s.shellAndDaemon);
+    assert.equal(warn.mock.calls.filter((call) => String(call.arguments[0]).includes(`session=${s.id} `)).length, 0,
+        "the retried listing succeeded, so the exit's report is not marked stale");
+    assert.equal(s.managed.killShellsOfLostRuntime().tracked, 0, "a second kill finds nothing left");
+
+    const d = await listedShellFixture(t, { id: "d" });
+    await d.h.manager.destroySession(d.id);
+    const lists = d.lists();
+    d.handle.emit("session.background_tasks_changed");
+    await flush();
+    assert.equal(d.lists(), lists, "a destroyed handle lists nothing");
+
+    const win = await listedShellFixture(t, { id: "win" });
+    win.managed.processHost = fakeProcessHost({ platform: "win32" });
+    const winLists = win.lists();
+    win.handle.emit("session.background_tasks_changed");
+    await flush();
+    assert.equal(win.lists(), winLists, "shells are not listed on Windows");
+});
+
+test("#385 (review C-1): a shell bound before it took its own session is scoped by a later listing, a few times at most; a reused pid binds anew", async (t) => {
+    const s = await listedShellFixture(t);
+    const startedAt = Date.now();
+    // Two shells still in the CLI's session when first listed: no scope yet.
+    s.host.add({ pid: 530, ppid: 900, pgid: 1000, sid: 1000, start: startedAt - 100 });
+    s.host.add({ pid: 531, ppid: 900, pgid: 1000, sid: 1000, start: startedAt - 100 });
+    for (const pid of [530, 531]) {
+        s.handle.tasks.set(`shell-${pid}`, { id: `shell-${pid}`, type: "shell", status: "running", pid, startedAt: new Date(startedAt).toISOString() });
+    }
+    const shell = (pid) => s.managed.listedShells().find((one) => one.pid === pid);
+    await relist(s.h, s.id);
+    assert.equal(shell(530).scope, undefined);
+    assert.ok(shell(530).identity);
+
+    // 530 calls setsid; 531 never does.
+    Object.assign(s.host.table.get(530), { pgid: 530, sid: 530 });
+    await relist(s.h, s.id);
+    assert.equal(shell(530).scope?.id, 530);
+    await relist(s.h, s.id);
+    assert.equal(shell(531).scopeTries, 2);
+    const snapshots = s.host.snapshots;
+    await relist(s.h, s.id);
+    assert.equal(s.host.snapshots, snapshots, "no more tries");
+
+    // 531 ends and its pid runs a new shell.
+    const later = startedAt + 5_000;
+    s.host.remove(531);
+    s.host.add({ pid: 531, ppid: 900, start: later - 100 });
+    s.handle.tasks.set("shell-531", { id: "shell-531", type: "shell", status: "running", pid: 531, startedAt: new Date(later).toISOString() });
+    await relist(s.h, s.id);
+    assert.equal(shell(531).identity.start, later - 100, "the new process is bound");
+    assert.equal(shell(531).scope?.id, 531);
+    assert.equal(shell(531).scopeTries, undefined);
 });
 
 test("a one-shot prompt that never goes idle times out, aborts, and rejects", async () => {

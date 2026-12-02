@@ -204,8 +204,66 @@ describe("issue 331: idle Copilot runtimes stop and teardown ends tool shells", 
                     const [fresh] = pooledClients(manager);
                     expect(fresh).not.toBe(oldClient);
                     expect(await stoppedWriting(heartbeat)).toBe(true);
+                    expect(await stoppedWriting(daemon)).toBe(true);
                 });
             });
+        });
+
+        // Issue 385 (review MF-3): the runtime dies while a sync shell holds the turn, so the turn's own retry follows.
+        it("a runtime killed mid-turn takes a sync and a detached shell and their daemons before the retry reaches the model", { timeout: TIMEOUT }, async () => {
+            const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ps-runtime-lost-turn-")));
+            const files = ["detached", "detached-daemon", "sync", "sync-daemon"].map((name) => path.join(dir, `${name}.txt`));
+            const loop = (file) => `while [ -d '${dir}' ]; do date +%s >> '${file}'; sleep 0.2; done`;
+            const withDaemon = (shell, daemon) => `( ${loop(daemon)} & ) ; ${loop(shell)}`;
+            const attempts = [];
+            try {
+                await withScriptedModel(getEnv(), {
+                    worker: { copilotClientIdleStopMs: 0 },
+                    respond: async (_body, position) => {
+                        if (!position.lastUserText.includes("RTL-SHELLS")) return { content: "ok" };
+                        if (position.step > 0) return { content: "started" };
+                        if (attempts.length === 0) {
+                            attempts.push({ stopped: null });
+                            return { tools: [
+                                { name: "bash", args: { command: withDaemon(files[0], files[1]), description: "detached", mode: "async", detach: true } },
+                                { name: "bash", args: { command: withDaemon(files[2], files[3]), description: "sync", mode: "sync", initial_wait: 120 } },
+                            ] };
+                        }
+                        // The retry's first model request: every writer has stopped by now.
+                        attempts.push({ stopped: await Promise.all(files.map(stoppedWriting)) });
+                        return { content: "retried" };
+                    },
+                }, async ({ client, worker, qualifiedModel }) => {
+                    const manager = worker.sessionManager;
+                    const catalog = await createCatalog(getEnv());
+                    try {
+                        const sessionId = randomUUID();
+                        const session = await client.createSession({ sessionId, model: qualifiedModel });
+                        expect(await session.sendAndWait("RTL-HELLO committed turn", WAIT)).toBe("ok");
+                        const managed = manager.sessions.get(sessionId);
+                        await session.send("RTL-SHELLS start them");
+                        expect(await waitFor(() => files.every((file) => fs.existsSync(file)), 60_000, 100)).toBe(true);
+                        // Both are listed in the middle of the turn, the sync shell too.
+                        expect(await waitFor(() => managed.listedShells().length === 2, 30_000, 100)).toBe(true);
+                        const [oldClient] = pooledClients(manager);
+                        process.kill(manager.runtimeMonitor.pid(oldClient), "SIGKILL");
+                        // They end within seconds of the kill, at the exit or at the failed turn's teardown, well before the retry (15 s later).
+                        expect(await waitFor(async () => (await Promise.all(files.map(stoppedWriting))).every(Boolean), 10_000, 100)).toBe(true);
+                        expect(attempts).toHaveLength(1);
+
+                        expect(await session.wait(WAIT)).toBe("retried");
+                        expect(attempts).toHaveLength(2);
+                        expect(attempts[1].stopped).toEqual([true, true, true, true]);
+                        expect(pooledClients(manager)[0]).not.toBe(oldClient);
+                        const events = await catalog.getSessionEvents(sessionId);
+                        expect(events.filter((e) => e.eventType === "session.lossy_handoff")).toEqual([]);
+                    } finally {
+                        await catalog.close();
+                    }
+                });
+            } finally {
+                fs.rmSync(dir, { recursive: true, force: true });
+            }
         });
     });
 });

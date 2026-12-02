@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import {
-    bindShellProcess, killListedShells, killProcessTree, killShellProcessScope, killShellProcessScopes,
+    bindShellProcess, killListedShells, killListedShellsEach, killProcessTree, killShellProcessScope, killShellProcessScopes,
     processIds, processStartTimeMs, readProcess, shellProcessScope, taskProcessAlive,
 } from "../../dist/process-tree.js";
 import { ManagedSession } from "../../dist/managed-session.js";
@@ -94,6 +94,24 @@ test("nothing is signalled once the caller's deadline has passed, even part way 
     assert.deepEqual(killShellProcessScopes([scope], { host, deadline: 5 }), [false]);
     assert.equal(killListedShells([{ pid: 210, identity: { pid: 210, start: T + 100 }, scope }], { host, deadline: 5 }), 0);
     assert.deepEqual(host.kills, [201]);
+});
+
+test("a listed shell's kill is confirmed only when every read and signal it needed ran in time (#385)", () => {
+    const host = cliLayout();
+    const { identity, scope } = bindShellProcess(201, T, { host });
+    assert.deepEqual(killListedShellsEach([{ pid: 201, identity, scope }, { pid: 999 }], { host }),
+        [{ killed: true, confirmed: true }, { killed: false, confirmed: true }], "a shell bound to nothing has nothing to confirm");
+    assert.deepEqual(pids(host), [100, 1000], "the shell, its group and the daemon in its session");
+
+    const unreadable = cliLayout();
+    const bound = bindShellProcess(201, T, { host: unreadable });
+    unreadable.snapshot = () => undefined;
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...bound }], { host: unreadable }), [{ killed: false, confirmed: false }]);
+
+    const late = cliLayout({ now: () => 10 });
+    const lateBound = bindShellProcess(201, T, { host: late });
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...lateBound }], { host: late, deadline: 5 }), [{ killed: false, confirmed: false }]);
+    assert.deepEqual([...unreadable.kills, ...late.kills], []);
 });
 
 test("a cancel that answers only after the deadline leaves the loop without a signal (review 377 SF-2)", async () => {

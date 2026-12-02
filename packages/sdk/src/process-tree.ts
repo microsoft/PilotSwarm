@@ -432,10 +432,18 @@ export function bindShellProcess(pid: unknown, startedAt: unknown, opts: { host?
  * was signalled.
  */
 export function killShellProcessScopes(scopes: ReadonlyArray<ShellProcessScope | undefined>, opts: KillOptions = {}): boolean[] {
+    return killScopes(scopes, opts).signalled;
+}
+
+/**
+ * killShellProcessScopes, also telling whether every pass it needed ran: `complete` is false when a process-table read
+ * failed, the deadline cut the kills short, or members were still being signalled after the last pass.
+ */
+function killScopes(scopes: ReadonlyArray<ShellProcessScope | undefined>, opts: KillOptions): { signalled: boolean[]; complete: boolean } {
     const host = opts.host ?? defaultProcessHost();
     const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
     const results = scopes.map(() => false);
-    if (host.platform === "win32") return results;
+    if (host.platform === "win32") return { signalled: results, complete: true };
     const valid = (scope: ShellProcessScope | undefined): scope is ShellProcessScope & { leader: ProcessIdentity } => !!scope
         && signallable(host, scope.id) && !!scope.leader && scope.leader.pid === scope.id && Number.isFinite(scope.leader.start);
     // The leader now: the recorded one (same start), or gone. A pid that is listed under another start, or that
@@ -448,13 +456,17 @@ export function killShellProcessScopes(scopes: ReadonlyArray<ShellProcessScope |
     // One read serves the group kills and the first session pass. A group is signalled only while it has a live
     // member, so a scope whose processes all ended (or wait as zombies) counts as not signalled.
     let table = host.snapshot();
-    if (!table) return results;
+    if (!table) return { signalled: results, complete: false };
+    let complete = true;
     const liveGroups = new Set<number>();
     for (const info of table.values()) if (!info.zombie) liveGroups.add(info.pgid);
     for (let i = 0; i < scopes.length; i++) {
         const scope = scopes[i];
         if (!valid(scope) || !liveGroups.has(scope.id) || !leaderHolds(scope, table)) continue;
-        if (!(host.now() < deadline)) break;
+        if (!(host.now() < deadline)) {
+            complete = false;
+            break;
+        }
         try {
             host.kill(-scope.id, "SIGKILL");
             results[i] = true;
@@ -465,7 +477,10 @@ export function killShellProcessScopes(scopes: ReadonlyArray<ShellProcessScope |
     for (let pass = 0; pass < 3 && sessions.length > 0; pass++) {
         // Without fresh reads, a member a group kill just ended would still be listed as running.
         if (pass > 0 || (!host.freshReads && results.some(Boolean))) table = host.snapshot();
-        if (!table) break;
+        if (!table) {
+            complete = false;
+            break;
+        }
         const bySession = new Map<number, ProcessInfo[]>();
         for (const info of table.values()) {
             if (info.sid === undefined || info.zombie || !signallable(host, info.pid)) continue;
@@ -485,8 +500,10 @@ export function killShellProcessScopes(scopes: ReadonlyArray<ShellProcessScope |
             }
         }
         if (!signalled) break;
+        if (pass === 2) complete = false;
     }
-    return results;
+    if (!(host.now() < deadline)) complete = false;
+    return { signalled: results, complete };
 }
 
 /** killShellProcessScopes for one scope. */
@@ -500,6 +517,15 @@ export interface ListedShell {
     startedAt?: unknown;
     identity?: ProcessIdentity;
     scope?: ShellProcessScope;
+    /** How many later listings tried to bind the scope of a shell bound without one (ManagedSession, #385). */
+    scopeTries?: number;
+}
+
+/** What killListedShellsEach did for one shell: whether a process was left to kill, and whether every check it needed ran. */
+export interface ListedShellKill {
+    killed: boolean;
+    /** False when a process-table read failed or the deadline cut the kill short: the shell may still run. */
+    confirmed: boolean;
 }
 
 /**
@@ -508,11 +534,27 @@ export interface ListedShell {
  * between this process and the shell (shellProcessScope). Returns how many shells had a process left to kill.
  */
 export function killListedShells(shells: ReadonlyArray<ListedShell>, opts: KillOptions = {}): number {
+    return killListedShellsEach(shells, opts).filter((result) => result.killed).length;
+}
+
+/** killListedShells, per shell. */
+export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: KillOptions = {}): ListedShellKill[] {
     const host = opts.host ?? defaultProcessHost();
-    if (host.platform === "win32" || shells.length === 0) return 0;
-    const snapshot = shells.some((shell) => shell.identity) ? host.snapshot() : undefined;
-    const trees = shells.map((shell) => !!shell.identity
-        && killProcessTree(shell.pid, { identity: shell.identity, deadline: opts.deadline, host, snapshot }));
-    const scopes = killShellProcessScopes(shells.map((shell) => shell.scope), { deadline: opts.deadline, host });
-    return shells.filter((_, i) => trees[i] || scopes[i]).length;
+    if (host.platform === "win32" || shells.length === 0) return shells.map(() => ({ killed: false, confirmed: true }));
+    const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
+    const shared = shells.some((shell) => shell.identity) ? host.snapshot() : undefined;
+    const trees = shells.map((shell) => {
+        if (!shell.identity) return { killed: false, read: true };
+        const snapshot = shared ?? host.snapshot();
+        if (!snapshot) return { killed: false, read: false };
+        return { killed: killProcessTree(shell.pid, { identity: shell.identity, deadline, host, snapshot }), read: true };
+    });
+    const scopes = shells.some((shell) => shell.scope)
+        ? killScopes(shells.map((shell) => shell.scope), { deadline, host })
+        : { signalled: shells.map(() => false), complete: true };
+    const inTime = host.now() < deadline;
+    return shells.map((shell, i) => ({
+        killed: trees[i].killed || scopes.signalled[i],
+        confirmed: inTime && trees[i].read && (!shell.scope || scopes.complete),
+    }));
 }

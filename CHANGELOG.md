@@ -4,12 +4,13 @@
 
 ### A killed Copilot runtime takes its tool shells with it
 
-When a Copilot runtime exits unexpectedly, for example after an out-of-memory
-kill, the worker now kills its sessions' background shells and the daemons
-they started (#385). Before, they kept running beside the retry, because no
-runtime was left to cancel them. The worker lists each session's shells while
-the runtime runs, so it can find them after the runtime is gone. A shell that
-starts in the last moment before the exit may still be missed. POSIX only.
+When a Copilot runtime exits, for example after an out-of-memory kill, the
+worker now kills its sessions' tool shells, sync or background, and the
+daemons left in those shells' session or process group (#385). Before, they
+kept running beside the retry, because no runtime was left to cancel them.
+The worker lists each session's shells while the runtime runs, and kills the
+ones still running at the last listing. Not covered: a shell started just
+before the exit, and a daemon whose shell had already ended. POSIX only.
 
 ## 0.8.22 — 2026-12-01
 
