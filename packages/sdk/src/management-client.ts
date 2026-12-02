@@ -1398,9 +1398,11 @@ export class PilotSwarmManagementClient {
         }
 
         // SEC-8: the next cursor is the last row RETURNED, never a row left out of the page (a hidden
-        // row's id or timestamp must not leave in it). The catalog is read page by page, its own keyset
-        // kept internal, until the page holds `limit` shown rows or the catalog is exhausted; nothing
-        // shown is skipped or repeated. Stage 2.2: an agent's test bench is never listed (test-bench.ts).
+        // row's id or timestamp must not leave in it). SEC-9: visibility is applied BEFORE hasMore / the
+        // cursor are decided. The catalog is read page by page, its own keyset kept internal, until
+        // `limit + 1` shown rows are known or the catalog is exhausted, so a tail of only hidden rows
+        // answers exactly like the end of the list; nothing shown is skipped or repeated. A keyset that
+        // does not advance counts as exhausted. Stage 2.2: an agent's test bench is never listed (test-bench.ts).
         // Identity sessions (S1): a viewer-scoped page never shows another identity's session (the
         // catalog's viewer predicate already leaves them out; this is the backstop).
         const viewer = opts.viewer ?? null;
@@ -1408,11 +1410,10 @@ export class PilotSwarmManagementClient {
             && (!viewer || row?.identityMode !== "user"
                 || (row.identity?.provider === String(viewer.provider ?? "").trim()
                     && row.identity?.subject === String(viewer.subject ?? "").trim()));
-        const visibleRows: any[] = [];
+        const shownRows: any[] = [];
         let pageCursorUpdatedAt = cursorUpdatedAt;
         let pageCursorSessionId = cursorSessionId;
-        let hasMore = false;
-        for (;;) {
+        scan: for (;;) {
             const rows = await this._catalog!.listSessionsPage({
                 limit: limit + 1,
                 cursorUpdatedAt: pageCursorUpdatedAt,
@@ -1425,13 +1426,10 @@ export class PilotSwarmManagementClient {
             });
             const pageRows = rows.slice(0, limit);
             const catalogHasMore = rows.length > limit;
-            let i = 0;
-            for (; i < pageRows.length && visibleRows.length < limit; i++) {
-                if (shown(pageRows[i])) visibleRows.push(pageRows[i]);
-            }
-            if (visibleRows.length >= limit) {
-                hasMore = pageRows.slice(i).some(shown) || catalogHasMore;
-                break;
+            for (const row of pageRows) {
+                if (!shown(row)) continue;
+                shownRows.push(row);
+                if (shownRows.length > limit) break scan;
             }
             const lastRaw = pageRows[pageRows.length - 1];
             if (!catalogHasMore || !lastRaw) break;
@@ -1441,8 +1439,9 @@ export class PilotSwarmManagementClient {
             pageCursorUpdatedAt = nextUpdatedAt;
             pageCursorSessionId = lastRaw.sessionId;
         }
+        const hasMore = shownRows.length > limit;
+        const visibleRows = shownRows.slice(0, limit);
         const last = visibleRows[visibleRows.length - 1];
-        if (!last) hasMore = false;
 
         // Canvas summaries ride the list DTO so the portal can mark rows on
         // cold load without replaying events. Optional method, non-fatal:

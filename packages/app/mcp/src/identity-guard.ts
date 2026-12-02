@@ -248,10 +248,12 @@ const MAX_PAGE_LIMIT = 200;
 const sameCursor = (a: any, b: any) => Boolean(a && b && a.updatedAt === b.updatedAt && a.sessionId === b.sessionId);
 
 /**
- * One listing page of the rows `keep` lets the caller see (SEC-8). The next cursor comes from the
- * last row returned, never from a hidden row (a hidden identity session's id must not leave in it):
- * the source is read page by page, its own cursors kept internal, until the page holds `limit`
- * visible rows or the source is exhausted. No visible row is skipped or repeated across pages.
+ * One listing page of the rows `keep` lets the caller see (SEC-8/SEC-9). The next cursor comes from
+ * the last row returned, never from a hidden row (a hidden identity session's id must not leave in it).
+ * Visibility is applied BEFORE has-more / the cursor are decided: the source is read page by page, its
+ * own cursors kept internal, until `limit + 1` visible rows are known or the source is exhausted, so a
+ * tail of only hidden rows answers exactly like the end of the list. No visible row is skipped or
+ * repeated across pages. A source cursor that does not advance counts as exhausted.
  */
 export async function visibleSessionsPage(
     fetchPage: (cursor: any) => Promise<any>,
@@ -260,35 +262,34 @@ export async function visibleSessionsPage(
 ): Promise<any> {
     const requested = Number(opts?.limit);
     const limit = Number.isFinite(requested) ? Math.max(1, Math.min(Math.trunc(requested), MAX_PAGE_LIMIT)) : DEFAULT_PAGE_LIMIT;
-    const sessions: any[] = [];
+    const visible: any[] = [];
     let cursor: any = opts?.cursor ?? null;
     let first: any = null;
-    let hasMore = false;
-    for (;;) {
+    scan: for (;;) {
         const page = await fetchPage(cursor);
         if (!page || !Array.isArray(page.sessions)) {
             if (!first) return page; // not a page shape this guard knows: as the source answered
             break;
         }
         first ??= page;
-        const rows: any[] = page.sessions;
-        let i = 0;
-        for (; i < rows.length && sessions.length < limit; i++) if (keep(rows[i])) sessions.push(rows[i]);
-        if (sessions.length >= limit) {
-            hasMore = rows.slice(i).some(keep) || page.hasMore === true;
-            break;
+        for (const row of page.sessions as any[]) {
+            if (!keep(row)) continue;
+            visible.push(row);
+            if (visible.length > limit) break scan;
         }
         const next = page.hasMore === true ? page.nextCursor : null;
         if (!next || sameCursor(next, cursor)) break;
         cursor = next;
     }
+    const hasMore = visible.length > limit;
+    const sessions = visible.slice(0, limit);
     const last = sessions[sessions.length - 1];
     const { nextCursor: _hidden, ...rest } = first;
     return {
         ...rest,
         sessions,
-        hasMore: hasMore && Boolean(last),
-        ...(hasMore && last ? { nextCursor: { updatedAt: last.updatedAt, sessionId: last.sessionId } } : {}),
+        hasMore,
+        ...(hasMore ? { nextCursor: { updatedAt: last.updatedAt, sessionId: last.sessionId } } : {}),
     };
 }
 

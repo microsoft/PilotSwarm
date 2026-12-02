@@ -626,44 +626,45 @@ export class PortalRuntime {
     }
 
     /**
-     * Identity sessions (SEC-8): one listSessionsPage page of the rows `owner` may see. The next
+     * Identity sessions (SEC-8/SEC-9): one listSessionsPage page of the rows `owner` may see. The next
      * cursor is the last row returned, never a hidden row (no field of a hidden identity session
-     * leaves in it): the catalog is read page by page, its own cursors kept internal, until the page
-     * holds `options.limit` visible rows or the catalog is exhausted. Nothing visible is skipped or repeated.
+     * leaves in it). Visibility is applied BEFORE hasMore / the cursor are decided: the catalog is read
+     * page by page, its own cursors kept internal, until `options.limit + 1` visible rows are known or
+     * the catalog is exhausted, so a tail of only hidden rows answers exactly like the end of the list.
+     * Nothing visible is skipped or repeated. A catalog cursor that does not advance counts as exhausted.
      */
     async _listVisibleSessionsPage(options, owner) {
         this._assertIdentityTransportCompatible();
         const keep = (row) => this._identityRowVisible(row, owner);
         const limit = options.limit;
-        const sessions = [];
+        const visible = [];
         let cursor = options.cursor ?? null;
         let first = null;
-        let hasMore = false;
-        for (;;) {
+        scan: for (;;) {
             const page = await this.transport.mgmt.listSessionsPage({ ...options, cursor });
             if (!page || !Array.isArray(page.sessions)) {
                 if (!first) return page;
                 break;
             }
             first ??= page;
-            const rows = page.sessions;
-            let i = 0;
-            for (; i < rows.length && sessions.length < limit; i++) if (keep(rows[i])) sessions.push(rows[i]);
-            if (sessions.length >= limit) {
-                hasMore = rows.slice(i).some(keep) || page.hasMore === true;
-                break;
+            for (const row of page.sessions) {
+                if (!keep(row)) continue;
+                visible.push(row);
+                if (visible.length > limit) break scan;
             }
             const next = page.hasMore === true ? page.nextCursor : null;
             if (!next || (cursor && next.updatedAt === cursor.updatedAt && next.sessionId === cursor.sessionId)) break;
             cursor = next;
         }
+        const hasMore = visible.length > limit;
+        const sessions = visible.slice(0, limit);
         const last = sessions[sessions.length - 1];
         const { nextCursor: _hidden, ...rest } = first;
         return {
             ...rest,
             sessions,
-            hasMore: hasMore && Boolean(last),
-            ...(hasMore && last ? { nextCursor: { updatedAt: last.updatedAt, sessionId: last.sessionId } } : {}),
+            hasMore,
+            ...(hasMore ? { nextCursor: { updatedAt: last.updatedAt, sessionId: last.sessionId } } : {}),
         };
     }
 
