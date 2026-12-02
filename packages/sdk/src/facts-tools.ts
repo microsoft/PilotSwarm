@@ -462,7 +462,8 @@ export function createFactTools(opts: {
             if (!sid) return true;                       // shared facts
             const identity = identities.get(sid);
             if (!identity) return true;                  // unknown session: nothing to protect here
-            if (identity.mode !== "user" && caller?.mode !== "user") return true;
+            // (The caller is not an identity caller here: that case returned above.)
+            if (identity.mode !== "user") return true;
             return callerRoot !== null && (identity.rootSessionId || sid) === callerRoot;
         });
         if (facts.length === result.facts.length) return result;

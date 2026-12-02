@@ -8,6 +8,11 @@ import type { AddressInfo } from "node:net";
 import { killProcessGroup, killProcessTree } from "../process-tree.js";
 import { assertJsonValue, WorkflowJsonError } from "./json.js";
 import { retryWorkflowPackageCheck, WorkflowPackageToolError, WorkflowTemporaryToolError } from "./package-pins.js";
+import {
+    buildScrubbedScriptEnv, CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE, IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE, looksLikeCredentialTool,
+    sandboxedSpawn, SCRIPT_CREDENTIAL_TOOL, SCRIPT_NETWORK_ISOLATION_UNAVAILABLE_MESSAGE, scriptSandboxAvailable, ScriptSandboxUnavailableError,
+    scriptToolError, scrubbedEnvProblem, scrubbedPermissionProblem,
+} from "./script-sandbox.js";
 
 /** The script state the runner runs: its id, its source (a Node ES module) and its timeout. */
 export interface WorkflowScriptState {
@@ -53,6 +58,8 @@ const NETWORK_GRANT = process.allowedNodeEnvironmentFlags.has("--allow-net") ? [
 export type ScriptResultSource = "reported" | "stdout" | "exit" | "timeout" | "cancelled" | "invalid" | "not_started";
 
 const CANCEL_POLL_MS = 250;
+/** A scrubbed script's endpoint socket, in its work folder. */
+const SCRUBBED_SOCKET_NAME = "pilotswarm.sock";
 
 export interface ScriptToolCallRecord {
     name: string;
@@ -80,6 +87,13 @@ export interface RunScriptNodeRequest {
      * resolves whether it did. Without it, the script starts at once.
      */
     enter?: (start: (context: Record<string, unknown>) => void) => Promise<boolean>;
+    /**
+     * WO-DEV-7: run credential-scrubbed (an identity session tree): an allowlisted environment checked against a credential
+     * denylist, file access only to the fresh work folder, a private network namespace (unshare --net) and the endpoint on
+     * a Unix socket in the work folder. Any part that cannot be guaranteed refuses the run (ScriptSandboxUnavailableError)
+     * before the entry boundary is called. Credential requests are answered IDENTITY_USER_AUTH_UNAVAILABLE.
+     */
+    credentialScrub?: boolean;
 }
 
 export interface RunScriptNodeResult {
@@ -113,6 +127,7 @@ export interface RunScriptNodeResult {
  */
 const SCRIPT_PRELUDE = `import { readFileSync as __psReadFileSync, writeSync as __psWriteFailure } from "node:fs";
 import { createRequire as __psCreateRequire } from "node:module";
+import { request as __psHttpRequest } from "node:http";
 const require = __psCreateRequire(import.meta.url);
 const context = JSON.parse(__psReadFileSync(0, "utf8") || "{}");
 const __psStringify = JSON.stringify;
@@ -130,6 +145,9 @@ const __psArrayPrototype = Array.prototype;
 const __psFetch = globalThis.fetch;
 const __psEndpoint = process.env.PILOTSWARM_WORKFLOW_ENDPOINT;
 const __psToken = process.env.PILOTSWARM_WORKFLOW_TOKEN;
+const __psSocket = typeof __psEndpoint === "string" && __psEndpoint.startsWith("unix:") ? __psEndpoint.slice(5) : null;
+const __psParse = JSON.parse;
+const __psPromise = Promise;
 const __psFailures = new WeakMap();
 const __psFailureGet = WeakMap.prototype.get;
 const __psFailureSet = WeakMap.prototype.set;
@@ -211,13 +229,38 @@ function __psEncode(value, path, depth) {
     }
     return text + "}";
 }
-async function __psPost(route, body) {
-    const response = await __psFetch(__psEndpoint + route, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: "Bearer " + __psToken },
-        body,
+function __psUnixPost(route, body) {
+    return new __psPromise((resolve, reject) => {
+        const request = __psHttpRequest({
+            socketPath: __psSocket,
+            path: route,
+            method: "POST",
+            headers: { "content-type": "application/json", authorization: "Bearer " + __psToken },
+        }, response => {
+            let text = "";
+            response.setEncoding("utf8");
+            response.on("data", chunk => { text += chunk; });
+            response.on("end", () => {
+                try { resolve(__psParse(text)); } catch (error) { reject(error); }
+            });
+            response.on("error", reject);
+        });
+        request.on("error", reject);
+        request.end(body);
     });
-    const payload = await response.json();
+}
+async function __psPost(route, body) {
+    let payload;
+    if (__psSocket !== null) {
+        payload = await __psUnixPost(route, body);
+    } else {
+        const response = await __psFetch(__psEndpoint + route, {
+            method: "POST",
+            headers: { "content-type": "application/json", authorization: "Bearer " + __psToken },
+            body,
+        });
+        payload = await response.json();
+    }
     if (!payload.ok) {
         const error = new Error(payload.error);
         if (typeof payload.code === "string") error.code = payload.code;
@@ -230,6 +273,9 @@ async function callTool(name, args = {}) {
     if (typeof name !== "string") throw new TypeError("callTool needs a tool name string");
     if (args === null || typeof args !== "object" || __psIsArray(args)) throw new TypeError("arguments must be a JSON object");
     return __psPost("/tool", '{"name":' + __psStringify(name) + ',"arguments":' + __psEncode(args, "arguments", 0) + "}");
+}
+async function requestCredential(scope) {
+    return callTool("${SCRIPT_CREDENTIAL_TOOL}", { scope: typeof scope === "string" ? scope : null });
 }
 function __psProblem(error) {
     // A script's trap or getter may throw anything, even an empty message;
@@ -387,6 +433,14 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
             + `and a Workflow script runs only on Node ${WORKFLOW_NODE_ENGINES} (the SDK's engines range), `
             + "whose permission model guards its files. Run the worker on a Node in that range.");
     }
+    const scrub = request.credentialScrub === true;
+    let unshare: string | null = null;
+    if (scrub) {
+        // WO-DEV-7: no scrubbed run without a private network namespace (no route to the token endpoint); this run only.
+        const sandbox = await scriptSandboxAvailable();
+        if (!sandbox.ok) throw new ScriptSandboxUnavailableError(`${SCRIPT_NETWORK_ISOLATION_UNAVAILABLE_MESSAGE}. ${sandbox.reason}`);
+        unshare = sandbox.unshare;
+    }
     const startedAt = Date.now();
     const token = randomBytes(32).toString("hex");
     const toolCalls: ScriptToolCallRecord[] = [];
@@ -447,6 +501,12 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
             const callStarted = Date.now();
             admittedToolCalls++;
             try {
+                // WO-DEV-7: a credential request never reaches a tool. A scrubbed (identity) script needs user auth, which
+                // does not exist yet; any other script cannot request credentials. Never the worker's identity.
+                if (name === SCRIPT_CREDENTIAL_TOOL) {
+                    throw scriptToolError(scrub ? IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE : CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE);
+                }
+                if (scrub && looksLikeCredentialTool(name)) throw scriptToolError(IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE);
                 const result = await retryWorkflowPackageCheck(name, () => request.callTool({ name, arguments: args }),
                     { deadline: startedAt + node.timeoutSeconds * 1000, isStopped: () => !acceptingToolCalls });
                 const normalized = toJsonSafe(result);
@@ -471,33 +531,73 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
         reply(404, { ok: false, error: "unknown route" });
     });
 
-    await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", () => resolve());
-    });
-    const port = (server.address() as AddressInfo).port;
-    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-script-"));
+    let workDir: string;
+    let endpoint: string;
+    if (scrub) {
+        // WO-DEV-7: the loopback port is out of reach from the script's network namespace, so the endpoint is a Unix
+        // socket in its own (0700) work folder. The bearer token is still checked.
+        workDir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-script-"));
+        const socketPath = path.join(workDir, SCRUBBED_SOCKET_NAME);
+        try {
+            if (Buffer.byteLength(socketPath) > 100) {
+                throw new ScriptSandboxUnavailableError(`the script's socket path is too long (${Buffer.byteLength(socketPath)} bytes); use a shorter temp folder`);
+            }
+            await new Promise<void>((resolve, reject) => {
+                server.once("error", reject);
+                server.listen(socketPath, () => resolve());
+            });
+            fs.chmodSync(socketPath, 0o600);
+        } catch (error) {
+            server.close();
+            fs.rmSync(workDir, { recursive: true, force: true });
+            throw error;
+        }
+        endpoint = `unix:${socketPath}`;
+    } else {
+        await new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(0, "127.0.0.1", () => resolve());
+        });
+        const port = (server.address() as AddressInfo).port;
+        workDir = fs.mkdtempSync(path.join(os.tmpdir(), "pilotswarm-script-"));
+        endpoint = `http://127.0.0.1:${port}`;
+    }
 
     try {
         const scriptPath = path.join(workDir, "script.mjs");
         fs.writeFileSync(scriptPath, `${SCRIPT_PRELUDE}\n${node.source}\n`, { mode: 0o600 });
 
-        const env: Record<string, string> = {};
-        for (const key of INHERITED_ENV) {
-            if (process.env[key] !== undefined) env[key] = process.env[key]!;
+        let env: Record<string, string> = {};
+        if (scrub) {
+            env = buildScrubbedScriptEnv({ workDir, endpoint, token, sessionId: request.sessionId, nodeId: node.id });
+            const problem = scrubbedEnvProblem(env);
+            if (problem !== null) throw new ScriptSandboxUnavailableError(`the script's environment was refused: ${problem}`);
+        } else {
+            for (const key of INHERITED_ENV) {
+                if (process.env[key] !== undefined) env[key] = process.env[key]!;
+            }
+            Object.assign(env, {
+                HOME: workDir,
+                USERPROFILE: workDir,
+                TMPDIR: workDir,
+                TEMP: workDir,
+                TMP: workDir,
+                NO_COLOR: "1",
+                PILOTSWARM_WORKFLOW_ENDPOINT: endpoint,
+                PILOTSWARM_WORKFLOW_TOKEN: token,
+                PILOTSWARM_WORKFLOW_SESSION_ID: request.sessionId,
+                PILOTSWARM_WORKFLOW_NODE_ID: node.id,
+            });
         }
-        Object.assign(env, {
-            HOME: workDir,
-            USERPROFILE: workDir,
-            TMPDIR: workDir,
-            TEMP: workDir,
-            TMP: workDir,
-            NO_COLOR: "1",
-            PILOTSWARM_WORKFLOW_ENDPOINT: `http://127.0.0.1:${port}`,
-            PILOTSWARM_WORKFLOW_TOKEN: token,
-            PILOTSWARM_WORKFLOW_SESSION_ID: request.sessionId,
-            PILOTSWARM_WORKFLOW_NODE_ID: node.id,
-        });
+        const args = ["--permission", `--allow-fs-read=${workDir}`, `--allow-fs-write=${workDir}`, ...NETWORK_GRANT, scriptPath];
+        // WO-DEV-7: a scrubbed script gets exactly these flags (checked), run by unshare in a new network namespace.
+        let command = executable;
+        let commandArgs = args;
+        if (scrub) {
+            const problem = scrubbedPermissionProblem(args, workDir, ["script.mjs", SCRUBBED_SOCKET_NAME]);
+            if (problem !== null) throw new ScriptSandboxUnavailableError(`the script's file permissions were refused: ${problem}`);
+            ({ command, args: commandArgs } = sandboxedSpawn(unshare!, executable, args));
+        }
 
         const stdout = new StreamTail();
         const stderr = new StreamTail();
@@ -512,11 +612,10 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
         const start = (context: Record<string, unknown>): void => {
             if (launch.exited) throw new WorkflowExecutionError(`Script state '${node.id}' was started twice.`);
             launch.exited = new Promise<number | null>((resolve, reject) => {
-                const args = ["--permission", `--allow-fs-read=${workDir}`, `--allow-fs-write=${workDir}`, ...NETWORK_GRANT, scriptPath];
                 // Stage 2.4 (PR 235 6e2a1fec): on POSIX the script leads its own process group, so stopping it, or its end,
                 // also ends what it started that left its process tree (a daemon reparented to init).
                 const groupLeader = process.platform !== "win32";
-                const child = spawn(executable, args, {
+                const child = spawn(command, commandArgs, {
                     cwd: workDir,
                     env,
                     stdio: ["pipe", "pipe", "pipe", "pipe"],
@@ -561,7 +660,9 @@ export async function runScriptNode(request: RunScriptNodeRequest): Promise<RunS
                 child.on("error", (error: NodeJS.ErrnoException) => {
                     settle();
                     reject(error.code === "ENOENT"
-                        ? new WorkflowExecutionError(`Script state '${node.id}' did not start: this worker's Node ('${executable}') is not there.`)
+                        ? (scrub
+                            ? new ScriptSandboxUnavailableError(`${SCRIPT_NETWORK_ISOLATION_UNAVAILABLE_MESSAGE}. unshare ('${command}') is not there.`)
+                            : new WorkflowExecutionError(`Script state '${node.id}' did not start: this worker's Node ('${executable}') is not there.`))
                         : error);
                 });
                 // When the script's own process ends, what it left running in its group ends with it: a background
