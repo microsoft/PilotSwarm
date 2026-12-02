@@ -17,7 +17,8 @@ import { join } from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 import { PilotSwarmClient } from "../../dist/client.js";
-import { IDENTITY_SESSION_TOOL_ALLOWLIST } from "../../dist/identity-sessions.js";
+import * as identitySessions from "../../dist/identity-sessions.js";
+const { IDENTITY_SESSION_TOOL_ALLOWLIST } = identitySessions;
 
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const ALICE = { provider: "test", subject: "alice" };
@@ -222,4 +223,48 @@ test("SEC6-08 (04b): the SDK client refuses spawn-under an identity session from
         await assert.rejects(client.deleteSession("ida-root", { identityAccess: access }), /Delete session refused/);
     }
     assert.deepEqual(created, []);
+});
+
+// Owner hard rule (2026-12-02 12:42): no tool backed by the managed identity or another stamp/worker credential is
+// available or executable in identity mode, for the root and every session in its tree.
+const STAMP_TOOLS = ["write_artifact", "ado_rest", "send_email", "create_work_pod", "exec_in_pod"];
+const stampRegistry = () => new Map(STAMP_TOOLS.map((name) => [name, {
+    name, description: name, parameters: { type: "object", properties: {} }, handler: async () => ({ ran: name }),
+}]));
+
+test("SEC6-09 (hard rule): the full tool set of an identity root and child has no stamp-credential tool", async (t) => {
+    withFlag(t, "1");
+    const credential = identitySessions.IDENTITY_SESSION_CREDENTIAL_TOOLS ?? [];
+    assert.ok(credential.length > 0, "a credential tool list exists");
+    for (const name of credential) assert.equal(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name), false, `${name} is not allowlisted`);
+    const { manager, configs } = managerFixture(t, identityCatalog());
+    manager.setToolRegistry(stampRegistry());
+    for (const id of ["ida-root", "ida-child"]) {
+        await manager.getOrCreate(id, { toolNames: STAMP_TOOLS }, { turnIndex: 0 });
+        const config = configs.at(-1);
+        const names = new Set([...declared(config), ...(config.availableTools ?? [])]);
+        assert.ok(Array.isArray(config.availableTools), `${id} has a closed available tool list`);
+        for (const name of names) {
+            assert.ok(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name), `${id}: ${name} is allowlisted`);
+            assert.equal(credential.includes(name), false, `${id}: ${name} is not a stamp-credential tool`);
+        }
+        assert.deepEqual(Object.keys(config.mcpServers ?? {}), [], `${id} has no MCP server`);
+    }
+    // The same registry gives a managed session its stamp tools: the cut is identity-only.
+    await manager.getOrCreate("m-alice", { toolNames: STAMP_TOOLS }, { turnIndex: 0 });
+    assert.ok(STAMP_TOOLS.every((name) => declared(configs.at(-1)).includes(name)));
+});
+
+test("SEC6-10 (hard rule): a stamp-credential tool handler refuses at execution time in an identity session", async () => {
+    const guard = identitySessions.guardIdentitySessionToolHandlers;
+    assert.equal(typeof guard, "function", "an execution-time guard exists");
+    const ran = [];
+    const tools = [...STAMP_TOOLS, "draw_canvas", "bash", "store_fact"].map((name) => ({ name, handler: async () => { ran.push(name); return "ok"; } }));
+    const guarded = guard(tools);
+    assert.deepEqual(guarded.map((tool) => tool.name), tools.map((tool) => tool.name));
+    for (const tool of guarded.filter((tool) => tool.name !== "store_fact")) {
+        await assert.rejects(tool.handler({}, { sessionId: "ida-root" }), (err) => err?.code === "IDENTITY_SESSION_DENIED");
+    }
+    assert.deepEqual(ran, [], "no stamp-credential handler ran");
+    assert.equal(await guarded.find((tool) => tool.name === "store_fact").handler({}), "ok");
 });

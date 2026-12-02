@@ -362,3 +362,53 @@ test("P16 an open share socket closes (4403) once its link resolves to an identi
         delete process.env.PILOTSWARM_SHARE_REVALIDATE_MS;
     }
 });
+
+import express from "express";
+import { createApiRouter } from "../api/router.js";
+
+test("P17 REST over HTTP: the caller creates and talks to its identity session; others are denied; the binding cannot change", async (t) => {
+    const { runtime, called } = fixture();
+    const users = { alice, bob, admin };
+    const app = express();
+    app.use(express.json());
+    app.use("/api/v1", createApiRouter({
+        runtime,
+        requireAuth: (req, res, next) => {
+            const auth = users[req.get("x-test-user")];
+            if (!auth) return res.status(401).json({ error: { code: "UNAUTHENTICATED" } });
+            req.auth = auth;
+            next();
+        },
+    }));
+    const server = await new Promise((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+    t.after(() => new Promise((resolve) => server.close(resolve)));
+    const base = `http://127.0.0.1:${server.address().port}/api/v1`;
+    const call = (user, method, path, body) => fetch(`${base}${path}`, {
+        method, headers: { "content-type": "application/json", ...(user ? { "x-test-user": user } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+
+    // Create: the owner is the authenticated caller, never the body.
+    const created = await call("alice", "POST", "/sessions", { model: "m", identityMode: "user", owner: { provider: "dev", subject: "mallory" } });
+    assert.ok(created.ok, `create ${created.status}`);
+    const [[, opts]] = called("createSession");
+    assert.deepEqual([opts.identityMode, opts.owner.provider, opts.owner.subject], ["user", ALICE.provider, ALICE.subject]);
+    assert.equal((await call(null, "POST", "/sessions", { model: "m", identityMode: "user" })).status, 401);
+
+    // Owner talks to it.
+    assert.ok((await call("alice", "POST", "/sessions/ida/messages", { prompt: "hi" })).ok);
+    assert.ok((await call("alice", "GET", "/sessions/ida")).ok);
+    assert.equal(called("sendMessage").length, 1);
+
+    // Others, admin included, are denied with no effect.
+    for (const user of ["bob", "admin"]) {
+        assert.equal((await call(user, "POST", "/sessions/ida/messages", { prompt: "x" })).status, 404, `${user} send`);
+        assert.equal((await call(user, "GET", "/sessions/ida")).status, 404, `${user} read`);
+    }
+    assert.equal(called("sendMessage").length, 1);
+
+    // The binding cannot be changed or shared, by its owner either.
+    assert.equal((await call("alice", "PUT", "/sessions/ida/visibility", { visibility: "shared_write" })).status, 403);
+    assert.equal((await call("alice", "POST", "/sessions/ida/shares", { user: BOB, access: "write" })).status, 403);
+    assert.equal(called("setSessionVisibility").length + called("grantSessionShare").length, 0);
+});
