@@ -1,0 +1,264 @@
+/**
+ * Identity Sessions S1 — portal runtime isolation (failing-first).
+ *
+ * An identity session (snapshot.identityMode === "user") is reachable only by
+ * its identity owner: other users AND admins get NOT_FOUND, even with
+ * ownership enforcement off (dark launch). Nobody, the owner included, can
+ * share it. Lists, facts and public canvas links never leak it.
+ *
+ * Run: node --test web/test/identity-sessions.test.mjs
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { PortalRuntime } from "../runtime.js";
+
+const ALICE = { provider: "dev", subject: "alice" };
+const BOB = { provider: "dev", subject: "bob" };
+const CAROL = { provider: "dev", subject: "carol" };
+const as = (principal, role = "user") => ({ principal, authorization: { role } });
+const alice = as(ALICE);
+const bob = as(BOB);
+const admin = as(CAROL, "admin");
+
+// ida/ida-child: alice's identity tree. idb: bob's identity root. m1: managed, shared_write.
+const SESSIONS = {
+    "ida": { root: "ida", identity: ALICE, owner: ALICE, visibility: "private" },
+    "ida-child": { root: "ida", identity: ALICE, owner: ALICE, visibility: "private" },
+    "idb": { root: "idb", identity: BOB, owner: BOB, visibility: "private" },
+    "m1": { root: "m1", identity: null, owner: BOB, visibility: "shared_write" },
+};
+const same = (a, b) => Boolean(a && b && a.provider === b.provider && a.subject === b.subject);
+const identityOf = (id) => {
+    const s = SESSIONS[id];
+    if (!s) return null;
+    return s.identity
+        ? { mode: "user", provider: s.identity.provider, subject: s.identity.subject, rootSessionId: s.root }
+        : { mode: "managed", provider: null, subject: null, rootSessionId: s.root };
+};
+const rowOf = (id) => {
+    const s = SESSIONS[id];
+    return {
+        sessionId: id, rootSessionId: s.root, parentSessionId: id === "ida-child" ? "ida" : null, state: "idle",
+        owner: { ...s.owner }, visibility: s.visibility, isSystem: false,
+        identityMode: s.identity ? "user" : "managed",
+        identity: s.identity ? { ...s.identity } : null,
+        identityOwner: s.identity ? { ...s.identity } : null,
+    };
+};
+const fact = (key, sessionId) => ({
+    key, value: key, sessionId, shared: !sessionId, tags: [],
+    scopeKey: sessionId ? `session:${sessionId}:${key}` : `shared:${key}`,
+});
+const FACTS = [fact("fa", "ida"), fact("fac", "ida-child"), fact("fb", "idb"), fact("fm", "m1"), fact("fs", null)];
+
+function fixture() {
+    const calls = [];
+    const hit = (name, ...args) => calls.push([name, ...args]);
+    const identities = async (ids) => new Map((ids || []).filter((id) => SESSIONS[id]).map((id) => [id, identityOf(id)]));
+    const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
+    runtime.start = async () => {};
+    runtime.authz = { ...runtime.authz, enforce: false, adminScope: "unrestricted", systemVisibility: "read", defaultVisibility: "private" };
+    runtime.transport = {
+        getSessionAccess: async (id, viewer) => {
+            const s = SESSIONS[id];
+            if (!s) return null;
+            return {
+                rootSessionId: s.root, isSystem: false, systemVisibility: null, visibility: s.visibility,
+                viewerIsOwner: same(s.owner, viewer), owner: { ...s.owner }, viewerShareAccess: null,
+                identityMode: s.identity ? "user" : "managed",
+                identityOwner: s.identity ? { ...s.identity } : null,
+                viewerIsIdentityOwner: same(s.identity, viewer),
+            };
+        },
+        getSessionIdentity: async (id) => identityOf(id),
+        getSessionIdentities: identities,
+        recordAuthzAudit: async () => {},
+        sendMessage: async (...a) => { hit("sendMessage", ...a); return { ok: true }; },
+        getSessionEvents: async (...a) => { hit("getSessionEvents", ...a); return []; },
+        setSessionVisibility: async (...a) => { hit("setSessionVisibility", ...a); },
+        grantSessionShare: async (...a) => { hit("grantSessionShare", ...a); },
+        revokeSessionShare: async (...a) => { hit("revokeSessionShare", ...a); },
+        readFacts: async (...a) => { hit("readFacts", ...a); return { count: FACTS.length, facts: FACTS.map((f) => ({ ...f })) }; },
+        searchFacts: async (...a) => { hit("searchFacts", ...a); return { count: FACTS.length, mode: "lexical", facts: FACTS.map((f) => ({ ...f, score: 1 })) }; },
+        similarFacts: async (...a) => { hit("similarFacts", ...a); return { count: FACTS.length, mode: "semantic", facts: FACTS.map((f) => ({ ...f, score: 1 })) }; },
+        listArtifacts: async (...a) => { hit("listArtifacts", ...a); return []; },
+        downloadArtifact: async (...a) => { hit("downloadArtifact", ...a); return "x"; },
+        downloadArtifactBinary: async (...a) => { hit("downloadArtifactBinary", ...a); return { body: Buffer.from("<html></html>") }; },
+        getArtifactMetadata: async (...a) => { hit("getArtifactMetadata", ...a); return null; },
+        readArtifactBase64: async (...a) => { hit("readArtifactBase64", ...a); return null; },
+        resolveCanvasShareTokenHash: async () => ({ sessionId: runtime.__tokenSession, slot: 1 }),
+        createSession: async (opts) => { hit("createSession", opts); return { sessionId: "new-1" }; },
+        createSessionForWorkflow: async (ref, opts) => { hit("createSessionForWorkflow", ref, opts); return { sessionId: "new-wf" }; },
+        mgmt: {
+            getSession: async (id) => { hit("getSession", id); return SESSIONS[id] ? rowOf(id) : null; },
+            getSessionIdentity: async (id) => identityOf(id),
+            getSessionIdentities: identities,
+            listSessions: async () => Object.keys(SESSIONS).map(rowOf),
+            listSessionsVisible: async () => Object.keys(SESSIONS).map(rowOf),
+            listSessionsPage: async () => ({ sessions: Object.keys(SESSIONS).map(rowOf), hasMore: false }),
+            listSessionGroups: async () => [],
+        },
+    };
+    const called = (name) => calls.filter(([n]) => n === name);
+    return { runtime, calls, called };
+}
+
+const notFound = (err) => {
+    assert.equal(err.status, 404, `expected 404, got ${err.status} ${err.code}: ${err.message}`);
+    assert.equal(err.code, "NOT_FOUND");
+    return true;
+};
+const idsOf = (rows) => (Array.isArray(rows) ? rows : rows?.sessions ?? []).map((r) => r.sessionId).sort();
+const factSessions = (res) => (res?.facts ?? []).map((f) => f.sessionId);
+
+test("P01 sendMessage to someone else's identity session is NOT_FOUND", async () => {
+    const { runtime, called } = fixture();
+    for (const sessionId of ["ida", "ida-child"]) {
+        await assert.rejects(runtime.call("sendMessage", { sessionId, prompt: "hi" }, bob), notFound);
+    }
+    assert.equal(called("sendMessage").length, 0);
+});
+
+test("P02 getSession / getSessionEvents by another user are NOT_FOUND", async () => {
+    const { runtime, called } = fixture();
+    await assert.rejects(runtime.call("getSession", { sessionId: "ida" }, bob), notFound);
+    await assert.rejects(runtime.call("getSessionEvents", { sessionId: "ida-child" }, bob), notFound);
+    assert.equal(called("getSession").length + called("getSessionEvents").length, 0);
+});
+
+test("P03 admins are denied too, even with ownership enforcement off", async () => {
+    const { runtime, called } = fixture();
+    assert.equal(runtime.authz.enforce, false);
+    await assert.rejects(runtime.call("sendMessage", { sessionId: "ida", prompt: "hi" }, admin), notFound);
+    await assert.rejects(runtime.call("getSession", { sessionId: "ida" }, admin), notFound);
+    await assert.rejects(runtime.call("getSessionEvents", { sessionId: "ida" }, admin), notFound);
+    assert.equal(called("sendMessage").length + called("getSession").length + called("getSessionEvents").length, 0);
+    // Managed sessions keep their normal (dark-launch) behavior.
+    await runtime.call("getSession", { sessionId: "m1" }, admin);
+});
+
+test("P04 the identity owner reads and sends", async () => {
+    const { runtime, called } = fixture();
+    await runtime.call("sendMessage", { sessionId: "ida", prompt: "hi" }, alice);
+    await runtime.call("getSession", { sessionId: "ida-child" }, alice);
+    await runtime.call("getSessionEvents", { sessionId: "ida" }, alice);
+    assert.equal(called("sendMessage").length, 1);
+    assert.equal(called("getSession").length, 1);
+    assert.equal(called("getSessionEvents").length, 1);
+});
+
+test("P05 nobody can share an identity session, its owner included", async () => {
+    const { runtime, called } = fixture();
+    const refused = (err) => {
+        assert.equal(err.status, 403, `expected 403, got ${err.status} ${err.code}`);
+        assert.match(err.message, /shar/i);
+        return true;
+    };
+    await assert.rejects(runtime.call("setSessionVisibility", { sessionId: "ida", visibility: "shared_read" }, alice), refused);
+    await assert.rejects(runtime.call("grantSessionShare", { sessionId: "ida-child", user: BOB, access: "read" }, alice), refused);
+    await assert.rejects(runtime.call("grantSessionShare", { sessionId: "ida", user: BOB, access: "write" }, admin));
+    assert.equal(called("setSessionVisibility").length + called("grantSessionShare").length, 0);
+});
+
+test("P06 listSessions / listSessionsPage hide identity rows from everyone but their owner", async () => {
+    const { runtime } = fixture();
+    for (const method of ["listSessions", "listSessionsPage"]) {
+        assert.deepEqual(idsOf(await runtime.call(method, { limit: 50 }, admin)), ["m1"], `${method} admin`);
+        assert.deepEqual(idsOf(await runtime.call(method, { limit: 50 }, bob)), ["idb", "m1"], `${method} bob`);
+        assert.deepEqual(idsOf(await runtime.call(method, { limit: 50 }, alice)), ["ida", "ida-child", "m1"], `${method} alice`);
+    }
+});
+
+test("P07 readFacts (unscoped) / searchFacts / similarFacts drop other people's identity facts", async () => {
+    const { runtime } = fixture();
+    const adminFacts = factSessions(await runtime.call("readFacts", {}, admin));
+    assert.deepEqual(adminFacts.filter((s) => s === "ida" || s === "ida-child" || s === "idb"), []);
+    assert.ok(adminFacts.includes("m1") && adminFacts.includes(null), "non-identity facts kept");
+
+    const aliceFacts = factSessions(await runtime.call("readFacts", {}, alice));
+    assert.ok(aliceFacts.includes("ida") && !aliceFacts.includes("idb"), `alice sees own only: ${aliceFacts}`);
+
+    for (const [method, params] of [["searchFacts", { query: "f" }], ["similarFacts", { scopeKey: "shared:fs" }]]) {
+        const seen = factSessions(await runtime.call(method, params, admin));
+        assert.deepEqual(seen.filter((s) => s === "ida" || s === "ida-child" || s === "idb"), [], `${method} admin`);
+        const own = factSessions(await runtime.call(method, params, bob));
+        assert.ok(!own.includes("ida") && !own.includes("ida-child"), `${method} bob: ${own}`);
+    }
+
+    // Admin naming an identity session directly: refused or filtered, never its facts.
+    try {
+        const direct = factSessions(await runtime.call("readFacts", { sessionId: "ida" }, admin));
+        assert.ok(!direct.includes("ida"), "admin sessionId read leaks identity facts");
+    } catch (err) {
+        notFound(err);
+    }
+    await assert.rejects(runtime.call("readFacts", { sessionId: "ida" }, bob), notFound);
+});
+
+test("P08 a public canvas link to an identity session resolves to null", async () => {
+    const { runtime, called } = fixture();
+    runtime.__tokenSession = "ida";
+    assert.equal(await runtime.resolveCanvasShareToken("tok-identity"), null);
+    assert.equal(await runtime.getCanvasShareDoc("tok-identity"), null);
+    assert.equal(called("downloadArtifactBinary").length, 0);
+    runtime.__tokenSession = "m1";
+    assert.deepEqual(await runtime.resolveCanvasShareToken("tok-managed"), { sessionId: "m1", slot: 1 });
+});
+
+test("P09 WebSocket subscribe is denied to non-owners (admin included)", async () => {
+    const { runtime } = fixture();
+    await assert.rejects(runtime.authorizeSessionSubscribe("ida", bob), notFound);
+    await assert.rejects(runtime.authorizeSessionSubscribe("ida-child", admin), notFound);
+    await runtime.authorizeSessionSubscribe("ida", alice);
+});
+
+test("P10 artifact list/read/download are denied to non-owners", async () => {
+    const { runtime, called } = fixture();
+    for (const [method, params] of [
+        ["listArtifacts", { sessionId: "ida" }],
+        ["downloadArtifact", { sessionId: "ida", filename: "a.md" }],
+        ["getArtifactMetadata", { sessionId: "ida", filename: "a.md" }],
+        ["readArtifactBase64", { sessionId: "ida-child", filename: "a.png" }],
+    ]) {
+        await assert.rejects(runtime.call(method, params, bob), notFound, `${method} bob`);
+        await assert.rejects(runtime.call(method, params, admin), notFound, `${method} admin`);
+    }
+    await assert.rejects(runtime.downloadArtifact("ida", "a.md", bob), notFound);
+    await assert.rejects(runtime.downloadArtifactBinary("ida", "a.md", admin), notFound);
+    await assert.rejects(runtime.getArtifactMetadata("ida", "a.md", bob), notFound);
+    for (const name of ["listArtifacts", "downloadArtifact", "downloadArtifactBinary", "getArtifactMetadata", "readArtifactBase64"]) {
+        assert.equal(called(name).length, 0, `${name} reached the transport`);
+    }
+    await runtime.call("listArtifacts", { sessionId: "ida" }, alice);
+    assert.equal(called("listArtifacts").length, 1);
+});
+
+test("P11 createSession identityMode=user takes the owner from auth, never params; needs a principal", async () => {
+    const { runtime, called } = fixture();
+    await runtime.call("createSession", {
+        model: "m", identityMode: "user", visibility: "shared_write",
+        owner: { provider: "dev", subject: "mallory" }, subject: "mallory", provider: "evil",
+    }, alice);
+    const [[, opts]] = called("createSession");
+    assert.equal(opts.identityMode, "user");
+    assert.equal(opts.owner.provider, ALICE.provider);
+    assert.equal(opts.owner.subject, ALICE.subject);
+    assert.equal(opts.visibility, "private");
+
+    for (const auth of [null, { authorization: { role: "anonymous" } }, { principal: {}, authorization: { role: "user" } }]) {
+        await assert.rejects(runtime.call("createSession", { model: "m", identityMode: "user" }, auth), (err) => {
+            assert.ok([401, 403].includes(err.status), `expected 401/403, got ${err.status} ${err.code}: ${err.message}`);
+            return true;
+        });
+    }
+    assert.equal(called("createSession").length, 1);
+});
+
+test("P12 createSessionForWorkflow from someone else's identity session is NOT_FOUND", async () => {
+    const { runtime, called } = fixture();
+    await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", originatingSessionId: "ida" }, bob), notFound);
+    await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", originatingSessionId: "ida-child" }, admin), notFound);
+    assert.equal(called("createSessionForWorkflow").length, 0);
+    await runtime.call("createSessionForWorkflow", { ref: "pkg/wf", originatingSessionId: "ida" }, alice);
+    assert.equal(called("createSessionForWorkflow").length, 1);
+});
