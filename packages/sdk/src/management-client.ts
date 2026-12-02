@@ -1397,22 +1397,52 @@ export class PilotSwarmManagementClient {
             assertValidDate(updatedAfterDate, "updatedAfter");
         }
 
-        const rows = await this._catalog!.listSessionsPage({
-            limit: limit + 1,
-            cursorUpdatedAt,
-            cursorSessionId,
-            includeDeleted: opts.includeDeleted,
-            systemFilter,
-            updatedAfter: updatedAfterDate,
-            viewer: opts.viewer ?? null,
-            placement: opts.placement ?? null,
-        });
-        const pageRows = rows.slice(0, limit);
-        const hasMore = rows.length > limit;
-        const last = pageRows[pageRows.length - 1];
-        // Stage 2.2: an agent's test bench is never listed (test-bench.ts); left out after the page is cut, so the cursor and
-        // hasMore stay the catalog's (a page may hold fewer rows).
-        const visibleRows = pageRows.filter((row: any) => !isWorkflowTestBench(row));
+        // SEC-8: the next cursor is the last row RETURNED, never a row left out of the page (a hidden
+        // row's id or timestamp must not leave in it). The catalog is read page by page, its own keyset
+        // kept internal, until the page holds `limit` shown rows or the catalog is exhausted; nothing
+        // shown is skipped or repeated. Stage 2.2: an agent's test bench is never listed (test-bench.ts).
+        // Identity sessions (S1): a viewer-scoped page never shows another identity's session (the
+        // catalog's viewer predicate already leaves them out; this is the backstop).
+        const viewer = opts.viewer ?? null;
+        const shown = (row: any) => !isWorkflowTestBench(row)
+            && (!viewer || row?.identityMode !== "user"
+                || (row.identity?.provider === String(viewer.provider ?? "").trim()
+                    && row.identity?.subject === String(viewer.subject ?? "").trim()));
+        const visibleRows: any[] = [];
+        let pageCursorUpdatedAt = cursorUpdatedAt;
+        let pageCursorSessionId = cursorSessionId;
+        let hasMore = false;
+        for (;;) {
+            const rows = await this._catalog!.listSessionsPage({
+                limit: limit + 1,
+                cursorUpdatedAt: pageCursorUpdatedAt,
+                cursorSessionId: pageCursorSessionId,
+                includeDeleted: opts.includeDeleted,
+                systemFilter,
+                updatedAfter: updatedAfterDate,
+                viewer,
+                placement: opts.placement ?? null,
+            });
+            const pageRows = rows.slice(0, limit);
+            const catalogHasMore = rows.length > limit;
+            let i = 0;
+            for (; i < pageRows.length && visibleRows.length < limit; i++) {
+                if (shown(pageRows[i])) visibleRows.push(pageRows[i]);
+            }
+            if (visibleRows.length >= limit) {
+                hasMore = pageRows.slice(i).some(shown) || catalogHasMore;
+                break;
+            }
+            const lastRaw = pageRows[pageRows.length - 1];
+            if (!catalogHasMore || !lastRaw) break;
+            const nextUpdatedAt: Date = lastRaw.updatedAt;
+            if (pageCursorUpdatedAt && pageCursorSessionId === lastRaw.sessionId
+                && pageCursorUpdatedAt.getTime() === nextUpdatedAt.getTime()) break; // no progress: stop
+            pageCursorUpdatedAt = nextUpdatedAt;
+            pageCursorSessionId = lastRaw.sessionId;
+        }
+        const last = visibleRows[visibleRows.length - 1];
+        if (!last) hasMore = false;
 
         // Canvas summaries ride the list DTO so the portal can mark rows on
         // cold load without replaying events. Optional method, non-fatal:

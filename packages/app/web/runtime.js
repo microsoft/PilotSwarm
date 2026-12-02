@@ -611,13 +611,60 @@ export class PortalRuntime {
         return result instanceof Map ? result : new Map(Object.entries(result || {}));
     }
 
+    /** Identity sessions (S1): whether a session row is shown to `owner` (rows bound to another identity are not, admins included). */
+    _identityRowVisible(row, owner) {
+        return row?.identityMode !== "user" || identityOwnedBy(row.identityOwner || row.identity, owner);
+    }
+
     /** Identity sessions (S1): drop session rows bound to another identity (admins included). */
     _filterIdentityRows(result, owner) {
         this._assertIdentityTransportCompatible();
-        const keep = (row) => row?.identityMode !== "user" || identityOwnedBy(row.identityOwner || row.identity, owner);
+        const keep = (row) => this._identityRowVisible(row, owner);
         if (Array.isArray(result)) return result.filter(keep);
         if (result && Array.isArray(result.sessions)) return { ...result, sessions: result.sessions.filter(keep) };
         return result;
+    }
+
+    /**
+     * Identity sessions (SEC-8): one listSessionsPage page of the rows `owner` may see. The next
+     * cursor is the last row returned, never a hidden row (no field of a hidden identity session
+     * leaves in it): the catalog is read page by page, its own cursors kept internal, until the page
+     * holds `options.limit` visible rows or the catalog is exhausted. Nothing visible is skipped or repeated.
+     */
+    async _listVisibleSessionsPage(options, owner) {
+        this._assertIdentityTransportCompatible();
+        const keep = (row) => this._identityRowVisible(row, owner);
+        const limit = options.limit;
+        const sessions = [];
+        let cursor = options.cursor ?? null;
+        let first = null;
+        let hasMore = false;
+        for (;;) {
+            const page = await this.transport.mgmt.listSessionsPage({ ...options, cursor });
+            if (!page || !Array.isArray(page.sessions)) {
+                if (!first) return page;
+                break;
+            }
+            first ??= page;
+            const rows = page.sessions;
+            let i = 0;
+            for (; i < rows.length && sessions.length < limit; i++) if (keep(rows[i])) sessions.push(rows[i]);
+            if (sessions.length >= limit) {
+                hasMore = rows.slice(i).some(keep) || page.hasMore === true;
+                break;
+            }
+            const next = page.hasMore === true ? page.nextCursor : null;
+            if (!next || (cursor && next.updatedAt === cursor.updatedAt && next.sessionId === cursor.sessionId)) break;
+            cursor = next;
+        }
+        const last = sessions[sessions.length - 1];
+        const { nextCursor: _hidden, ...rest } = first;
+        return {
+            ...rest,
+            sessions,
+            hasMore: hasMore && Boolean(last),
+            ...(hasMore && last ? { nextCursor: { updatedAt: last.updatedAt, sessionId: last.sessionId } } : {}),
+        };
     }
 
     /** Identity sessions (S1): drop facts of identity sessions the caller does not own (admins included). */
@@ -994,11 +1041,12 @@ export class PortalRuntime {
                 const pageViewer = safeParams.viewerOnly === true && owner
                     ? this._listViewer(owner, isAdmin, true)
                     : listViewer;
-                return this._filterIdentityRows(await this.transport.mgmt.listSessionsPage({
+                // Identity sessions (S1/SEC-8): hidden rows never reach the page, nor its next cursor.
+                return this._listVisibleSessionsPage({
                     ...normalizeSessionPageOptions(safeParams),
                     ...(pageViewer ? { viewer: pageViewer } : {}),
                     placement: placementPrincipal(authContext),
-                }), owner);
+                }, owner);
             case "getSession":
                 return this.transport.mgmt.getSession(safeParams.sessionId, placementPrincipal(authContext));
             case "getOrchestrationStats":

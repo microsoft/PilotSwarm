@@ -21,7 +21,9 @@ import {
  *   key or a service identity, and a missing or unreadable session answers the
  *   same, so the answer does not tell whether an identity session exists.
  * - Direct mode (service store) and a static PILOTSWARM_API_TOKEN over stdio
- *   are not a person: identity sessions are refused IDENTITY_SESSION_DENIED.
+ *   are not a person: identity sessions are refused IDENTITY_SESSION_DENIED with
+ *   one constant answer that a missing or unreadable session gets too, so the
+ *   answer does not tell whether an identity session exists (SEC-8).
  */
 export function identityCallerFor(input: { webMode: boolean; transport?: string | null; credentialKind?: string | null }): boolean {
     return input.webMode === true
@@ -31,6 +33,13 @@ export function identityCallerFor(input: { webMode: boolean; transport?: string 
 
 export const IDENTITY_SESSION_CALLER_REQUIRED = "IDENTITY_SESSION_CALLER_REQUIRED";
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
+/**
+ * Non-HTTP callers without a person (direct mode, static token): the one answer for an identity
+ * session, a missing session and a session whose identity cannot be read. Constants only — no
+ * session id — so it is byte-identical whichever of the three it is (SEC-8, no existence oracle).
+ */
+export const SESSION_UNREACHABLE_MESSAGE =
+    `${IDENTITY_SESSION_DENIED}: session not found, or reachable only through its owner's own login (stdio MCP with --api-url)`;
 export { USER_AUTH_NOT_IMPLEMENTED, USER_AUTH_NOT_IMPLEMENTED_MESSAGE };
 
 /** Whether a context serves the hosted HTTP MCP transport (anything but stdio; absent means stdio). */
@@ -107,11 +116,13 @@ function authorizationOf(handlerArgs: unknown[]): string | null {
  * "user"). Ordinary sessions run as before under the shared key.
  *
  * Other non-person callers (stdio direct mode, static token): an identity
- * session (or one whose identity cannot be read) is refused
- * IDENTITY_SESSION_DENIED; a missing session falls through to the tool's own
- * not-found (such callers hold the store credential or a service token).
+ * session, a missing session and one whose identity cannot be read are all
+ * refused with the same constant IDENTITY_SESSION_DENIED answer (no session id
+ * in it), so a missing id and a hidden identity session are indistinguishable.
  *
- * Listings leave identity sessions out in both cases. Call before any tool is registered.
+ * Listings leave identity sessions out in both cases, and a listing page's
+ * next cursor is taken from the last row the caller is shown, never from a
+ * hidden one. Call before any tool is registered.
  */
 export function guardIdentityContact(
     server: { registerTool: (...args: any[]) => any; registerResource?: (...args: any[]) => any },
@@ -124,9 +135,10 @@ export function guardIdentityContact(
     const mgmt = ctx.mgmt as any;
     const getSession = mgmt.getSession.bind(mgmt);
 
-    // HTTP: whether the user-auth step must answer for this session: identity, missing or unreadable.
+    // Whether the guard (not the tool) answers for this session: identity, missing or unreadable.
+    // HTTP answers through the user-auth step, other callers with SESSION_UNREACHABLE_MESSAGE.
     // A loose argument (agent_id) that is not session-shaped is an agent name when missing.
-    const needsUserAuth = async (ref: SessionRef): Promise<boolean> => {
+    const guardAnswers = async (ref: SessionRef): Promise<boolean> => {
         let view: any;
         try {
             view = await getSession(ref.id);
@@ -154,19 +166,10 @@ export function guardIdentityContact(
     // One answer for every refusal, built from constants only: byte-identical whatever the session.
     const userAuthToolResult = () => errorResult(USER_AUTH_NOT_IMPLEMENTED_MESSAGE, { code: USER_AUTH_NOT_IMPLEMENTED });
 
-    // Non-HTTP: returns a refusal message, or null when the session may be reached.
-    const refusalFor = async (sessionId: string): Promise<string | null> => {
-        let view: any;
-        try {
-            view = await getSession(sessionId);
-        } catch (err) {
-            if (notFound(err)) return null;
-            return `${IDENTITY_SESSION_DENIED}: could not confirm session ${sessionId} is not an identity session`;
-        }
-        return view?.identityMode === "user"
-            ? `${IDENTITY_SESSION_DENIED}: session ${sessionId} is bound to a person and is reachable only through their own login (stdio MCP with --api-url)`
-            : null;
-    };
+    // Non-HTTP: one answer for every refusal, built from constants only (SEC-8): byte-identical for an
+    // identity session, a missing session and one whose identity cannot be read.
+    const unreachableToolResult = () => errorResult(SESSION_UNREACHABLE_MESSAGE, { code: IDENTITY_SESSION_DENIED });
+    const unreachableError = () => Object.assign(new Error(SESSION_UNREACHABLE_MESSAGE), { code: IDENTITY_SESSION_DENIED });
 
     const register = server.registerTool.bind(server);
     server.registerTool = (name: string, spec: unknown, handler: (...a: any[]) => Promise<any>) => {
@@ -179,7 +182,7 @@ export function guardIdentityContact(
                     return userAuthToolResult();
                 }
                 for (const ref of sessionRefsIn(args)) {
-                    if (await needsUserAuth(ref)) {
+                    if (await guardAnswers(ref)) {
                         await userAuth(name, ref.id, a);
                         return userAuthToolResult();
                     }
@@ -187,8 +190,7 @@ export function guardIdentityContact(
                 return handler(...a);
             }
             for (const ref of sessionRefsIn(args)) {
-                const refusal = await refusalFor(ref.id);
-                if (refusal) return errorResult(refusal, { code: IDENTITY_SESSION_DENIED, session_id: ref.id });
+                if (await guardAnswers(ref)) return unreachableToolResult();
             }
             return handler(...a);
         };
@@ -206,14 +208,13 @@ export function guardIdentityContact(
                     const id = variables?.id;
                     for (const sessionId of Array.isArray(id) ? id : id === undefined ? [] : [id]) {
                         if (http) {
-                            if (await needsUserAuth({ id: String(sessionId), loose: false })) {
+                            if (await guardAnswers({ id: String(sessionId), loose: false })) {
                                 await userAuth(`resource:${resourceName}`, String(sessionId), [variables, ...rest]);
                                 throw new UserAuthNotImplementedError();
                             }
                             continue;
                         }
-                        const refusal = await refusalFor(String(sessionId));
-                        if (refusal) throw Object.assign(new Error(refusal), { code: IDENTITY_SESSION_DENIED });
+                        if (await guardAnswers({ id: String(sessionId), loose: false })) throw unreachableError();
                     }
                     return handler(uri, variables, ...rest);
                 };
@@ -234,11 +235,61 @@ export function guardIdentityContact(
     }
     if (typeof mgmt.listSessionsPage === "function") {
         const listSessionsPage = mgmt.listSessionsPage.bind(mgmt);
-        mgmt.listSessionsPage = async (...a: any[]) => {
-            const page = await listSessionsPage(...a);
-            return page && Array.isArray(page.sessions) ? { ...page, sessions: hide(page.sessions) } : page;
-        };
+        mgmt.listSessionsPage = (opts?: any, ...rest: any[]) => visibleSessionsPage(
+            (cursor) => listSessionsPage({ ...(opts ?? {}), cursor }, ...rest),
+            opts,
+            (row: any) => row?.identityMode !== "user",
+        );
     }
+}
+
+const DEFAULT_PAGE_LIMIT = 50;
+const MAX_PAGE_LIMIT = 200;
+const sameCursor = (a: any, b: any) => Boolean(a && b && a.updatedAt === b.updatedAt && a.sessionId === b.sessionId);
+
+/**
+ * One listing page of the rows `keep` lets the caller see (SEC-8). The next cursor comes from the
+ * last row returned, never from a hidden row (a hidden identity session's id must not leave in it):
+ * the source is read page by page, its own cursors kept internal, until the page holds `limit`
+ * visible rows or the source is exhausted. No visible row is skipped or repeated across pages.
+ */
+export async function visibleSessionsPage(
+    fetchPage: (cursor: any) => Promise<any>,
+    opts: { limit?: unknown; cursor?: unknown } | null | undefined,
+    keep: (row: any) => boolean,
+): Promise<any> {
+    const requested = Number(opts?.limit);
+    const limit = Number.isFinite(requested) ? Math.max(1, Math.min(Math.trunc(requested), MAX_PAGE_LIMIT)) : DEFAULT_PAGE_LIMIT;
+    const sessions: any[] = [];
+    let cursor: any = opts?.cursor ?? null;
+    let first: any = null;
+    let hasMore = false;
+    for (;;) {
+        const page = await fetchPage(cursor);
+        if (!page || !Array.isArray(page.sessions)) {
+            if (!first) return page; // not a page shape this guard knows: as the source answered
+            break;
+        }
+        first ??= page;
+        const rows: any[] = page.sessions;
+        let i = 0;
+        for (; i < rows.length && sessions.length < limit; i++) if (keep(rows[i])) sessions.push(rows[i]);
+        if (sessions.length >= limit) {
+            hasMore = rows.slice(i).some(keep) || page.hasMore === true;
+            break;
+        }
+        const next = page.hasMore === true ? page.nextCursor : null;
+        if (!next || sameCursor(next, cursor)) break;
+        cursor = next;
+    }
+    const last = sessions[sessions.length - 1];
+    const { nextCursor: _hidden, ...rest } = first;
+    return {
+        ...rest,
+        sessions,
+        hasMore: hasMore && Boolean(last),
+        ...(hasMore && last ? { nextCursor: { updatedAt: last.updatedAt, sessionId: last.sessionId } } : {}),
+    };
 }
 
 const hiddenListings = new WeakSet<object>();
