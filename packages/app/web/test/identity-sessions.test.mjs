@@ -262,3 +262,103 @@ test("P12 createSessionForWorkflow from someone else's identity session is NOT_F
     await runtime.call("createSessionForWorkflow", { ref: "pkg/wf", originatingSessionId: "ida" }, alice);
     assert.equal(called("createSessionForWorkflow").length, 1);
 });
+
+// ─── WO-SEC-6 regressions (IDS-SEC-06a and stale public links) ──────────────
+
+const incompatible = (err) => {
+    assert.equal(err.status, 503, `expected 503, got ${err.status} ${err.code}: ${err.message}`);
+    assert.equal(err.code, "IDENTITY_TRANSPORT_INCOMPATIBLE");
+    return true;
+};
+
+test("P13 a transport that cannot report identities is refused for every session call, nobody excepted", async () => {
+    const legacy = fixture();
+    delete legacy.runtime.transport.getSessionAccess;
+    delete legacy.runtime.transport.getSessionIdentities;
+    delete legacy.runtime.transport.mgmt.getSessionIdentities;
+    const noLookup = fixture();
+    delete noLookup.runtime.transport.getSessionIdentities;
+    delete noLookup.runtime.transport.mgmt.getSessionIdentities;
+    for (const { runtime, called } of [legacy, noLookup]) {
+        for (const auth of [alice, bob, admin]) {
+            for (const sessionId of ["ida", "m1"]) {
+                await assert.rejects(runtime.call("sendMessage", { sessionId, prompt: "hi" }, auth), incompatible);
+                await assert.rejects(runtime.call("getSessionEvents", { sessionId }, auth), incompatible);
+            }
+        }
+        assert.equal(called("sendMessage").length + called("getSessionEvents").length, 0, "no handler reached");
+    }
+});
+
+test("P14 an access snapshot that does not state the identity mode is refused", async () => {
+    const { runtime, called } = fixture();
+    const real = runtime.transport.getSessionAccess;
+    runtime.transport.getSessionAccess = async (...args) => {
+        const snapshot = await real(...args);
+        if (!snapshot) return snapshot;
+        const { identityMode: _drop, identityOwner: _owner, viewerIsIdentityOwner: _is, ...rest } = snapshot;
+        return rest;
+    };
+    for (const auth of [alice, bob, admin]) {
+        await assert.rejects(runtime.call("sendMessage", { sessionId: "ida", prompt: "hi" }, auth), incompatible);
+    }
+    assert.equal(called("sendMessage").length, 0);
+});
+
+import { createConnectionHandler } from "../api/ws.js";
+import { EventEmitter } from "node:events";
+
+function fakeSocket() {
+    const ws = new EventEmitter();
+    ws.readyState = 1;
+    ws.OPEN = 1;
+    ws.sent = [];
+    ws.closed = null;
+    ws.send = (raw) => ws.sent.push(JSON.parse(raw));
+    ws.close = (code, reason) => { ws.closed = { code, reason }; ws.emit("close"); };
+    return ws;
+}
+
+test("P15 a stale public canvas link to an identity session is refused over WebSocket (4401)", async () => {
+    const { runtime } = fixture();
+    runtime.__tokenSession = "ida";
+    const ws = fakeSocket();
+    await createConnectionHandler(runtime)(ws, { headers: {}, url: "/?canvasShare=stale-tok" });
+    assert.equal(ws.closed?.code, 4401);
+
+    // A transport with no identity lookup cannot prove the target is not an identity session: dead link.
+    const legacy = fixture();
+    legacy.runtime.__tokenSession = "m1";
+    delete legacy.runtime.transport.getSessionIdentities;
+    delete legacy.runtime.transport.mgmt.getSessionIdentities;
+    const ws2 = fakeSocket();
+    await createConnectionHandler(legacy.runtime)(ws2, { headers: {}, url: "/?canvasShare=stale-tok" });
+    assert.equal(ws2.closed?.code, 4401);
+    assert.equal(legacy.called("downloadArtifactBinary").length, 0);
+});
+
+test("P16 an open share socket closes (4403) once its link resolves to an identity session or loses its identity lookup", async () => {
+    process.env.PILOTSWARM_SHARE_REVALIDATE_MS = "30";
+    try {
+        for (const flip of [
+            // Same session and slot, but the lookup now reports it as an identity row.
+            (rt) => {
+                const asUser = async (ids) => new Map((ids || []).map((id) => [id, { mode: "user", ...ALICE, rootSessionId: id }]));
+                rt.transport.getSessionIdentities = asUser;
+                rt.transport.mgmt.getSessionIdentities = asUser;
+            },
+            (rt) => { delete rt.transport.getSessionIdentities; delete rt.transport.mgmt.getSessionIdentities; },
+        ]) {
+            const { runtime } = fixture();
+            runtime.__tokenSession = "m1";
+            const ws = fakeSocket();
+            await createConnectionHandler(runtime)(ws, { headers: {}, url: "/?canvasShare=tok-m1" });
+            assert.equal(ws.closed, null, "managed link accepted");
+            flip(runtime);
+            await new Promise((r) => setTimeout(r, 150));
+            assert.equal(ws.closed?.code, 4403);
+        }
+    } finally {
+        delete process.env.PILOTSWARM_SHARE_REVALIDATE_MS;
+    }
+});

@@ -57,6 +57,8 @@ export function makeRunTurnHarness({
     const recordedEvents = [];
     const catalog = {
         getSession: vi.fn(async (sessionId) => ({ sessionId, owner })),
+        // A real catalog reports identity rows; null is an ordinary (managed) session.
+        getSessionIdentity: vi.fn(async () => null),
         recordEvents: vi.fn(async (_sessionId, events) => { recordedEvents.push(...events); }),
         // A real catalog always has this read. A turn uses it to find the session's last default-folders record.
         getSessionEventsBefore: vi.fn(async () => []),
