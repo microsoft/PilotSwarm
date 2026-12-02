@@ -88,7 +88,7 @@ export function createMcpServer(ctx: ServerContext): McpServer {
     );
 
     // Tools — unconditional surface
-    // Before any tool registers: no per-user caller, no contact with identity sessions.
+    // Before any tool or resource registers: no per-user caller, no contact with identity sessions.
     guardIdentityContact(server as any, ctx);
     registerSessionTools(server, ctx);
     registerAgentTools(server, ctx);
