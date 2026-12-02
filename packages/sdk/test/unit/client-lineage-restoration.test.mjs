@@ -10,6 +10,7 @@ function fixture(records) {
     client._catalog = {
         createSession: async (id, record) => { rows.set(id, { sessionId: id, state: "pending", ...record }); },
         getSession: async id => { reads.push(id); return rows.get(id) ?? null; },
+        getSessionIdentity: async () => null,
         getSessionCreationConfig: async () => ({ boundAgentName: "analyst", boundAgentPackageId: "pkg-selected", toolNames: ["catalog"] }),
         updateSession: async (id, changes) => { updates.push({ id, changes }); },
     };

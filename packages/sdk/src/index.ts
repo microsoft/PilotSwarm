@@ -141,8 +141,13 @@ export {
     identityDenialFor,
     isIdentitySessionRefusal,
     rethrowIdentityError,
+    IDENTITY_TRANSPORT_INCOMPATIBLE,
+    IDENTITY_SESSION_TOOL_ALLOWLIST,
+    isIdentitySessionToolAllowed,
+    assertIdentityTreeAccessStrict,
+    assertIdentityContactAllowed,
 } from "./identity-sessions.js";
-export type { SessionIdentity, SessionIdentityMode, SessionIdentityCatalog } from "./identity-sessions.js";
+export type { SessionIdentity, SessionIdentityMode, SessionIdentityCatalog, IdentityAccess } from "./identity-sessions.js";
 export type {
     FactStore,
     FactRecord,

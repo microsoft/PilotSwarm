@@ -41,8 +41,9 @@ function runtimeWith({ enforce }) {
     runtime.authz = { ...runtime.authz, enforce };
     const owner = { provider: "dev", subject: "alice" };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => (sessionId === "missing" ? null : {
-            rootSessionId: sessionId,
+            identityMode: "managed", rootSessionId: sessionId,
             isSystem: false,
             visibility: sessionId === "shared" ? "shared_write" : "private",
             owner: { ...owner, displayName: "Alice" },
@@ -163,8 +164,9 @@ async function routeHarness(answer) {
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: false };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         recordAuthzAudit: async () => {},
@@ -336,8 +338,9 @@ test("sendWorkflowInput over HTTP: preserves falsy payloads, forged sessionId ca
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: false };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         recordAuthzAudit: async () => {},

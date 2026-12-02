@@ -82,7 +82,7 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
-import { IDENTITY_SESSIONS_DISABLED, IdentitySessionError, identitySessionsEnabled } from "./identity-sessions.js";
+import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsEnabled, isIdentitySessionToolAllowed } from "./identity-sessions.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -2735,21 +2735,40 @@ export class SessionManager {
         return open();
     }
 
-    /** Identity sessions (S1): with PILOTSWARM_IDENTITY_SESSIONS off, an existing identity session does not run. */
-    private async _refuseIdentitySessionWhenGateOff(sessionId: string): Promise<void> {
-        if (identitySessionsEnabled()) return;
-        let mode = this.sessionIdentityModes.get(sessionId);
-        if (!mode) {
-            const identity = await this.sessionCatalog?.getSessionIdentity?.(sessionId);
-            if (!identity) return;
-            mode = identity.mode;
-            this.sessionIdentityModes.set(sessionId, mode);
+    /**
+     * Identity sessions: the immutable identity mode of a session (cached), or
+     * null with no catalog or no row. A catalog that cannot report identity
+     * (legacy double) or a failed lookup throws, so the turn fails closed.
+     */
+    private async _identityModeOf(sessionId: string): Promise<"managed" | "user" | null> {
+        const cached = this.sessionIdentityModes.get(sessionId);
+        if (cached) return cached;
+        if (!this.sessionCatalog) return null;
+        if (typeof this.sessionCatalog.getSessionIdentity !== "function") {
+            throw new IdentitySessionError(
+                `Session ${sessionId}: the session catalog cannot report identity sessions, so the turn is refused.`,
+                IDENTITY_TRANSPORT_INCOMPATIBLE, 503);
         }
-        if (mode === "user") {
+        const identity = await this.sessionCatalog.getSessionIdentity(sessionId);
+        if (!identity) return null;
+        this.sessionIdentityModes.set(sessionId, identity.mode);
+        return identity.mode;
+    }
+
+    /**
+     * Identity sessions: with PILOTSWARM_IDENTITY_SESSIONS off, an existing
+     * identity session does not run. Returns true for an identity session
+     * (which then runs only the identity tool allowlist, WO-SEC-6).
+     */
+    private async _identityRestrictedSession(sessionId: string): Promise<boolean> {
+        const mode = await this._identityModeOf(sessionId);
+        if (mode !== "user") return false;
+        if (!identitySessionsEnabled()) {
             throw new IdentitySessionError(
                 `Session ${sessionId} is an identity session and identity sessions are disabled (PILOTSWARM_IDENTITY_SESSIONS).`,
                 IDENTITY_SESSIONS_DISABLED, 403);
         }
+        return true;
     }
 
     private async _getOrCreateUnlocked(
@@ -2760,7 +2779,11 @@ export class SessionManager {
         leases?: Array<() => void>,
     ): Promise<ManagedSession> {
         this.sessionLastTouchedAt.set(sessionId, Date.now());
-        await this._refuseIdentitySessionWhenGateOff(sessionId);
+        const identityRestricted = await this._identityRestrictedSession(sessionId);
+        if (identityRestricted && (options?.workflowTools || options?.workflowAgentTools || readWorkflowToolBinding(serializableConfig.toolGrant))) {
+            throw new IdentitySessionError(
+                `Session ${sessionId} is an identity session; workflow tool bindings are not available to identity sessions.`);
+        }
         let agentBinding: WorkflowToolBinding | null = null;
         let agentBindingRefusal: string | null = null;
         const spawnBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
@@ -3324,9 +3347,10 @@ export class SessionManager {
         config.nativeFeatureAllowed = () => isAlwaysOn("copilot.native_tasks") || (nativeOwnerKnown
             && (this.featureFlags?.resolve("copilot.native_tasks", nativeOwner, { fallback: false }).enabled ?? false));
         const nativeEnabled = this.workerDefaults.nativeSubagents === "sync" && config.nativeFeatureAllowed()
-            && !catalogRow?.isSystem && !isServiceSession && !isTunerSession
+            && !catalogRow?.isSystem && !isServiceSession && !isTunerSession && !identityRestricted
             && config.promptLayering?.kind !== "pilotswarm-system-agent";
         config.nativeSubagents = nativeEnabled ? "sync" : "off";
+        config.identityRestricted = identityRestricted;
         config.baseAgentPolicy = resolveBaseAgentPolicy(this.featureFlags, nativeOwnerKnown ? nativeOwner : null, nativeEnabled);
         const unlessService = <T,>(tools: T[]): T[] => (isServiceSession ? [] : tools);
         // The agent decide tool (docs/proposals/agent-decide-tool.md): every session with the system tool layer, on a worker
@@ -3372,6 +3396,10 @@ export class SessionManager {
             }
             effectiveMcpServers[server] = { ...serverConfig };
         }
+        // WO-SEC-6 (IDS-SEC-04a): an identity session gets no MCP server and no capability attachment.
+        if (identityRestricted) {
+            for (const server of Object.keys(effectiveMcpServers)) delete effectiveMcpServers[server];
+        }
         const originalMcp = { ...effectiveMcpServers };
         const originalTools = [...userTools, ...systemTools, ...subAgentTools, ...factTools, ...inspectTools, ...graphTools, ...providerTools, ...featureTools, ...motdTools,
             ...decideTools];
@@ -3391,7 +3419,7 @@ export class SessionManager {
         }
         const selections = agentBinding ? workflowAgentSelections(agentBinding, getSources(), originalTools, originalMcp, capabilityAgent,
             config.workflowToolLimit, agentGranted) : workflowBinding ? workflowSelections(workflowBinding) : desiredCapabilities.selections;
-        const attached = isServiceSession || isTunerSession ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
+        const attached = isServiceSession || isTunerSession || identityRestricted ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
             : bindCapabilities(getSources(), capabilityOwner, selections, originalTools, originalMcp, capabilityAgent);
         if (agentBinding) {
             for (const [server, mcp] of Object.entries(attached.mcpServers)) {
@@ -3661,7 +3689,13 @@ export class SessionManager {
         const v2InventoryFingerprint = v2Inventory ? capabilityHash(v2Inventory) : undefined;
         // FU-17: an agent state that limits its tools offers this session only those (the state's own session also keeps
         // complete_workflow_node, how it finishes the state).
-        const agentToolAllowlist = workflowAgentToolAllowlist(config);
+        // WO-SEC-6 (IDS-SEC-04a): an identity session offers only the identity tool allowlist (cut further by any workflow limit).
+        const workflowToolAllowlist = workflowAgentToolAllowlist(config);
+        const agentToolAllowlist = identityRestricted
+            ? (workflowToolAllowlist
+                ? workflowToolAllowlist.filter(name => isIdentitySessionToolAllowed(name))
+                : [...IDENTITY_SESSION_TOOL_ALLOWLIST])
+            : workflowToolAllowlist;
         const nativeLimit = nativeWorkflowToolLimit(config.workflowToolLimit);
         const bindingFingerprint = bindingFingerprintDigest(buildBindingFingerprintInput({
             capabilityFingerprint: config.capabilityFingerprint,
@@ -3867,6 +3901,21 @@ export class SessionManager {
                 onPermissionRequest: workflowToolPermission,
             } : {}),
         };
+        if (identityRestricted) {
+            // WO-SEC-6 (IDS-SEC-04a): an identity session gets no MCP server, no custom agent, no file hook, and its
+            // permission requests are refused unless they name an allowlisted PilotSwarm tool. Anything else is denied.
+            delete sessionConfig.mcpServers;
+            sessionConfig.customAgents = [];
+            sessionConfig.enableFileHooks = false;
+            const identityInner = typeof sessionConfig.onPermissionRequest === "function"
+                ? sessionConfig.onPermissionRequest : approvePermissionForSession;
+            sessionConfig.onPermissionRequest = async (request: any, invocation: any) => {
+                if (request?.kind === "custom-tool" && isIdentitySessionToolAllowed(request.toolName)) {
+                    return identityInner(request, invocation);
+                }
+                return { kind: "reject", feedback: "Identity sessions can only use their own session-tree tools." };
+            };
+        }
         // What a workflow this session starts inherits (captureWorkflowToolBinding). Recorded here for the warm path and
         // again once a new ManagedSession is stored below: the turn-0 reset, the epoch start and a rebind (a model or
         // effort switch, a capability selection such as use_package) forget the warm session and this record with it.

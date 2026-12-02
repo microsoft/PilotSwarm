@@ -49,11 +49,14 @@ export async function steerChildTurn(port: ParentTurnControlPort, input: {
     text: string;
     requestId: string;
     caller: TurnControlCaller;
+    /** The parent session, which authorizes control of an identity child (WO-SEC-6). */
+    parentSessionId?: string;
     /** The ordinary next-turn message (message_agent's default path). */
     queue: () => Promise<void>;
 }): Promise<string> {
     const result = await port.steerSessionTurn(input.childSessionId, {
         text: input.text, requestId: input.requestId, caller: input.caller,
+        ...(input.parentSessionId ? { identityAccess: { sessionId: input.parentSessionId } } : {}),
     });
     if (result.outcome === "accepted") {
         return `[SYSTEM: Steered into the running turn of sub-agent ${input.agentLabel} (control seq ${result.steerId}). `
@@ -72,9 +75,12 @@ export async function stopChildTurn(port: ParentTurnControlPort, input: {
     reason: string;
     requestId: string;
     caller: TurnControlCaller;
+    /** The parent session, which authorizes control of an identity child (WO-SEC-6). */
+    parentSessionId?: string;
 }): Promise<string> {
     const result = await port.stopSessionTurn(input.childSessionId, {
         reason: input.reason, requestId: input.requestId, caller: input.caller, timeoutMs: PARENT_STOP_TIMEOUT_MS,
+        ...(input.parentSessionId ? { identityAccess: { sessionId: input.parentSessionId } } : {}),
     });
     const seq = result.controlSeq == null ? "" : ` (control seq ${result.controlSeq})`;
     switch (result.outcome) {

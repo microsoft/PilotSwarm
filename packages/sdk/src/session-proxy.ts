@@ -17,7 +17,7 @@ import { findCanvasApp } from "./canvas-app-catalog.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
-import { filterIdentityVisibleSessions } from "./identity-sessions.js";
+import { assertIdentityTreeAccessStrict, filterIdentityVisibleSessions } from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
@@ -3446,6 +3446,13 @@ export function registerActivities(
             opts?: { refuseSystem?: boolean },
         ): Promise<{ ok: true } | { ok: false; reason: string }> => {
             if (!catalog) return { ok: false, reason: "no session catalog on this worker" };
+            // WO-SEC-6 (IDS-SEC-04b): an identity session is reached only from its own tree; no admin bypass, and a
+            // catalog that cannot report identities refuses (fail closed).
+            try {
+                await assertIdentityTreeAccessStrict(catalog as any, input.sessionId, targetSessionId, { action: "Session control" });
+            } catch (error) {
+                return { ok: false, reason: (error as Error).message };
+            }
             const target = await catalog.getSession(targetSessionId).catch(() => null);
             const callerSession = await catalog.getSession(input.sessionId).catch(() => null);
             const me = await resolveEffectiveSpawnOwner(
@@ -3602,7 +3609,7 @@ export function registerActivities(
                         // orchestration to ask, so the row is removed directly.
                         if (targetRetired || (target && ["completed", "failed", "cancelled", "terminated"].includes(String(target.state)))) {
                             bridgeStep("manage_agent_session", "deleting the session");
-                            await sdkClient.deleteSession(targetId);
+                            await sdkClient.deleteSession(targetId, { identityAccess: { sessionId: input.sessionId } });
                             return `[SYSTEM: session ${targetId.slice(0, 8)} was already ${targetRetired ? `retired (${targetVersion})` : target!.state} and has been deleted. Reason: ${reason}]`;
                         }
                         const deleteCommand = { type: "cmd", cmd: "delete", id: `delete-mgr-${Date.now()}`, args: { reason } };
@@ -4172,6 +4179,7 @@ export function registerActivities(
                     const childSession = await sdkClient.createSession({
                         ...(childSessionIdForWorkspace ? { sessionId: childSessionIdForWorkspace } : {}),
                         parentSessionId: input.sessionId,
+                        identityAccess: { sessionId: input.sessionId },
                         nestingLevel: childNestingLevel,
                         // S2RT-F3: the budget is counted again, atomically with the creation (child-budget.ts).
                         ...spawnAgentCreationBudget(agentIsSystem, MAX_SUB_AGENTS),
@@ -4461,6 +4469,8 @@ export function registerActivities(
                         if (!descendant) throw error;
                         child = descendant;
                     }
+                    // WO-SEC-6 (IDS-SEC-04b): defense in depth; the child must share the caller's identity tree (fail closed).
+                    await assertIdentityTreeAccessStrict(catalog as any, input.sessionId, child.sessionId, { action: "message_agent" });
                     if (child.sessionKind === "workflow") {
                         return `[SYSTEM: message_agent refused — ${child.orchId} is a workflow session; it runs a workflow graph and takes no messages. `
                             + `Use cancel_agent or delete_agent to stop it.]`;
@@ -4512,6 +4522,7 @@ export function registerActivities(
                             text: args.message,
                             requestId: parentControlRequestId("steer", input.sessionId, call?.toolCallId || randomUUID()),
                             caller,
+                            parentSessionId: input.sessionId,
                             queue,
                         }));
                     }
@@ -4801,6 +4812,7 @@ export function registerActivities(
                         reason: args.reason?.trim() || "Stopped by parent agent",
                         requestId: parentControlRequestId("stop", input.sessionId, call?.toolCallId || randomUUID()),
                         caller,
+                        parentSessionId: input.sessionId,
                     }));
                 } catch (err: any) {
                     return `[SYSTEM: stop_agent_turn failed: ${err?.message || String(err)}]`;
@@ -4813,7 +4825,7 @@ export function registerActivities(
                     const childVersion = await readTargetOrchestrationVersion(sdkClient._getDuroxideClient(), child.orchId);
                     if (isRetiredSessionOrchestrationVersion(childVersion) || child.status === "completed" || child.status === "failed" || child.status === "cancelled") {
                         bridgeStep("delete_agent", "deleting the child");
-                        await sdkClient.deleteSession(child.sessionId);
+                        await sdkClient.deleteSession(child.sessionId, { identityAccess: { sessionId: input.sessionId } });
                         return `[SYSTEM: Sub-agent ${child.orchId} has been deleted.${args.reason ? ` Reason: ${args.reason}` : ""}]`;
                     }
                     const cmdId = `delete-inline-${Date.now()}`;
@@ -6964,6 +6976,19 @@ export function registerActivities(
     // System child agents with a stable agentId use a deterministic UUID.
     // Other child sessions use a random UUID.
     // Goes through the full SDK path: CMS registration + orchestration startup.
+    /**
+     * WO-SEC-6 (IDS-SEC-04b): an activity that sends to, commands, spawns under
+     * or ends another session acts for the orchestration that scheduled it. An
+     * identity session is reached only from its own tree (no admin bypass), and
+     * an identity session reaches nothing outside it. Fails closed: an unknown
+     * caller, a failed lookup or a catalog without identities refuses.
+     */
+    const assertActivityIdentityAccess = async (activityCtx: any, sdkClient: PilotSwarmClient, targetSessionId: string, action: string): Promise<string | null> => {
+        const caller = sessionIdOfInstance(activityCtx?.instanceId);
+        await assertIdentityTreeAccessStrict((sdkClient as any)._catalog, caller, targetSessionId, { action });
+        return caller;
+    };
+
     registerHandoffActivity(runtime, "spawnChildSession", async (
         activityCtx: any,
         input: { parentSessionId: string; config: SerializableSessionConfig; task: string; nestingLevel?: number; isSystem?: boolean; title?: string; agentId?: string; splash?: string; titleIsExplicit?: boolean; requiredTool?: string; workspaceChosen?: boolean; lockTitle?: boolean },
@@ -7085,10 +7110,12 @@ export function registerActivities(
             }
 
             // Create the child session via the SDK — handles CMS row + orchestration start
+            const spawnCaller = await assertActivityIdentityAccess(activityCtx, sdkClient, input.parentSessionId, "Spawn under");
             const createSessionAt = Date.now();
             const session = await sdkClient.createSession({
                 sessionId: childSessionId,
                 parentSessionId: input.parentSessionId,
+                identityAccess: { sessionId: spawnCaller },
                 nestingLevel: input.nestingLevel,
                 // S2RT-F3: a sub-agent counts toward its parent's budget, checked atomically with its creation (child-budget.ts).
                 ...spawnAgentCreationBudget(input.isSystem === true, WORKFLOW_CHILD_BUDGET_MAX),
@@ -7225,6 +7252,7 @@ export function registerActivities(
                     `Session ${input.sessionId.slice(0, 8)} is a completed terminal orchestration and cannot accept new messages.`,
                 );
             }
+            await assertActivityIdentityAccess(activityCtx, sdkClient, input.sessionId, "Send to session");
             // Enqueue directly to the orchestration's event queue. FU-9: the calling orchestration is an agent session
             // (a parent's message_agent, a child's failure report), so its prompt is an agent's, never a person's.
             const sender = agentSender(sessionIdOfInstance(activityCtx?.instanceId),
@@ -7299,6 +7327,7 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
+            const commandCaller = await assertActivityIdentityAccess(activityCtx, sdkClient, input.sessionId, "Session command");
             const orchestrationId = `session-${input.sessionId}`;
             const targetVersion = await readTargetOrchestrationVersion(
                 (sdkClient as any).duroxideClient,
@@ -7306,7 +7335,7 @@ export function registerActivities(
             );
             if (isRetiredSessionOrchestrationVersion(targetVersion)) {
                 if (input.command?.cmd === "delete") {
-                    await sdkClient.deleteSession(input.sessionId);
+                    await sdkClient.deleteSession(input.sessionId, { identityAccess: { sessionId: commandCaller } });
                     activityCtx.traceInfo(
                         `[sendCommandToSession] deleted retired session ${input.sessionId} (${targetVersion})`,
                     );
@@ -7516,6 +7545,7 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
+            await assertActivityIdentityAccess(activityCtx, sdkClient, input.sessionId, "Cancel session");
             const orchestrationId = `session-${input.sessionId}`;
             // Cancel the orchestration via duroxide
             await (sdkClient as any).duroxideClient.cancelInstance(
@@ -7554,8 +7584,9 @@ export function registerActivities(
         const sdkClient = new PilotSwarmClient(internalClientConfig());
         try {
             await startInternalClient(sdkClient);
+            const deleteCaller = await assertActivityIdentityAccess(activityCtx, sdkClient, input.sessionId, "Delete session");
             // This does both: CMS soft-delete + duroxide cancel
-            await sdkClient.deleteSession(input.sessionId);
+            await sdkClient.deleteSession(input.sessionId, { identityAccess: { sessionId: deleteCaller } });
             activityCtx.traceInfo(`[deleteSession] deleted session-${input.sessionId}`);
         } finally {
             await sdkClient.stop();
@@ -7859,6 +7890,7 @@ export function registerActivities(
             const session = await sdkClient.createSession({
                 sessionId: distillerSessionId,
                 parentSessionId: rootId,
+                identityAccess: { sessionId: input.sessionId },
                 nestingLevel: 1,
                 agentId: REGEN_DISTILLER_SERVICE_KIND,
                 ...(resolvedRef ? { model: resolvedRef } : {}),

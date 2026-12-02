@@ -238,7 +238,7 @@ test("in-agent model summaries hide foreign personal providers", async () => {
         personal("bob-ghcp", "github-copilot", { kind: "githubToken", value: "bob-key" }),
     ], "team-azure:gpt-5.4");
     const manager = new SessionManager(undefined, null, { modelProviders: registry });
-    manager.setSessionCatalog({
+    manager.setSessionCatalog({ getSessionIdentity: async () => null,
         getSession: async (sessionId) => sessionId === "system"
             ? { sessionId, isSystem: true, owner: null }
             : { sessionId, isSystem: false, owner: { provider: "test", subject: "alice" } },

@@ -287,7 +287,7 @@ test("publishing a private shadow does not change an existing shared-package pin
 
 test("prompt-layer telemetry records the same private copy as the actual composed prompt", async t => {
     const h = fixture(t);
-    h.manager.setSessionCatalog({
+    h.manager.setSessionCatalog({ getSessionIdentity: async () => null,
         getSession: async () => ({ owner: ALICE }),
         recordEvents: async (_id, events) => { h.events.push(...events); },
     });
@@ -519,6 +519,7 @@ for (const source of ["published", "static"]) {
         const catalog = {
             createSession: async (id, row) => records.set(id, { sessionId: id, state: "pending", ...row }),
             getSession: async id => records.get(id) ?? null,
+            getSessionIdentity: async () => null,
             getSessionCreationConfig: async id => records.get(id)?.creationConfig ?? null,
             updateSession: async () => {},
         };

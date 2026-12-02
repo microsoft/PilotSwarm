@@ -88,7 +88,7 @@ const root = {
 const managerForSpawn = () => {
     const manager = new SessionManager(undefined, null, { getCapabilitySources: () => [source] });
     manager.captureWorkflowToolBinding = async () => structuredClone(root);
-    manager.setSessionCatalog({ getSession: async id => ({ sessionId: id, owner, state: "idle" }) });
+    manager.setSessionCatalog({ getSessionIdentity: async () => null, getSession: async id => ({ sessionId: id, owner, state: "idle" }) });
     return manager;
 };
 
@@ -122,7 +122,7 @@ test("spawn ceilings inherit, none is empty, and a startup requirement outside t
 test("ownerless and system spawns retain their baseline and ceiling, without inventing capability authority", async () => {
     for (const isSystem of [false, true]) {
         const manager = managerForSpawn();
-        manager.setSessionCatalog({ getSession: async id => ({ sessionId: id, owner: null, isSystem }) });
+        manager.setSessionCatalog({ getSessionIdentity: async () => null, getSession: async id => ({ sessionId: id, owner: null, isSystem }) });
         manager.captureWorkflowToolBinding = async () => { throw new Error("Must not capture ownerless authority"); };
         for (const grant of [undefined, "all", "none"]) {
             assert.deepEqual(await manager.captureSpawnTools("parent", {}, grant, ["read_facts"], null), { toolCeiling: ["read_facts"] });
@@ -206,7 +206,7 @@ test("a spawned grant survives parent completion, but rejects recorded binding t
         child: { sessionId: "child", parentSessionId: "parent", owner } };
     let recorded = binding;
     const manager = managerForSpawn();
-    manager.setSessionCatalog({ getSession: async id => rows[id] ?? null, getSessionCreationConfig: async () => ({ toolGrant: recorded }) });
+    manager.setSessionCatalog({ getSessionIdentity: async () => null, getSession: async id => rows[id] ?? null, getSessionCreationConfig: async () => ({ toolGrant: recorded }) });
     await manager.authorizeWorkflowTools("child", binding, "pkg_tool", false, true);
     recorded = { ...binding, tools: [] };
     // Warm handles compare input with their immutable record; cold handles authenticate the stored record again.
@@ -227,7 +227,7 @@ test("a child hands down its held pinned revision rather than a later active pac
             labels: { packagePins: {}, toolSources: captured.toolSources ?? { pkg_tool: "pkg" } },
         }),
     });
-    manager.setSessionCatalog({
+    manager.setSessionCatalog({ getSessionIdentity: async () => null,
         getSession: async id => ({ sessionId: id, owner, parentSessionId: id === "parent" ? "grandparent" : null }),
         getSessionCreationConfig: async id => id === "parent" ? { toolGrant: childGrant } : {},
         getSessionCapabilities: async () => ({ revision: 0, selections: [] }),
@@ -265,7 +265,7 @@ test("an opened ordinary child executes its pinned foreign handler after republi
     }, home);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }),
         storeFact: async () => ({ stored: true }), deleteFact: async () => ({ deleted: true }) });
-    manager.setSessionCatalog({
+    manager.setSessionCatalog({ getSessionIdentity: async () => null,
         getSession: async id => ({ sessionId: id, owner, parentSessionId: id === "child" ? "parent" : null }),
         getSessionCreationConfig: async () => ({ toolGrant: binding }),
         getSessionCapabilities: async () => ({ revision: 0, selections: [] }),
@@ -342,7 +342,7 @@ test("a Workflow step hands down only its scoped pinned capabilities and its own
     } } }) });
     manager.workflowParentConfigs.set("step", {});
     manager.sessionConfigs.set("step", { workflowToolLimit: ["pkg_tool"] });
-    manager.setSessionCatalog({
+    manager.setSessionCatalog({ getSessionIdentity: async () => null,
         getSession: async id => ({ sessionId: id, owner }),
         getSessionCapabilities: async () => ({ revision: 0, selections: [] }),
     });

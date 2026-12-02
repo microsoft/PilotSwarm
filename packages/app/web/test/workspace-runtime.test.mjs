@@ -39,8 +39,9 @@ test("workspace files and canvas-ws: the session's owner only, admins included, 
     runtime.start = async () => {};
     const owner = { provider: "dev", subject: "alice" };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            rootSessionId: sessionId,
+            identityMode: "managed", rootSessionId: sessionId,
             isSystem: false,
             visibility: sessionId === "shared" ? "shared_write" : "private",
             owner: { ...owner, displayName: "Alice" },

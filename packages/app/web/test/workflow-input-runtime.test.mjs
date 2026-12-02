@@ -28,8 +28,9 @@ function runtimeWith() {
     runtime.authz = { ...runtime.authz, enforce: true };
     const owner = { provider: "dev", subject: "alice" };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            rootSessionId: "P", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "managed", rootSessionId: "P", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         getWorkflowInputPolicy: async (sessionId) => (sessionId === "child"
@@ -104,8 +105,9 @@ function inputRuntimeWith() {
         return { ok: true, method };
     };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            rootSessionId: "root-1", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "managed", rootSessionId: "root-1", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         getWorkflowInputPolicy: async (sessionId) => { policyReads.push(sessionId); return sessionId === "child" ? SECRET_DENIED : SECRET_OPEN; },

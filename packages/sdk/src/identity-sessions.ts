@@ -142,6 +142,119 @@ export function rethrowIdentityError(error: unknown): never {
     throw error;
 }
 
+/** A transport or catalog that cannot enforce identity isolation (WO-SEC-6, IDS-SEC-06a). */
+export const IDENTITY_TRANSPORT_INCOMPATIBLE = "IDENTITY_TRANSPORT_INCOMPATIBLE";
+
+/**
+ * The only tools an identity session can call (WO-SEC-6, IDS-SEC-04a). Every
+ * one acts inside the session's own tree and runs no external effect with the
+ * stamp's credentials. Anything not listed is denied: CLI built-ins (shell,
+ * files, web), MCP servers, native tasks, artifacts, cross-session messages,
+ * shared/curated knowledge, packages, workspaces and every other tool.
+ */
+export const IDENTITY_SESSION_TOOL_ALLOWLIST: readonly string[] = Object.freeze([
+    "wait", "wait_on_worker", "cron", "cron_at", "ask_user", "report_cycle",
+    "draw_canvas", "update_canvas", "read_canvas", "show_canvas", "canvas_kv",
+    "store_fact", "read_facts", "delete_fact",
+    "spawn_agent", "message_agent", "check_agents", "wait_for_agents",
+    "complete_agent", "cancel_agent", "delete_agent", "stop_agent_turn", "read_agent_events",
+]);
+
+export function isIdentitySessionToolAllowed(toolName: string | null | undefined): boolean {
+    return typeof toolName === "string" && IDENTITY_SESSION_TOOL_ALLOWLIST.includes(toolName);
+}
+
+/**
+ * Fail-closed tree rule for effectful contact paths (manager bridge,
+ * activities, spawn-under). Same rule as assertIdentityTreeAccess, but a
+ * catalog that cannot report identities, a failed lookup, or an unknown caller
+ * refuses instead of allowing.
+ */
+export async function assertIdentityTreeAccessStrict(
+    catalog: SessionIdentityCatalog | null | undefined,
+    callerSessionId: string | null | undefined,
+    targetSessionId: string,
+    opts?: { action?: string },
+): Promise<void> {
+    const action = opts?.action || "Access";
+    if (!catalog || typeof catalog.getSessionIdentity !== "function") {
+        throw new IdentitySessionError(
+            `${action} refused: the session catalog cannot report session identities.`, IDENTITY_TRANSPORT_INCOMPATIBLE);
+    }
+    if (!targetSessionId) return;
+    if (callerSessionId && callerSessionId === targetSessionId) return;
+    let target: SessionIdentity | null;
+    let caller: SessionIdentity | null;
+    try {
+        target = await catalog.getSessionIdentity(targetSessionId);
+        caller = callerSessionId ? await catalog.getSessionIdentity(callerSessionId) : null;
+    } catch {
+        throw new IdentitySessionError(`${action} refused: the session identity lookup failed.`);
+    }
+    if (!target) return;
+    const targetIsIdentity = target.mode === "user";
+    const callerIsIdentity = caller?.mode === "user";
+    if (!targetIsIdentity && !callerIsIdentity) return;
+    if (caller && callerSessionId && treeRoot(caller, callerSessionId) === treeRoot(target, targetSessionId)) return;
+    if (targetIsIdentity) {
+        throw new IdentitySessionError(
+            `${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
+    }
+    throw new IdentitySessionError(
+        `${action} refused: session ${callerSessionId} is an identity session; it cannot reach sessions outside its own tree.`);
+}
+
+/**
+ * Trusted authorization context for the direct SDK contact paths
+ * (PilotSwarmManagementClient). Sender attribution is not authorization: a
+ * caller that wants to reach an identity session must pass this explicitly,
+ * after it has authenticated the owner (`owner`) or established that it acts
+ * from a session of the same tree (`sessionId`).
+ */
+export interface IdentityAccess {
+    owner?: { provider?: string | null; subject?: string | null } | null;
+    sessionId?: string | null;
+}
+
+/**
+ * Refuse a direct SDK contact with an identity session unless `access` names
+ * its owner or a session of its own tree. A catalog that cannot report
+ * identities, or a failed lookup, refuses.
+ */
+export async function assertIdentityContactAllowed(
+    catalog: SessionIdentityCatalog | null | undefined,
+    targetSessionId: string,
+    access: IdentityAccess | null | undefined,
+    opts?: { action?: string },
+): Promise<void> {
+    const action = opts?.action || "Access";
+    if (!catalog || typeof catalog.getSessionIdentity !== "function") {
+        throw new IdentitySessionError(
+            `${action} refused: the session catalog cannot report session identities.`, IDENTITY_TRANSPORT_INCOMPATIBLE);
+    }
+    let target: SessionIdentity | null;
+    try {
+        target = await catalog.getSessionIdentity(targetSessionId);
+    } catch {
+        throw new IdentitySessionError(`${action} refused: the session identity lookup failed.`);
+    }
+    if (!target || target.mode !== "user") return;
+    if (access?.owner && principalMatchesIdentity(target, access.owner)) return;
+    const viaSession = typeof access?.sessionId === "string" ? access.sessionId : "";
+    if (viaSession) {
+        if (viaSession === targetSessionId) return;
+        let via: SessionIdentity | null = null;
+        try {
+            via = await catalog.getSessionIdentity(viaSession);
+        } catch {
+            via = null;
+        }
+        if (via?.mode === "user" && treeRoot(via, viaSession) === treeRoot(target, targetSessionId)) return;
+    }
+    throw new IdentitySessionError(
+        `${action} refused: session ${targetSessionId} is an identity session; only its owner can reach it.`);
+}
+
 /** Transaction-local request the 0106 triggers read (fields joined by chr(31)). */
 export const IDENTITY_REQUEST_GUC = "pilotswarm.identity_request";
 

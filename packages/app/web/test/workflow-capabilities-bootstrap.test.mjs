@@ -40,6 +40,7 @@ async function bootstrapHarness({ config, getter = true } = {}) {
     const mgmt = {
         _ensureStarted() {},
         _catalog: {
+            getSessionIdentity: async () => null,
             // A Workflow "wf1" outside every agent step (a person's command reads its definition and lineage).
             workflowStore: () => ({ readDefinition: async (id) => (id === "wf1" ? { parentSessionId: "p1" } : null), readWorkflowLineage: async () => null }),
             getSession: async (sessionId) => ({ sessionId, sessionKind: "workflow", deletedAt: null }),

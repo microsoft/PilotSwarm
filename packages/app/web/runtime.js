@@ -1,5 +1,5 @@
 import { NodeSdkTransport } from "pilotswarm/host";
-import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView } from "pilotswarm-sdk";
+import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE } from "pilotswarm-sdk";
 import { adminCanAccessResource, adminCapabilities, ADMIN_SCOPE_POLICY_VERSION, getOperation, isOwnerOnlyArtifact, normalizeCanvasSlot, CANVAS_SLOT_ERROR } from "pilotswarm-sdk/api";
 import { projectFleetAccounting, projectUserAccounting, projectAgentWorkerState, projectWorker } from "pilotswarm-sdk/api";
 import {
@@ -123,6 +123,12 @@ function normalizeTopEventEmitterOptions(params) {
         since,
         limit: clampInteger(params.limit, 20, 1, 100),
     };
+}
+
+/** WO-SEC-6 (IDS-SEC-06a): this transport cannot enforce identity isolation, so session calls are refused. */
+function identityTransportIncompatibleError() {
+    return new IdentitySessionError(
+        "Refused: this portal's transport cannot enforce identity-session isolation.", IDENTITY_TRANSPORT_INCOMPATIBLE, 503);
 }
 
 function normalizeSessionOwner(authContext) {
@@ -474,12 +480,34 @@ export class PortalRuntime {
         return typeof this.transport.getSessionAccess === "function";
     }
 
+    /**
+     * Identity sessions (WO-SEC-6, IDS-SEC-06a): whether the transport can
+     * enforce identity isolation — an access snapshot API and an identity
+     * lookup. A transport without both is refused for every session-targeted
+     * call, whatever the create flag says: identity rows may already exist.
+     */
+    _identityTransportCompatible() {
+        const transport = this.transport;
+        return typeof transport?.getSessionAccess === "function"
+            && (typeof transport?.getSessionIdentities === "function" || typeof transport?.mgmt?.getSessionIdentities === "function");
+    }
+
+    _assertIdentityTransportCompatible() {
+        if (!this._identityTransportCompatible()) throw identityTransportIncompatibleError();
+    }
+
     async _getAccessSnapshot(sessionId, owner) {
-        if (!sessionId || !this._accessSnapshotSupported()) return null;
-        return this.transport.getSessionAccess(String(sessionId), {
+        if (!sessionId) return null;
+        this._assertIdentityTransportCompatible();
+        const snapshot = await this.transport.getSessionAccess(String(sessionId), {
             provider: owner?.provider ?? "",
             subject: owner?.subject ?? "",
         });
+        // A snapshot that does not say whether the row is an identity row cannot gate one.
+        if (snapshot && snapshot.identityMode !== "user" && snapshot.identityMode !== "managed") {
+            throw identityTransportIncompatibleError();
+        }
+        return snapshot;
     }
 
     async _gateSession(method, accessClass, sessionId, authContext, { owner, isAdmin, enforce = false }) {
@@ -558,7 +586,7 @@ export class PortalRuntime {
      * (fail closed). Returns the snapshot.
      */
     async _assertIdentityReachable(sessionId, owner) {
-        if (sessionId == null || String(sessionId).trim() === "" || !this._accessSnapshotSupported()) return null;
+        if (sessionId == null || String(sessionId).trim() === "") return null;
         const snapshot = await this._getAccessSnapshot(String(sessionId).trim(), owner);
         if (snapshot?.identityMode === "user" && snapshot.viewerIsIdentityOwner !== true) throw notFoundError();
         return snapshot;
@@ -577,7 +605,7 @@ export class PortalRuntime {
             : typeof transport?.mgmt?.getSessionIdentities === "function"
                 ? (list) => transport.mgmt.getSessionIdentities(list)
                 : null;
-        if (!lookup) return null;
+        if (!lookup) throw identityTransportIncompatibleError();
         if (unique.length === 0) return new Map();
         const result = await lookup(unique);
         return result instanceof Map ? result : new Map(Object.entries(result || {}));
@@ -585,6 +613,7 @@ export class PortalRuntime {
 
     /** Identity sessions (S1): drop session rows bound to another identity (admins included). */
     _filterIdentityRows(result, owner) {
+        this._assertIdentityTransportCompatible();
         const keep = (row) => row?.identityMode !== "user" || identityOwnedBy(row.identityOwner || row.identity, owner);
         if (Array.isArray(result)) return result.filter(keep);
         if (result && Array.isArray(result.sessions)) return { ...result, sessions: result.sessions.filter(keep) };
@@ -597,7 +626,6 @@ export class PortalRuntime {
         if (!facts || facts.length === 0) return result;
         const sessionOf = (f) => factSessionId(f);
         const identities = await this._sessionIdentities(facts.map(sessionOf));
-        if (!identities) return result;
         const kept = facts.filter((f) => {
             const sid = sessionOf(f);
             const identity = sid ? identities.get(sid) : null;
@@ -903,6 +931,9 @@ export class PortalRuntime {
         await this.start();
         const safeParams = normalizeParams(params);
         const owner = normalizeSessionOwner(authContext);
+        // WO-SEC-6 (IDS-SEC-04b): the only authority that reaches an identity session from the portal is the
+        // authenticated caller as its owner. Server-stamped after any client options; admin role adds nothing.
+        const identityAccess = { owner: owner ? { provider: owner.provider, subject: owner.subject } : null };
         // Privileged when admin-role, or no-auth ("anonymous" = full access on a
         // trusted deployment). Non-admin facts reads are restricted to shared
         // visibility so a plain caller cannot read another session's private facts.
@@ -1103,7 +1134,7 @@ export class PortalRuntime {
                 // The session the command comes from, when the caller names one: a definition operation from inside a Workflow
                 // is refused (review SF-2).
                 return this.transport.updateWorkflow(safeParams.sessionId, safeParams.command,
-                    { principal: owner ? { provider: owner.provider, subject: owner.subject } : null,
+                    { principal: owner ? { provider: owner.provider, subject: owner.subject } : null, identityAccess,
                         ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}) });
             case "sendWorkflowInput": {
                 const input = {
@@ -1115,7 +1146,7 @@ export class PortalRuntime {
                     ...(safeParams.runId !== undefined ? { runId: safeParams.runId } : {}),
                 };
                 return this.transport.sendWorkflowInput(safeParams.sessionId, input,
-                    { principal: owner ? { provider: owner.provider, subject: owner.subject } : null,
+                    { principal: owner ? { provider: owner.provider, subject: owner.subject } : null, identityAccess,
                         ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}) });
             }
             // Session workspaces: the wait for the answer holds this request,
@@ -1124,12 +1155,12 @@ export class PortalRuntime {
                 return this.transport.setSessionWorkspace(
                     safeParams.sessionId,
                     { expectedRevision: safeParams.expectedRevision, workspace: safeParams.workspace ?? null },
-                    { ...(safeParams.options || {}), timeoutMs: clampInteger(safeParams.options?.timeoutMs, 120_000, 1_000, 300_000) },
+                    { ...(safeParams.options || {}), identityAccess, timeoutMs: clampInteger(safeParams.options?.timeoutMs, 120_000, 1_000, 300_000) },
                 );
             case "retrySessionWorkspace":
                 return this.transport.retrySessionWorkspace(
                     safeParams.sessionId,
-                    { ...(safeParams.options || {}), timeoutMs: clampInteger(safeParams.options?.timeoutMs, 60_000, 1_000, 300_000) },
+                    { ...(safeParams.options || {}), identityAccess, timeoutMs: clampInteger(safeParams.options?.timeoutMs, 60_000, 1_000, 300_000) },
                 );
             // Workspace files (the Workspace pane): the session's owner only
             // (session:files); the files are on this portal's own mount.
@@ -1140,7 +1171,7 @@ export class PortalRuntime {
             case "canvasWorkspace":
                 return this.transport.canvasWorkspace(safeParams.sessionId, safeParams.slot, safeParams.call || {});
             case "regenerateSession":
-                return this.transport.regenerateSession(safeParams.sessionId, safeParams.options || {});
+                return this.transport.regenerateSession(safeParams.sessionId, { ...(safeParams.options || {}), identityAccess });
             case "getSessionTokensByModel":
                 return this.transport.getSessionTokensByModel(safeParams.sessionId);
             case "getSessionTreeStats":
@@ -1559,17 +1590,20 @@ export class PortalRuntime {
                     ...(safeParams.options && typeof safeParams.options === "object" ? safeParams.options : {}),
                     // Server-stamped; a client-supplied options.sender is overwritten.
                     sender: this._buildSender(authContext, gate.snapshot, { isAdmin, origin: safeParams.options?.origin }),
+                    identityAccess,
                 });
             }
             case "sendAnswer":
                 return this.transport.sendAnswer(safeParams.sessionId, safeParams.answer, {
                     ...(safeParams.options?.expectedQuestion !== undefined ? { expectedQuestion: safeParams.options.expectedQuestion } : {}),
                     sender: this._buildSender(authContext, gate.snapshot, { isAdmin }),
+                    identityAccess,
                 });
             case "sendSessionEvent":
                 // F-FU9-2: server-stamped as for sendMessage; a sender inside the event's data is dropped (client.ts sendEvent).
                 return this.transport.sendSessionEvent(safeParams.sessionId, safeParams.eventName, safeParams.data, {
                     sender: this._buildSender(authContext, gate.snapshot, { isAdmin }),
+                    identityAccess,
                 });
 
             // ── Session sharing (security model) ────────────────────────
@@ -1693,25 +1727,25 @@ export class PortalRuntime {
             case "getLatestResponse":
                 return this.transport.getLatestResponse(safeParams.sessionId);
             case "cancelPendingMessage":
-                return this.transport.cancelPendingMessage(safeParams.sessionId, safeParams.clientMessageIds);
+                return this.transport.cancelPendingMessage(safeParams.sessionId, safeParams.clientMessageIds, { identityAccess });
             case "renameSession":
                 // The caller's own view of the agent catalog: another user's
                 // private package must never shape this session's title.
-                return this.transport.renameSession(safeParams.sessionId, safeParams.title, { viewer: owner, isAdmin: resourceAdmin });
+                return this.transport.renameSession(safeParams.sessionId, safeParams.title, { viewer: owner, isAdmin: resourceAdmin, identityAccess });
             case "cancelSession":
-                return this.transport.cancelSession(safeParams.sessionId);
+                return this.transport.cancelSession(safeParams.sessionId, { identityAccess });
             case "cancelSessionGroup":
                 return this.transport.cancelSessionGroup(safeParams.groupId, safeParams.reason);
             case "completeSession":
-                return this.transport.completeSession(safeParams.sessionId, safeParams.reason);
+                return this.transport.completeSession(safeParams.sessionId, safeParams.reason, { identityAccess });
             case "completeSessionGroup":
                 return this.transport.completeSessionGroup(safeParams.groupId, safeParams.options || {});
             case "deleteSession":
-                return this.transport.deleteSession(safeParams.sessionId);
+                return this.transport.deleteSession(safeParams.sessionId, { identityAccess });
             case "restartSystemSession":
                 return this.transport.restartSystemSession(safeParams.agentIdOrSessionId, safeParams.options || {});
             case "setSessionModel":
-                return this.transport.setSessionModel(safeParams.sessionId, safeParams.options || {});
+                return this.transport.setSessionModel(safeParams.sessionId, { ...(safeParams.options || {}), identityAccess });
             case "stopSessionTurn":
             case "steerSessionTurn":
                 // Server-stamped caller (P18): the sender and the viewer that
@@ -1723,6 +1757,7 @@ export class PortalRuntime {
                         sender: this._buildSender(authContext, gate.snapshot, { isAdmin, origin: safeParams.options?.origin }),
                         viewer: { principal: owner, isAdmin },
                     },
+                    identityAccess,
                 });
             case "deleteSessionGroup":
                 return this.transport.deleteSessionGroup(safeParams.groupId);
@@ -2149,11 +2184,13 @@ export class PortalRuntime {
         const token = String(rawToken || "").trim();
         if (!token || token.length > 512) return null;
         if (typeof this.transport.resolveCanvasShareTokenHash !== "function") return null;
+        if (!this._identityTransportCompatible()) return null;
         const { createHash } = await import("node:crypto");
         const hash = createHash("sha256").update(token, "utf8").digest("hex");
         try {
             const scope = await this.transport.resolveCanvasShareTokenHash(hash);
-            if (!scope?.sessionId) return scope ?? null;
+            // A scope that names no session cannot be checked for identity: a dead link.
+            if (!scope?.sessionId) return null;
             // Identity sessions (S1) have no public links; a failed lookup is a dead link (fail closed).
             const identities = await this._sessionIdentities([String(scope.sessionId)]);
             if (identities?.get(String(scope.sessionId))?.mode === "user") return null;
