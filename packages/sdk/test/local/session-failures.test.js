@@ -19,10 +19,13 @@ import { dirname, join } from "node:path";
 import { rmSync } from "node:fs";
 
 const TIMEOUT = 180_000;
-// The first turn after worker A stops runs on worker B only after A's duroxide
-// locks expire, because a graceful stop does not release them: the session lock
-// (30 s by default) and, if A stopped during an orchestration turn, that turn's
-// lock (60 s here). The deadline covers that wait plus the replayed model turn.
+// The first turn after worker A stops runs on worker B only after duroxide locks
+// A still holds expire: the session lock A owned (duroxide's 30 s default;
+// microsoft/duroxide#84) and, if a message for the session reached A while it
+// was stopping, an orchestration lock A's dispatcher claimed but never received
+// (orchestratorLockTimeoutMs, PilotSwarm's 60 s default; microsoft/duroxide#83).
+// This deadline is a generous ceiling for that wait plus the replayed turn, not
+// a latency check. Lower it once those issues are fixed.
 const HANDOFF_TURN_TIMEOUT = TIMEOUT;
 const getEnv = useSuiteEnv(import.meta.url);
 
@@ -258,11 +261,13 @@ async function testLiveSessionLossRecoversFromWarmState(env) {
 describe("Failed Session Handling", () => {
     beforeAll(async () => { await preflightChecks(); });
 
-    it("recovers missing resumable-state sessions via lossy replay", { timeout: TIMEOUT * 2 }, async () => {
+    // Room for the first turn, A's stop and the hand-off deadline, so a stalled
+    // hand-off fails with its recovery diagnostics, not a runner timeout.
+    it("recovers missing resumable-state sessions via lossy replay", { timeout: TIMEOUT * 3 }, async () => {
         await testMissingStateRecoversViaLossyReplay(getEnv());
     });
 
-    it("keeps recovered sessions usable for future messages", { timeout: TIMEOUT * 2 }, async () => {
+    it("keeps recovered sessions usable for future messages", { timeout: TIMEOUT * 3 }, async () => {
         await testRecoveredSessionsAcceptFutureMessages(getEnv());
     });
 
