@@ -282,7 +282,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness a
         expect(await storeTableExists(p.f), "initialize does not recreate the table").toBe(false);
         const row = await readiness(p.f, p.c);
         expect(row?.state).toBe("failed");
-        expect(row?.last_error).toBe("store identity missing");
+        expect(row?.last_error).toBe("store identity not bound to this server (missing)");
         expect(await admission(p.catalog) ?? "").toContain(CODE);
         expect(String((await createIdentity(p.catalog, "l3"))?.message)).toContain(CODE);
         await expectBlocked(p.reads(p.store), p.K, "after a retry");
