@@ -104,18 +104,13 @@ export function validateMigrationEntries(migrations: MigrationEntry[]): void {
  * @param schema    - target schema name (e.g. "copilot_sessions", "pilotswarm_facts")
  * @param migrations - ordered list of migrations to apply
  * @param lockSeed  - unique seed per system so different schemas don't block each other
- * @param opts.afterCreate - SQL run once, under the migration lock, after the migrations of a
- *                   schema that had none applied (this call created it). Errors propagate.
- * @returns `created`: TRUE when this call applied migrations to a schema that had none.
  */
 export async function runMigrations(
     pool: any,
     schema: string,
     migrations: MigrationEntry[],
     lockSeed: number,
-    opts: { afterCreate?: string } = {},
-): Promise<{ created: boolean }> {
-    let created = false;
+): Promise<void> {
     validateMigrationEntries(migrations);
     const lockKey = hashSchemaName(schema, lockSeed);
     const client = await pool.connect();
@@ -155,28 +150,21 @@ export async function runMigrations(
             }
         };
 
+        await client.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
+
         const migrationsTable = `"${schema}".schema_migrations`;
-        // WO-SEC-16: a runtime role without CREATE on the database (identity sessions require
-        // one) must start against an already-migrated schema; PostgreSQL checks CREATE even for
-        // IF NOT EXISTS, so skip both statements when the bookkeeping table already exists.
-        const { rows: present } = await client.query(
-            "SELECT to_regclass($1) IS NOT NULL AS present", [migrationsTable]);
-        if (present?.[0]?.present !== true) {
-            await client.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
-            await client.query(`
-                CREATE TABLE IF NOT EXISTS ${migrationsTable} (
-                    version     TEXT PRIMARY KEY,
-                    name        TEXT NOT NULL,
-                    applied_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-                )
-            `);
-        }
+        await client.query(`
+            CREATE TABLE IF NOT EXISTS ${migrationsTable} (
+                version     TEXT PRIMARY KEY,
+                name        TEXT NOT NULL,
+                applied_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        `);
 
         const { rows: applied } = await client.query(
             `SELECT version FROM ${migrationsTable} ORDER BY version`,
         );
         const appliedSet = new Set(applied.map((r: any) => r.version));
-        const fresh = appliedSet.size === 0 && migrations.length > 0;
 
         for (const migration of migrations) {
             if (appliedSet.has(migration.version)) continue;
@@ -219,13 +207,6 @@ export async function runMigrations(
             }
             await restoreSettings();
         }
-        if (fresh) {
-            if (opts.afterCreate) {
-                await client.query(opts.afterCreate);
-                await restoreSettings();
-            }
-            created = true;
-        }
     } finally {
         if (unusable === null && restoreSettings) {
             await restoreSettings().catch((error: unknown) => { unusable = error; });
@@ -236,7 +217,6 @@ export async function runMigrations(
         // node-postgres: release(error) closes the connection instead of returning it to the pool.
         client.release(unusable === null ? undefined : (unusable instanceof Error ? unusable : new Error(String(unusable))));
     }
-    return { created };
 }
 
 /** Stable 32-bit hash of a schema name combined with a per-system seed. */

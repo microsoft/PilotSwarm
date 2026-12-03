@@ -82,7 +82,7 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
-import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identityCatalogPair, identityFactsDurableRefusal, identitySessionsDisabledReason, isIdentityFactsDisabledTool, isIdentitySessionToolAllowed, IDENTITY_SESSION_CREDENTIAL_TOOLS } from "./identity-sessions.js";
+import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, isIdentityFactsDisabledTool, isIdentitySessionToolAllowed, IDENTITY_SESSION_CREDENTIAL_TOOLS } from "./identity-sessions.js";
 
 /** WO-DEV-18: a facts-off tool an identity session is offered only so that a call refuses with IDENTITY_FACTS_DISABLED. */
 function offeredAsFactsRefusal(name: unknown): boolean {
@@ -2763,30 +2763,18 @@ export class SessionManager {
     /**
      * Identity sessions: with PILOTSWARM_IDENTITY_SESSIONS off, an existing
      * identity session does not run. WO-SEC-7: nor does it run when the
-     * platform uses managed identity (Entra) database auth or a facts store
-     * outside the catalog's database (env, or as the catalog reports it).
-     * WO-SEC-10: nor while a facts store in this process is not durably
-     * identity-ready (facts 0016, checked fresh here). WO-SEC-11: positive
-     * readiness is required for the session catalog's own pair (facts 0017).
+     * platform uses managed identity (Entra) database auth (env, or as the
+     * catalog reports it).
      * Returns true for an identity session (which then runs only the identity
      * tool allowlist, WO-SEC-6).
      */
     private async _identityRestrictedSession(sessionId: string): Promise<boolean> {
         const mode = await this._identityModeOf(sessionId);
         if (mode !== "user") return false;
-        // WO-SEC-10: refresh the durable facts identity readiness of this process's facts stores first.
-        // WO-SEC-11: and act on it for the session catalog's pair (platform/flag refusal first).
-        // WO-SEC-12 / WO-SEC-13: for the session catalog's full pair (live store id, bound facts schema, CMS schema).
-        const factsRefusal = await identityFactsDurableRefusal(await identityCatalogPair(this.sessionCatalog));
         const disabled = identitySessionsDisabledReason(process.env, { catalog: this.sessionCatalog });
         if (disabled) {
             throw new IdentitySessionError(
                 `Session ${sessionId} is an identity session and ${disabled}.`,
-                IDENTITY_SESSIONS_DISABLED, 403);
-        }
-        if (factsRefusal) {
-            throw new IdentitySessionError(
-                `Session ${sessionId} is an identity session and identity sessions are disabled: ${factsRefusal}.`,
                 IDENTITY_SESSIONS_DISABLED, 403);
         }
         return true;
@@ -6074,8 +6062,6 @@ export class SessionManager {
             agentIdentity: opts.agentIdentity,
             isCrawler: opts.isCrawler,
             agentId: opts.agentIdentity,
-            // IDS-SEC-08: the crawl queue and its backlog never carry identity facts.
-            catalog: this.sessionCatalog ?? null,
             // Graph reads use the SAME lineage visibility as read_facts. The
             // tuner branch inside createGraphTools forces unrestricted; for
             // everyone else this resolves their granted lineage sessions.

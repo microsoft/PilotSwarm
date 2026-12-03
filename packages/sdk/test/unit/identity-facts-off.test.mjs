@@ -38,7 +38,6 @@ const identityOf = (id) => {
 const rowOf = (id) => (ROWS[id] ? { sessionId: id, owner: ROWS[id].owner, rootSessionId: ROWS[id].root, state: "running", status: "running", isSystem: false } : null);
 const catalog = () => ({
     cmsSchema: "cms_off",
-    identityPairKey: async () => ({ storeId: "store_off", factsSchema: "fx_off", cmsSchema: "cms_off" }),
     getSessionIdentity: async (id) => identityOf(id),
     getSessionIdentities: async (ids) => new Map(ids.filter((id) => ROWS[id]).map((id) => [id, identityOf(id)])),
     getSession: async (id) => rowOf(id),
@@ -171,14 +170,7 @@ function managerFixture(t) {
         deleteSession: async () => {},
     });
     manager.setSessionCatalog(catalog());
-    // Readiness fake for the base admission path (removed with the fact-only hardening).
-    const readySource = {
-        identityPair: () => ({ factsSchema: "fx_off", cmsSchema: "cms_off" }),
-        identityReadiness: async () => ({ ready: true, reason: null, storeId: "store_off" }),
-    };
-    identitySessions.registerIdentityReadinessSource?.(readySource);
     t.after(async () => {
-        identitySessions.unregisterIdentityReadinessSource?.(readySource);
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         fs.rmSync(home, { recursive: true, force: true });
     });

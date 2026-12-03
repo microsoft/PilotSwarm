@@ -151,28 +151,7 @@ export {
     isIdentitySessionToolAllowed,
     assertIdentityTreeAccessStrict,
     assertIdentityContactAllowed,
-    IDENTITY_FACTS_STORE_COPIED,
-    IDENTITY_FACTS_STORE_UNBOUND,
-    IDENTITY_FACTS_CATALOG_UNBOUND,
-    IDENTITY_ADMIN_REQUIRED,
-    IDENTITY_FACTS_STORE_PIN_MISSING,
-    IDENTITY_FACTS_STORE_PIN_MISMATCH,
-    IDENTITY_FACTS_STORE_PIN_ENV,
-    IDENTITY_FACTS_DEPLOYMENT_UNSET,
-    IDENTITY_FACTS_DEPLOYMENT_MISMATCH,
-    IDENTITY_FACTS_STORE_UNCLASSIFIED,
-    IDENTITY_CMS_ROLE_PRIVILEGED,
-    IDENTITY_CMS_RUNTIME_ROLE,
-    identityFactsStorePinRefusal,
 } from "./identity-sessions.js";
-export {
-    rotateIdentityFactsStore,
-    identityFactsStorePin,
-    setIdentityFactsDeployment,
-    reconcileIdentityFacts,
-    classifyIdentityFactsNeverHeld,
-} from "./identity-store-rotation.js";
-export type { IdentityStoreRotationResult, IdentityStoreRotationOptions } from "./identity-store-rotation.js";
 export type { SessionIdentity, SessionIdentityMode, SessionIdentityCatalog, IdentityAccess } from "./identity-sessions.js";
 export {
     USER_AUTH_NOT_IMPLEMENTED,

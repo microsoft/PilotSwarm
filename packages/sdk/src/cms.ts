@@ -23,17 +23,10 @@ import type { TurnControlListenClient } from "./turn-control.js";
 import { WorkflowStore, insertStopNotForTurn, workflowVisitOfStopRequestId } from "./workflow/store.js";
 import { canonicalJson } from "./workflow/json.js";
 import {
-    IDENTITY_CMS_ROLE_PRIVILEGED,
-    IDENTITY_CMS_RUNTIME_ROLE,
-    IDENTITY_FACTS_CATALOG_UNBOUND,
-    IDENTITY_FACTS_STORE_COPIED,
-    IDENTITY_FACTS_STORE_UNBOUND,
     IDENTITY_REQUEST_GUC,
     IDENTITY_SESSION_DENIED,
     IDENTITY_SESSIONS_DISABLED,
     IdentitySessionError,
-    identityCatalogPair,
-    identityFactsDurableRefusal,
     identityRequestValue,
     identitySessionsDisabledReason,
     isIdentitySessionRefusal,
@@ -1752,9 +1745,6 @@ function sqlForSchema(schema: string) {
 export class PgSessionCatalog implements SessionCatalog {
     private pool: any;
     private initialized = false;
-    private migrated = false;
-    /** WO-SEC-17: the separate migration credential's pool (none: migrate over the runtime pool). */
-    private migrationPool: any = null;
     private sql: ReturnType<typeof sqlForSchema>;
     private _providers: ProviderStore;
     readonly features: FeatureStore;
@@ -1768,121 +1758,6 @@ export class PgSessionCatalog implements SessionCatalog {
     readonly platformUsesManagedIdentity: boolean;
     /** WO-SEC-7: a refusal recorded from the worker's resolved storage settings (recordIdentityPlatformRefusal). */
     identityPlatformRefusalReason: string | null = null;
-
-    /**
-     * WO-SEC-11: this catalog's CMS schema — the pair whose facts identity readiness gates
-     * identity admission (identityFactsDurableRefusal). Empty when unknown (refused).
-     */
-    get cmsSchema(): string {
-        return this.sql?.schema ?? "";
-    }
-
-    /** WO-SEC-12: facts schema of the facts store wired to this catalog (bindIdentityFactsSchema; set once). */
-    private identityFactsSchemaBinding: string | null = null;
-    /**
-     * WO-SEC-14: TRUE only while this process created this catalog's CMS schema (initialize ran its
-     * migrations on an empty schema) and has not yet recorded the catalog's facts store binding.
-     */
-    private createdFresh = false;
-
-    /**
-     * WO-SEC-12: record the facts schema of the facts store wired to this catalog (client/worker
-     * start). Immutable: the same schema again is a no-op, a different one throws.
-     */
-    bindIdentityFactsSchema(schema: string): void {
-        const next = typeof schema === "string" ? schema.trim() : "";
-        if (!next) throw new Error("bindIdentityFactsSchema: the facts schema must be a non-empty string");
-        const bound = this.identityFactsSchemaBinding ?? null;
-        if (bound === null) {
-            this.identityFactsSchemaBinding = next;
-            return;
-        }
-        if (bound !== next) {
-            throw new Error(
-                `bindIdentityFactsSchema: this session catalog (CMS schema ${this.cmsSchema}) is already bound to `
-                + `facts schema ${bound}; it cannot be rebound to facts schema ${next}`);
-        }
-    }
-
-    /**
-     * WO-SEC-14: record this catalog's durable binding (CMS 0108) to the live store id and server
-     * identity of its bound facts schema — only when this process created the catalog's schema
-     * (no trust-on-first-use: an existing catalog is never bound here, only by the owner-only
-     * store rotation). Never overwrites a binding. Errors propagate; the catalog stays unbound.
-     */
-    async establishIdentityStoreBinding(): Promise<void> {
-        if (this.createdFresh !== true) return;
-        const factsSchema = this.identityFactsSchemaBinding ?? null;
-        const pool = this.migrationPool ?? this.pool;
-        if (factsSchema === null || !pool) return;
-        const f = `"${factsSchema.replace(/"/g, '""')}"`;
-        const result = await pool.query(
-            `INSERT INTO "${this.sql.schema.replace(/"/g, '""')}".identity_facts_binding `
-            + `(facts_schema, store_id, server_identity) `
-            + `SELECT $1, v.id, v.srv FROM (SELECT ${f}.facts_identity_store_id() AS id, ${f}.facts_identity_server_identity() AS srv) v `
-            + `WHERE v.id IS NOT NULL AND v.srv IS NOT NULL `
-            + `ON CONFLICT (singleton) DO NOTHING RETURNING store_id::text AS store_id, server_identity`,
-            [factsSchema]);
-        // Bound (or the store is not bound yet: the next call in this process retries).
-        if ((result?.rows?.length ?? 0) > 0) this.createdFresh = false;
-    }
-
-    /**
-     * WO-SEC-12 / WO-SEC-13 / WO-SEC-14: the full identity pair this catalog admits identity
-     * sessions for. One live read per call, over this catalog's own pool, of the bound facts
-     * schema's store id, server identity and store state, and of the catalog's persisted binding
-     * (CMS 0108). The store id is returned only when the binding names this facts schema and BOTH
-     * the store id and the server identity match the live values. Otherwise storeId is null, with
-     * a `refusal` naming a copied store (IDENTITY_FACTS_STORE_COPIED), an unbound store
-     * (IDENTITY_FACTS_STORE_UNBOUND) or an unbound catalog (IDENTITY_FACTS_CATALOG_UNBOUND) where
-     * known. Never writes, never caches.
-     */
-    async identityPairKey(): Promise<{ storeId: string | null; cmsSchema: string | null; factsSchema: string | null; refusal?: string }> {
-        const cmsSchema = this.cmsSchema.trim() || null;
-        const factsSchema = this.identityFactsSchemaBinding ?? null;
-        const refused = (refusal?: string) => (refusal ? { storeId: null, cmsSchema, factsSchema, refusal } : { storeId: null, cmsSchema, factsSchema });
-        if (factsSchema === null || cmsSchema === null || this.initialized !== true || !this.pool) return refused();
-        const pair = `facts schema ${factsSchema}, CMS schema ${cmsSchema}`;
-        let row: any;
-        try {
-            const f = `"${factsSchema.replace(/"/g, '""')}"`;
-            const c = `"${cmsSchema.replace(/"/g, '""')}"`;
-            const result = await this.pool.query(
-                `SELECT v.store_id, v.server_identity, v.store_state, `
-                + `b.facts_schema AS bound_facts_schema, b.store_id::text AS bound_store_id, b.server_identity AS bound_server_identity `
-                + `FROM (SELECT ${f}.facts_identity_store_id()::text AS store_id, ${f}.facts_identity_server_identity() AS server_identity, `
-                + `${f}.facts_identity_store_state() AS store_state) v `
-                + `LEFT JOIN ${c}.identity_facts_binding b ON b.singleton IS TRUE`);
-            row = result?.rows?.[0];
-        } catch {
-            return refused();
-        }
-        const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
-        const live = text(row?.store_id);
-        const server = text(row?.server_identity);
-        const state = text(row?.store_state);
-        const boundSchema = text(row?.bound_facts_schema);
-        const boundStore = text(row?.bound_store_id);
-        const boundServer = text(row?.bound_server_identity);
-        if (state === "copied") {
-            return refused(`${IDENTITY_FACTS_STORE_COPIED}: the facts store (${pair}) is a copy from another server; `
-                + `run the identity store rotation before serving traffic`);
-        }
-        if (state === "unbound") {
-            return refused(`${IDENTITY_FACTS_STORE_UNBOUND}: the facts store (${pair}) has no server identity; `
-                + `run the identity store rotation`);
-        }
-        if (boundSchema === null || boundStore === null || boundServer === null) {
-            return refused(`${IDENTITY_FACTS_CATALOG_UNBOUND}: the session catalog (${pair}) was not bound to a facts store `
-                + `when it was created; run the identity store rotation`);
-        }
-        if (server !== null && boundServer !== server) {
-            return refused(`${IDENTITY_FACTS_STORE_COPIED}: the session catalog (${pair}) is bound to a facts store on another server; `
-                + `run the identity store rotation before serving traffic`);
-        }
-        if (live === null || server === null || boundSchema !== factsSchema || boundStore !== live) return refused();
-        return { storeId: live, cmsSchema, factsSchema };
-    }
 
     private constructor(pool: any, schema: string, platformUsesManagedIdentity = false) {
         this.platformUsesManagedIdentity = platformUsesManagedIdentity;
@@ -1909,16 +1784,7 @@ export class PgSessionCatalog implements SessionCatalog {
     static async create(
         connectionString: string,
         schema?: string,
-        opts: {
-            useManagedIdentity?: boolean;
-            aadUser?: string;
-            /**
-             * WO-SEC-17: a separate migration credential (the CMS schema owner). Migrations and the
-             * create-time identity binding run over it (one connection, closed with the catalog);
-             * the runtime pool only serves traffic and must be unprivileged.
-             */
-            migrationConnectionString?: string;
-        } = {},
+        opts: { useManagedIdentity?: boolean; aadUser?: string } = {},
     ): Promise<PgSessionCatalog> {
         const { default: pg } = await import("pg");
         const { buildPgPoolConfig } = await import("./pg-pool-factory.js");
@@ -1949,19 +1815,6 @@ export class PgSessionCatalog implements SessionCatalog {
         });
 
         const catalog = new PgSessionCatalog(pool, schema ?? DEFAULT_SCHEMA, opts.useManagedIdentity === true);
-        if (opts.migrationConnectionString) {
-            const migrationConfig = buildPgPoolConfig({
-                connectionString: opts.migrationConnectionString,
-                useManagedIdentity: opts.useManagedIdentity,
-                max: 1,
-            });
-            migrationConfig.connectionTimeoutMillis = 10_000;
-            const migrationPool = new pg.Pool(migrationConfig);
-            migrationPool.on('error', (err: Error) => {
-                console.error('[cms] migration pool idle client error (non-fatal):', err.message);
-            });
-            catalog.migrationPool = migrationPool;
-        }
         const { max: _max, idleTimeoutMillis: _idle, ...listenConfig } = poolConfig as Record<string, unknown>;
         catalog.listenConfig = listenConfig;
         return catalog;
@@ -1986,56 +1839,8 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async initialize(): Promise<void> {
         if (this.initialized) return;
-        if (!this.migrated) {
-            const { created } = await runCmsMigrations(this.migrationPool ?? this.pool, this.sql.schema);
-            this.createdFresh = created === true;
-            this.migrated = true;
-        }
-        await this.assertCmsRuntimeRole();
+        await runCmsMigrations(this.pool, this.sql.schema);
         this.initialized = true;
-    }
-
-    /**
-     * WO-SEC-17: before the catalog serves traffic, verify that the role of its pool is not
-     * privileged: not a superuser, not the owner (or a member of the owner) of the CMS schema or
-     * of any table in it, not a member of pilotswarm_identity_admin, and with no write privilege
-     * on the identity binding. Always checked, whatever the identity flag. Refuses with
-     * IDENTITY_CMS_ROLE_PRIVILEGED; an answer that cannot be read refuses too.
-     */
-    private async assertCmsRuntimeRole(): Promise<void> {
-        const schema = this.sql.schema;
-        const binding = `"${schema.replace(/"/g, '""')}".identity_facts_binding`;
-        let row: { problem?: unknown } | undefined;
-        try {
-            const { rows } = await this.pool.query(
-                `SELECT CASE WHEN x.superuser THEN 'is a superuser' `
-                + `WHEN x.owner THEN 'owns (or is a member of the owner of) the CMS schema or one of its tables' `
-                + `WHEN x.admin THEN 'is a member of the pilotswarm_identity_admin maintenance role' `
-                + `WHEN x.binding THEN 'can write the identity binding (identity_facts_binding)' `
-                + `ELSE '' END AS problem `
-                + `FROM (SELECT COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user), true) AS superuser, `
-                + `(COALESCE(pg_catalog.pg_has_role(current_user, (SELECT n.nspowner FROM pg_catalog.pg_namespace n WHERE n.nspname = $1), 'MEMBER'), true) `
-                + `OR EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace `
-                + `WHERE n.nspname = $1 AND pg_catalog.pg_has_role(current_user, c.relowner, 'MEMBER'))) AS owner, `
-                + `CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'pilotswarm_identity_admin') `
-                + `THEN pg_catalog.pg_has_role(current_user, 'pilotswarm_identity_admin', 'MEMBER') ELSE false END AS admin, `
-                + `CASE WHEN to_regclass($2) IS NULL THEN true `
-                + `ELSE pg_catalog.has_table_privilege(current_user, to_regclass($2), 'INSERT, UPDATE, DELETE, TRUNCATE') END AS binding) x`,
-                [schema, binding]);
-            row = rows?.[0];
-        } catch (err) {
-            throw new IdentitySessionError(
-                `${IDENTITY_CMS_ROLE_PRIVILEGED}: the session catalog role could not be checked (CMS schema ${schema}): `
-                + `${err instanceof Error ? err.message : String(err)}`,
-                IDENTITY_CMS_ROLE_PRIVILEGED, 503);
-        }
-        if (row?.problem === "") return;
-        const problem = typeof row?.problem === "string" && row.problem ? row.problem : "could not be shown to be unprivileged";
-        throw new IdentitySessionError(
-            `${IDENTITY_CMS_ROLE_PRIVILEGED}: the session catalog role ${problem} (CMS schema ${schema}); `
-            + `run the catalog as a LOGIN member of ${IDENTITY_CMS_RUNTIME_ROLE} and migrate with `
-            + `PILOTSWARM_CMS_MIGRATION_DATABASE_URL`,
-            IDENTITY_CMS_ROLE_PRIVILEGED, 503);
     }
 
     private _workflowStore: WorkflowStore | null = null;
@@ -2206,19 +2011,7 @@ export class PgSessionCatalog implements SessionCatalog {
         /** Identity sessions (migration 0106); see the interface. */
         identityMode?: SessionIdentityMode;
     }): Promise<void> {
-        // WO-SEC-10: refresh this process's facts identity readiness (durable, cross-process) first.
-        // WO-SEC-11: identity admission needs positive readiness for THIS catalog's pair; the
-        // platform/flag refusal (assertIdentityRootRequest) keeps precedence, then the facts refusal.
-        // WO-SEC-12 / WO-SEC-13: the full pair (live store id, bound facts schema, CMS schema).
-        const factsRefusal = opts?.identityMode === "user"
-            ? await identityFactsDurableRefusal(await identityCatalogPair(this))
-            : null;
         const identityOwner = opts?.identityMode === "user" ? assertIdentityRootRequest(sessionId, opts, this) : null;
-        if (opts?.identityMode === "user" && factsRefusal) {
-            throw new IdentitySessionError(
-                `Create refused: identity sessions are disabled: ${factsRefusal}; session ${sessionId} was not created.`,
-                IDENTITY_SESSIONS_DISABLED, 403);
-        }
         const explicitGroupId = typeof opts?.groupId === "string" && opts.groupId.trim()
             ? opts.groupId.trim()
             : null;
@@ -4802,11 +4595,6 @@ export class PgSessionCatalog implements SessionCatalog {
             await this.pool.end();
             this.pool = null;
         }
-        if (this.migrationPool) {
-            const migrationPool = this.migrationPool;
-            this.migrationPool = null;
-            await migrationPool.end().catch(() => {});
-        }
     }
 }
 
@@ -4838,8 +4626,8 @@ function assertIdentityRootRequest(
     opts: { parentSessionId?: string; isSystem?: boolean; owner?: SessionOwnerInfo | null },
     catalog?: unknown,
 ): { provider: string; subject: string } {
-    // WO-SEC-7: also refused when the platform uses managed identity (Entra) database auth or a facts store
-    // outside this catalog's database, by env or by this catalog's own settings.
+    // WO-SEC-7: also refused when the platform uses managed identity (Entra) database auth,
+    // by env or by this catalog's own settings.
     const disabled = identitySessionsDisabledReason(process.env, { catalog });
     if (disabled) {
         throw new IdentitySessionError(

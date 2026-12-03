@@ -3,7 +3,7 @@ import type { Tool } from "@github/copilot-sdk";
 import type { AccessContext, FactStore } from "./facts-store.js";
 import { isToolOnlyFactKey, normalizeToolOnlyPrefixes } from "./facts-tools.js";
 import type { GraphStore } from "./graph-store.js";
-import { disableFactsToolHandlers, type SessionIdentity, type SessionIdentityCatalog } from "./identity-sessions.js";
+import { disableFactsToolHandlers } from "./identity-sessions.js";
 
 // Roles that may run the privileged crawl work queue (`facts_read_uncrawled` /
 // `facts_set_crawled`, which read facts across ALL scopes). The app assigns the
@@ -77,13 +77,6 @@ export interface CreateGraphToolsOptions {
      * digest) for tuner forensics (07 P4 observability). Errors swallowed.
      */
     recordEvent?: (sessionId: string, eventType: string, data: unknown) => Promise<void>;
-    /**
-     * Identity sessions (IDS-SEC-08): resolves session identities so the crawl
-     * queue and its backlog count never carry an identity session's facts (the
-     * base store already excludes them; this is defence in depth). A failed
-     * lookup fails the call.
-     */
-    catalog?: SessionIdentityCatalog | null;
     /** WO-DEV-18: identity session tree. Every tool is built but refuses with IDENTITY_FACTS_DISABLED. */
     factsDisabled?: boolean;
 }
@@ -134,36 +127,6 @@ export function createGraphTools(opts: CreateGraphToolsOptions): Tool<any>[] {
     const canDeleteNamespace = typeof graphStore.deleteGraphNamespace === "function";
 
     const tools: Tool<any>[] = [];
-
-    // IDS-SEC-08: crawler reads and backlog counts have no trusted owner, so
-    // facts of identity sessions are dropped whatever the store returned.
-    const catalog = opts.catalog ?? null;
-    const dropIdentityFacts = async (rows: any[]): Promise<any[]> => {
-        if (!catalog || rows.length === 0) return rows;
-        const sessionOf = (fact: any): string | null => {
-            if (typeof fact?.sessionId === "string" && fact.sessionId) return fact.sessionId;
-            const scopeKey = typeof fact?.scopeKey === "string" ? fact.scopeKey : "";
-            return scopeKey.startsWith("session:") ? scopeKey.split(":")[1] || null : null;
-        };
-        const ids = [...new Set(rows.map(sessionOf).filter((sid): sid is string => Boolean(sid)))];
-        if (ids.length === 0) return rows;
-        let identities: Map<string, SessionIdentity>;
-        if (typeof catalog.getSessionIdentities === "function") {
-            identities = await catalog.getSessionIdentities(ids);
-        } else if (typeof catalog.getSessionIdentity === "function") {
-            identities = new Map();
-            for (const sid of ids) {
-                const identity = await catalog.getSessionIdentity(sid);
-                if (identity) identities.set(sid, identity);
-            }
-        } else {
-            return rows;
-        }
-        return rows.filter((fact) => {
-            const sid = sessionOf(fact);
-            return !sid || identities.get(sid)?.mode !== "user";
-        });
-    };
 
     // Record a graph search for tuner forensics — best-effort, never blocks.
     const recordSearch = (sessionId: string | undefined, eventType: string, data: Record<string, unknown>) => {
@@ -386,23 +349,18 @@ export function createGraphTools(opts: CreateGraphToolsOptions): Tool<any>[] {
                 // BACKLOG_PROBE and flag `uncrawledFactsCapped` when the queue is
                 // at least that deep ("crawler is well behind"); the exact depth
                 // beyond the probe is not needed for a health report.
-                //
-                // IDS-SEC-08: the backlog is always the base store's queue (which
-                // excludes identity facts) minus any identity fact the catalog
-                // recognises — never a provider-side count, which may include them.
                 const BACKLOG_PROBE = 500;
                 const statsFn = (graphStore as any).graphStats;
                 const uncrawled = await factStore.readUncrawledFacts({ keyPrefix: a.namespace, limit: BACKLOG_PROBE });
-                const backlogRows = await dropIdentityFacts(Array.isArray(uncrawled?.facts) ? uncrawled.facts : []);
-                const uncrawledFacts = backlogRows.length;
-                const uncrawledFactsCapped = uncrawledFacts >= BACKLOG_PROBE;
+                const uncrawledFacts = uncrawled.count;
+                const uncrawledFactsCapped = uncrawled.count >= BACKLOG_PROBE;
                 if (typeof statsFn === "function") {
                     const s = await statsFn.call(graphStore, { namespace: a.namespace });
                     return {
                         nodeCount: s.nodeCount,
                         edgeCount: s.edgeCount,
-                        uncrawledFacts,
-                        uncrawledFactsCapped,
+                        uncrawledFacts: s.uncrawledFacts ?? uncrawledFacts,
+                        uncrawledFactsCapped: s.uncrawledFacts != null ? undefined : uncrawledFactsCapped,
                     };
                 }
                 // Bounded fallback: report whether the graph is non-empty + the
@@ -448,8 +406,7 @@ export function createGraphTools(opts: CreateGraphToolsOptions): Tool<any>[] {
                 const result: any = await factStore.readUncrawledFacts({ keyPrefix, limit: a.limit });
                 const rows = Array.isArray(result) ? result : result?.facts;
                 if (!Array.isArray(rows)) return result;
-                const visible = rows.filter((f: any) => !isToolOnlyFactKey(String(f?.key || ""), toolOnly));
-                const facts = await dropIdentityFacts(visible);
+                const facts = rows.filter((f: any) => !isToolOnlyFactKey(String(f?.key || ""), toolOnly));
                 return Array.isArray(result) ? facts : { ...result, facts, count: facts.length };
             },
         }));

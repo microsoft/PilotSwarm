@@ -36,7 +36,7 @@ import { createDistillerTools } from "./distiller-tools.js";
 import { isEnhancedFactStore, PgFactStore, type FactStore } from "./facts-store.js";
 import type { GraphStore } from "./graph-store.js";
 import { DEFAULT_CMS_SCHEMA, resolveStorageConfig, type StorageConfig } from "./storage-config.js";
-import { bindCatalogIdentityFactsStore, recordIdentityPlatformRefusal } from "./identity-sessions.js";
+import { recordIdentityPlatformRefusal } from "./identity-sessions.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
 import { createSweeperTools } from "./sweeper-tools.js";
 import { createResourceManagerTools } from "./resourcemgr-tools.js";
@@ -829,8 +829,8 @@ export class PilotSwarmWorker {
                 throw new Error(`CMS initialization failed after ${attempts} attempts — refusing to run a degraded worker without catalog-gated tools: ${String((lastErr as Error)?.message ?? lastErr)}`);
             }
         }
-        // WO-SEC-7: tell the catalog when the resolved storage (options or env) refuses identity mode — managed
-        // identity database auth, the Horizon facts provider, or a facts store outside the catalog's database.
+        // WO-SEC-7: tell the catalog when the resolved storage (options or env) refuses identity mode (managed
+        // identity database auth).
         recordIdentityPlatformRefusal(this._catalog, storage);
 
         // Session turn control: one LISTEN connection per worker (design 4.4).
@@ -895,9 +895,6 @@ export class PilotSwarmWorker {
         //    worker/client/management in lockstep.
         this.factStore = await runtimeStorageProvider.createFactStore(storage.runtime);
         await this.factStore.initialize();
-        // WO-SEC-12: identity admission through this worker's catalog is for this facts store's schema only.
-        // WO-SEC-14: a catalog this worker created records its durable binding to the store here.
-        await bindCatalogIdentityFactsStore(this._catalog, this.factStore);
         const enhancedFactStore = runtimeStorageProvider.getEnhancedFactStore?.(this.factStore)
             ?? (isEnhancedFactStore(this.factStore) ? this.factStore : undefined);
 
