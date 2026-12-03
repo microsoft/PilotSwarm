@@ -163,8 +163,11 @@ const answers = (generation = "7") => (sql, params = []) => {
     // WO-SEC-16 (facts 0022): the runtime role check, and the in-statement pin gate (its last three
     // parameters are the pin entries for this schema, the flag and read/write), emulated here.
     if (/AS privileged/.test(sql)) return { rows: [{ privileged: false, problem: null, held: true }] };
-    if (/facts_identity_gate\(/.test(sql) && params.length >= 3 && params.at(-2) === true) {
-        const pins = JSON.parse(String(params.at(-3) ?? "[]"));
+    // WO-SEC-17 (facts 0023): the facts_gated_<op> routines take the pin and flag as their last two parameters.
+    const gate = /facts_identity_gate\(/.test(sql) && params.length >= 3 && params.at(-2) === true ? params.at(-3)
+        : /facts_gated_/.test(sql) && params.length >= 2 && params.at(-1) === true ? params.at(-2) : undefined;
+    if (gate !== undefined) {
+        const pins = JSON.parse(String(gate ?? "[]"));
         if (pins.length === 0) throw new Error(`${PIN_MISSING}: no pin entry for facts schema ${X}`);
         if (!pins.some((p) => p.uuid === LIVE_PIN.uuid && p.server === LIVE_PIN.server && p.addr === LIVE_PIN.addr)) {
             throw new Error(`${PIN_MISMATCH}: the live facts store is not the pinned one`);
@@ -233,6 +236,7 @@ test("SEC15-U6 the rotation SDK maps a database privilege refusal to IDENTITY_AD
         const client = {
             async query(sql) {
                 if (/facts_identity_store_rotate\(/.test(String(sql))) throw err;
+                if (/facts_identity_deployment/.test(String(sql))) return { rows: [{ cms_schema: N }] };   // WO-SEC-17: the approved catalog
                 if (/facts_identity_cms/.test(String(sql))) return { rows: [{ known: true }] };   // WO-SEC-16: a registered catalog
                 return { rows: [] };
             },
@@ -245,15 +249,11 @@ test("SEC15-U6 the rotation SDK maps a database privilege refusal to IDENTITY_AD
     }
 });
 
-test("SEC15-U7 reconcileIdentity binds reconcile and mark to one store generation (facts 0022: one server-side call)", async (t) => {
+test("SEC15-U7 the worker never reconciles or marks (WO-SEC-17: the maintenance role reconciles)", async (t) => {
     const restore = withEnv({ [GATE]: "1" });
     t.after(restore);
     const { store, pool } = await scriptedStore(t);
     await store.initialize();
-    // WO-SEC-16: begin, reconcile and mark run in one trusted transaction that reads the generation
-    // itself; the store sends no generation, no begin and no mark of its own.
-    const calls = pool.calls.filter((c) => /facts_identity_reconcile_and_mark\(/.test(c.sql));
-    assert.ok(calls.length > 0, "the pair is reconciled and marked by one call");
-    for (const c of calls) assert.equal(c.params?.length, 3, "cms schema, pin, flag only");
-    assert.equal(pool.calls.filter((c) => /facts_identity_readiness_(begin|mark)\(/.test(c.sql)).length, 0, "no separate begin or mark");
+    assert.equal(pool.calls.filter((c) => /facts_identity_reconcile(_and_mark)?\(/.test(c.sql)).length, 0, "no reconcile from the worker");
+    assert.equal(pool.calls.filter((c) => /facts_identity_readiness_(begin|mark)\(/.test(c.sql)).length, 0, "no begin or mark from the worker");
 });

@@ -2,6 +2,8 @@
  * `pilotswarm identity …` — owner-only identity-session admin operations (WO-SEC-14).
  *
  *   pilotswarm identity rotate-facts-store --facts-schema <schema> --cms-schema <schema> [--store <postgres-url>] [--json]
+ *   pilotswarm identity set-deployment --facts-schema <schema> --cms-schema <schema> --flag on|off [--pin <entry>] [--store <postgres-url>]
+ *   pilotswarm identity reconcile --facts-schema <schema> [--store <postgres-url>] [--json]
  *
  * Rotates the facts store identity: a new store id bound to the live server, every readiness row
  * pending, and the configured catalog (--cms-schema, WO-SEC-16) rebound; other catalogs stay
@@ -15,7 +17,12 @@
  * (PILOTSWARM_IDENTITY_FACTS_STORE_PIN entry) is printed: facts reads stay closed until it is set.
  */
 
-import { rotateIdentityFactsStore, IDENTITY_ADMIN_REQUIRED } from "pilotswarm-sdk";
+import {
+    rotateIdentityFactsStore,
+    setIdentityFactsDeployment,
+    reconcileIdentityFacts,
+    IDENTITY_ADMIN_REQUIRED,
+} from "pilotswarm-sdk";
 
 const HELP = `
 pilotswarm identity — owner-only identity-session administration
@@ -30,6 +37,18 @@ USAGE
   facts database, before serving traffic, then set the printed pin entry in
   PILOTSWARM_IDENTITY_FACTS_STORE_PIN (deployment config) for every worker and portal.
 
+  pilotswarm identity set-deployment --facts-schema <schema> --cms-schema <schema> --flag on|off [--pin <entry>] [--store <postgres-url>]
+
+  Records the trusted deployment binding of the facts store (WO-SEC-17): the identity flag, the
+  one approved session catalog and the pin entry (PILOTSWARM_IDENTITY_FACTS_STORE_PIN format; it
+  must match the live store). Every facts statement checks it; without it every facts statement
+  refuses (IDENTITY_FACTS_DEPLOYMENT_UNSET).
+
+  pilotswarm identity reconcile --facts-schema <schema> [--store <postgres-url>] [--json]
+
+  Reconciles the approved pair and marks its readiness in one trusted transaction, using the
+  catalog, pin and flag of the stored deployment binding. Workers never reconcile.
+
   Direct mode only: --store <postgres-url> or DATABASE_URL, connecting as the owner of the
   identity tables or a member of the pilotswarm_identity_admin role. The Web API cannot rotate.
 `.trim();
@@ -42,6 +61,8 @@ function parseArgs(argv) {
         if (arg === "--facts-schema") flags.factsSchema = argv[++i];
         else if (arg === "--cms-schema") flags.cmsSchema = argv[++i];
         else if (arg === "--store") flags.store = argv[++i];
+        else if (arg === "--flag") flags.flag = argv[++i];
+        else if (arg === "--pin") flags.pin = argv[++i];
         else if (arg === "--api-url") flags.apiUrl = argv[++i];
         else if (arg === "--json") flags.json = true;
         else if (arg === "--help" || arg === "-h") flags.help = true;
@@ -50,6 +71,8 @@ function parseArgs(argv) {
     return { flags, positional };
 }
 
+const MAINTENANCE_COMMANDS = new Set(["rotate-facts-store", "set-deployment", "reconcile"]);
+
 export async function runIdentityCommand(argv) {
     const { flags, positional } = parseArgs(argv);
     const sub = positional[0];
@@ -57,7 +80,7 @@ export async function runIdentityCommand(argv) {
         console.log(HELP);
         return sub || flags.help ? 0 : 1;
     }
-    if (sub !== "rotate-facts-store") {
+    if (!MAINTENANCE_COMMANDS.has(sub)) {
         console.error(`[pilotswarm] Unknown identity command: ${sub}\n`);
         console.error(HELP);
         return 1;
@@ -65,24 +88,41 @@ export async function runIdentityCommand(argv) {
     const store = String(flags.store || "").trim();
     const apiUrl = String(flags.apiUrl || process.env.PILOTSWARM_API_URL || "").trim();
     if (!store && apiUrl) {
-        console.error(`[pilotswarm] ${IDENTITY_ADMIN_REQUIRED}: rotate-facts-store is owner-only and runs only with a direct `
+        console.error(`[pilotswarm] ${IDENTITY_ADMIN_REQUIRED}: ${sub} is owner-only and runs only with a direct `
             + "database connection; remote rotation is not available through the Web API");
         return 1;
     }
     const factsSchema = String(flags.factsSchema || "").trim();
     if (!factsSchema) {
-        console.error("[pilotswarm] rotate-facts-store needs --facts-schema <schema>");
+        console.error(`[pilotswarm] ${sub} needs --facts-schema <schema>`);
         return 1;
     }
     const connectionString = store || String(process.env.DATABASE_URL || "").trim();
     if (!connectionString) {
-        console.error(`[pilotswarm] ${IDENTITY_ADMIN_REQUIRED}: rotate-facts-store needs --store <postgres-url> or DATABASE_URL`);
+        console.error(`[pilotswarm] ${IDENTITY_ADMIN_REQUIRED}: ${sub} needs --store <postgres-url> or DATABASE_URL`);
         return 1;
+    }
+    if (sub === "reconcile") {
+        const state = await reconcileIdentityFacts({ connectionString, factsSchema });
+        console.log(flags.json ? JSON.stringify({ state }) : `Facts store "${factsSchema}" readiness: ${state}.`);
+        return state === "ready" ? 0 : 1;
     }
     const cmsSchema = String(flags.cmsSchema || "").trim();
     if (!cmsSchema) {
-        console.error("[pilotswarm] rotate-facts-store needs --cms-schema <schema> (the configured session catalog)");
+        console.error(`[pilotswarm] ${sub} needs --cms-schema <schema> (the configured session catalog)`);
         return 1;
+    }
+    if (sub === "set-deployment") {
+        const flag = String(flags.flag || "").trim().toLowerCase();
+        if (flag !== "on" && flag !== "off") {
+            console.error("[pilotswarm] set-deployment needs --flag on|off");
+            return 1;
+        }
+        const pin = String(flags.pin || "").trim() || null;
+        await setIdentityFactsDeployment({ connectionString, factsSchema, cmsSchema, pin, flag: flag === "on" });
+        console.log(`Recorded the deployment binding of facts store "${factsSchema}": catalog ${cmsSchema}, `
+            + `identity flag ${flag}, ${pin ? "pinned" : "no pin"}.`);
+        return 0;
     }
     // The operator's direct database connection; its database role is the authority.
     const result = await rotateIdentityFactsStore({ isAdmin: true }, { connectionString, factsSchema, cmsSchema });

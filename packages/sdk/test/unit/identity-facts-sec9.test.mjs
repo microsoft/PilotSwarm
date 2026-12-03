@@ -87,33 +87,30 @@ test("SEC9-U1 recordIdentityFactsRefusal makes identitySessionsDisabledReason re
     assert.equal(identity.identitySessionsDisabledReason(ENV_ON), null);
 });
 
-test("SEC9-U2 facts store initialize: reconcile FALSE or failing records the refusal and does not throw", async (t) => {
+test("SEC9-U2 facts store initialize: a durable readiness that is not positive records the refusal and does not throw; the worker never reconciles", async (t) => {
     t.after(reset);
-    for (const [label, reconcile] of [
-        ["returns false", () => answer(false)],
-        ["returns null", () => answer(null)],
-        // WO-SEC-11: a failing readiness registration no longer reconciles; the reconcile itself throws here.
-        ["throws", (sql) => { if (/facts_identity_reconcile(_and_mark)?\(/.test(sql)) throw new Error("relation does not exist"); return answer(false); }],
+    for (const [label, read] of [
+        ["not ready", () => answer(false)],
+        ["unknown", () => answer(null)],
+        ["throws", (sql) => { if (/own_state/.test(sql)) throw new Error("relation does not exist"); return answer(false); }],
     ]) {
         reset();
-        const pool = stubPool(reconcile);
+        const pool = stubPool(read);
         const store = await storeWith(pool);
         await assert.doesNotReject(() => store.initialize(), `${label}: initialize must not throw`);
-        // WO-SEC-16: begin, reconcile and mark run as one server-side call (facts 0022).
-        const call = pool.calls.find((c) => RECONCILE.test(c.sql));
-        assert.ok(call, `${label}: initialize calls facts_identity_reconcile_and_mark: ${JSON.stringify(pool.calls.map((c) => c.sql))}`);
-        assert.match(call.sql, /"?fx_sec9"?\.facts_identity_reconcile_and_mark/);
-        assert.equal(call.params[0], "cms_sec9");
+        // WO-SEC-17: the maintenance role reconciles (pilotswarm identity reconcile); the worker only reads.
+        assert.equal(pool.calls.filter((c) => RECONCILE.test(c.sql) || /facts_identity_reconcile\(/.test(c.sql)).length, 0,
+            `${label}: no reconcile from the worker`);
         const reason = identity.identitySessionsDisabledReason(ENV_ON);
         assert.ok(reason && reason.includes(CODE), `${label}: refusal recorded (${reason})`);
     }
 
-    // A successful reconcile records nothing.
+    // A positive durable readiness records nothing.
     reset();
     const ok = stubPool(() => answer(true));
     const store = await storeWith(ok);
     await store.initialize();
-    assert.ok(ok.calls.some((c) => RECONCILE.test(c.sql)));
+    assert.equal(ok.calls.filter((c) => RECONCILE.test(c.sql)).length, 0);
     assert.equal(identity.identitySessionsDisabledReason(ENV_ON), null);
 });
 

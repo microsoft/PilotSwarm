@@ -45,6 +45,8 @@ function fakeDb() {
     return {
         readiness,
         storeId,
+        /** WO-SEC-17: the maintenance role's trusted reconcile (outside every worker). */
+        maintain(cms, ok) { readiness.set(cms, ok ? "ready" : "failed"); },
         /** `answers`: reconcile results in order (true / false / Error); the last one repeats. */
         pool(answers, opts = {}) {
             const queue = [...answers];
@@ -154,28 +156,30 @@ async function waitFor(predicate, ms = 2_000) {
     return predicate();
 }
 
-test("SEC10-U1 initialize() re-attempts a failed reconcile on every call until positive; migrations run once", async (t) => {
+// WO-SEC-17: workers never reconcile. The maintenance role runs the trusted reconcile
+// (pilotswarm identity reconcile); db.maintain(cms, ok) stands for it. The stores only read the
+// durable readiness, on initialize() and on their timer.
+
+test("SEC10-U1 initialize() re-reads durable readiness on every call until positive; never reconciles; migrations run once", async (t) => {
     t.after(closeAll);
     reset();
     const db = fakeDb();
-    const pool = db.pool([false, new Error("lock timeout"), true]);
+    const pool = db.pool([]);
     const store = await storeWith(pool, "cms_u1", NO_TIMER);
 
     await assert.doesNotReject(() => store.initialize());
-    assert.equal(pool.reconcileCalls().length, 1, "first initialize reconciles");
-    assert.match(identity.identityFactsRefusal() ?? "", new RegExp(CODE), "failed reconcile refuses identity mode");
+    assert.match(identity.identityFactsRefusal() ?? "", new RegExp(CODE), "no durable readiness: refused");
 
-    await assert.doesNotReject(() => store.initialize(), "a throwing reconcile never makes initialize throw");
-    assert.equal(pool.reconcileCalls().length, 2, "second initialize re-attempts the failed reconcile");
+    db.maintain("cms_u1", false);
+    await assert.doesNotReject(() => store.initialize(), "a failed readiness never makes initialize throw");
     assert.match(identity.identityFactsRefusal() ?? "", new RegExp(CODE));
 
+    db.maintain("cms_u1", true);
     await store.initialize();
-    assert.equal(pool.reconcileCalls().length, 3, "third initialize re-attempts again");
-    assert.equal(db.readiness.get("cms_u1"), "ready", "durable readiness marked positive");
-    assert.equal(identity.identityFactsRefusal(), null, "refusal cleared after the positive reconcile");
+    assert.equal(identity.identityFactsRefusal(), null, "refusal cleared once the durable readiness is positive");
 
     await store.initialize();
-    assert.equal(pool.reconcileCalls().length, 3, "no reconcile once positive");
+    assert.equal(pool.reconcileCalls().length, 0, "the worker never reconciles");
     assert.equal(pool.connects, 1, "migrations ran once");
 });
 
@@ -196,8 +200,10 @@ test("SEC10-U2 the refusal registry is per facts store and clears after that sto
     // Stores in separate databases: one failing, one ok ⇒ still refused.
     const failingDb = fakeDb();
     const okDb = fakeDb();
-    const failing = await storeWith(failingDb.pool([false, true]), "cms_x", NO_TIMER);
-    const ok = await storeWith(okDb.pool([true]), "cms_y", NO_TIMER);
+    const failing = await storeWith(failingDb.pool([]), "cms_x", NO_TIMER);
+    const ok = await storeWith(okDb.pool([]), "cms_y", NO_TIMER);
+    okDb.maintain("cms_y", true);
+    failingDb.maintain("cms_x", false);
     await ok.initialize();
     assert.equal(identity.identityFactsRefusal(), null, "a positive store records nothing");
     await failing.initialize();
@@ -208,11 +214,9 @@ test("SEC10-U2 the refusal registry is per facts store and clears after that sto
     const durable = await identity.identityFactsDurableRefusal?.();
     assert.match(durable ?? "", new RegExp(CODE), "async durable check refuses");
 
+    failingDb.maintain("cms_x", true);
     await failing.initialize();
     assert.equal(identity.identityFactsRefusal(), null, "cleared after the failing store recovers");
-    // WO-SEC-11: admission is checked for the configured catalog's pair.
-    // WO-SEC-12: the pair is (store identity, facts schema, CMS schema), not a bare CMS schema string.
-    // WO-SEC-13: the store identity is the live one reported by the store's readiness check.
     const failingPair = { ...failing.identityPair(), storeId: (await failing.identityReadiness()).storeId };
     assert.equal(failingPair.storeId, failingDb.storeId);
     assert.equal(await identity.identityFactsDurableRefusal?.(failingPair), null);
@@ -222,38 +226,34 @@ test("SEC10-U2b another process's failure in the same facts schema makes this st
     t.after(closeAll);
     reset();
     const db = fakeDb();
-    const b = await storeWith(db.pool([true]), "cms_b", NO_TIMER);
-    const a = await storeWith(db.pool([false, true]), "cms_a", NO_TIMER);
+    const b = await storeWith(db.pool([]), "cms_b", NO_TIMER);
+    const a = await storeWith(db.pool([]), "cms_a", NO_TIMER);
+    db.maintain("cms_b", true);
     await b.initialize();
     assert.equal(identity.identityFactsRefusal(), null);
+    db.maintain("cms_a", false);
     await a.initialize();
-    assert.equal(db.readiness.get("cms_a"), "failed");
     const view = await b.identityReadiness?.();
     assert.equal(view?.ready, false, "B sees A's durable failure");
     assert.match(view?.reason ?? "", /readiness/);
+    db.maintain("cms_a", true);
     await a.initialize();
     const after = await b.identityReadiness?.();
     assert.equal(after?.ready, true, "B positive again after A recovers");
     assert.equal(identity.identityFactsRefusal(), null);
 });
 
-test("SEC10-U3 a failed reconcile is retried by a timer with exponential backoff; close() stops it", async (t) => {
+test("SEC10-U3 the timer re-reads durable readiness until positive; close() stops it", async (t) => {
     t.after(closeAll);
     reset();
     const db = fakeDb();
-    const pool = db.pool([false, false, false, true]);
+    const pool = db.pool([]);
     const store = await storeWith(pool, "cms_u3", { identityRetryBaseMs: 40, identityRetryMaxMs: 80, identityPollMs: 30 });
+    db.maintain("cms_u3", false);
     await store.initialize();
-    assert.equal(pool.reconcileCalls().length, 1);
+    assert.match(identity.identityFactsRefusal() ?? "", new RegExp(CODE));
 
-    const recovered = await waitFor(() => db.readiness.get("cms_u3") === "ready", 3_000);
-    assert.ok(recovered, `timer retried until positive (reconcile calls: ${pool.reconcileCalls().length})`);
-    const times = pool.reconcileCalls().map((c) => c.at);
-    assert.equal(times.length, 4, "exactly the scripted retries");
-    const gaps = times.slice(1).map((at, i) => at - times[i]);
-    assert.ok(gaps[0] >= 35, `first retry after ~base (gaps ${gaps})`);
-    assert.ok(gaps[1] >= 75, `second retry after ~2x base (gaps ${gaps})`);
-    assert.ok(gaps[2] >= 75, `capped at max (gaps ${gaps})`);
+    db.maintain("cms_u3", true);
     assert.ok(await waitFor(() => identity.identityFactsRefusal() === null, 1_000), "refusal cleared without a new initialize");
 
     // Ready: the timer polls durable readiness (another process's failure becomes visible).
@@ -261,6 +261,7 @@ test("SEC10-U3 a failed reconcile is retried by a timer with exponential backoff
     assert.ok(await waitFor(() => /readiness/.test(identity.identityFactsRefusal() ?? ""), 1_000), "poll picks up a foreign failure");
     db.readiness.set("cms_other", "ready");
     assert.ok(await waitFor(() => identity.identityFactsRefusal() === null, 1_000), "poll clears it again");
+    assert.equal(pool.reconcileCalls().length, 0, "the timer never reconciles");
 
     await store.close();
     const n = pool.calls.length;
@@ -268,17 +269,16 @@ test("SEC10-U3 a failed reconcile is retried by a timer with exponential backoff
     assert.equal(pool.calls.length, n, "no query after close()");
 });
 
-test("SEC10-U3b retries never overlap with initialize() or each other", async (t) => {
+test("SEC10-U3b concurrent initialize() and timer checks never reconcile", async (t) => {
     t.after(closeAll);
     reset();
     const db = fakeDb();
-    const pool = db.pool([false, false, true], { reconcileDelayMs: 60 });
+    const pool = db.pool([]);
     const store = await storeWith(pool, "cms_u3b", { identityRetryBaseMs: 5, identityRetryMaxMs: 5, identityPollMs: 1_000 });
     await Promise.all([store.initialize(), store.initialize(), sleep(20).then(() => store.initialize())]);
-    await waitFor(() => db.readiness.get("cms_u3b") === "ready", 3_000);
-    assert.equal(db.readiness.get("cms_u3b"), "ready");
-    assert.ok(pool.reconcileCalls().length >= 2, "retried");
-    assert.equal(pool.stats.maxInflight, 1, "one reconcile at a time");
+    db.maintain("cms_u3b", true);
+    assert.ok(await waitFor(() => identity.identityFactsRefusal() === null, 1_000));
+    assert.equal(pool.reconcileCalls().length, 0, "no reconcile from the worker");
 });
 
 // sha256 of each applied facts migration's SQL for schema "fx_sec10", pinned at 0015.

@@ -267,26 +267,22 @@ async function storeWith(pool, cmsSchema = CMS) {
 
 const isMark = (sql) => /facts_identity_readiness_mark\(/.test(sql);
 
-test("SEC11-U5 a failed readiness registration (begin throws) never ends ready, even if the database says ready", async (t) => {
+test("SEC11-U5 the worker never registers or marks readiness; a failing readiness read is never ready (WO-SEC-17)", async (t) => {
     t.after(closeStores);
     reset();
-    const pool = scriptedPool((sql, params) => {
-        if (/facts_identity_readiness_begin\(/.test(sql)) throw new Error("permission denied for function facts_identity_readiness_begin");
-        // WO-SEC-16 (facts 0022): registration is the single reconcile-and-mark call.
-        if (/facts_identity_reconcile_and_mark\(/.test(sql)) throw new Error("permission denied for function facts_identity_reconcile_and_mark");
-        if (/facts_identity_reconcile\(/.test(sql)) return { rows: [{ reconciled: true }] };
-        if (isMark(sql)) return { rows: [{ state: params[1] === true ? "ready" : "failed" }] };
-        // Another process left this pair ready: durable state alone would say ready.
+    const pool = scriptedPool((sql) => {
+        if (/own_state/.test(sql)) throw new Error("permission denied for table facts_identity_readiness");
         return { rows: [{ ready: true, pair_ready: true, own_state: "ready", state: "ready",
             store_id: STORE, own_store_id: STORE, own_rule_epoch: 19 }] };
     });
     const store = await storeWith(pool);
     await assert.doesNotReject(() => store.initialize(), "initialize never throws for identity problems");
-    assert.equal(pool.calls.filter((c) => isMark(c.sql) && c.params[1] === true).length, 0, "never marked ready");
+    assert.equal(pool.calls.filter((c) => isMark(c.sql) || /facts_identity_(readiness_begin|reconcile(_and_mark)?)\(/.test(c.sql)).length, 0,
+        "no registration, reconcile or mark from the worker");
     assert.match(identity.identityFactsRefusal() ?? "", new RegExp(CODE), "refused after initialize");
     const view = await store.identityReadiness();
-    assert.equal(view.ready, false, "not ready after a failed registration");
-    assert.match(view.reason ?? "", /registration failed/);
+    assert.equal(view.ready, false, "not ready when the readiness cannot be read");
+    assert.match(view.reason ?? "", /readiness check failed/);
     assert.match(await identity.identityFactsDurableRefusal(CMS) ?? "", new RegExp(CODE));
 });
 

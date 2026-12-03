@@ -28,7 +28,13 @@
  * administrator (`isAdmin === true`), checked first; it is never sufficient on its own.
  */
 
-import { IDENTITY_ADMIN_REQUIRED, IdentitySessionError, identityFactsStorePinEntry } from "./identity-sessions.js";
+import {
+    IDENTITY_ADMIN_REQUIRED,
+    IDENTITY_FACTS_STORE_PIN_ENV,
+    IdentitySessionError,
+    identityFactsStorePinEntry,
+    identityFactsStorePinJson,
+} from "./identity-sessions.js";
 
 export interface IdentityStoreRotationOptions {
     /** A node-postgres pool on the facts database (used as given, never closed). */
@@ -89,6 +95,13 @@ export async function rotateIdentityFactsStore(
         try {
             await client.query("BEGIN");
             await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [ROTATION_LOCK + factsSchema]);
+            // WO-SEC-17: only the deployment's approved (facts store, session catalog) pair rotates.
+            const { rows: approved } = await client.query(
+                `SELECT d.cms_schema FROM ${f}.facts_identity_deployment d WHERE d.singleton IS TRUE`);
+            if (approved?.[0]?.cms_schema !== cmsSchema) {
+                throw new Error(`rotateIdentityFactsStore: session catalog ${cmsSchema} is not the deployment's approved catalog `
+                    + `for facts schema ${factsSchema} (pilotswarm identity set-deployment); nothing was rotated`);
+            }
             const { rows: registered } = await client.query(
                 `SELECT EXISTS (SELECT 1 FROM ${f}.facts_identity_cms c WHERE c.cms_schema = $1) AS known`, [cmsSchema]);
             if (registered?.[0]?.known !== true) {
@@ -139,6 +152,11 @@ export async function rotateIdentityFactsStore(
                     [factsSchema, storeId, serverIdentity]);
                 if ((rows?.length ?? 0) > 0) rebound.push(cms);
             }
+            if (rebound.length !== 1) {
+                // WO-SEC-17: the rotation commits only when it rebinds exactly the approved catalog.
+                throw new Error(`rotateIdentityFactsStore: expected exactly one binding row for session catalog ${cmsSchema} `
+                    + `naming facts schema ${factsSchema}, rebound ${rebound.length}; nothing was rotated`);
+            }
             const { rows: pendingRows } = await client.query(
                 `SELECT count(*)::int AS n FROM ${f}.facts_identity_readiness WHERE state = 'pending'`);
             const { rows: pinRows } = await client.query(livePinQuery(f));
@@ -179,6 +197,61 @@ export async function identityFactsStorePin(opts: IdentityStoreRotationOptions):
     try {
         const { rows } = await pool.query(livePinQuery(quote(factsSchema)));
         return identityFactsStorePinEntry(factsSchema, rows?.[0] ?? null);
+    } finally {
+        if (ownPool) await pool.end().catch(() => {});
+    }
+}
+
+/**
+ * WO-SEC-17: record the trusted deployment binding of `factsSchema` (facts 0023,
+ * facts_identity_set_deployment): the pin entry the facts routines check, the identity flag and the
+ * one approved session catalog. Maintenance role only (the database refuses any other role).
+ * `pin` null records an unpinned flag-off deployment; a pin must match the live store.
+ */
+export async function setIdentityFactsDeployment(
+    opts: IdentityStoreRotationOptions & { pin: string | null; flag: boolean },
+): Promise<void> {
+    const factsSchema = plainSchema(opts?.factsSchema, "setIdentityFactsDeployment", "factsSchema");
+    const cmsSchema = plainSchema(opts?.cmsSchema, "setIdentityFactsDeployment", "cmsSchema");
+    if (typeof opts.flag !== "boolean") throw new Error("setIdentityFactsDeployment: flag must be true or false");
+    const pinJson = opts.pin ? identityFactsStorePinJson(factsSchema, { [IDENTITY_FACTS_STORE_PIN_ENV]: opts.pin }) : "[]";
+    if (opts.pin && pinJson === "[]") {
+        throw new Error(`setIdentityFactsDeployment: the pin has no entry for facts schema ${factsSchema}`);
+    }
+    await maintenanceCall(opts, "setIdentityFactsDeployment",
+        `SELECT ${quote(factsSchema)}.facts_identity_set_deployment($1::jsonb, $2, $3)`, [pinJson, opts.flag, cmsSchema]);
+}
+
+/**
+ * WO-SEC-17: reconcile the deployment's approved pair and mark its readiness, in one trusted
+ * transaction that reads catalog, pin and flag from the stored deployment binding (facts 0023
+ * facts_identity_reconcile_and_mark()). Maintenance role only. Returns the readiness state.
+ */
+export async function reconcileIdentityFacts(opts: IdentityStoreRotationOptions): Promise<string> {
+    const factsSchema = plainSchema(opts?.factsSchema, "reconcileIdentityFacts", "factsSchema");
+    const rows = await maintenanceCall(opts, "reconcileIdentityFacts",
+        `SELECT ${quote(factsSchema)}.facts_identity_reconcile_and_mark() AS state`, []);
+    return String(rows?.[0]?.state ?? "refused");
+}
+
+function plainSchema(value: unknown, caller: string, name: string): string {
+    const v = typeof value === "string" ? value.trim() : "";
+    if (!SCHEMA_NAME.test(v)) throw new Error(`${caller}: ${name} must be a plain schema name`);
+    return v;
+}
+
+async function maintenanceCall(opts: IdentityStoreRotationOptions, caller: string, text: string, params: unknown[]): Promise<any[]> {
+    const { pool, ownPool } = await openPool(opts, caller);
+    try {
+        const { rows } = await pool.query(text, params);
+        return rows ?? [];
+    } catch (err) {
+        if (isPrivilegeRefusal(err) && /permission denied/i.test(String((err as Error)?.message ?? ""))) {
+            throw new IdentitySessionError(
+                `${IDENTITY_ADMIN_REQUIRED}: ${caller} is a maintenance operation (pilotswarm_identity_admin)`,
+                IDENTITY_ADMIN_REQUIRED, 403);
+        }
+        throw err;
     } finally {
         if (ownPool) await pool.end().catch(() => {});
     }

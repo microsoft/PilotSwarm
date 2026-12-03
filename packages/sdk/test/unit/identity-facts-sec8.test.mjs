@@ -105,7 +105,8 @@ test("SEC8-U04 scope:'all' / shared pattern deletes and exact deletes hand the C
     await store.deleteFact({ key: "notes/shared", shared: true, sessionId: "m-root" });
     assert.equal(calls.length, 3);
     for (const { sql, params } of calls) {
-        assert.match(sql, /facts_delete_fact\(\$1, \$2, \$3, \$4, \$5, \$6\)/, sql);
+        // WO-SEC-17 (facts 0023): through the gated routine; the pin and flag ride as $7 and $8.
+        assert.match(sql, /facts_gated_delete_fact\(\$1, \$2, \$3, \$4, \$5, \$6, \$7::jsonb, \$8\)/, sql);
         assert.equal(params[5], "cms_sec8", JSON.stringify(params));
     }
 });

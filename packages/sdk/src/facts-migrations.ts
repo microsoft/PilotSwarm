@@ -124,6 +124,11 @@ export function FACTS_MIGRATIONS(schema: string): MigrationEntry[] {
             name: "identity_facts_pin_gate_and_runtime_role",
             sql: migration_0022_identity_facts_pin_gate_and_runtime_role(schema),
         },
+        {
+            version: "0023",
+            name: "identity_facts_deployment_boundary",
+            sql: migration_0023_identity_facts_deployment_boundary(schema),
+        },
     ];
 }
 
@@ -3973,3 +3978,266 @@ $$;
 DROP FUNCTION IF EXISTS ${s}.facts_mark_crawled(JSONB);
 `;
 }
+
+// ─── Migration 0023: the database is the identity boundary (WO-SEC-17) ───────
+// The runtime role keeps no rights on the facts and tombstone tables and no legacy entry point.
+// It calls only the gated routines (facts_gated_<op>), SECURITY DEFINER wrappers that take the
+// deployment pin and flag from the trusted stored deployment binding (facts_identity_deployment,
+// written only by the maintenance role); the caller's values must agree with it. Reconciliation
+// (facts_identity_reconcile_and_mark()) is maintenance-only and takes the catalog, pin and flag
+// from the binding; the caller-argument 3-arg version changes nothing.
+function gatedFactsOps(): Array<{ op: string; fn: string; args: string[]; returns: string; read: boolean }> {
+    const factsRow = "TABLE(scope_key TEXT, key TEXT, value JSONB, agent_id TEXT, session_id TEXT, shared BOOLEAN, tags TEXT[], "
+        + "created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ, deleted_at TIMESTAMPTZ, etag BIGINT)";
+    const statsRow = "TABLE(namespace TEXT, fact_count BIGINT, total_value_bytes BIGINT, oldest_created_at TIMESTAMPTZ, newest_updated_at TIMESTAMPTZ)";
+    const crawlRow = "TABLE(affected INT, skipped INT)";
+    return [
+        { op: "store_fact", fn: "facts_store_fact", args: ["JSONB"], returns: "INT", read: false },
+        { op: "read_facts", fn: "facts_read_facts",
+            args: ["TEXT", "TEXT", "TEXT[]", "TEXT", "TEXT[]", "TEXT", "TEXT", "INT", "BOOLEAN", "TEXT[]", "TEXT", "TEXT", "TEXT"],
+            returns: factsRow, read: true },
+        { op: "delete_fact", fn: "facts_delete_fact", args: ["TEXT", "BOOLEAN", "TEXT", "TEXT", "BOOLEAN", "TEXT"], returns: "BIGINT", read: false },
+        { op: "delete_session_facts", fn: "facts_delete_session_facts", args: ["TEXT"], returns: "BIGINT", read: false },
+        { op: "get_session_facts_stats", fn: "facts_get_session_facts_stats", args: ["TEXT"], returns: statsRow, read: true },
+        { op: "get_facts_stats_for_sessions", fn: "facts_get_facts_stats_for_sessions", args: ["TEXT[]"], returns: statsRow, read: true },
+        { op: "get_shared_facts_stats", fn: "facts_get_shared_facts_stats", args: [], returns: statsRow, read: true },
+        { op: "read_uncrawled", fn: "facts_read_uncrawled", args: ["TEXT", "INT"], returns: factsRow, read: true },
+        { op: "set_crawled_by_keys", fn: "facts_set_crawled_by_keys", args: ["JSONB", "BOOLEAN"], returns: crawlRow, read: false },
+        { op: "set_crawled_by_prefix", fn: "facts_set_crawled_by_prefix", args: ["TEXT", "BOOLEAN"], returns: crawlRow, read: false },
+        { op: "purge_expired", fn: "facts_purge_expired", args: ["INT", "INT"], returns: "BIGINT", read: false },
+        { op: "tombstone_stats", fn: "facts_tombstone_stats", args: ["INT"], returns: "TABLE(pending_total BIGINT, unreconciled BIGINT, "
+            + "ttl_blocked BIGINT, oldest_unreconciled_age_seconds DOUBLE PRECISION, reconciled_unswept BIGINT)", read: true },
+        { op: "force_purge", fn: "facts_force_purge", args: ["TIMESTAMPTZ", "BOOLEAN", "TEXT", "INT"], returns: "BIGINT", read: false },
+    ];
+}
+
+function migration_0023_identity_facts_deployment_boundary(schema: string): string {
+    const s = `"${schema}"`;
+    const lit = schema.replace(/'/g, "''");
+    const dep = `${s}.facts_identity_deployment`;
+    const mk = `${s}.facts_identity_marker`;
+    const rd = `${s}.facts_identity_readiness`;
+    const st = `${s}.facts_identity_store`;
+    const cms = `${s}.facts_identity_cms`;
+    const admin = IDENTITY_ADMIN_ROLE;
+    const runtime = IDENTITY_RUNTIME_ROLE;
+    const definer = `SECURITY DEFINER SET search_path = pg_catalog, pg_temp`;
+    const ops = gatedFactsOps();
+    const wrappers = ops.map((g) => {
+        const params = g.args.map((t, i) => `p${i + 1} ${t}`);
+        const callArgs = g.args.map((_, i) => `p${i + 1}`).join(", ");
+        const sig = [...params, "p_gate_pin JSONB", "p_gate_flag BOOLEAN"].join(", ");
+        const set = g.returns.startsWith("TABLE");
+        const body = set
+            ? `RETURN QUERY SELECT * FROM ${s}.${g.fn}(${callArgs});`
+            : `RETURN ${s}.${g.fn}(${callArgs});`;
+        return `
+CREATE OR REPLACE FUNCTION ${s}.facts_gated_${g.op}(${sig}) RETURNS ${g.returns}
+LANGUAGE plpgsql VOLATILE ${definer} AS $$
+#variable_conflict use_column
+BEGIN
+    PERFORM ${s}.facts_identity_gate_stored(p_gate_pin, p_gate_flag, ${g.read ? "TRUE" : "FALSE"});
+    ${body}
+END;
+$$;
+REVOKE ALL ON FUNCTION ${s}.facts_gated_${g.op}(${[...g.args, "JSONB", "BOOLEAN"].join(", ")}) FROM PUBLIC;`;
+    }).join("\n");
+    const gatedSigs = ops.map((g) => `${s}.facts_gated_${g.op}(${[...g.args, "JSONB", "BOOLEAN"].join(", ")})`);
+    return `
+-- The trusted deployment binding: one row, written only by the maintenance role.
+CREATE TABLE IF NOT EXISTS ${dep} (
+    singleton   BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+    pin         JSONB,
+    flag        BOOLEAN NOT NULL,
+    cms_schema  TEXT NOT NULL,
+    set_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    set_by      TEXT NOT NULL DEFAULT current_user
+);
+REVOKE ALL ON ${dep} FROM PUBLIC;
+
+-- Why a store counts as held (NULL: it never held identity data).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_held_reason() RETURNS TEXT
+LANGUAGE sql STABLE ${definer} AS $$
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM ${mk}) THEN 'IDENTITY_FACTS_STORE_HELD' END;
+$$;
+
+-- Record the deployment binding: the pin (NULL or '[]' for none), the identity flag and the one
+-- approved session catalog. A pin must match the live store.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_set_deployment(p_pin JSONB, p_flag BOOLEAN, p_cms_schema TEXT) RETURNS TEXT
+LANGUAGE plpgsql VOLATILE ${definer} AS $$
+DECLARE
+    v_pin JSONB := p_pin;
+    v_cms TEXT := NULLIF(btrim(p_cms_schema), '');
+BEGIN
+    IF p_flag IS NULL THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_DEPLOYMENT_UNSET: the deployment flag is required' USING ERRCODE = '22023';
+    END IF;
+    IF v_cms IS NULL OR v_cms !~ '^[A-Za-z_][A-Za-z0-9_]*$' THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_DEPLOYMENT_UNSET: the deployment session catalog must be a plain schema name' USING ERRCODE = '22023';
+    END IF;
+    IF v_pin IS NOT NULL AND jsonb_typeof(v_pin) = 'array' AND jsonb_array_length(v_pin) = 0 THEN
+        v_pin := NULL;
+    END IF;
+    IF v_pin IS NOT NULL AND ${s}.facts_identity_pin_state(v_pin) <> 'ok' THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_STORE_PIN_MISMATCH: the deployment pin does not match the live facts store ${lit}'
+            USING ERRCODE = '42501';
+    END IF;
+    INSERT INTO ${dep} AS d (singleton, pin, flag, cms_schema, set_at, set_by)
+    VALUES (TRUE, v_pin, p_flag, v_cms, now(), session_user)
+    ON CONFLICT (singleton) DO UPDATE
+        SET pin = EXCLUDED.pin, flag = EXCLUDED.flag, cms_schema = EXCLUDED.cms_schema,
+            set_at = EXCLUDED.set_at, set_by = EXCLUDED.set_by;
+    RETURN 'set';
+END;
+$$;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_set_deployment(JSONB, BOOLEAN, TEXT) FROM PUBLIC;
+
+-- The gate every gated routine runs first. The stored binding decides; the caller's pin and flag
+-- must agree with it. TRUE or an exception (the routine then does nothing).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_gate_stored(p_env_pin JSONB, p_env_flag BOOLEAN, p_read BOOLEAN) RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE ${definer} AS $$
+DECLARE
+    d RECORD;
+    v_reason TEXT;
+    v_pin TEXT;
+BEGIN
+    SELECT x.pin, x.flag INTO d FROM ${dep} x WHERE x.singleton IS TRUE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_DEPLOYMENT_UNSET: facts schema ${lit} has no deployment binding; run pilotswarm identity set-deployment'
+            USING ERRCODE = '42501';
+    END IF;
+    IF COALESCE(p_env_flag, FALSE) IS DISTINCT FROM d.flag THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_DEPLOYMENT_MISMATCH: this worker''s identity flag does not match the deployment binding of facts schema ${lit}'
+            USING ERRCODE = '42501';
+    END IF;
+    IF d.flag IS FALSE THEN
+        v_reason := ${s}.facts_identity_held_reason();
+        IF v_reason IS NULL THEN
+            RETURN TRUE;   -- classified as never held: managed use without a pin
+        END IF;
+        IF p_read IS NOT FALSE THEN
+            RAISE EXCEPTION '%: facts schema ${lit} is not open for managed reads with the identity flag off', v_reason
+                USING ERRCODE = '42501';
+        END IF;
+    END IF;
+    IF d.pin IS NULL THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_STORE_PIN_MISSING: the deployment binding of facts schema ${lit} has no pin'
+            USING ERRCODE = '42501';
+    END IF;
+    IF ${s}.facts_identity_pin_state(d.pin) <> 'ok' THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_STORE_PIN_MISMATCH: the live facts store is not the one in the deployment binding'
+            USING ERRCODE = '42501';
+    END IF;
+    v_pin := ${s}.facts_identity_pin_state(p_env_pin);
+    IF v_pin = 'missing' THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_STORE_PIN_MISSING: PILOTSWARM_IDENTITY_FACTS_STORE_PIN has no entry for facts schema ${lit}'
+            USING ERRCODE = '42501';
+    END IF;
+    IF v_pin <> 'ok' THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_STORE_PIN_MISMATCH: the live facts store (store id, server identity or address) is not the pinned one'
+            USING ERRCODE = '42501';
+    END IF;
+    -- TODO(restore-generation): when the owner chooses an external restore-generation counter, compare it here (the stored and worker pin entries may carry it); until then an operator rule applies.
+    RETURN TRUE;
+END;
+$$;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_gate_stored(JSONB, BOOLEAN, BOOLEAN) FROM PUBLIC;
+${wrappers}
+
+-- Flag-off managed reads open only where the stored binding is flag-off and the store never held
+-- identity data (the gate checked the caller's flag against the binding in the same statement).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_ready() RETURNS BOOLEAN
+LANGUAGE sql STABLE ${definer} AS $$
+    SELECT (COALESCE((SELECT d.flag FROM ${dep} d WHERE d.singleton IS TRUE), TRUE) IS FALSE
+            AND ${s}.facts_identity_held_reason() IS NULL)
+        OR ${s}.facts_identity_ready_strict();
+$$;
+ALTER FUNCTION ${s}.facts_identity_ready_strict() SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
+ALTER FUNCTION ${s}.facts_identity_unmarked_count() SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
+-- A hard-deleted identity session purges its facts whoever deletes the session row.
+ALTER FUNCTION ${s}.facts_identity_session_purge() SECURITY DEFINER SET search_path = pg_catalog, pg_temp;
+
+-- Reconciliation: the maintenance role only, for the binding's catalog, pin and flag.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p WHERE p.pronamespace = '${s.replace(/'/g, "''")}'::regnamespace
+                   AND p.proname = 'facts_identity_reconcile_and_mark_core') THEN
+        ALTER FUNCTION ${s}.facts_identity_reconcile_and_mark(TEXT, JSONB, BOOLEAN) RENAME TO facts_identity_reconcile_and_mark_core;
+    END IF;
+END $$;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_reconcile_and_mark_core(TEXT, JSONB, BOOLEAN) FROM PUBLIC;
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_reconcile_and_mark() RETURNS TEXT
+LANGUAGE plpgsql VOLATILE ${definer} AS $$
+DECLARE
+    d RECORD;
+BEGIN
+    SELECT x.pin, x.flag, x.cms_schema INTO d FROM ${dep} x WHERE x.singleton IS TRUE;
+    IF NOT FOUND THEN
+        RETURN 'refused';
+    END IF;
+    BEGIN
+        PERFORM ${s}.facts_identity_gate_stored(d.pin, d.flag, FALSE);
+    EXCEPTION WHEN OTHERS THEN
+        RETURN 'refused';
+    END;
+    RETURN ${s}.facts_identity_reconcile_and_mark_core(d.cms_schema, d.pin, d.flag);
+END;
+$$;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_reconcile_and_mark() FROM PUBLIC;
+-- Caller-supplied catalog, pin and flag: changes nothing (workers before 0023 are excluded from the cutover).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_reconcile_and_mark(p_cms_schema TEXT, p_pin JSONB, p_flag BOOLEAN) RETURNS TEXT
+LANGUAGE plpgsql ${definer} AS $$
+BEGIN
+    RETURN 'refused';
+END;
+$$;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_reconcile_and_mark(TEXT, JSONB, BOOLEAN) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_gate(JSONB, BOOLEAN, BOOLEAN) FROM PUBLIC;
+
+-- No function of the facts schema is executable by PUBLIC or the runtime role unless granted below.
+DO $$
+DECLARE
+    r RECORD;
+    v_runtime BOOLEAN := EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${runtime}');
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure AS sig FROM pg_catalog.pg_proc p
+              WHERE p.pronamespace = '${s.replace(/'/g, "''")}'::regnamespace AND p.prokind = 'f' LOOP
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', r.sig);
+        IF v_runtime THEN
+            EXECUTE format('REVOKE ALL ON FUNCTION %s FROM ${runtime}', r.sig);
+        END IF;
+    END LOOP;
+END $$;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${dep} FROM PUBLIC;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${runtime}') THEN
+        REVOKE ALL ON FUNCTION ${s}.facts_identity_gate(JSONB, BOOLEAN, BOOLEAN) FROM PUBLIC, pilotswarm_identity_runtime;
+        REVOKE ALL ON FUNCTION ${s}.facts_identity_reconcile_and_mark(TEXT, JSONB, BOOLEAN) FROM PUBLIC, pilotswarm_identity_runtime;
+        REVOKE ALL ON ${s}.facts FROM pilotswarm_identity_runtime;
+        REVOKE ALL ON ${s}.facts_identity_tombstones FROM pilotswarm_identity_runtime;
+        REVOKE ALL ON ALL SEQUENCES IN SCHEMA ${s} FROM ${runtime};
+        REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${dep} FROM ${runtime};
+        GRANT USAGE ON SCHEMA ${s} TO ${runtime};
+        GRANT SELECT ON ${st}, ${rd}, ${mk}, ${cms}, ${dep}, ${s}.schema_migrations TO ${runtime};
+        GRANT EXECUTE ON FUNCTION ${gatedSigs.join(", ")} TO ${runtime};
+        GRANT EXECUTE ON FUNCTION ${s}.facts_identity_store_id(), ${s}.facts_identity_store_state(),
+            ${s}.facts_identity_server_identity(), ${s}.facts_identity_store_generation(),
+            ${s}.facts_identity_pair_ready(TEXT), ${s}.facts_identity_ready(),
+            ${s}.facts_identity_pin_state(JSONB) TO ${runtime};
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${admin}') THEN
+        GRANT USAGE ON SCHEMA ${s} TO ${admin};
+        GRANT SELECT ON ${st}, ${rd}, ${mk}, ${cms}, ${dep} TO ${admin};
+        GRANT EXECUTE ON FUNCTION ${s}.facts_identity_set_deployment(JSONB, BOOLEAN, TEXT),
+            ${s}.facts_identity_reconcile_and_mark(),
+            ${s}.facts_identity_store_rotate(), ${s}.facts_identity_store_id(), ${s}.facts_identity_store_state(),
+            ${s}.facts_identity_server_identity(), ${s}.facts_identity_store_generation(),
+            ${s}.facts_identity_pair_ready(TEXT), ${s}.facts_identity_ready(),
+            ${s}.facts_identity_pin_state(JSONB) TO ${admin};
+    END IF;
+END $$;
+`;
+}
+

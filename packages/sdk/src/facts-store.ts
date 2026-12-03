@@ -431,19 +431,19 @@ function sqlForSchema(schema: string) {
     return {
         schema,
         fn: {
-            storeFact:                 `${schema}.facts_store_fact`,
-            readFacts:                 `${schema}.facts_read_facts`,
-            deleteFact:                `${schema}.facts_delete_fact`,
-            deleteSessionFacts:        `${schema}.facts_delete_session_facts`,
-            getSessionFactsStats:      `${schema}.facts_get_session_facts_stats`,
-            getFactsStatsForSessions:  `${schema}.facts_get_facts_stats_for_sessions`,
-            getSharedFactsStats:       `${schema}.facts_get_shared_facts_stats`,
-            readUncrawledFacts:        `${schema}.facts_read_uncrawled`,
-            setCrawledByKeys:          `${schema}.facts_set_crawled_by_keys`,
-            setCrawledByPrefix:        `${schema}.facts_set_crawled_by_prefix`,
-            purgeExpiredFacts:         `${schema}.facts_purge_expired`,
-            factsTombstoneStats:       `${schema}.facts_tombstone_stats`,
-            forcePurgeFacts:           `${schema}.facts_force_purge`,
+            storeFact:                 `${schema}.facts_gated_store_fact`,
+            readFacts:                 `${schema}.facts_gated_read_facts`,
+            deleteFact:                `${schema}.facts_gated_delete_fact`,
+            deleteSessionFacts:        `${schema}.facts_gated_delete_session_facts`,
+            getSessionFactsStats:      `${schema}.facts_gated_get_session_facts_stats`,
+            getFactsStatsForSessions:  `${schema}.facts_gated_get_facts_stats_for_sessions`,
+            getSharedFactsStats:       `${schema}.facts_gated_get_shared_facts_stats`,
+            readUncrawledFacts:        `${schema}.facts_gated_read_uncrawled`,
+            setCrawledByKeys:          `${schema}.facts_gated_set_crawled_by_keys`,
+            setCrawledByPrefix:        `${schema}.facts_gated_set_crawled_by_prefix`,
+            purgeExpiredFacts:         `${schema}.facts_gated_purge_expired`,
+            factsTombstoneStats:       `${schema}.facts_gated_tombstone_stats`,
+            forcePurgeFacts:           `${schema}.facts_gated_force_purge`,
             identityAttach:            `${schema}.facts_identity_attach`,
             identityReconcile:         `${schema}.facts_identity_reconcile`,
             identityReadinessBegin:    `${schema}.facts_identity_readiness_begin`,
@@ -818,45 +818,10 @@ export class PgFactStore implements FactStore {
     private async reconcileIdentity(): Promise<void> {
         if (this.closed) return;
         try {
-            // WO-SEC-16 (facts 0022): begin, reconcile and mark run in one trusted server-side
-            // transaction that computes the result itself (no caller-supplied success). It is gated by
-            // the deployment pin like every facts statement, and bound to the store generation.
-            let state: unknown;
-            let error: string | null = null;
-            try {
-                const { rows } = await this.pool.query(
-                    `SELECT ${this.sql.fn.identityReconcileAndMark}($1, $2::jsonb, $3) AS state`,
-                    [this.cmsSchema, identityFactsStorePinJson(this.sql.schema, process.env), identityFlagOn(process.env)]);
-                state = rows?.[0]?.state;
-            } catch (err) {
-                error = shortError(err);
-            }
-            if (error !== null || typeof state !== "string" || !RECONCILE_STATES.has(state)) {
-                // Not registered: never ready; recorded failed for this process and retried by the timer.
-                this.identityRegistrationFailed = true;
-                this.identityState = "failed";
-                this.identityDetail = `readiness registration failed: ${error ?? `facts_identity_reconcile_and_mark returned ${String(state)}`}`;
-                this.setIdentityView(false, this.identityReason(null));
-                return;
-            }
-            this.identityRegistrationFailed = false;
-            if (state === "absent") {
-                // The catalog has no identity sessions table (registered by the same call). Identity
-                // mode stays refused for this process; the poll re-runs the call.
-                this.identityRegistered = true;
-                this.identityState = "absent";
-                this.identityDetail = "the session catalog has no identity sessions table";
-                this.setIdentityView(false, this.identityReason(null));
-                return;
-            }
-            const ok = state === "ready";
-            if (ok) this.identityRegistered = true;
-            this.identityState = ok ? "ready" : state === "pending" || state === "stale" ? "pending" : "failed";
-            this.identityDetail = ok ? ""
-                : state === "refused" ? "facts_identity_reconcile_and_mark refused (the deployment pin does not admit this store)"
-                : `facts_identity_reconcile_and_mark returned ${state}`;
-            if (ok) this.identityRetryDelayMs = this.identityRetryBaseMs;
-            await this.checkIdentityReadiness(ok);
+            // WO-SEC-17: the runtime never reconciles. The maintenance role runs
+            // facts_identity_reconcile_and_mark() (pilotswarm identity reconcile) for the catalog, pin and
+            // flag of the stored deployment binding; this store only reads the durable readiness.
+            await this.checkIdentityReadiness(null);
         } finally {
             this.scheduleIdentityTimer();
         }
@@ -909,18 +874,26 @@ export class PgFactStore implements FactStore {
      * raises inside the statement (nothing is read or written) and maps to IdentitySessionError.
      */
     private async gated(call: string, params: unknown[], opts: { read: boolean; alias?: string }): Promise<{ rows: any[] }> {
+        // WO-SEC-17 (facts 0023): `call` names a facts_gated_<op> routine. It checks the stored
+        // deployment binding (pin, flag, catalog) and this worker's pin and flag inside the SAME
+        // statement; the runtime role has no other way to the facts tables.
         const n = params.length;
-        const gate = `${this.sql.fn.identityGate}($${n + 1}::jsonb, $${n + 2}, $${n + 3}) g(ok)`;
-        const text = opts.alias
-            ? `SELECT ${call} AS ${opts.alias} FROM ${gate} WHERE g.ok`
-            // The correlated, non-flattened subquery runs only after the gate row exists.
-            : `SELECT r.* FROM ${gate} CROSS JOIN LATERAL (SELECT * FROM ${call} c WHERE g.ok OFFSET 0) r`;
+        const tail = `$${n + 1}::jsonb, $${n + 2}`;
+        const gatedCall = call.endsWith("()") ? `${call.slice(0, -1)}${tail})` : call.replace(/\)\s*$/, `, ${tail})`);
+        const text = opts.alias ? `SELECT ${gatedCall} AS ${opts.alias}` : `SELECT * FROM ${gatedCall}`;
+        const pin = identityFactsStorePinJson(this.sql.schema, process.env);
+        const flag = identityFlagOn(process.env);
+        if (flag && pin === "[]") {
+            // Defense in depth: the database refuses this too; nothing is sent without a pin.
+            throw new IdentitySessionError(
+                `${IDENTITY_FACTS_STORE_PIN_MISSING}: PILOTSWARM_IDENTITY_FACTS_STORE_PIN has no entry for facts schema ${this.sql.schema}`,
+                IDENTITY_FACTS_STORE_PIN_MISSING, 503);
+        }
         try {
-            return await this.pool.query(text,
-                [...params, identityFactsStorePinJson(this.sql.schema, process.env), identityFlagOn(process.env), opts.read]);
+            return await this.pool.query(text, [...params, pin, flag]);
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            const m = /\b(IDENTITY_FACTS_STORE_(?:PIN_MISSING|PIN_MISMATCH|HELD|COPIED|UNBOUND))\b/.exec(msg);
+            const m = /\b(IDENTITY_FACTS_(?:STORE_(?:PIN_MISSING|PIN_MISMATCH|HELD|COPIED|UNBOUND|UNCLASSIFIED)|DEPLOYMENT_(?:UNSET|MISMATCH)))\b/.exec(msg);
             if (m) throw new IdentitySessionError(msg, m[1], 503);
             throw err;
         }

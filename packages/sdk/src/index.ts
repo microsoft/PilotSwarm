@@ -155,9 +155,16 @@ export {
     IDENTITY_FACTS_STORE_PIN_MISSING,
     IDENTITY_FACTS_STORE_PIN_MISMATCH,
     IDENTITY_FACTS_STORE_PIN_ENV,
+    IDENTITY_FACTS_DEPLOYMENT_UNSET,
+    IDENTITY_FACTS_DEPLOYMENT_MISMATCH,
     identityFactsStorePinRefusal,
 } from "./identity-sessions.js";
-export { rotateIdentityFactsStore, identityFactsStorePin } from "./identity-store-rotation.js";
+export {
+    rotateIdentityFactsStore,
+    identityFactsStorePin,
+    setIdentityFactsDeployment,
+    reconcileIdentityFacts,
+} from "./identity-store-rotation.js";
 export type { IdentityStoreRotationResult, IdentityStoreRotationOptions } from "./identity-store-rotation.js";
 export type { SessionIdentity, SessionIdentityMode, SessionIdentityCatalog, IdentityAccess } from "./identity-sessions.js";
 export {

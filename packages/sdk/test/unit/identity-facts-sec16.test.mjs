@@ -46,11 +46,12 @@ const withEnv = (vars) => {
     for (const [k, v] of Object.entries(vars)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     return () => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } };
 };
-const last = () => factsMigrations.FACTS_MIGRATIONS(X).at(-1);
+// WO-SEC-17 adds later migrations; 0022 is found by version.
+const last = () => factsMigrations.FACTS_MIGRATIONS(X).find((m) => m.version === "0022");
 
-test("SEC16-U1 facts 0022 is last: in-statement gate, held marker, trusted reconcile+mark, runtime role", () => {
+test("SEC16-U1 facts 0022: in-statement gate, held marker, trusted reconcile+mark, runtime role", () => {
     const m = last();
-    assert.equal(m.version, "0022", "the last facts migration is 0022");
+    assert.equal(m?.version, "0022", "facts migration 0022 exists");
     const sql = m.sql ?? "";
     assert.match(sql, new RegExp(`CREATE OR REPLACE FUNCTION ${S}\\.facts_identity_gate\\(\\s*p_pin JSONB,\\s*p_flag BOOLEAN,\\s*p_read BOOLEAN`), "the gate");
     assert.match(sql, /IDENTITY_FACTS_STORE_PIN_MISSING/);
@@ -148,10 +149,12 @@ test("SEC16-U2 every facts operation checks the pin inside its own statement, wi
         for (const [name, [fn, run]] of Object.entries(OPS)) {
             const { store, pool } = await scriptedStore(t);
             await run(store).catch(() => null);
-            const ops = pool.calls.filter((c) => c.params && c.sql.includes(`${X}.${fn}`));
+            // WO-SEC-17 (facts 0023): the runtime reaches each operation only through facts_gated_<op>.
+            const gatedFn = fn.replace(/^facts_/, "facts_gated_");
+            const ops = pool.calls.filter((c) => c.params && c.sql.includes(`${X}.${gatedFn}`));
             assert.ok(ops.length > 0, `flag ${flag ?? "off"}: ${name} issued its statement`);
             for (const op of ops) {
-                assert.match(op.sql, /facts_identity_gate\(/, `flag ${flag ?? "off"}: ${name}: the pin gate is in the same statement`);
+                assert.match(op.sql, new RegExp(`${X}\\.${gatedFn}\\(`), `flag ${flag ?? "off"}: ${name}: the pin gate is in the same statement`);
                 assert.ok(op.params.some((p) => typeof p === "string" && p.includes(STORE_A)),
                     `flag ${flag ?? "off"}: ${name}: the deployment pin is a parameter of the statement`);
             }
@@ -163,18 +166,15 @@ test("SEC16-U2 every facts operation checks the pin inside its own statement, wi
     }
 });
 
-test("SEC16-U3 initialize reconciles only through the trusted facts_identity_reconcile_and_mark", async (t) => {
+test("SEC16-U3 initialize never reconciles: the maintenance role runs the trusted reconcile (WO-SEC-17)", async (t) => {
     const restore = withEnv({ [GATE]: "1", [PIN_ENV]: PIN_OK });
     t.after(restore);
     const { store, pool } = await scriptedStore(t);
     await store.initialize();
     const sqls = pool.calls.filter((c) => c.params).map((c) => c.sql);
-    const rm = pool.calls.filter((c) => c.params && /facts_identity_reconcile_and_mark\(/.test(c.sql));
-    assert.equal(rm.length, 1, "one trusted reconcile+mark");
-    assert.deepEqual(rm[0].params.slice(0, 1), [N], "scoped to the configured catalog");
-    assert.equal(rm[0].params.length, 3, "catalog, deployment pin and flag only — no caller-supplied success");
-    for (const own of [/facts_identity_readiness_begin\(/, /facts_identity_readiness_mark\(/, /facts_identity_reconcile\(\$/, /facts_identity_attach\(/]) {
-        assert.equal(sqls.filter((s) => own.test(s)).length, 0, `no separate ${own} statement`);
+    for (const own of [/facts_identity_reconcile_and_mark\(/, /facts_identity_readiness_begin\(/, /facts_identity_readiness_mark\(/,
+        /facts_identity_reconcile\(\$/, /facts_identity_attach\(/]) {
+        assert.equal(sqls.filter((s) => own.test(s)).length, 0, `no ${own} statement from the worker`);
     }
 });
 

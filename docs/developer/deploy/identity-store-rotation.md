@@ -33,6 +33,34 @@ reads, writes, deletes, purges, crawl marks, and the trusted reconcile (which
 also attaches the catalog). There is no separate precheck query, so a restore
 cannot slip in between a check and the operation it guards.
 
+### The Deployment Binding
+
+The database is the boundary (facts migration 0023). The runtime role has no
+privileges on the `facts` and `facts_identity_tombstones` tables or on the
+older facts functions. It can call only the gated routines
+(`facts_gated_<operation>`, `SECURITY DEFINER`). Each one checks, in the same
+statement, the trusted deployment binding stored in
+`facts_identity_deployment` and the worker's own pin and flag:
+
+- no binding: refuse with `IDENTITY_FACTS_DEPLOYMENT_UNSET`;
+- the worker's flag differs from the stored flag: refuse with
+  `IDENTITY_FACTS_DEPLOYMENT_MISMATCH`;
+- otherwise the stored pin and the worker's pin must both match the live store
+  (`IDENTITY_FACTS_STORE_PIN_MISSING` or `IDENTITY_FACTS_STORE_PIN_MISMATCH`),
+  except for flag-off use of a store that is open to managed reads (below).
+
+The pin, flag and catalog come from the stored binding, never from routine
+arguments. Only the maintenance role writes the binding:
+
+```bash
+pilotswarm identity set-deployment --facts-schema pilotswarm_facts --cms-schema copilot_sessions \
+    --flag on --pin "$NEW_PIN_ENTRY" --store "$MAINTENANCE_DATABASE_URL"
+```
+
+A pin given to `set-deployment` must match the live store. The binding names
+one approved session catalog; reconciliation and rotation serve only that
+catalog.
+
 ### Stores That Have Held Identity Data
 
 A facts store records, once and for good, the first time it holds a live
@@ -98,16 +126,26 @@ Rotate the facts store identity, **before the copy serves any traffic**:
 
 Rotating the source of a clone is not a substitute. Rotate the copy.
 
-The full procedure for a clone or restore:
+The full procedure for a clone or restore, in this order:
 
 1. Keep the copy away from traffic (its old pin entry does not match, so
    facts reads already refuse).
-2. Rotate the copy (below). It prints the new pin entry.
-3. Reconcile: start or restart one worker against the copy, or wait for its
-   readiness timer, so every readiness row is `ready` again.
-4. Replace the old entry for that facts schema in
-   `PILOTSWARM_IDENTITY_FACTS_STORE_PIN` with the new one, then roll the
-   deployment.
+2. Rotate the copy (below) as the maintenance role. It prints the new pin
+   entry.
+3. Record the new pin in the copy's deployment binding:
+   `pilotswarm identity set-deployment ... --pin "<new entry>"`.
+4. Install the new pin on an isolated reconciler: a maintenance process (the
+   operator's shell) with the new `PILOTSWARM_IDENTITY_FACTS_STORE_PIN` entry,
+   connected only to the copy and serving no traffic.
+5. From that isolated reconciler, reconcile:
+   `pilotswarm identity reconcile --facts-schema <schema> --store "$MAINTENANCE_DATABASE_URL"`.
+   It must answer `ready`.
+6. Replace the old entry for that facts schema in
+   `PILOTSWARM_IDENTITY_FACTS_STORE_PIN` with the new one on every worker and
+   portal.
+7. Roll the deployment and admit traffic.
+
+Workers never reconcile: the runtime role cannot execute the reconcile.
 
 Do not copy the source's pin to the copy.
 
@@ -155,12 +193,13 @@ by facts migration 0022 when the migrating role may create roles):
 GRANT pilotswarm_identity_runtime TO <worker login>;
 ```
 
-That role gets the facts rights a store needs and `EXECUTE` on
-`facts_identity_reconcile_and_mark`. It cannot write the store, readiness,
-marker or catalog registry tables, and cannot execute the rotation, begin,
-mark, reconcile or attach functions.
+From facts migration 0023 that role gets `EXECUTE` on the gated facts
+routines and read access to the identity control tables only. It has no
+privileges on the facts and tombstone tables, cannot write the store,
+readiness, marker, catalog registry or deployment tables, and cannot execute
+the rotation, begin, mark, reconcile, attach or set-deployment functions.
 
-At startup, with the flag on or on a held store, a worker refuses to run with
+At startup, always (whatever the flag), a worker refuses to run with
 `IDENTITY_RUNTIME_ROLE_PRIVILEGED` when its role:
 
 - is a superuser;
@@ -192,14 +231,20 @@ In one transaction the rotation:
 - rebinds the given session catalog only;
 - returns the new pin entry.
 
-Identity reads and identity admission stay closed until each facts store
-reconciles again. A restarted worker reconciles at startup; a running one
-reconciles on its readiness timer. Rotating is safe to repeat. The SQL
-function `facts_identity_store_rotate()` is not executable by `PUBLIC`.
+The rotation refuses and changes nothing when the session catalog is not the
+one approved by the deployment binding, or when it would not rebind exactly
+one catalog binding row.
+
+Identity reads and identity admission stay closed until the maintenance role
+reconciles again (`pilotswarm identity reconcile`). Workers only read the
+readiness. Rotating is safe to repeat. The SQL function
+`facts_identity_store_rotate()` is not executable by `PUBLIC`.
 
 A reconcile is one trusted server-side transaction,
-`facts_identity_reconcile_and_mark(cms, pin, flag)` (`SECURITY DEFINER`, facts
-migration 0022). It checks the pin, begins, reconciles, attaches the catalog
+`facts_identity_reconcile_and_mark()` (`SECURITY DEFINER`, facts migration
+0023, maintenance role only). It takes no arguments: it reads the catalog,
+pin and flag from the deployment binding. The older 3-argument form answers
+`refused`. It checks the pin, begins, reconciles, attaches the catalog
 and marks the readiness row, and it computes the result itself: no caller
 supplies success. It holds the store generation for the whole transaction, so
 a rotation either waits for it or commits first; a reconcile that began before
@@ -229,6 +274,8 @@ store stays unbound.
 
 | Code | Meaning | Action |
 |---|---|---|
+| `IDENTITY_FACTS_DEPLOYMENT_UNSET` | The facts store has no deployment binding. | Run `pilotswarm identity set-deployment` as the maintenance role. |
+| `IDENTITY_FACTS_DEPLOYMENT_MISMATCH` | The worker's identity flag differs from the stored binding. | Fix the worker config or re-run `set-deployment`. |
 | `IDENTITY_FACTS_STORE_COPIED` | The store was bound on another server or database. | Rotate on this copy. |
 | `IDENTITY_FACTS_STORE_UNBOUND` | The store has no server identity. | Rotate. |
 | `IDENTITY_FACTS_CATALOG_UNBOUND` | The session catalog was not bound to this store when it was created. | Rotate with `--cms-schema` for that catalog. |

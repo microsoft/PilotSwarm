@@ -191,6 +191,13 @@ export const IDENTITY_FACTS_STORE_HELD = "IDENTITY_FACTS_STORE_HELD";
  * pilotswarm_identity_admin). Identity stores run as a member of pilotswarm_identity_runtime only.
  */
 export const IDENTITY_RUNTIME_ROLE_PRIVILEGED = "IDENTITY_RUNTIME_ROLE_PRIVILEGED";
+/**
+ * WO-SEC-17: the facts store has no trusted deployment binding (facts_identity_deployment, written
+ * only by the maintenance role with `pilotswarm identity set-deployment`). Every facts routine refuses.
+ */
+export const IDENTITY_FACTS_DEPLOYMENT_UNSET = "IDENTITY_FACTS_DEPLOYMENT_UNSET";
+/** WO-SEC-17: this worker's identity flag does not match the facts store's deployment binding. */
+export const IDENTITY_FACTS_DEPLOYMENT_MISMATCH = "IDENTITY_FACTS_DEPLOYMENT_MISMATCH";
 
 /**
  * WO-SEC-16: the pin entries of `factsSchema` as the JSON array the facts statements check inside
