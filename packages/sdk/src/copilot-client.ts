@@ -1,15 +1,236 @@
-import { CopilotClient, CopilotRequestHandler, RuntimeConnection } from "@github/copilot-sdk";
-import type { CopilotClientOptions, CopilotRequestContext, CopilotSession } from "@github/copilot-sdk";
+import {
+    CopilotClient as CopilotClientV1,
+    CopilotRequestHandler as CopilotRequestHandlerV1,
+    RuntimeConnection as RuntimeConnectionV1,
+} from "@github/copilot-sdk";
+import type {
+    CopilotClientOptions as CopilotClientOptionsV1,
+    CopilotRequestContext as CopilotRequestContextV1,
+    CopilotSession as CopilotSessionV1,
+} from "@github/copilot-sdk";
+import {
+    CopilotClient as CopilotClientV2,
+    CopilotRequestHandler as CopilotRequestHandlerV2,
+    RuntimeConnection as RuntimeConnectionV2,
+} from "@microsoft/copilot-sdk";
+import type {
+    CopilotClientOptions as CopilotClientOptionsV2,
+    CopilotRequestContext as CopilotRequestContextV2,
+    CopilotSession as CopilotSessionV2,
+    ModelCapabilitiesOverride,
+    NamedProviderConfig,
+    ProviderModelConfig,
+    SessionGitHubOptions,
+    SessionInferenceOptions,
+} from "@microsoft/copilot-sdk";
 import { createParser } from "eventsource-parser";
 import { normalizeToolCatalog, type ToolCatalogCapability } from "./model-providers.js";
+import { resolveCopilotSdkVersion, type CopilotSdkVersion } from "./copilot-sdk-version.js";
 
 type JsonObject = Record<string, any>;
 type ToolGroup = { body: JsonObject; name: string; toolNames: Set<string> };
-export type ToolCatalogPolicyResolver = (request: Request, context: CopilotRequestContext, model: string) => ToolCatalogCapability | undefined;
+export type AnyCopilotClient = CopilotClientV1 | CopilotClientV2;
+export type AnyCopilotSession = CopilotSessionV1 | CopilotSessionV2;
+export type CopilotRequestContextLike = CopilotRequestContextV1 | CopilotRequestContextV2;
+export type ToolCatalogPolicyResolver = (request: Request, context: CopilotRequestContextLike, model: string) => ToolCatalogCapability | undefined;
 
 /** One-shot inference helpers answer from the prompt alone and must not receive runtime tools. */
-export function textOnlyCopilotSessionOptions(): { availableTools: string[] } {
-    return { availableTools: [] };
+export function textOnlyCopilotSessionOptions(): { availableTools: string[] };
+export function textOnlyCopilotSessionOptions(sdkVersion: "v1"): { availableTools: string[] };
+export function textOnlyCopilotSessionOptions(sdkVersion: "v2"): { tools: { availableTools: string[] } };
+export function textOnlyCopilotSessionOptions(sdkVersion?: CopilotSdkVersion): { availableTools: string[] } | { tools: { availableTools: string[] } };
+export function textOnlyCopilotSessionOptions(sdkVersion: CopilotSdkVersion = "v1"): { availableTools: string[] } | { tools: { availableTools: string[] } } {
+    return sdkVersion === "v2" ? { tools: { availableTools: [] } } : { availableTools: [] };
+}
+
+/** Sanitize a PilotSwarm provider id into a valid SDK v2 NamedProviderConfig name (must not contain '/'). */
+export function sanitizeCopilotProviderName(providerId?: string | null): string {
+    const cleaned = String(providerId ?? "").trim().replace(/\/+/g, "_");
+    return cleaned || "byok";
+}
+
+export interface BuildCopilotSessionModelConfigInput {
+    model?: string;
+    providerId?: string | null;
+    provider?: Record<string, any> | null;
+    reasoningEffort?: string | null;
+    contextTier?: string | null;
+    modelCapabilities?: { supports?: Record<string, boolean>; limits?: Record<string, any> };
+    isResume?: boolean;
+    /** Optional per-session GitHub token (v2 multi-tenant shared runtime). */
+    githubToken?: string | null;
+}
+
+export interface BuiltCopilotSessionModelConfig {
+    model?: string;
+    canonicalModel?: string;
+    github: SessionGitHubOptions;
+    inference?: SessionInferenceOptions;
+}
+
+/**
+ * Translate PilotSwarm's resolved model + provider configuration into SDK v2
+ * `model`, `github.{ capi, token }`, and `inference.{ providers, models, ... }`.
+ *
+ * SDK v2 persists `github.capi.enabled` in `events.jsonl`. Explicitly setting
+ * `enabled: true` (and `defaultProvider: null` on resume) when routing to a
+ * GitHub Copilot model ensures a session that previously ran on BYOK can
+ * cleanly switch back to CAPI.
+ */
+export function buildCopilotV2SessionModelConfig(input: BuildCopilotSessionModelConfigInput): BuiltCopilotSessionModelConfig {
+    const effort = input.reasoningEffort ? (input.reasoningEffort as SessionInferenceOptions["reasoningEffort"]) : undefined;
+    const tier = input.contextTier ? (input.contextTier as SessionInferenceOptions["contextTier"]) : undefined;
+    const caps = input.modelCapabilities as ModelCapabilitiesOverride | undefined;
+    const sessionToken = typeof input.githubToken === "string" && input.githubToken ? input.githubToken : undefined;
+
+    if (input.provider && typeof input.provider === "object") {
+        const providerName = sanitizeCopilotProviderName(input.providerId);
+        const wireModel = input.model || "default";
+        const localModelId = wireModel.replace(/\/+/g, "__");
+        const canonicalModel = `${providerName}/${localModelId}`;
+        const rawProvider = input.provider;
+        const namedProvider: NamedProviderConfig = {
+            name: providerName,
+            ...(rawProvider.type ? { type: rawProvider.type } : {}),
+            baseUrl: rawProvider.baseUrl,
+            ...(rawProvider.wireApi ? { wireApi: rawProvider.wireApi } : {}),
+            ...(rawProvider.transport ? { transport: rawProvider.transport } : {}),
+            ...(rawProvider.apiKey !== undefined ? { apiKey: rawProvider.apiKey } : {}),
+            ...(rawProvider.apiKeyCommand !== undefined ? { apiKeyCommand: rawProvider.apiKeyCommand } : {}),
+            ...(rawProvider.bearerToken !== undefined ? { bearerToken: rawProvider.bearerToken } : {}),
+            ...(rawProvider.bearerTokenProvider !== undefined ? { bearerTokenProvider: rawProvider.bearerTokenProvider } : {}),
+            ...(rawProvider.azure ? { azure: rawProvider.azure } : {}),
+            ...(rawProvider.headers ? { headers: rawProvider.headers } : {}),
+        };
+        const maxPromptTokens = input.modelCapabilities?.limits?.max_prompt_tokens;
+        const maxContextWindowTokens = input.modelCapabilities?.limits?.max_context_window_tokens;
+        const maxOutputTokens = input.modelCapabilities?.limits?.max_output_tokens;
+        const providerModel: ProviderModelConfig = {
+            provider: providerName,
+            id: localModelId,
+            modelId: wireModel,
+            wireModel,
+            ...(Number.isFinite(maxPromptTokens) ? { maxPromptTokens: Number(maxPromptTokens) } : {}),
+            ...(Number.isFinite(maxContextWindowTokens) ? { maxContextWindowTokens: Number(maxContextWindowTokens) } : {}),
+            ...(Number.isFinite(maxOutputTokens) ? { maxOutputTokens: Number(maxOutputTokens) } : {}),
+            ...(caps ? { capabilities: caps } : {}),
+        };
+        return {
+            model: canonicalModel,
+            canonicalModel,
+            github: { capi: { enabled: false }, ...(sessionToken ? { token: sessionToken } : {}) },
+            inference: {
+                providers: [namedProvider],
+                models: [providerModel],
+                ...(caps ? { capabilities: caps } : {}),
+                ...(effort ? { reasoningEffort: effort } : {}),
+                ...(tier ? { contextTier: tier } : {}),
+            },
+        };
+    }
+
+    const inference: SessionInferenceOptions = {
+        ...(input.isResume ? { defaultProvider: null } : {}),
+        ...(caps ? { capabilities: caps } : {}),
+        ...(effort ? { reasoningEffort: effort } : {}),
+        ...(tier ? { contextTier: tier } : {}),
+    };
+    return {
+        ...(input.model ? { model: input.model } : {}),
+        github: { capi: { enabled: true }, ...(sessionToken ? { token: sessionToken } : {}) },
+        ...(Object.keys(inference).length > 0 ? { inference } : {}),
+    };
+}
+
+export const buildCopilotSessionModelConfig = buildCopilotV2SessionModelConfig;
+
+/**
+ * PilotSwarm's side-effect-free read tools that are safe to mark
+ * `idempotent: true` on Copilot SDK v2.
+ */
+export const READ_ONLY_IDEMPOTENT_TOOL_NAMES: ReadonlySet<string> = new Set([
+    "read_facts",
+    "facts_search",
+    "facts_similar",
+    "search_skills",
+    "read_artifact",
+    "list_artifacts",
+    "read_canvas",
+    "context_health",
+    "list_available_models",
+    "list_sessions",
+    "check_agents",
+    "read_agent_events",
+    "ps_list_agents",
+    "search_capabilities",
+    "list_session_capabilities",
+    "get_session_workspace",
+    "read_workflow",
+    "graph_list_namespaces",
+    "graph_get_namespace",
+    "graph_search_nodes",
+    "graph_search_edges",
+    "graph_neighbourhood",
+]);
+
+export function isReadOnlyIdempotentToolName(name: string): boolean {
+    return READ_ONLY_IDEMPOTENT_TOOL_NAMES.has(name)
+        || name.startsWith("read_session_")
+        || name.startsWith("read_fleet_");
+}
+
+const V2_ONLY_TOOL_KEYS = ["idempotent", "exposure", "onlyOverridesBuiltInTool"] as const;
+
+export interface PrepareToolsForSdkVersionOptions {
+    /** Tools exposed exclusively to native subagents (stamped `exposure: "explicit"` on v2). */
+    subagentOnlyTools?: ReadonlySet<string>;
+}
+
+/**
+ * Normalize tool declarations for the active Copilot SDK version:
+ * - `v1`: strips v2-only fields (`idempotent`, `exposure`, `onlyOverridesBuiltInTool`)
+ *   so 1.0.34 never receives unsupported properties while preserving `isTerminal`.
+ * - `v2`: preserves explicit v2 properties, stamps `idempotent: true` onto PilotSwarm's
+ *   read-only tools, and stamps `exposure: "explicit"` onto `subagentOnlyTools`.
+ */
+export function prepareToolsForSdkVersion<T extends Record<string, any>>(
+    tools: readonly T[],
+    sdkVersion: CopilotSdkVersion,
+    opts?: PrepareToolsForSdkVersionOptions,
+): T[] {
+    if (sdkVersion === "v1") {
+        return tools.map((tool) => {
+            if (!tool || typeof tool !== "object") return tool;
+            const hasV2Field = V2_ONLY_TOOL_KEYS.some((key) => Object.prototype.hasOwnProperty.call(tool, key));
+            if (!hasV2Field) return tool;
+            const cleaned: Record<string, any> = { ...tool };
+            for (const key of V2_ONLY_TOOL_KEYS) delete cleaned[key];
+            return cleaned as T;
+        });
+    }
+    const subagentOnly = opts?.subagentOnlyTools;
+    return tools.map((tool) => {
+        if (!tool || typeof tool !== "object") return tool;
+        const shouldIdempotent = tool.idempotent === undefined && typeof tool.name === "string" && isReadOnlyIdempotentToolName(tool.name);
+        const shouldExplicit = tool.exposure === undefined && typeof tool.name === "string" && Boolean(subagentOnly?.has(tool.name));
+        if (!shouldIdempotent && !shouldExplicit) return tool;
+        return {
+            ...tool,
+            ...(shouldIdempotent ? { idempotent: true } : {}),
+            ...(shouldExplicit ? { exposure: "explicit" as const } : {}),
+        };
+    });
+}
+
+/**
+ * Select the first model flagged `utility: true` for low-cost background inference
+ * (title summaries, distillation). Returns `undefined` when no model is marked.
+ */
+export function selectUtilityModel<T extends { id?: string; utility?: boolean }>(
+    models: readonly T[] | null | undefined,
+): T | undefined {
+    if (!Array.isArray(models)) return undefined;
+    return models.find((model) => model?.utility === true);
 }
 
 const SCHEMA_DOCUMENT_KEYS = new Set(["$ref", "$id", "$schema", "$anchor", "$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor"]);
@@ -190,13 +411,40 @@ export function needsByokRequestCompatibility(provider: unknown): boolean {
     return (!type || type === "openai" || type === "azure") && (!wireApi || wireApi === "completions");
 }
 
+async function runByokRequestCompatibility(
+    request: Request,
+    context: CopilotRequestContextLike,
+    toolCatalog: ToolCatalogCapability | ToolCatalogPolicyResolver | undefined,
+    forward: (request: Request, context: CopilotRequestContextLike) => Promise<Response>,
+): Promise<Response> {
+    let group: ToolGroup | undefined;
+    if (request.method === "POST" && /\/chat\/completions\/?$/.test(new URL(request.url).pathname)
+        && request.headers.get("content-type")?.includes("application/json")) {
+        // Invalid/non-object JSON remains the upstream's responsibility.
+        const body = await request.clone().json().catch(() => null) as Record<string, unknown> | null;
+        if (isObject(body)) {
+            const policy = typeof toolCatalog === "function"
+                ? (typeof body.model === "string" ? normalizeToolCatalog(toolCatalog(request, context, body.model)) : undefined)
+                : toolCatalog;
+            group = groupOverflowTools(body, policy);
+            if (group) {
+                const headers = new Headers(request.headers);
+                headers.delete("content-length");
+                request = new Request(request, { headers, body: JSON.stringify(group.body) });
+            }
+        }
+    }
+    const response = await forward(request, context);
+    return group ? restoreGroupedResponse(response, group) : response;
+}
+
 /**
  * Adapts OpenAI/Azure Chat Completions requests for catalog entries with an
  * explicit typed-dispatch overflow policy. Restore grouped calls before the
  * runtime's permission and tool hooks. Native providers and providers without
  * an opt-in receive no request handler.
  */
-export class ByokRequestCompatibility extends CopilotRequestHandler {
+export class ByokRequestCompatibility extends CopilotRequestHandlerV1 {
     private readonly toolCatalog?: ToolCatalogCapability | ToolCatalogPolicyResolver;
 
     constructor(toolCatalog?: ToolCatalogCapability | ToolCatalogPolicyResolver) {
@@ -206,52 +454,171 @@ export class ByokRequestCompatibility extends CopilotRequestHandler {
 
     protected override async sendRequest(
         request: Request,
-        context: CopilotRequestContext,
+        context: CopilotRequestContextV1,
     ): Promise<Response> {
-        let group: ToolGroup | undefined;
-        if (request.method === "POST" && /\/chat\/completions\/?$/.test(new URL(request.url).pathname)
-            && request.headers.get("content-type")?.includes("application/json")) {
-            // Invalid/non-object JSON remains the upstream's responsibility.
-            const body = await request.clone().json().catch(() => null) as Record<string, unknown> | null;
-            if (isObject(body)) {
-                const policy = typeof this.toolCatalog === "function"
-                    ? (typeof body.model === "string" ? normalizeToolCatalog(this.toolCatalog(request, context, body.model)) : undefined)
-                    : this.toolCatalog;
-                group = groupOverflowTools(body, policy);
-                if (group) {
-                    const headers = new Headers(request.headers);
-                    headers.delete("content-length");
-                    request = new Request(request, { headers, body: JSON.stringify(group.body) });
-                }
-            }
-        }
-        const response = await super.sendRequest(request, context);
-        return group ? restoreGroupedResponse(response, group) : response;
+        return runByokRequestCompatibility(
+            request,
+            context,
+            this.toolCatalog,
+            (req, ctx) => super.sendRequest(req, ctx as CopilotRequestContextV1),
+        );
     }
 }
 
+/** SDK v2 counterpart of {@link ByokRequestCompatibility} for `@microsoft/copilot-sdk`. */
+export class ByokRequestCompatibilityV2 extends CopilotRequestHandlerV2 {
+    private readonly toolCatalog?: ToolCatalogCapability | ToolCatalogPolicyResolver;
+
+    constructor(toolCatalog?: ToolCatalogCapability | ToolCatalogPolicyResolver) {
+        super();
+        this.toolCatalog = typeof toolCatalog === "function" ? toolCatalog : normalizeToolCatalog(toolCatalog);
+    }
+
+    protected override async sendRequest(
+        request: Request,
+        context: CopilotRequestContextV2,
+    ): Promise<Response> {
+        return runByokRequestCompatibility(
+            request,
+            context,
+            this.toolCatalog,
+            (req, ctx) => super.sendRequest(req, ctx as CopilotRequestContextV2),
+        );
+    }
+}
+
+export type CreateCopilotClientOptions = Omit<CopilotClientOptionsV1, "connection" | "requestHandler"> & {
+    mode?: CopilotClientOptionsV2["mode"];
+    runtime?: CopilotClientOptionsV2["runtime"];
+    baseDirectory?: string;
+    github?: CopilotClientOptionsV2["github"];
+    observability?: CopilotClientOptionsV2["observability"];
+    models?: CopilotClientOptionsV2["models"];
+    /** Alias for `gitHubToken`. */
+    githubToken?: string;
+    /** Optional spawned runtime executable override (v1 only; v2 uses COPILOT_CLI_PATH_V2). */
+    cliPath?: string;
+    /** Optional extra CLI arguments. */
+    cliArgs?: string[];
+    /** Explicit SDK backend override; defaults to {@link resolveCopilotSdkVersion}. */
+    sdkVersion?: CopilotSdkVersion;
+};
+
 /** Shared by durable sessions and the short-lived title/distillation clients. */
 export function createCopilotClient(
-    options: CopilotClientOptions,
+    options: CreateCopilotClientOptions,
     provider?: unknown,
     toolCatalog?: ToolCatalogCapability | ToolCatalogPolicyResolver,
-): CopilotClient {
+    sdkVersion?: CopilotSdkVersion,
+): AnyCopilotClient {
     if (toolCatalog && !needsByokRequestCompatibility(provider)) {
         throw new Error("toolCatalog requires an OpenAI-compatible Chat Completions provider.");
     }
-    return new CopilotClient({
-        ...options,
+    const effectiveSdkVersion = sdkVersion ?? options.sdkVersion ?? resolveCopilotSdkVersion();
+    const needsCompat = Boolean(toolCatalog && needsByokRequestCompatibility(provider));
+
+    if (effectiveSdkVersion === "v2") {
+        const {
+            sdkVersion: _ignoredSdkVersion,
+            mode,
+            runtime,
+            env,
+            cwd,
+            baseDirectory,
+            githubToken,
+            gitHubToken,
+            useLoggedInUser,
+            logLevel,
+            github,
+            observability,
+            models,
+            cliPath: _ignoredV1CliPath,
+            cliArgs,
+            ...rest
+        } = options as CreateCopilotClientOptions & { gitHubToken?: string; cwd?: string };
+        const spawned = runtime && runtime.kind === "spawned-stdio" ? runtime : undefined;
+        const sourceEnv = env ?? spawned?.env ?? process.env;
+        const v2Env: Record<string, string | undefined> = { ...sourceEnv };
+        const v2CliPath = (v2Env.COPILOT_CLI_PATH_V2 ?? process.env.COPILOT_CLI_PATH_V2)?.trim() || undefined;
+        // Isolate v2 from any ambient v1 COPILOT_CLI_PATH unless COPILOT_CLI_PATH_V2 is set.
+        delete v2Env.COPILOT_CLI_PATH;
+        if (v2CliPath) v2Env.COPILOT_CLI_PATH = v2CliPath;
+        const effectiveBaseDir = baseDirectory ?? spawned?.baseDirectory ?? (v2Env.COPILOT_HOME || undefined);
+        const effectiveToken = githubToken ?? gitHubToken;
+        const hasGithub = Boolean(github || effectiveToken !== undefined || useLoggedInUser !== undefined);
+        const hasObservability = Boolean(observability || logLevel !== undefined);
+        return new CopilotClientV2({
+            ...(rest as Record<string, any>),
+            mode: mode ?? "coding-agent",
+            // Do not let SDK v2's default (or ambient COPILOT_SDK_DEFAULT_CONNECTION)
+            // opt a multi-tenant worker into the process-global in-process FFI runtime.
+            runtime: RuntimeConnectionV2.forSpawnedStdio({
+                ...(spawned ?? {}),
+                ...(v2CliPath ? { path: v2CliPath } : {}),
+                ...(cliArgs ? { args: cliArgs } : {}),
+                ...(effectiveBaseDir !== undefined ? { baseDirectory: effectiveBaseDir } : {}),
+                env: v2Env,
+                ...(cwd !== undefined ? { workingDirectory: cwd } : {}),
+            }),
+            ...(hasGithub ? {
+                github: {
+                    ...github,
+                    ...(effectiveToken !== undefined ? { token: effectiveToken } : {}),
+                    ...(useLoggedInUser !== undefined ? { useLoggedInUser } : {}),
+                },
+            } : {}),
+            ...(hasObservability ? {
+                observability: {
+                    ...observability,
+                    ...(logLevel !== undefined ? { logLevel } : {}),
+                },
+            } : {}),
+            ...(models || needsCompat ? {
+                models: {
+                    ...models,
+                    ...(needsCompat ? { requestHandler: new ByokRequestCompatibilityV2(toolCatalog) } : {}),
+                },
+            } : {}),
+        });
+    }
+
+    const {
+        sdkVersion: _ignoredSdkVersion,
+        mode: _ignoredMode,
+        runtime: _ignoredRuntime,
+        baseDirectory: _ignoredBaseDir,
+        github: _ignoredGithub,
+        observability: _ignoredObservability,
+        models: _ignoredModels,
+        githubToken: v1GithubTokenAlias,
+        cliPath: v1CliPath,
+        cliArgs: v1CliArgs,
+        ...v1Options
+    } = options;
+    const explicitV1Path = (v1Options.env?.COPILOT_CLI_PATH_V1 ?? process.env.COPILOT_CLI_PATH_V1)?.trim() || undefined;
+    const v1Env = explicitV1Path
+        ? { ...(v1Options.env ?? process.env), COPILOT_CLI_PATH: explicitV1Path }
+        : v1Options.env;
+    return new CopilotClientV1({
+        ...v1Options,
+        ...(v1GithubTokenAlias !== undefined && v1Options.gitHubToken === undefined ? { gitHubToken: v1GithubTokenAlias } : {}),
+        ...(v1Env !== undefined ? { env: v1Env } : {}),
+        ...(v1CliPath ? { cliPath: v1CliPath } : explicitV1Path ? { cliPath: explicitV1Path } : {}),
+        ...(v1CliArgs ? { cliArgs: v1CliArgs } : {}),
         // Do not let ambient COPILOT_SDK_DEFAULT_CONNECTION opt a multi-tenant
         // worker into the experimental process-global in-process transport.
         // Stdio uses the pinned SDK runtime and honors COPILOT_CLI_PATH.
-        connection: RuntimeConnection.forStdio(),
-        ...(toolCatalog && needsByokRequestCompatibility(provider) ? { requestHandler: new ByokRequestCompatibility(toolCatalog) } : {}),
-    });
+        connection: RuntimeConnectionV1.forStdio(),
+        ...(needsCompat ? { requestHandler: new ByokRequestCompatibility(toolCatalog) } : {}),
+    } as CopilotClientOptionsV1);
 }
 
 // A separate pool slot keeps the shim off native GHCP/Anthropic clients.
 // NUL cannot occur in a GitHub token; this namespace cannot collide with one.
 export const BYOK_CLIENT_PREFIX = "byok-openai\0";
+
+/** Pool key prefix isolating SDK v2 runtime processes from v1 pools. */
+export const COPILOT_V2_CLIENT_PREFIX = "v2:";
 
 /** How long `CopilotClient.stop()` may take before the client's local process is forced to stop. */
 export const COPILOT_CLIENT_STOP_TIMEOUT_MS = 10_000;
@@ -261,7 +628,7 @@ export const COPILOT_CLIENT_STOP_TIMEOUT_MS = 10_000;
  * force its local process to stop. Never throws.
  */
 export async function stopCopilotClient(
-    client: CopilotClient,
+    client: AnyCopilotClient,
     timeoutMs = COPILOT_CLIENT_STOP_TIMEOUT_MS,
     logPrefix = "[PilotSwarm]",
 ): Promise<void> {
@@ -292,22 +659,22 @@ const PROMPT_ABORT_TIMEOUT_MS = 5_000;
  * `timeoutMs` passes first; a timed-out turn is aborted (bounded). The
  * caller owns the session and its client.
  */
-export async function sendCopilotPrompt(session: CopilotSession, prompt: string, timeoutMs?: number): Promise<string> {
+export async function sendCopilotPrompt(session: AnyCopilotSession, prompt: string, timeoutMs?: number): Promise<string> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
     try {
         return await new Promise<string>((resolve, reject) => {
             let text = "";
-            session.on("assistant.message", event => { text = event.data.content ?? ""; });
-            session.on("session.idle", () => resolve(text.trim()));
-            session.on("session.error", event => reject(new Error(event.data?.message || "Auxiliary model session failed")));
+            (session as any).on("assistant.message", (event: any) => { text = event?.data?.content ?? ""; });
+            (session as any).on("session.idle", () => resolve(text.trim()));
+            (session as any).on("session.error", (event: any) => reject(new Error(event?.data?.message || "Auxiliary model session failed")));
             if (timeoutMs !== undefined) {
                 timer = setTimeout(() => {
                     timedOut = true;
                     reject(new Error("Auxiliary model operation timed out"));
                 }, timeoutMs);
             }
-            Promise.resolve(session.send({ prompt })).catch(reject);
+            Promise.resolve((session as any).send({ prompt })).catch(reject);
         });
     } finally {
         if (timer) clearTimeout(timer);

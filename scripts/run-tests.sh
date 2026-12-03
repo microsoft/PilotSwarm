@@ -52,6 +52,7 @@ ALL_PROVIDERS=0
 HORIZONDB_ADDITIVE=0
 EXPECT_PROVIDER=0
 EXTERNAL_ONLY=0
+COPILOT_SDK_MODE=""
 SCRIPT_ARGS=()
 EXTERNAL_TEST_DIRS=()
 EXTERNAL_TEST_FILTERS=()
@@ -77,6 +78,19 @@ for arg in "$@"; do
     case "$arg" in
         --help|-h)
             SCRIPT_ARGS+=("$arg")
+            ;;
+        --copilot-sdk-v2)
+            COPILOT_SDK_MODE="v2"
+            ;;
+        --copilot-sdk-v1)
+            COPILOT_SDK_MODE="v1"
+            ;;
+        --copilot-sdk=*)
+            _sdk_val="${arg#--copilot-sdk=}"
+            case "$_sdk_val" in
+                v1|v2) COPILOT_SDK_MODE="$_sdk_val" ;;
+                *) echo "ERROR: --copilot-sdk expects v1 or v2 (got '$_sdk_val')."; exit 1 ;;
+            esac
             ;;
         --external-test-dir)
             EXPECT_EXTERNAL_TEST_DIR=1
@@ -130,6 +144,10 @@ Usage:
                                                Filter files in external directories
     ./scripts/run-tests.sh --all-providers    Run baseline once, then additive provider coverage
     ./scripts/run-tests.sh --with-horizondb   Run the complete suite on HorizonDB (including CMS)
+    ./scripts/run-tests.sh --copilot-sdk-v2   Force Copilot SDK 2.0 (@microsoft/copilot-sdk@2.0.6, protocol 4)
+    ./scripts/run-tests.sh --copilot-sdk-v1   Force Copilot SDK 1.0 (@github/copilot-sdk@1.0.34, protocol 3)
+    ./scripts/run-tests.sh --copilot-sdk=v1|v2
+                                               Explicitly select Copilot SDK version (exports PILOTSWARM_COPILOT_SDK_V2)
     ./scripts/run-tests.sh --suite=<name>     Run matching suite(s)
     ./scripts/run-tests.sh <name>             Same as --suite=<name>
     ./scripts/run-tests.sh <name1> <name2>    Run multiple matching suites
@@ -217,6 +235,21 @@ if [ "${#SCRIPT_ARGS[@]}" -gt 0 ]; then
         esac
     done
 fi
+
+if [ "$COPILOT_SDK_MODE" = "v2" ]; then
+    export PILOTSWARM_COPILOT_SDK_V2=1
+elif [ "$COPILOT_SDK_MODE" = "v1" ]; then
+    export PILOTSWARM_COPILOT_SDK_V2=0
+fi
+
+copilot_sdk_mode_label() {
+    local val
+    val="$(printf '%s' "${PILOTSWARM_COPILOT_SDK_V2:-}" | tr '[:upper:]' '[:lower:]')"
+    case "$val" in
+        1|true|v2) echo "v2 (@microsoft/copilot-sdk@2.0.6, protocol 4)" ;;
+        *) echo "v1 (@github/copilot-sdk@1.0.34, protocol 3)" ;;
+    esac
+}
 
 if [ "$EXPECT_PROVIDER" = "1" ]; then
     echo "ERROR: --with expects horizondb"
@@ -484,6 +517,7 @@ print_all_providers_summary() {
     local failed_tests=0
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo "Combined provider summary"
+    echo "Copilot SDK: $(copilot_sdk_mode_label)"
     echo "Result files: $ALL_PROVIDERS_RESULT_DIR"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
@@ -772,6 +806,7 @@ print_run_summary() {
     echo ""
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo "Local test run summary"
+    echo "Copilot SDK: $(copilot_sdk_mode_label)"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     local idx
     for ((idx = 0; idx < ${#RUN_PHASE_LABELS[@]}; idx++)); do
@@ -1021,6 +1056,12 @@ if [ "$WITH_HORIZONDB" != "1" ]; then
     load_env_file "$ENV_FILE"
 fi
 configure_provider_env
+if [ "$COPILOT_SDK_MODE" = "v2" ]; then
+    export PILOTSWARM_COPILOT_SDK_V2=1
+elif [ "$COPILOT_SDK_MODE" = "v1" ]; then
+    export PILOTSWARM_COPILOT_SDK_V2=0
+fi
+echo "🧪 Copilot SDK mode: $(copilot_sdk_mode_label)"
 export PS_TEST_MAX_WORKERS="${PS_TEST_MAX_WORKERS:-8}"
 case "$PS_TEST_MAX_WORKERS" in
     ''|*[!0-9]*|0) echo "ERROR: PS_TEST_MAX_WORKERS must be a positive integer"; exit 1 ;;

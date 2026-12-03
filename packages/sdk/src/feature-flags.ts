@@ -40,6 +40,13 @@ export const FEATURE_FLAGS = {
         defaultAllowUserOverride: true,
         requiredCapability: null,
     },
+    "copilot.sdk_v2": {
+        displayName: "Copilot SDK 2.0",
+        description: "Run sessions on @microsoft/copilot-sdk 2.0 (protocol 4) with multi-tenant state isolation, per-session GitHub tokens, structured responses, terminal/idempotent/explicit tools, and v2 lifecycle hooks. Turn off to roll back immediately to @github/copilot-sdk 1.0.",
+        defaultEnabled: false,
+        defaultAllowUserOverride: true,
+        requiredCapability: null,
+    },
 } as const satisfies Record<string, FeatureFlagEntry>;
 interface FeatureFlagEntry {
     displayName: string; description: string;

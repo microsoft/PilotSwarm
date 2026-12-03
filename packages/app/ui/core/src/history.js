@@ -310,7 +310,7 @@ function appendParentChatCall(chat, event) {
     // An empty diagnostic completion has neither a call to update nor useful
     // content. Keep it in Activity without evicting real conversation cards.
     const hasContent = name || data.arguments != null || data.args != null || data.result != null || data.output != null
-        || data.error || data.partialOutput || data.progressMessage || data.childSessionId || data.agentId || data.task;
+        || data.error || data.partialOutput || data.text || data.progressMessage || data.childSessionId || data.agentId || data.task;
     if (!keys.length && !hasContent) return;
     const parentCall = !name && chat.some(item => item.kind === "chat-call" && item.namespace === namespace
         && item.callKeys.some(key => keys.includes(key)));
@@ -1702,6 +1702,7 @@ function formatActivity(event) {
             break;
 
         case "tool.execution_partial_result":
+        case "tool.shell_output":
             runs = formatToolActivityRuns(time, event, "partial");
             break;
 

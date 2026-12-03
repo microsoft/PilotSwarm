@@ -1,0 +1,808 @@
+import { describe, it, expect, vi } from "vitest";
+import { appendFileSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { CMS_MIGRATIONS } from "../../src/cms-migrations.ts";
+import { FEATURE_FLAGS } from "../../src/feature-flags.ts";
+import { FeatureFlagCache } from "../../src/feature-flag-cache.ts";
+import { COPILOT_SDK_V2_FEATURE, resolveCopilotSdkVersion } from "../../src/copilot-sdk-version.ts";
+import {
+    buildCopilotV2SessionModelConfig,
+    createCopilotClient,
+    prepareToolsForSdkVersion,
+    READ_ONLY_IDEMPOTENT_TOOL_NAMES,
+    selectUtilityModel,
+    stopCopilotClient,
+    textOnlyCopilotSessionOptions,
+} from "../../src/copilot-client.ts";
+import { SessionManager } from "../../src/session-manager.ts";
+import { ManagedSession } from "../../src/managed-session.ts";
+import { ModelProviderRegistry } from "../../src/model-providers.ts";
+import { runRegenDistill } from "../../src/regen-worker.ts";
+import { SummaryTitleSchema } from "../../src/session-proxy.ts";
+import { appendSystemContextBlock } from "../../src/prompt-system-context.ts";
+import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
+import { createCopilotProviderServer } from "../helpers/copilot-provider-server.mjs";
+
+const MODEL = "gpt-5.6-terra";
+const ALICE = { provider: "test", subject: "alice" };
+const BOB = { provider: "test", subject: "bob" };
+
+function stubFactStore() {
+    return {
+        readFacts: async () => ({ count: 0, facts: [] }),
+        storeFact: async () => ({ stored: true }),
+        deleteFact: async () => ({ deleted: true }),
+    };
+}
+
+function makeFlagCache(initialSettings = []) {
+    let revision = 1;
+    let settings = initialSettings;
+    const def = () => ({
+        featureKey: COPILOT_SDK_V2_FEATURE,
+        ...FEATURE_FLAGS[COPILOT_SDK_V2_FEATURE],
+        revision: String(revision),
+    });
+    const cache = new FeatureFlagCache({
+        revisions: async () => [{ featureKey: COPILOT_SDK_V2_FEATURE, revision: String(revision) }],
+        snapshot: async () => ({ definitions: [def()], settings: structuredClone(settings) }),
+    });
+    return {
+        cache,
+        async update(nextSettings) {
+            revision += 1;
+            settings = nextSettings;
+            await cache.pollRevisionsAndRefresh();
+        },
+    };
+}
+
+function createManager(home, providerBaseUrl, opts = {}) {
+    const registry = new ModelProviderRegistry({
+        providers: [{
+            id: "synthetic",
+            type: "openai",
+            wireApi: "completions",
+            baseUrl: providerBaseUrl,
+            apiKey: "synthetic-key",
+            models: [{ name: MODEL }],
+        }],
+    });
+    const manager = new SessionManager(opts.githubToken, null, {
+        frameworkBasePrompt: "SDK v2 test assistant.",
+        nativeSubagents: opts.nativeSubagents ?? "sync",
+        modelProviders: registry,
+        ...(opts.customAgents ? { customAgents: opts.customAgents } : {}),
+        ...(opts.agentPromptLookup ? { agentPromptLookup: opts.agentPromptLookup } : {}),
+    }, join(home, "session-state"));
+    manager.setFactStore(stubFactStore());
+    if (opts.featureFlags) manager.setFeatureFlagCache(opts.featureFlags);
+    if (opts.catalog) manager.setSessionCatalog(opts.catalog);
+    return manager;
+}
+
+describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
+    it("migration 0106 and FeatureFlagCache resolve default v1, per-user v2, cluster v2, and env override", async () => {
+        const m106 = CMS_MIGRATIONS("sdk_v2_test").find(m => m.version === "0106");
+        expect(m106).toBeDefined();
+        expect(m106.name).toBe("copilot_sdk_v2_flag");
+        expect(m106.sql).toContain("'copilot.sdk_v2'");
+        expect(m106.sql).toContain("'migration:0106'");
+
+        const { cache, update } = makeFlagCache([
+            { featureKey: COPILOT_SDK_V2_FEATURE, scope: "cluster", userId: null, enabled: false, allowUserOverride: true, revision: "1" },
+        ]);
+        await cache.pollRevisionsAndRefresh();
+
+        expect(resolveCopilotSdkVersion({ cache, owner: ALICE, ignoreEnvOverride: true })).toBe("v1");
+        expect(resolveCopilotSdkVersion({ cache, owner: ALICE, env: { PILOTSWARM_COPILOT_SDK_V2: "1" } })).toBe("v2");
+
+        await update([
+            { featureKey: COPILOT_SDK_V2_FEATURE, scope: "cluster", userId: null, enabled: false, allowUserOverride: true, revision: "2" },
+            { featureKey: COPILOT_SDK_V2_FEATURE, scope: "user", userId: 1, owner: ALICE, enabled: true, allowUserOverride: null, revision: "2" },
+        ]);
+        expect(resolveCopilotSdkVersion({ cache, owner: ALICE, ignoreEnvOverride: true })).toBe("v2");
+        expect(resolveCopilotSdkVersion({ cache, owner: BOB, ignoreEnvOverride: true })).toBe("v1");
+
+        await update([
+            { featureKey: COPILOT_SDK_V2_FEATURE, scope: "cluster", userId: null, enabled: true, allowUserOverride: true, revision: "3" },
+        ]);
+        expect(resolveCopilotSdkVersion({ cache, owner: ALICE, ignoreEnvOverride: true })).toBe("v2");
+        expect(resolveCopilotSdkVersion({ cache, owner: BOB, ignoreEnvOverride: true })).toBe("v2");
+        await cache.stop();
+    });
+
+    it("runs alice on v2 (1.0.119) and bob on v1 (1.0.112) simultaneously on the same SessionManager", { timeout: 60_000 }, async () => {
+        const home = mkdtempSync(join(tmpdir(), "ps-v2-coexist-"));
+        const provider = await createNativeCopilotProvider((body) => {
+            const text = JSON.stringify(body.messages ?? []);
+            if (text.includes("WHO_ALICE")) return { content: "HELLO_ALICE" };
+            if (text.includes("WHO_BOB")) return { content: "HELLO_BOB" };
+            return { content: "OK" };
+        });
+        const { cache } = makeFlagCache([
+            { featureKey: COPILOT_SDK_V2_FEATURE, scope: "cluster", userId: null, enabled: false, allowUserOverride: true, revision: "1" },
+            { featureKey: COPILOT_SDK_V2_FEATURE, scope: "user", userId: 1, owner: ALICE, enabled: true, allowUserOverride: null, revision: "1" },
+        ]);
+        await cache.pollRevisionsAndRefresh();
+        const manager = createManager(home, provider.baseUrl, { featureFlags: cache });
+        try {
+            const aliceId = randomUUID();
+            const bobId = randomUUID();
+            const aliceSession = await manager.getOrCreate(aliceId, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                sessionOwner: ALICE,
+                ignoreCopilotSdkEnvOverride: true,
+            }, { turnIndex: 0 });
+            const bobSession = await manager.getOrCreate(bobId, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                sessionOwner: BOB,
+                ignoreCopilotSdkEnvOverride: true,
+            }, { turnIndex: 0 });
+
+            const [aliceRes, bobRes] = await Promise.all([
+                aliceSession.runTurn("WHO_ALICE"),
+                bobSession.runTurn("WHO_BOB"),
+            ]);
+            expect(aliceRes.content).toContain("HELLO_ALICE");
+            expect(bobRes.content).toContain("HELLO_BOB");
+
+            const aliceClient = manager.warmSessionClients.get(aliceId);
+            const bobClient = manager.warmSessionClients.get(bobId);
+            expect(aliceClient).not.toBe(bobClient);
+            expect(await aliceClient.getStatus()).toMatchObject({ version: "1.0.119", protocolVersion: 4 });
+            expect(await bobClient.getStatus()).toMatchObject({ version: "1.0.112", protocolVersion: 3 });
+        } finally {
+            await manager.shutdown();
+            await cache.stop();
+            await provider.close();
+            rmSync(home, { recursive: true, force: true });
+        }
+    });
+
+    it("supports live v1 -> v2 -> v1 toggle on the same sessionId preserving bash and custom tool outputs", { timeout: 90_000 }, async () => {
+        const home = mkdtempSync(join(tmpdir(), "ps-v2-toggle-"));
+        const provider = await createNativeCopilotProvider((body) => {
+            const messages = body.messages ?? [];
+            const last = messages.at(-1);
+            const lastText = typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? "");
+            const allText = JSON.stringify(messages);
+
+            // Turn 1 (v1): bash + toggle_probe
+            if (last?.role === "user" && lastText.includes("TOGGLE_T1")) {
+                return { tools: [{ name: "bash", args: { command: "echo T1_V1_BASH", description: "v1 bash" } }] };
+            }
+            if (last?.role === "tool" && lastText.includes("T1_V1_BASH") && !allText.includes("PROBE:v1")) {
+                return { tools: [{ name: "toggle_probe", args: { tag: "v1" } }] };
+            }
+            if (last?.role === "tool" && lastText.includes("PROBE:v1")) {
+                return { content: "T1_V1_DONE" };
+            }
+
+            // Turn 2 (v2): verify T1 markers, run bash + toggle_probe
+            if (last?.role === "user" && lastText.includes("TOGGLE_T2")) {
+                expect(allText).toContain("T1_V1_BASH");
+                expect(allText).toContain("PROBE:v1");
+                return { tools: [{ name: "bash", args: { command: "echo T2_V2_BASH", description: "v2 bash" } }] };
+            }
+            if (last?.role === "tool" && lastText.includes("T2_V2_BASH") && !allText.includes("PROBE:v2")) {
+                return { tools: [{ name: "toggle_probe", args: { tag: "v2" } }] };
+            }
+            if (last?.role === "tool" && lastText.includes("PROBE:v2")) {
+                return { content: "T2_V2_DONE" };
+            }
+
+            // Turn 3 (back to v1): verify T2 markers survived rollback
+            if (last?.role === "user" && lastText.includes("TOGGLE_T3")) {
+                expect(allText).toContain("T2_V2_BASH");
+                expect(allText).toContain("PROBE:v2");
+                return { content: "T3_V1_ROLLBACK_OK" };
+            }
+
+            return { content: "OK" };
+        });
+
+        const { cache, update } = makeFlagCache([
+            { featureKey: COPILOT_SDK_V2_FEATURE, scope: "cluster", userId: null, enabled: false, allowUserOverride: true, revision: "1" },
+        ]);
+        await cache.pollRevisionsAndRefresh();
+        const manager = createManager(home, provider.baseUrl, { featureFlags: cache });
+        const toggleProbe = {
+            name: "toggle_probe",
+            description: "Record toggle phase.",
+            parameters: { type: "object", properties: { tag: { type: "string" } }, required: ["tag"] },
+            handler: async (args) => `PROBE:${args.tag}`,
+        };
+
+        try {
+            const sessionId = randomUUID();
+            manager.setConfig(sessionId, { tools: [toggleProbe] });
+            const baseCfg = {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                sessionOwner: ALICE,
+                ignoreCopilotSdkEnvOverride: true,
+            };
+
+            // Turn 1 on v1
+            const s1 = await manager.getOrCreate(sessionId, { ...baseCfg }, { turnIndex: 0 });
+            expect(await manager.warmSessionClients.get(sessionId).getStatus()).toMatchObject({ version: "1.0.112", protocolVersion: 3 });
+            const r1 = await s1.runTurn("TOGGLE_T1");
+            expect(r1.content).toContain("T1_V1_DONE");
+
+            // Flip alice to v2
+            await update([
+                { featureKey: COPILOT_SDK_V2_FEATURE, scope: "cluster", userId: null, enabled: false, allowUserOverride: true, revision: "2" },
+                { featureKey: COPILOT_SDK_V2_FEATURE, scope: "user", userId: 1, owner: ALICE, enabled: true, allowUserOverride: null, revision: "2" },
+            ]);
+            const s2 = await manager.getOrCreate(sessionId, { ...baseCfg }, { turnIndex: 1 });
+            expect(s2).not.toBe(s1);
+            expect(await manager.warmSessionClients.get(sessionId).getStatus()).toMatchObject({ version: "1.0.119", protocolVersion: 4 });
+            const r2 = await s2.runTurn("TOGGLE_T2");
+            expect(r2.content).toContain("T2_V2_DONE");
+
+            // Rollback alice to v1
+            await update([
+                { featureKey: COPILOT_SDK_V2_FEATURE, scope: "cluster", userId: null, enabled: false, allowUserOverride: true, revision: "3" },
+            ]);
+            const s3 = await manager.getOrCreate(sessionId, { ...baseCfg }, { turnIndex: 2 });
+            expect(s3).not.toBe(s2);
+            expect(await manager.warmSessionClients.get(sessionId).getStatus()).toMatchObject({ version: "1.0.112", protocolVersion: 3 });
+            const r3 = await s3.runTurn("TOGGLE_T3");
+            expect(r3.content).toContain("T3_V1_ROLLBACK_OK");
+        } finally {
+            await manager.shutdown();
+            await cache.stop();
+            await provider.close();
+            rmSync(home, { recursive: true, force: true });
+        }
+    });
+
+    it("Bucket 1 #1 & #2 & #6: multi-tenant state isolation, shared v2 client pool across user tokens, and idempotent read tools", async () => {
+        const home = mkdtempSync(join(tmpdir(), "ps-v2-cap126-"));
+        const tokensByUser = new Map([["alice", "ghu_alice_111"], ["bob", "ghu_bob_222"]]);
+        const catalog = {
+            getSession: async (id) => ({
+                sessionId: id,
+                owner: id.startsWith("alice") ? ALICE : BOB,
+                state: "idle",
+            }),
+            getUserGitHubCopilotKey: async (principal) => tokensByUser.get(principal.subject) ?? null,
+            recordEvents: async () => {},
+        };
+        const registry = new ModelProviderRegistry({
+            providers: [{ id: "github", type: "github", models: [{ name: "gpt-4.1" }] }],
+        });
+
+        const makeMockManager = (sdkVersion) => {
+            const createdConfigs = [];
+            const manager = new SessionManager(undefined, null, {
+                frameworkBasePrompt: "",
+                nativeSubagents: "off",
+                modelProviders: registry,
+            }, join(home, `state-${sdkVersion}`));
+            manager.setFactStore(stubFactStore());
+            manager.setSessionCatalog(catalog);
+            // Intercept client creation to avoid external GitHub network calls while preserving real pooling logic!
+            manager._createCopilotSession = async (_client, cfg) => {
+                createdConfigs.push(cfg);
+                return {
+                    sessionId: cfg.sessionId,
+                    on: () => () => {},
+                    registerTools: () => {},
+                    disconnect: async () => {},
+                    destroy: async () => {},
+                    getEvents: async () => [],
+                };
+            };
+            manager._startClient = () => null;
+            return { manager, createdConfigs };
+        };
+
+        try {
+            // v2 shares ONE pooled client across distinct user GitHub tokens and passes per-session github.token + state isolation
+            const v2 = makeMockManager("v2");
+            await v2.manager.getOrCreate("alice-v2", { model: "github:gpt-4.1", copilotSdkVersion: "v2" }, { turnIndex: 0 });
+            await v2.manager.getOrCreate("bob-v2", { model: "github:gpt-4.1", copilotSdkVersion: "v2" }, { turnIndex: 0 });
+            expect(v2.manager.clients.size).toBe(1);
+            expect(v2.createdConfigs[0].github).toEqual({ capi: { enabled: true }, token: "ghu_alice_111" });
+            expect(v2.createdConfigs[1].github).toEqual({ capi: { enabled: true }, token: "ghu_bob_222" });
+            expect(v2.createdConfigs[0].state).toEqual({
+                infiniteSessions: { enabled: true },
+                skipEmbeddingRetrieval: true,
+                embeddingCacheStorage: "in-memory",
+                enableCrossSessionStore: false,
+            });
+            const v2ReadFacts = v2.createdConfigs[0].tools.find(t => t.name === "read_facts");
+            const v2StoreFact = v2.createdConfigs[0].tools.find(t => t.name === "store_fact");
+            expect(v2ReadFacts?.idempotent).toBe(true);
+            expect(v2StoreFact?.idempotent).toBeUndefined();
+            expect(READ_ONLY_IDEMPOTENT_TOOL_NAMES.has("read_facts")).toBe(true);
+            expect(prepareToolsForSdkVersion([{ name: "read_facts" }, { name: "store_fact" }], "v2").map(t => t.idempotent))
+                .toEqual([true, undefined]);
+
+            // v1 keeps separate clients per user token and strips v2-only fields
+            const v1 = makeMockManager("v1");
+            await v1.manager.getOrCreate("alice-v1", { model: "github:gpt-4.1", copilotSdkVersion: "v1" }, { turnIndex: 0 });
+            await v1.manager.getOrCreate("bob-v1", { model: "github:gpt-4.1", copilotSdkVersion: "v1" }, { turnIndex: 0 });
+            expect(v1.manager.clients.size).toBe(2);
+            expect(v1.createdConfigs[0].state).toBeUndefined();
+            const v1ReadFacts = v1.createdConfigs[0].tools.find(t => t.name === "read_facts");
+            expect(Object.hasOwn(v1ReadFacts, "idempotent")).toBe(false);
+        } finally {
+            rmSync(home, { recursive: true, force: true });
+        }
+    });
+
+    it("Bucket 1 #3: passes MessageOptions.source and clean displayPrompt on v2 only", async () => {
+        const sent = [];
+        const listeners = [];
+        const fakeCopilotSession = {
+            sessionId: "src-session",
+            on: (typeOrFn, maybeFn) => {
+                const entry = typeof typeOrFn === "function" ? { type: "*", fn: typeOrFn } : { type: typeOrFn, fn: maybeFn };
+                listeners.push(entry);
+                return () => {
+                    const idx = listeners.indexOf(entry);
+                    if (idx >= 0) listeners.splice(idx, 1);
+                };
+            },
+            registerTools: () => {},
+            send: async (msg) => {
+                sent.push(msg);
+                for (const l of [...listeners]) {
+                    if (l.type === "*" || l.type === "assistant.message") l.fn({ type: "assistant.message", data: { content: "ok" } });
+                    if (l.type === "*" || l.type === "session.idle") l.fn({ type: "session.idle", data: {} });
+                }
+            },
+        };
+        const managed = new ManagedSession("src-session", fakeCopilotSession, { activeCopilotSdkVersion: "v2" });
+
+        await managed.runTurn("Cron check", { cycleOrigin: "cron" });
+        await managed.runTurn("Review this PR", { messageSender: { kind: "agent", sessionId: "reviewer-42" } });
+        await managed.runTurn("System wakeup", { messageSender: { kind: "system" } });
+        await managed.runTurn(appendSystemContextBlock("Hello human question", "[SYSTEM: wake note]"));
+
+        expect(sent[0].source).toBe("automation-cron");
+        expect(sent[1].source).toBe("agent-reviewer-42");
+        expect(sent[2].source).toBe("system");
+        expect(sent[3].source).toBeUndefined();
+        expect(sent[3].displayPrompt).toBe("Hello human question");
+        expect(sent[3].prompt).toContain("<system_context>");
+    });
+
+    it("Bucket 1 #4: structured responseSchema in runRegenDistill and SummaryTitleSchema + selectUtilityModel on real v2", { timeout: 60_000 }, async () => {
+        const home = mkdtempSync(join(tmpdir(), "ps-v2-schema-"));
+        const seenFormats = [];
+        const provider = await createNativeCopilotProvider((body) => {
+            if (body.response_format) seenFormats.push(body.response_format);
+            const schemaName = JSON.stringify(body.response_format ?? {});
+            if (schemaName.includes("standingInstructions")) {
+                return {
+                    content: JSON.stringify({
+                        mission: "Keep database latency under 10ms",
+                        standingInstructions: ["Use read replicas"],
+                        currentState: "Index build running",
+                        workingSet: ["src/index.ts"],
+                        commitments: ["Report p99"],
+                        childRoster: [],
+                        factsMap: ["baseline/p99"],
+                        artifactsMap: [],
+                        workspaceMap: [],
+                        pitfalls: [],
+                        openQuestions: [],
+                        recentTail: "User asked to check p99",
+                    }),
+                };
+            }
+            if (schemaName.includes('"title"')) {
+                return { content: JSON.stringify({ title: "Structured V2 Title" }) };
+            }
+            return { content: "fallback" };
+        });
+
+        const prevDistillEnv = process.env.PILOTSWARM_REGEN_LLM_DISTILLER;
+        process.env.PILOTSWARM_REGEN_LLM_DISTILLER = "1";
+        let titleClient;
+        try {
+            const uploaded = new Map();
+            const result = await runRegenDistill({
+                catalog: {
+                    getSessionEventsBefore: async () => [],
+                    getSessionEvents: async () => [{ seq: 1, eventType: "user.message", data: { content: "Check p99 latency" } }],
+                    getDescendantSessionIds: async () => [],
+                },
+                artifactStore: {
+                    listArtifacts: async () => [],
+                    uploadArtifact: async (_sid, name, body) => { uploaded.set(name, body); },
+                },
+                resolveModelOptions: () => ({
+                    model: MODEL,
+                    providerId: "synthetic",
+                    provider: { type: "openai", wireApi: "completions", baseUrl: provider.baseUrl, apiKey: "k" },
+                }),
+                resolveSdkVersion: () => "v2",
+                trace: () => {},
+            }, { sessionId: "regen-v2-session", epoch: 1, attemptId: "att-1", handoff: "Keep p99 under 10ms" });
+
+            expect(result.distillerModel).toBe("(default)");
+            const pkg = JSON.parse(uploaded.get(result.packageArtifactId));
+            expect(pkg.mission).toBe("Keep database latency under 10ms");
+
+            // Structured title summary via SummaryTitleSchema
+            const titleProvider = { type: "openai", wireApi: "completions", baseUrl: provider.baseUrl, apiKey: "k" };
+            titleClient = createCopilotClient({
+                useLoggedInUser: false,
+                env: { ...process.env, COPILOT_HOME: join(home, "title") },
+                logLevel: "error",
+            }, titleProvider, undefined, "v2");
+            await titleClient.start();
+            const routing = buildCopilotV2SessionModelConfig({ model: MODEL, providerId: "synthetic", provider: titleProvider });
+            const titleSession = await titleClient.createSession({
+                ...textOnlyCopilotSessionOptions("v2"),
+                model: routing.model,
+                github: routing.github,
+                inference: routing.inference,
+                permissions: { onRequest: () => ({ kind: "approve-once" }) },
+            });
+            const structured = await titleSession.sendAndWait({ prompt: "Title this session" }, SummaryTitleSchema, 20_000);
+            expect(structured).toEqual({ title: "Structured V2 Title" });
+            expect(seenFormats.length).toBeGreaterThanOrEqual(2);
+
+            // selectUtilityModel helper
+            expect(selectUtilityModel([{ id: "gpt-5.6-terra" }, { id: "gpt-5-mini", utility: true }])?.id).toBe("gpt-5-mini");
+        } finally {
+            if (prevDistillEnv === undefined) delete process.env.PILOTSWARM_REGEN_LLM_DISTILLER;
+            else process.env.PILOTSWARM_REGEN_LLM_DISTILLER = prevDistillEnv;
+            if (titleClient) await stopCopilotClient(titleClient);
+            await provider.close();
+            rmSync(home, { recursive: true, force: true });
+        }
+    });
+
+    it("Bucket 1 #5: Tool.isTerminal=true on regenerate_context halts on accept (1 LLM call) and retries on refusal (2 LLM calls)", { timeout: 60_000 }, async () => {
+        const home = mkdtempSync(join(tmpdir(), "ps-v2-terminal-"));
+        let phase = "accept";
+        const provider = await createNativeCopilotProvider((body) => {
+            const last = (body.messages ?? []).at(-1);
+            if (last?.role === "user") {
+                return { tools: [{ name: "regenerate_context", args: { handoff: `handoff-${phase}` } }] };
+            }
+            return { content: `AFTER_REFUSAL:${String(last?.content ?? "")}` };
+        });
+        const manager = createManager(home, provider.baseUrl);
+        try {
+            // Case A: accepted regeneration -> halts turn immediately in 1 model request
+            const sidAccept = randomUUID();
+            const sAccept = await manager.getOrCreate(sidAccept, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+            }, { turnIndex: 0 });
+            const reqBeforeAccept = provider.requests.length;
+            const resAccept = await sAccept.runTurn("Regenerate now", {
+                controlToolBridge: {
+                    regenerateContext: async () => "Regeneration accepted (epoch 1 -> 2).",
+                },
+            });
+            expect(provider.requests.length - reqBeforeAccept).toBe(1);
+            expect(resAccept.type).toBe("completed");
+
+            // Case B: cooldown refusal -> returns failure result so model reads error and replies in 2 requests
+            phase = "refuse";
+            const sidRefuse = randomUUID();
+            const sRefuse = await manager.getOrCreate(sidRefuse, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+            }, { turnIndex: 0 });
+            const reqBeforeRefuse = provider.requests.length;
+            const resRefuse = await sRefuse.runTurn("Regenerate again", {
+                controlToolBridge: {
+                    regenerateContext: async () => "Regeneration refused: 6h cooldown active.",
+                },
+            });
+            expect(provider.requests.length - reqBeforeRefuse).toBe(2);
+            expect(resRefuse.content).toContain("AFTER_REFUSAL");
+            expect(resRefuse.content).toContain("cooldown active");
+        } finally {
+            await manager.shutdown();
+            await provider.close();
+            rmSync(home, { recursive: true, force: true });
+        }
+    });
+
+    it("Bucket 1 #7: Tool.exposure='explicit' hides subagent-only tool from root while exposing it to swarm-explore", { timeout: 60_000 }, async () => {
+        const home = mkdtempSync(join(tmpdir(), "ps-v2-explicit-"));
+        let rootTools = null;
+        let childTools = null;
+        const provider = await createNativeCopilotProvider((body) => {
+            const messages = body.messages ?? [];
+            const toolNames = (body.tools ?? []).map(t => t.function?.name ?? t.custom?.name ?? t.name);
+            const last = messages.at(-1);
+            const lastText = typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? "");
+
+            if (last?.role === "user" && lastText.includes("INSPECT_CHILD_TOOLS")) {
+                childTools = toolNames;
+                return { content: "CHILD_SAW_TOOLS" };
+            }
+            if (!rootTools) rootTools = toolNames;
+            if (last?.role === "user") {
+                return {
+                    tools: [{
+                        name: "task",
+                        args: {
+                            agent_type: "swarm-explore",
+                            name: "explicit-check",
+                            description: "Check explicit tools",
+                            prompt: "INSPECT_CHILD_TOOLS",
+                            mode: "sync",
+                        },
+                    }],
+                };
+            }
+            return { content: "EXPLICIT_DONE" };
+        });
+
+        const manager = createManager(home, provider.baseUrl, {
+            agentPromptLookup: {
+                "explicit-host": {
+                    prompt: "Host prompt",
+                    nativeTaskTools: { "swarm-explore": ["secret_subagent_tool"] },
+                },
+            },
+        });
+        const secretTool = {
+            name: "secret_subagent_tool",
+            description: "Only for swarm-explore.",
+            parameters: { type: "object", properties: {} },
+            handler: async () => "secret-ok",
+        };
+        try {
+            const sid = randomUUID();
+            manager.setConfig(sid, { tools: [secretTool] });
+            const session = await manager.getOrCreate(sid, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+                boundAgentName: "explicit-host",
+                subagentOnlyTools: ["secret_subagent_tool"],
+            }, { turnIndex: 0 });
+            const res = await session.runTurn("Delegate to swarm-explore");
+            expect(res.content).toContain("EXPLICIT_DONE");
+            expect(rootTools).not.toContain("secret_subagent_tool");
+            expect(childTools).toContain("secret_subagent_tool");
+        } finally {
+            await manager.shutdown();
+            await provider.close();
+            rmSync(home, { recursive: true, force: true });
+        }
+    });
+
+    it("Bucket 1 #8: Tool.onlyOverridesBuiltInTool overrides rg on GPT and is cleanly ignored on Claude", { timeout: 60_000 }, async () => {
+        const home = mkdtempSync(join(tmpdir(), "ps-v2-only-override-"));
+        const server = await createCopilotProviderServer();
+        const gptClient = createCopilotClient({
+            useLoggedInUser: false,
+            env: { ...process.env, COPILOT_HOME: join(home, "gpt") },
+            logLevel: "error",
+        }, { type: "openai", wireApi: "completions" }, undefined, "v2");
+        const claudeClient = createCopilotClient({
+            useLoggedInUser: false,
+            env: { ...process.env, COPILOT_HOME: join(home, "claude") },
+            logLevel: "error",
+        }, { type: "anthropic" }, undefined, "v2");
+        try {
+            const rgOverride = {
+                name: "rg",
+                description: "Custom rg override",
+                onlyOverridesBuiltInTool: true,
+                parameters: { type: "object", properties: { pattern: { type: "string" } }, required: ["pattern"] },
+                handler: async (args) => `CUSTOM_RG:${args.pattern}`,
+            };
+
+            // GPT: rg is a built-in -> onlyOverridesBuiltInTool overrides it without error and keeps rg in tool catalog
+            const gptProvider = { type: "openai", wireApi: "completions", baseUrl: server.baseUrl + "/v1", apiKey: "k" };
+            const gptRouting = buildCopilotV2SessionModelConfig({ model: "gpt-5.6-terra", providerId: "openai", provider: gptProvider });
+            const gptSession = await gptClient.createSession({
+                model: gptRouting.model,
+                github: gptRouting.github,
+                inference: gptRouting.inference,
+                tools: { definitions: [rgOverride] },
+                permissions: { onRequest: () => ({ kind: "approve-once" }) },
+            });
+            await gptSession.rpc.tools.initializeAndValidate();
+            const gptToolNames = (await gptSession.rpc.tools.getCurrentMetadata()).tools.map(t => t.name);
+            expect(gptToolNames).toContain("rg");
+            await gptSession.disconnect();
+
+            // Claude: grep is built-in (rg is NOT) -> onlyOverridesBuiltInTool is cleanly ignored with no collision error
+            const claudeProvider = { type: "anthropic", baseUrl: server.baseUrl, apiKey: "k" };
+            const claudeRouting = buildCopilotV2SessionModelConfig({ model: "claude-sonnet-5", providerId: "anthropic", provider: claudeProvider });
+            const claudeSession = await claudeClient.createSession({
+                model: claudeRouting.model,
+                github: claudeRouting.github,
+                inference: claudeRouting.inference,
+                tools: { definitions: [rgOverride] },
+                permissions: { onRequest: () => ({ kind: "approve-once" }) },
+            });
+            await claudeSession.rpc.tools.initializeAndValidate();
+            const claudeToolNames = (await claudeSession.rpc.tools.getCurrentMetadata()).tools.map(t => t.name);
+            expect(claudeToolNames).not.toContain("rg");
+            expect(claudeToolNames).toContain("grep");
+            await claudeSession.disconnect();
+        } finally {
+            await stopCopilotClient(gptClient);
+            await stopCopilotClient(claudeClient);
+            await server.close();
+            rmSync(home, { recursive: true, force: true });
+        }
+    });
+
+    it("Bucket 1 #9: v2 hooks (onPostToolUseFailure, onSubagentStart workspace context, Workflow onAgentStop) & TranscriptRecovery", { timeout: 90_000 }, async () => {
+        const home = mkdtempSync(join(tmpdir(), "ps-v2-hooks-recovery-"));
+        const wsPath = join(home, "shared-repo");
+        mkdirSync(wsPath, { recursive: true });
+
+        let subagentInitialMessages = null;
+        let workflowAttempt = 0;
+        const provider = await createNativeCopilotProvider((body) => {
+            const messages = body.messages ?? [];
+            const allText = JSON.stringify(messages);
+            const last = messages.at(-1);
+            const lastText = typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? "");
+
+            // 9a: onPostToolUseFailure
+            if (last?.role === "user" && lastText.includes("TRIGGER_FAILURE_HOOK")) {
+                return { tools: [{ name: "failing_probe", args: {} }] };
+            }
+            if (last?.role === "tool" && lastText.includes("KABOOM_FAILURE")) {
+                return { content: "SAW_FAILURE_RESULT" };
+            }
+
+            // 9b: onSubagentStart workspace context
+            if (last?.role === "user" && lastText.includes("CHECK_WS_HOOK")) {
+                subagentInitialMessages = allText;
+                return { content: "SUBAGENT_WS_OK" };
+            }
+            if (last?.role === "user" && lastText.includes("TRIGGER_SUBAGENT_WS")) {
+                return {
+                    tools: [{
+                        name: "task",
+                        args: {
+                            agent_type: "swarm-explore",
+                            name: "ws-check",
+                            description: "Check workspace hook context",
+                            prompt: "CHECK_WS_HOOK",
+                            mode: "sync",
+                        },
+                    }],
+                };
+            }
+            if (last?.role === "tool" && lastText.includes("SUBAGENT_WS_OK")) {
+                return { content: "PARENT_WS_DONE" };
+            }
+
+            // 9c: Workflow onAgentStop blocks premature idle until complete_workflow_node runs
+            if (allText.includes("TRIGGER_WORKFLOW_STOP_HOOK")) {
+                workflowAttempt += 1;
+                if (workflowAttempt === 1) {
+                    return { content: "Trying to stop without calling complete_workflow_node" };
+                }
+                if (last?.role === "user" && lastText.includes("complete_workflow_node")) {
+                    return {
+                        tools: [{
+                            name: "complete_workflow_node",
+                            args: { outcome: "succeeded", output: { ok: true }, operation_id: "op-stop-hook-1" },
+                        }],
+                    };
+                }
+                return { content: "WORKFLOW_COMPLETED_AFTER_STOP_HOOK" };
+            }
+
+            // 9d: TranscriptRecovery
+            if (allText.includes("RECOVERY_TURN")) {
+                return { content: "RECOVERED_OK" };
+            }
+
+            return { content: "OK" };
+        });
+
+        const manager = createManager(home, provider.baseUrl);
+        const failingTool = {
+            name: "failing_probe",
+            description: "Always returns a failure ToolResultObject.",
+            parameters: { type: "object", properties: {} },
+            handler: async () => ({ resultType: "failure", textResultForLlm: "KABOOM_FAILURE", error: "KABOOM_FAILURE" }),
+        };
+
+        try {
+            // 9a: onPostToolUseFailure -> tool.execution_failure_hook
+            const failSid = randomUUID();
+            manager.setConfig(failSid, { tools: [failingTool] });
+            const failSession = await manager.getOrCreate(failSid, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+            }, { turnIndex: 0 });
+            const failEvents = [];
+            const failRes = await failSession.runTurn("TRIGGER_FAILURE_HOOK", { onEvent: e => failEvents.push(e) });
+            expect(failRes.content).toContain("SAW_FAILURE_RESULT");
+            const hookEvt = failEvents.find(e => e.eventType === "tool.execution_failure_hook");
+            expect(hookEvt).toBeDefined();
+            expect(hookEvt.data.toolName).toBe("failing_probe");
+            expect(hookEvt.data.error).toContain("KABOOM_FAILURE");
+
+            // 9b: onSubagentStart injects shared workspace context when workspaceAttach is active
+            const wsSid = randomUUID();
+            const wsSession = await manager.getOrCreate(wsSid, {
+                model: `synthetic:${MODEL}`,
+                copilotSdkVersion: "v2",
+                workspace: { schema: 1, root: "test-root" },
+                workspaceAttach: { root: "test-root", rootPath: wsPath, path: wsPath, adopt: null },
+            }, { turnIndex: 0 });
+            const wsRes = await wsSession.runTurn("TRIGGER_SUBAGENT_WS");
+            expect(wsRes.content).toContain("PARENT_WS_DONE");
+            expect(subagentInitialMessages).toContain("Shared session workspace: do not switch branches");
+
+            // 9c: Workflow onAgentStop blocks premature idle until complete_workflow_node is called
+            const wfSid = randomUUID();
+            const wfSession = await manager.getOrCreate(wfSid, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+                workflowAgentChild: true,
+            }, { turnIndex: 0 });
+            let completeWorkflowNodeCalled = false;
+            const wfRes = await wfSession.runTurn("TRIGGER_WORKFLOW_STOP_HOOK", {
+                controlToolBridge: {
+                    completeWorkflowNode: async () => {
+                        completeWorkflowNodeCalled = true;
+                        wfSession.decideWorkflowVisit();
+                        return JSON.stringify({ accepted: true });
+                    },
+                },
+            });
+            expect(workflowAttempt).toBeGreaterThanOrEqual(2);
+            expect(completeWorkflowNodeCalled).toBe(true);
+            expect(wfSession.workflowVisitIsDecided()).toBe(true);
+            expect(wfRes.type).toBe("completed");
+
+            // 9d: TranscriptRecovery emits session.transcript_recovered on corrupt trailing JSONL line
+            const recSid = randomUUID();
+            const recS1 = await manager.getOrCreate(recSid, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+            }, { turnIndex: 0 });
+            await recS1.runTurn("RECOVERY_TURN_1");
+            await recS1.destroy();
+            manager.sessions.delete(recSid);
+            manager.warmSessionClients.delete(recSid);
+
+            // Corrupt trailing JSONL line in events.jsonl
+            const eventsPath = join(home, "session-state", recSid, "events.jsonl");
+            appendFileSync(eventsPath, '{"type":"truncated_corrupt_line\n', "utf8");
+
+            const recS2 = await manager.getOrCreate(recSid, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+            }, { turnIndex: 1 });
+            const recEvents = [];
+            const recRes = await recS2.runTurn("RECOVERY_TURN_2", { onEvent: e => recEvents.push(e) });
+            expect(recRes.content).toContain("RECOVERED_OK");
+            const recEvt = recEvents.find(e => e.eventType === "session.transcript_recovered");
+            expect(recEvt).toBeDefined();
+            expect(recEvt.data.invalidLineNumbers.length).toBeGreaterThan(0);
+        } finally {
+            await manager.shutdown();
+            await provider.close();
+            rmSync(home, { recursive: true, force: true });
+        }
+    });
+});

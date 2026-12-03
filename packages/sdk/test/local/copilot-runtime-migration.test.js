@@ -1,5 +1,4 @@
 import { describe, it, expect } from "vitest";
-import { CopilotClient, RuntimeConnection } from "@github/copilot-sdk";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -11,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { createCopilotClient, textOnlyCopilotSessionOptions } from "../../src/copilot-client.ts";
 import { NATIVE_EXCLUDED_TOOLS } from "../../src/native-subagents.ts";
 import { createCopilotProviderServer } from "../helpers/copilot-provider-server.mjs";
+import { activeCopilotSdkVersion, copilotSessionOptionsForTest, expectedCopilotRuntimeStatus } from "../helpers/copilot-sdk-test-options.mjs";
 
 const MODEL = "fixture-model";
 const RUNTIME_1_0_83_TOOLS = [
@@ -52,15 +52,15 @@ function installLegacyFixture(home, sessionId, fixture = LEGACY_FIXTURE) {
     }
 }
 
-describe("Copilot runtime 1.0.112 migration", () => {
+describe("Copilot runtime migration", () => {
     it("reports the bundled runtime and protocol versions", { timeout: 30_000 }, async () => {
         await withRuntime(async ({ clients, provider, options }) => {
-            const client = new CopilotClient({ ...options, connection: RuntimeConnection.forStdio() });
+            const client = createCopilotClient(options, provider);
             clients.push(client);
             await client.start();
             const status = await client.getStatus();
-            expect(status).toMatchObject({ version: "1.0.112", protocolVersion: 3 });
-            const session = await client.createSession({ model: MODEL, provider, onPermissionRequest: () => ({ kind: "approved" }) });
+            expect(status).toMatchObject(expectedCopilotRuntimeStatus());
+            const session = await client.createSession(copilotSessionOptionsForTest({ model: MODEL, provider }));
             expect(session.sessionId).toBeTruthy();
         });
     });
@@ -75,12 +75,11 @@ describe("Copilot runtime 1.0.112 migration", () => {
             installLegacyFixture(home, sessionId);
             const client = createCopilotClient(options, provider);
             clients.push(client);
-            const session = await client.resumeSession(sessionId, {
+            const session = await client.resumeSession(sessionId, copilotSessionOptionsForTest({
                 model: MODEL,
                 provider,
                 workingDirectory: home,
-                onPermissionRequest: () => ({ kind: "approved" }),
-            });
+            }));
             expect((await session.getEvents()).some(event => event.type === "assistant.message"
                 && event.data.content === "Legacy fixture recorded.")).toBe(true);
             expect((await session.sendAndWait({ prompt: "Continue after migration." }, 20_000)).data.content)
@@ -98,10 +97,9 @@ describe("Copilot runtime 1.0.112 migration", () => {
             installLegacyFixture(home, sessionId, LEGACY_TOOL_FIXTURE);
             const client = createCopilotClient(options, provider);
             clients.push(client);
-            const session = await client.resumeSession(sessionId, {
+            const session = await client.resumeSession(sessionId, copilotSessionOptionsForTest({
                 model: MODEL, provider, workingDirectory: home,
-                onPermissionRequest: () => ({ kind: "approved" }),
-            });
+            }));
             const events = await session.getEvents();
             expect(events.some(event => event.type === "tool.execution_complete"
                 && event.data.toolCallId === "legacy-tool-1" && event.data.success === true)).toBe(true);
@@ -125,19 +123,19 @@ describe("Copilot runtime 1.0.112 migration", () => {
                 parameters: { type: "object", properties: {} },
                 handler: async () => "unused",
             };
-            await expect(client.createSession({
-                model: MODEL, provider, tools: [tool, { ...tool }], onPermissionRequest: () => ({ kind: "approved" }),
-            })).rejects.toThrow(/defined more than once/i);
+            await expect(client.createSession(copilotSessionOptionsForTest({
+                model: MODEL, provider, tools: [tool, { ...tool }],
+            }))).rejects.toThrow(/defined more than once/i);
 
             const sessionId = randomUUID();
-            const session = await client.createSession({
-                sessionId, model: MODEL, provider, tools: [tool], onPermissionRequest: () => ({ kind: "approved" }),
-            });
+            const session = await client.createSession(copilotSessionOptionsForTest({
+                sessionId, model: MODEL, provider, tools: [tool],
+            }));
             await session.sendAndWait({ prompt: "Say hello." }, 20_000);
             await session.disconnect();
-            await expect(client.resumeSession(sessionId, {
-                model: MODEL, provider, tools: [tool, { ...tool }], onPermissionRequest: () => ({ kind: "approved" }),
-            })).rejects.toThrow(/defined more than once/i);
+            await expect(client.resumeSession(sessionId, copilotSessionOptionsForTest({
+                model: MODEL, provider, tools: [tool, { ...tool }],
+            }))).rejects.toThrow(/defined more than once/i);
         });
     });
 
@@ -148,7 +146,7 @@ describe("Copilot runtime 1.0.112 migration", () => {
             const client = createCopilotClient(options, provider);
             clients.push(client);
             const agent = { name: "duplicate-probe", description: "A repeated agent.", prompt: "Unused." };
-            const base = { model: MODEL, provider, onPermissionRequest: () => ({ kind: "approved" }) };
+            const base = copilotSessionOptionsForTest({ model: MODEL, provider });
             await expect(client.createSession({ ...base, customAgents: [agent, { ...agent }] }))
                 .rejects.toThrow(/defined more than once/i);
 
@@ -175,12 +173,11 @@ describe("Copilot runtime 1.0.112 migration", () => {
         await withRuntime(async ({ clients, provider, options }) => {
             const client = createCopilotClient(options, provider);
             clients.push(client);
-            const session = await client.createSession({
+            const session = await client.createSession(copilotSessionOptionsForTest({
                 model: MODEL,
                 provider,
-                ...textOnlyCopilotSessionOptions(),
-                onPermissionRequest: () => ({ kind: "approved" }),
-            });
+                ...textOnlyCopilotSessionOptions(activeCopilotSdkVersion()),
+            }));
             await session.rpc.tools.initializeAndValidate();
             expect((await session.rpc.tools.getCurrentMetadata()).tools).toEqual([]);
         });
@@ -190,7 +187,7 @@ describe("Copilot runtime 1.0.112 migration", () => {
         await withRuntime(async ({ clients, provider, options }) => {
             const client = createCopilotClient(options, provider);
             clients.push(client);
-            const filtered = await client.createSession({
+            const filtered = await client.createSession(copilotSessionOptionsForTest({
                 model: MODEL,
                 provider,
                 availableTools: ["builtin:view", "builtin:bash", "custom:blocked_probe"],
@@ -201,26 +198,23 @@ describe("Copilot runtime 1.0.112 migration", () => {
                     parameters: { type: "object", properties: {} },
                     handler: async () => "must not run",
                 }],
-                onPermissionRequest: () => ({ kind: "approved" }),
-            });
+            }));
             await filtered.rpc.tools.initializeAndValidate();
             expect((await filtered.rpc.tools.getCurrentMetadata()).tools.map(tool => tool.name)).toEqual(["view"]);
 
-            const current = await client.createSession({
+            const current = await client.createSession(copilotSessionOptionsForTest({
                 model: MODEL,
                 provider,
-                onPermissionRequest: () => ({ kind: "approved" }),
-            });
+            }));
             await current.rpc.tools.initializeAndValidate();
             expect((await current.rpc.tools.getCurrentMetadata()).tools.map(tool => tool.name))
                 .toEqual(RUNTIME_1_0_112_TOOLS);
 
-            const hidden = await client.createSession({
+            const hidden = await client.createSession(copilotSessionOptionsForTest({
                 model: MODEL,
                 provider,
                 excludedTools: NATIVE_EXCLUDED_TOOLS,
-                onPermissionRequest: () => ({ kind: "approved" }),
-            });
+            }));
             await hidden.rpc.tools.initializeAndValidate();
             const names = new Set((await hidden.rpc.tools.getCurrentMetadata()).tools.map(tool => tool.name));
             for (const tool of ["semantic_code_search", "run_dynamic_workflow", "dynamic_workflows_manage"]) {
@@ -238,10 +232,9 @@ describe("Copilot runtime 1.0.112 migration", () => {
         await withRuntime(async ({ clients, provider, options }) => {
             const client = createCopilotClient(options, provider);
             clients.push(client);
-            const session = await client.createSession({
+            const session = await client.createSession(copilotSessionOptionsForTest({
                 model: MODEL, provider, reasoningEffort: "high", contextTier: "long_context",
-                onPermissionRequest: () => ({ kind: "approved" }),
-            });
+            }));
             expect((await session.sendAndWait({ prompt: "Report the configured options." }, 20_000)).data.content)
                 .toContain("violet-739");
         });
@@ -251,12 +244,12 @@ describe("Copilot runtime 1.0.112 migration", () => {
         await withRuntime(async ({ home, clients, provider, options }) => {
             const client = createCopilotClient(options, provider);
             clients.push(client);
-            await expect(client.createSession({
-                model: MODEL, provider, workingDirectory: "relative/path", onPermissionRequest: () => ({ kind: "approved" }),
-            })).rejects.toThrow(/must be absolute/i);
-            const session = await client.createSession({
-                model: MODEL, provider, workingDirectory: home, onPermissionRequest: () => ({ kind: "approved" }),
-            });
+            await expect(client.createSession(copilotSessionOptionsForTest({
+                model: MODEL, provider, workingDirectory: "relative/path",
+            }))).rejects.toThrow(/must be absolute/i);
+            const session = await client.createSession(copilotSessionOptionsForTest({
+                model: MODEL, provider, workingDirectory: home,
+            }));
             await expect(session.send({ prompt: "Invalid mode.", mode: "impossible" }))
                 .rejects.toThrow(/expected "enqueue" or "immediate"/i);
         });
@@ -291,7 +284,7 @@ describe("Copilot runtime 1.0.112 migration", () => {
         const second = createCopilotClient(options, provider);
         try {
             const sessionId = randomUUID();
-            const session = await first.createSession({ sessionId, model: MODEL, provider, onPermissionRequest: () => ({ kind: "approved" }) });
+            const session = await first.createSession(copilotSessionOptionsForTest({ sessionId, model: MODEL, provider }));
             const turn = session.sendAndWait({ prompt: "Hold this turn." }, 20_000);
             await blockedRequest;
             const sessionDirectory = join(home, "session-state", sessionId);
@@ -302,7 +295,7 @@ describe("Copilot runtime 1.0.112 migration", () => {
                 await new Promise(resolve => setTimeout(resolve, 50));
             }
             expect(readdirSync(sessionDirectory).some(name => /^inuse\.\d+\.lock$/.test(name))).toBe(true);
-            const resumed = await second.resumeSession(sessionId, { model: MODEL, provider, onPermissionRequest: () => ({ kind: "approved" }) });
+            const resumed = await second.resumeSession(sessionId, copilotSessionOptionsForTest({ model: MODEL, provider }));
             expect(resumed.sessionId).toBe(sessionId);
             release();
             expect((await turn).data.content).toBe("done");
@@ -336,9 +329,9 @@ describe("Copilot runtime 1.0.112 migration", () => {
 
                 const client = createCopilotClient(options, provider);
                 clients.push(client);
-                const session = await client.resumeSession(sessionId, {
-                    model: MODEL, provider, workingDirectory: WORKSPACE, onPermissionRequest: () => ({ kind: "approved" }),
-                });
+                const session = await client.resumeSession(sessionId, copilotSessionOptionsForTest({
+                    model: MODEL, provider, workingDirectory: WORKSPACE,
+                }));
                 expect(session.sessionId).toBe(sessionId);
                 expect((await session.sendAndWait({ prompt: "Continue after the unclean stop." }, 20_000)).data.content)
                     .toContain("violet-739");

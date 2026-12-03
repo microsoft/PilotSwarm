@@ -16,6 +16,7 @@ import { existsSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient as CopilotClientV2 } from "@microsoft/copilot-sdk";
 import { SessionManager } from "../../dist/session-manager.js";
 import { createCopilotClient, sendCopilotPrompt, stopCopilotClient } from "../../dist/copilot-client.js";
 import { registerActivities, SUMMARIZE_SESSION_TIMEOUT_MS } from "../../dist/session-proxy.js";
@@ -121,49 +122,51 @@ function mockRuntimes(t) {
         if (!entry.connected) throw new Error("Client not connected. Call start() first.");
     };
     let home = "";
-    t.mock.method(CopilotClient.prototype, "start", async function () {
-        const entry = info(this);
-        entry.started++;
-        log.push(`start:runtime${entry.id}`);
-        if (hooks.start) await hooks.start(this);
-        entry.connected = true;
-    });
-    t.mock.method(CopilotClient.prototype, "stop", async function () {
-        const entry = info(this);
-        entry.stopped++;
-        entry.connected = false;
-        log.push(`stop:runtime${entry.id}`);
-        if (hooks.stop) return hooks.stop(this);
-        return [];
-    });
-    t.mock.method(CopilotClient.prototype, "forceStop", async function () {
-        const entry = info(this);
-        entry.forced++;
-        entry.connected = false;
-        log.push(`forceStop:runtime${entry.id}`);
-    });
-    t.mock.method(CopilotClient.prototype, "createSession", async function (config) {
-        info(this);
-        if (hooks.createSession) return hooks.createSession(config, () => open(this, "create", config, home));
-        return open(this, "create", config, home);
-    });
-    t.mock.method(CopilotClient.prototype, "resumeSession", async function (_id, config) {
-        if (hooks.resumeSession) return hooks.resumeSession(config, () => open(this, "resume", config, home));
-        return open(this, "resume", config, home);
-    });
-    t.mock.method(CopilotClient.prototype, "deleteSession", async function (id) {
-        const entry = info(this);
-        log.push(`deleteSession:${id}:runtime${entry.id}`);
-        connected(entry);
-        if (hooks.deleteSession) await hooks.deleteSession();
-    });
-    t.mock.method(CopilotClient.prototype, "listModels", async function () {
-        const entry = info(this);
-        log.push(`listModels:runtime${entry.id}`);
-        connected(entry);
-        const models = hooks.listModels ? await hooks.listModels() : undefined;
-        return models ?? [VISION_MODEL];
-    });
+    for (const Ctor of [CopilotClient, CopilotClientV2]) {
+        t.mock.method(Ctor.prototype, "start", async function () {
+            const entry = info(this);
+            entry.started++;
+            log.push(`start:runtime${entry.id}`);
+            if (hooks.start) await hooks.start(this);
+            entry.connected = true;
+        });
+        t.mock.method(Ctor.prototype, "stop", async function () {
+            const entry = info(this);
+            entry.stopped++;
+            entry.connected = false;
+            log.push(`stop:runtime${entry.id}`);
+            if (hooks.stop) return hooks.stop(this);
+            return [];
+        });
+        t.mock.method(Ctor.prototype, "forceStop", async function () {
+            const entry = info(this);
+            entry.forced++;
+            entry.connected = false;
+            log.push(`forceStop:runtime${entry.id}`);
+        });
+        t.mock.method(Ctor.prototype, "createSession", async function (config) {
+            info(this);
+            if (hooks.createSession) return hooks.createSession(config, () => open(this, "create", config, home));
+            return open(this, "create", config, home);
+        });
+        t.mock.method(Ctor.prototype, "resumeSession", async function (_id, config) {
+            if (hooks.resumeSession) return hooks.resumeSession(config, () => open(this, "resume", config, home));
+            return open(this, "resume", config, home);
+        });
+        t.mock.method(Ctor.prototype, "deleteSession", async function (id) {
+            const entry = info(this);
+            log.push(`deleteSession:${id}:runtime${entry.id}`);
+            connected(entry);
+            if (hooks.deleteSession) await hooks.deleteSession();
+        });
+        t.mock.method(Ctor.prototype, "listModels", async function () {
+            const entry = info(this);
+            log.push(`listModels:runtime${entry.id}`);
+            connected(entry);
+            const models = hooks.listModels ? await hooks.listModels() : undefined;
+            return models ?? [VISION_MODEL];
+        });
+    }
     return { runtimes, log, info, hooks, handles, bound, setHome: (dir) => { home = dir; } };
 }
 

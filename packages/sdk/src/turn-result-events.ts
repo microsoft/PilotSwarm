@@ -39,12 +39,17 @@ export const STREAMING_EVENT_TYPES: ReadonlySet<string> = new Set([
 
 /**
  * Event types ManagedSession does not keep in a turn's collected events: the
- * streaming types, and `model.messages_snapshot`, a full copy of the
- * conversation (1–14 MB each in the data behind #121). Nothing in the turn
- * reads them back. Live consumers still get them through `onEvent`.
+ * streaming types, incremental shell/partial tool chunks, and
+ * `model.messages_snapshot`, a full copy of the conversation (1–14 MB each in
+ * the data behind #121). Nothing in the turn reads them back. Live consumers
+ * still get them through `onEvent`.
  */
 export const TURN_RESULT_EXCLUDED_EVENT_TYPES: ReadonlySet<string> = new Set([
     ...STREAMING_EVENT_TYPES,
+    "tool.execution_partial_result",
+    "native.tool.execution_partial_result",
+    "tool.shell_output",
+    "native.tool.shell_output",
     "model.messages_snapshot",
 ]);
 

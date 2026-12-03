@@ -39,6 +39,7 @@
     "devDependencies": {
         "@github/copilot": "1.0.112",
         "@github/copilot-sdk": "1.0.34",
+        "@microsoft/copilot-sdk": "2.0.6",
         "@types/node": "^24.0.0",
         "@types/pg": "^8.11.10",
         "pilotswarm-sdk": "0.8.22",

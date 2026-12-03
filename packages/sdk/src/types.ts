@@ -1,4 +1,7 @@
 import type { Tool, SessionConfig } from "@github/copilot-sdk";
+import type { SessionHooks as CopilotV2SessionHooks } from "@microsoft/copilot-sdk";
+import type { CopilotSdkVersion } from "./copilot-sdk-version.js";
+import type { FeatureOwner } from "./feature-flags.js";
 import type { SessionStateStore } from "./session-store.js";
 import type { ReasoningEffort, ContextTier } from "./model-providers.js";
 import type { EmbeddingEndpointConfig } from "./facts-store.js";
@@ -239,6 +242,10 @@ export interface TurnOptions {
     liveTurn?: boolean;
     /** Orchestration turn index for this turn — used by stop-turn targeting. */
     turnIndex?: number;
+    /** Optional Copilot SDK v2 MessageOptions.source override. */
+    messageSource?: "user" | "system" | `agent-${string}` | `automation-${string}`;
+    /** Optional turn sender metadata used on SDK v2 to derive MessageOptions.source. */
+    messageSender?: { kind?: string; sessionId?: string; agentId?: string; display?: string } | unknown;
     /**
      * Calls per tool name in this turn (the `decide` per-turn cap). The runTurn activity passes one map to every run it
      * makes, so a run on a recovered handle keeps counting the same turn; without one, the run counts on its own.
@@ -1032,8 +1039,27 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
      * SessionManager when it builds the CLI config. Runtime-only.
      */
     workspaceAdoption?: WorkspaceAdoptionReport;
-    tools?: Tool<any>[];
-    hooks?: SessionConfig["hooks"];
+    tools?: Array<Tool<any> & {
+        isTerminal?: boolean;
+        idempotent?: boolean;
+        exposure?: "automatic" | "explicit";
+        onlyOverridesBuiltInTool?: boolean;
+    }>;
+    hooks?: SessionConfig["hooks"] & Partial<Pick<CopilotV2SessionHooks, "onPostToolUseFailure" | "onSubagentStart" | "onSubagentStop" | "onAgentStop">>;
+    /** Explicit per-session Copilot SDK version pin (highest precedence; leave unset to follow env/flag). */
+    copilotSdkVersion?: CopilotSdkVersion;
+    /** Resolved active Copilot SDK version for the current turn (runtime-only, set by SessionManager). */
+    activeCopilotSdkVersion?: CopilotSdkVersion;
+    /** Optional session owner used for feature-flag resolution when no CMS catalog row is present. */
+    sessionOwner?: FeatureOwner | null;
+    /** Ignore PILOTSWARM_COPILOT_SDK_V2 env override when resolving copilot.sdk_v2 for this session (tests). */
+    ignoreCopilotSdkEnvOverride?: boolean;
+    /** Optional tool names exposed exclusively to native subagents via Tool.exposure = "explicit" on SDK v2. */
+    subagentOnlyTools?: string[];
+    /** Bare SDK model name before v2 provider/model canonicalization (used to normalize subagent.* events). */
+    sdkModelName?: string;
+    /** Canonical v2 SDK model name (<provider>/<model>) when running on BYOK. */
+    canonicalSdkModel?: string;
     /**
     * Wall-clock cap on a single turn, in milliseconds. 0 = no cap;
     * undefined = the worker deployment setting or 20-minute SDK default.

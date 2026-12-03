@@ -8,7 +8,10 @@ import {
 } from "./process-tree.js";
 import { fenceControlBridge } from "./control-bridge-fence.js";
 import { COPILOT_RUNTIME_EXIT_MARKER, copilotRuntimeExitMessage, isCopilotTransportLossMessage, type CopilotRuntimeExit, type CopilotRuntimeWatch } from "./copilot-runtime-monitor.js";
-import { defineTool, type Tool, type CopilotSession } from "@github/copilot-sdk";
+import { defineTool, type Tool } from "@github/copilot-sdk";
+import type { AnyCopilotSession as CopilotSession } from "./copilot-client.js";
+import type { CopilotSdkVersion } from "./copilot-sdk-version.js";
+import { splitSystemContextBlock } from "./prompt-system-context.js";
 import type { ToolFactsAccessor } from "./tool-facts-accessor.js";
 import { normalizeCanvasResponseContract as normalizeCanvasContractShared } from "./canvas-app-manifest.js";
 import { CANVAS_SLOT_RANGE } from "../api/src/canvas-slots.js";
@@ -1089,6 +1092,26 @@ export class ManagedSession {
     }
     /** Set only by requestStop(); classifies the turn unwind as "stopped". */
     private stopRequest: { reason: string; requestedAt: number } | null = null;
+    /** SDK v2 TranscriptRecovery detected during resume; emitted on the next runTurn. */
+    private pendingTranscriptRecovery: {
+        plannedBackupPath: string;
+        invalidLineNumbers: number[];
+        sessionStartMoved: boolean;
+    } | null = null;
+    /** Active turn callback for synthetic diagnostic events (e.g. tool.execution_failure_hook). */
+    private activeTurnEmitDiagnostic: ((eventType: string, data: Record<string, unknown>) => void) | null = null;
+
+    setPendingTranscriptRecovery(recovery: {
+        plannedBackupPath: string;
+        invalidLineNumbers: number[];
+        sessionStartMoved: boolean;
+    } | null): void {
+        this.pendingTranscriptRecovery = recovery;
+    }
+
+    emitDiagnosticEvent(eventType: string, data: Record<string, unknown>): void {
+        this.activeTurnEmitDiagnostic?.(eventType, data);
+    }
     /**
      * Workflow intake (runTurnV5): the running turn's interruption (RunInterrupt), read before its initial send. Null between runs.
      */
@@ -1142,7 +1165,7 @@ export class ManagedSession {
      * Manager agents and nobody else. Omitting it declares the tools every
      * session gets.
      */
-    static systemToolDefs(opts?: { agentIdentity?: string | null; workspaceTools?: boolean }): Tool<any>[] {
+    static systemToolDefs(opts?: { agentIdentity?: string | null; workspaceTools?: boolean; sdkVersion?: CopilotSdkVersion }): Tool<any>[] {
         const waitTool = defineTool("wait", {
             // Defensive override: the Copilot SDK ships built-in tools named
             // `wait` in some configurations (e.g. the desktop-automation MCP
@@ -1339,6 +1362,7 @@ export class ManagedSession {
         // these mirror their schemas so the declarations reach the CLI server via
         // sessionConfig.tools — without them the LLM never sees the tools.
         const regenerateContextTool = defineTool("regenerate_context", {
+            ...(opts?.sdkVersion === "v2" ? { isTerminal: true } : {}),
             description:
                 "Regenerate YOUR OWN context: your transcript is archived, distilled into a resume "
                 + "package, and your working memory is rebuilt fresh from it at the next turn boundary. "
@@ -1958,12 +1982,12 @@ export class ManagedSession {
         let idle = false;
         let abortedIdleOnly = false;
         const offs: Array<(() => void) | undefined> = [
-            this.copilotSession.on("session.idle", (event: any) => {
+            (this.copilotSession as any).on("session.idle", (event: any) => {
                 if (isNativeChildEvent(event)) return;
                 idle = true;
                 abortedIdleOnly = false;
             }) as (() => void) | undefined,
-            this.copilotSession.on("assistant.idle", (event: any) => {
+            (this.copilotSession as any).on("assistant.idle", (event: any) => {
                 if (isNativeChildEvent(event) || event.data?.aborted !== true || idle) return;
                 idle = true;
                 abortedIdleOnly = true;
@@ -2908,7 +2932,9 @@ export class ManagedSession {
             },
         });
 
+        const isV2Sdk = this.config.activeCopilotSdkVersion === "v2" || this.config.copilotSdkVersion === "v2";
         const regenerateContextTool = defineTool("regenerate_context", {
+            ...(isV2Sdk ? { isTerminal: true } : {}),
             description:
                 "Regenerate YOUR OWN context: your transcript is archived, distilled into a resume "
                 + "package, and your working memory is rebuilt fresh from it at the next turn boundary. "
@@ -2936,8 +2962,11 @@ export class ManagedSession {
                 required: ["handoff"],
             },
             handler: async (args: { handoff: string; instructions?: string }) => {
-                if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("regenerate_context");
-                if (!controlBridge?.regenerateContext) return "Error: regenerate_context is unavailable in this session.";
+                const failResult = (message: string) => isV2Sdk
+                    ? { resultType: "failure" as const, textResultForLlm: message, error: message }
+                    : message;
+                if (hasTerminalTurnBoundary(turnState)) return failResult(blockedAfterTurnBoundary("regenerate_context"));
+                if (!controlBridge?.regenerateContext) return failResult("Error: regenerate_context is unavailable in this session.");
                 const result = await controlBridge.regenerateContext({
                     handoff: String(args.handoff ?? ""),
                     ...(args.instructions ? { instructions: String(args.instructions) } : {}),
@@ -2949,7 +2978,7 @@ export class ManagedSession {
                     });
                     return `${result}\n${acknowledgeTurnBoundary("regenerate_context")}`;
                 }
-                return result;
+                return failResult(String(result));
             },
         });
         const regenerateAgentTool = defineTool("regenerate_agent", {
@@ -4149,6 +4178,22 @@ export class ManagedSession {
         // Collect the final assistant content and all events via on()
         let finalContent: string | undefined;
         const collectedEvents: CapturedEvent[] = [];
+        this.activeTurnEmitDiagnostic = (eventType: string, data: Record<string, unknown>) => {
+            const captured: CapturedEvent = { eventType, data };
+            if (!TURN_RESULT_EXCLUDED_EVENT_TYPES.has(eventType)) collectedEvents.push(captured);
+            if (opts?.onEvent) {
+                try { opts.onEvent(captured); } catch {}
+            }
+        };
+        if (this.pendingTranscriptRecovery) {
+            const recovery = this.pendingTranscriptRecovery;
+            this.pendingTranscriptRecovery = null;
+            this.activeTurnEmitDiagnostic("session.transcript_recovered", {
+                plannedBackupPath: recovery.plannedBackupPath,
+                invalidLineNumbers: recovery.invalidLineNumbers,
+                sessionStartMoved: recovery.sessionStartMoved,
+            });
+        }
         const unsubscribers: (() => void)[] = [];
         const toolEventMetadataByKey = new Map<string, { toolName?: string; arguments?: unknown }>();
         // Late tool-call argument pieces: assistant.tool_call_delta events that
@@ -4225,7 +4270,7 @@ export class ManagedSession {
             })
             : null;
         const nativeTasks = this.config.nativeSubagents === "sync"
-            ? new NativeTaskObserver(this.copilotSession, {
+            ? new NativeTaskObserver(this.copilotSession as any, {
                 turnIndex: opts?.turnIndex,
                 // Which agent a task runs: a repo agent, or a loaded one (the
                 // person's own, or loaded by path), so a viewer can name it.
@@ -4346,13 +4391,25 @@ export class ManagedSession {
             // when the SDK never fires session.idle (see stop-turn plan, edge E3).
             this.settleTurnResolver = () => settleRun();
             this.settleTurnRejecter = (err) => failRun(err);
+            // Copilot SDK 2.x drops data.parentToolCallId from child tool/message/usage
+            // events and carries sub-agent attribution on envelope event.agentId. Map
+            // agentId -> toolCallId from subagent.started so UI/smoke projections keep
+            // exact parent toolCallId correlation.
+            const nativeSubagentToolCalls = new Map<string, string>();
             // Catch-all event handler — captures every event and fires onEvent immediately.
             unsubscribers.push(
-                this.copilotSession.on((event: any) => {
+                (this.copilotSession as any).on((event: any) => {
                     lastEventAt = Date.now();
                     const eventType = event.type ?? event.eventType ?? "unknown";
                     if (isStaleIdle(eventType, event)) return;
                     const rawEventData = event.data ?? event;
+                    if (
+                        eventType === "subagent.started"
+                        && typeof event.agentId === "string" && event.agentId
+                        && typeof rawEventData?.toolCallId === "string" && rawEventData.toolCallId
+                    ) {
+                        nativeSubagentToolCalls.set(event.agentId, rawEventData.toolCallId);
+                    }
                     let eventData = rawEventData;
                     // Session turn control: a top-level idle closes the send gate
                     // before anything observes the event (no observer may send
@@ -4373,7 +4430,11 @@ export class ManagedSession {
                         // A piece is a fragment of the call: copying the call's
                         // full arguments into each of thousands of late pieces
                         // made turn results of hundreds of MB (issue #121).
-                        const toolEventKey = STREAMING_EVENT_TYPES.has(eventType) ? null : getToolEventKey(eventData);
+                        const toolEventKey = (
+                            STREAMING_EVENT_TYPES.has(eventType)
+                            || eventType === "tool.shell_output"
+                            || eventType === "tool.execution_partial_result"
+                        ) ? null : getToolEventKey(eventData);
                         const toolName = typeof eventData.toolName === "string" && eventData.toolName.trim()
                             ? eventData.toolName
                             : typeof eventData.name === "string" && eventData.name.trim()
@@ -4403,9 +4464,31 @@ export class ManagedSession {
                             eventType === "tool.execution_start"
                             || eventType === "tool.execution_complete"
                             || eventType === "tool.execution_partial_result"
+                            || eventType === "tool.shell_output"
                             || eventType.startsWith("external_tool.")
                         ) {
                             eventData.durableSessionId = durableSessionId;
+                        }
+                        if (
+                            isNativeChildEvent(event)
+                            && eventData.parentToolCallId == null
+                            && typeof event.agentId === "string"
+                        ) {
+                            const mappedCallId = nativeSubagentToolCalls.get(event.agentId);
+                            if (mappedCallId) eventData.parentToolCallId = mappedCallId;
+                        }
+                        if (
+                            eventType.startsWith("subagent.")
+                            && this.config.canonicalSdkModel
+                            && this.config.sdkModelName
+                            && this.config.canonicalSdkModel !== this.config.sdkModelName
+                        ) {
+                            if (eventData.model === this.config.canonicalSdkModel) {
+                                eventData.model = this.config.sdkModelName;
+                            }
+                            if (eventData.firstDispatchedModel === this.config.canonicalSdkModel) {
+                                eventData.firstDispatchedModel = this.config.sdkModelName;
+                            }
                         }
                     }
 
@@ -4583,7 +4666,7 @@ export class ManagedSession {
             );
 
             unsubscribers.push(
-                this.copilotSession.on("assistant.reasoning", (event: any) => {
+                (this.copilotSession as any).on("assistant.reasoning", (event: any) => {
                     if (isNativeChildEvent(event)) return;
                     currentReasoning = String(extractReasoningText(event?.data ?? event) || "").trim();
                     if (currentReasoning) {
@@ -4609,7 +4692,7 @@ export class ManagedSession {
             // Stream deltas to the caller if requested
             if (opts?.onDelta) {
                 unsubscribers.push(
-                    this.copilotSession.on("assistant.message_delta", (event: any) => {
+                    (this.copilotSession as any).on("assistant.message_delta", (event: any) => {
                         if (isNativeChildEvent(event)) return;
                         if (opts.requiredTool && !hasInvokedTool(collectedEvents, opts.requiredTool)) return;
                         if (event.data?.deltaContent) {
@@ -4622,7 +4705,7 @@ export class ManagedSession {
             // Notify caller of tool execution starts
             if (opts?.onToolStart) {
                 unsubscribers.push(
-                    this.copilotSession.on("tool.execution_start", (event: any) => {
+                    (this.copilotSession as any).on("tool.execution_start", (event: any) => {
                         if (isNativeChildEvent(event)) return;
                         opts.onToolStart!(event.data?.toolName ?? "unknown", event.data?.toolArgs);
                     }),
@@ -4635,7 +4718,7 @@ export class ManagedSession {
             // { aborted: true }. After our own Stop that ends the run.
             // Ordinary turns, steers and timeouts still settle on session.idle.
             unsubscribers.push(
-                this.copilotSession.on("assistant.idle", (event: any) => {
+                (this.copilotSession as any).on("assistant.idle", (event: any) => {
                     if (isNativeChildEvent(event)) return;
                     const steer = this.steer;
                     if (!steer || !this.stopRequest || event.data?.aborted !== true) return;
@@ -4651,7 +4734,7 @@ export class ManagedSession {
 
             // session.idle = turn finished (normal completion or post-abort)
             unsubscribers.push(
-                this.copilotSession.on("session.idle", (event: any) => {
+                (this.copilotSession as any).on("session.idle", (event: any) => {
                     if (isNativeChildEvent(event)) return;
                     if (swallowStaleIdle) return;
                     const steer = this.steer;
@@ -4892,10 +4975,33 @@ export class ManagedSession {
             // ready-to-send base64 blobs (fetched + vision-gated by the runTurn
             // activity host); the Copilot runtime packs them into the
             // provider-specific multimodal content.
+            const isV2Sdk = this.config.activeCopilotSdkVersion === "v2" || this.config.copilotSdkVersion === "v2";
+            let v2MessageSource: "user" | "system" | `agent-${string}` | `automation-${string}` | undefined;
+            let effectiveDisplayPrompt: string | null = initialDisplay;
+            if (isV2Sdk) {
+                if (opts?.messageSource) {
+                    v2MessageSource = opts.messageSource;
+                } else if (opts?.cycleOrigin === "cron" || opts?.cycleOrigin === "cron_at") {
+                    v2MessageSource = "automation-cron";
+                } else {
+                    const sender = opts?.messageSender as { kind?: string; sessionId?: string; agentId?: string } | undefined;
+                    if (sender?.kind === "agent") {
+                        const rawId = String(sender.sessionId || sender.agentId || "peer").trim();
+                        v2MessageSource = `agent-${rawId || "peer"}`;
+                    } else if (sender?.kind === "system") {
+                        v2MessageSource = "system";
+                    }
+                }
+                const splitDisplay = splitSystemContextBlock(initialDisplay ?? initialPrompt);
+                if (splitDisplay.note && splitDisplay.prompt.trim().length > 0) {
+                    effectiveDisplayPrompt = splitDisplay.prompt;
+                }
+            }
             runLive = true;
-            await this.copilotSession.send({
+            await (this.copilotSession as any).send({
                 prompt: initialPrompt,
-                ...(initialDisplay !== null ? { displayPrompt: initialDisplay } : {}),
+                ...(v2MessageSource ? { source: v2MessageSource } : {}),
+                ...(effectiveDisplayPrompt !== null ? { displayPrompt: effectiveDisplayPrompt } : {}),
                 ...(opts?.requiredTool ? { requiredTool: opts.requiredTool } : {}),
                 ...(opts?.attachments && opts.attachments.length > 0
                     ? {
@@ -5183,6 +5289,7 @@ export class ManagedSession {
             liveTurn?.finishTurn();
             liveTurn?.dispose();
             nativeTasks?.finish(this.stopRequest ? "cancelled" : "interrupted");
+            this.activeTurnEmitDiagnostic = null;
             // Always clean up subscriptions
             for (const unsub of unsubscribers) unsub();
             reportLateToolCallPieces();
@@ -5597,6 +5704,9 @@ export class ManagedSession {
         if (config.nativeFeatureAllowed !== undefined) this.config.nativeFeatureAllowed = config.nativeFeatureAllowed;
         if (config.featureToolFingerprint !== undefined) this.config.featureToolFingerprint = config.featureToolFingerprint;
         if (config.model !== undefined) this.config.model = config.model;
+        if (config.sdkModelName !== undefined) this.config.sdkModelName = config.sdkModelName;
+        if (config.canonicalSdkModel !== undefined) this.config.canonicalSdkModel = config.canonicalSdkModel;
+        if (config.activeCopilotSdkVersion !== undefined) this.config.activeCopilotSdkVersion = config.activeCopilotSdkVersion;
         // Session workspaces: the fingerprint keeps path and adopt the same
         // for a reused handle; the revision and turn a later release reports
         // move on.
