@@ -217,12 +217,13 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-10 durable facts identity readiness (fact
         await releaseZ();
         expect(await waitForState(CMS_Z, "ready", 15_000), "timer reconciled").toBe(true);
         await expectOpen();
-        expect(await identity.identityFactsDurableRefusal?.()).toBeNull();
+        // WO-SEC-11: admission is checked for the configured catalog's pair (B serves CMS_X).
+        expect(await identity.identityFactsDurableRefusal?.(CMS_X)).toBeNull();
         expect(identity.identityFactsRefusal()).toBeNull();
     }, 40_000);
 
     it("SEC10-G5 identity sessions are refused while not ready and allowed after recovery", async () => {
-        expect(await identity.identityFactsDurableRefusal?.(), "precondition: ready").toBeNull();
+        expect(await identity.identityFactsDurableRefusal?.(CMS_X), "precondition: ready").toBeNull();
         const releaseW = await holdSessionsLock(CMS_W);
         storeD = await openStore(CMS_W);
         await storeD.initialize();

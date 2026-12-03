@@ -71,14 +71,23 @@ function managerFixture(t, catalog) {
         deleteSession: async () => {},
     });
     if (catalog) manager.setSessionCatalog(catalog);
+    // WO-SEC-11: identity admission needs a registered facts store that is ready for the catalog's pair.
+    // This fake declares (fx_sec6, cms_sec6) and goes through the same pair/readiness check; it reports ready.
+    const readySource = {
+        identityPair: () => ({ factsSchema: "fx_sec6", cmsSchema: CMS_SCHEMA }),
+        identityReadiness: async () => ({ ready: true, reason: null }),
+    };
+    identitySessions.registerIdentityReadinessSource(readySource);
     t.after(async () => {
+        identitySessions.unregisterIdentityReadinessSource(readySource);
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         fs.rmSync(home, { recursive: true, force: true });
     });
     return { manager, configs };
 }
 
-const identityCatalog = () => ({ getSessionIdentity: async (id) => identityOf(id), getSession: async (id) => rowOf(id) });
+const CMS_SCHEMA = "cms_sec6";
+const identityCatalog = () => ({ cmsSchema: CMS_SCHEMA, getSessionIdentity: async (id) => identityOf(id), getSession: async (id) => rowOf(id) });
 const declared = (config) => (config.tools ?? []).map((tool) => tool.name);
 
 // Tools that run with the stamp's credentials or reach outside the session's tree.

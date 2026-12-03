@@ -94,7 +94,134 @@ export function FACTS_MIGRATIONS(schema: string): MigrationEntry[] {
             name: "identity_facts_readiness",
             sql: migration_0016_identity_facts_readiness(schema),
         },
+        {
+            version: "0017",
+            name: "identity_facts_pair_readiness",
+            sql: migration_0017_identity_facts_pair_readiness(schema),
+        },
     ];
+}
+
+// ─── Migration 0017: positive readiness for the actual pair (WO-SEC-11) ──────
+//
+// 0016 inferred "ready" from the absence of a blocking row: a deleted or never
+// written readiness row, a pending/failed pair whose catalog was dropped, and a
+// failed readiness registration all read as ready. 0017 requires positive
+// readiness, fail closed:
+//
+// 1. facts_identity_ready() (same signature; every 0016 wrapper calls it) is
+//    TRUE only when (a) no pending/failed row names a catalog with identity
+//    sessions — or ANY session fact (deleted or not) remains in this schema;
+//    (b) no absent row's catalog has gained identity sessions (0016 rule);
+//    (c) every catalog in facts_identity_cms has a readiness row; and (d) while
+//    session facts exist, at least one row is ready or absent.
+// 2. facts_identity_pair_ready(cms): that pair's row exists and is ready, and
+//    facts_identity_ready(). NULL/blank/missing => FALSE. PgFactStore decides
+//    its own readiness with it (a missing own row is never ready).
+// 3. facts_identity_readiness_mark sets 'ready' only on an existing pending or
+//    ready row (the one begin wrote); a missing row is recorded failed, a
+//    failed/absent row is left as it is. A failure is recorded as before.
+// 4. facts_tombstone_stats returns no row while not ready (wraps the previous
+//    function, renamed facts_tombstone_stats_0016, body unchanged).
+// 0016 and earlier are unchanged.
+function migration_0017_identity_facts_pair_readiness(schema: string): string {
+    const s = `"${schema}"`;
+    const rd = `${s}.facts_identity_readiness`;
+    const ready = `${s}.facts_identity_ready()`;
+    // TRUE while any fact (soft-deleted included) carries a session id (idx_<schema>_facts_session).
+    const sessionFacts = `EXISTS (SELECT 1 FROM ${s}.facts f WHERE f.session_id > '')`;
+    return `
+-- Positive readiness only: see the header of migration_0017 for (a)-(d).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_ready() RETURNS BOOLEAN
+LANGUAGE sql STABLE AS $$
+    SELECT NOT EXISTS (
+               SELECT 1 FROM ${rd} r
+                WHERE r.state IN ('pending', 'failed')
+                  AND (${s}.facts_identity_catalog(r.cms_schema) OR ${sessionFacts})
+           )
+       AND NOT EXISTS (
+               SELECT 1 FROM ${rd} r
+                WHERE r.state = 'absent'
+                  AND ${s}.facts_identity_catalog(r.cms_schema)
+           )
+       AND NOT EXISTS (
+               SELECT 1 FROM ${s}.facts_identity_cms c
+                WHERE NOT EXISTS (SELECT 1 FROM ${rd} r WHERE r.cms_schema = c.cms_schema)
+           )
+       AND (NOT ${sessionFacts}
+            OR EXISTS (SELECT 1 FROM ${rd} r WHERE r.state IN ('ready', 'absent')));
+$$;
+
+-- The pair (this facts schema, p_cms_schema) is positively ready.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_pair_ready(p_cms_schema TEXT) RETURNS BOOLEAN
+LANGUAGE sql STABLE AS $$
+    SELECT COALESCE(
+        NULLIF(btrim(p_cms_schema), '') IS NOT NULL
+        AND EXISTS (
+            SELECT 1 FROM ${rd} r
+             WHERE r.cms_schema = btrim(p_cms_schema)
+               AND r.state = 'ready'
+        )
+        AND ${ready},
+        FALSE);
+$$;
+
+-- Record a reconcile outcome. Returns the resulting state. 'ready' only on the row begin wrote.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_mark(p_cms_schema TEXT, p_ok BOOLEAN, p_error TEXT) RETURNS TEXT AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_error TEXT := left(COALESCE(p_error, 'not reconciled'), 500);
+    v_state TEXT;
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN 'absent';
+    END IF;
+    IF p_ok IS TRUE THEN
+        UPDATE ${rd} AS r
+           SET state = 'ready', ready_at = now(), last_error = NULL
+         WHERE r.cms_schema = v_schema AND r.state IN ('pending', 'ready')
+        RETURNING r.state INTO v_state;
+        IF v_state IS NOT NULL THEN
+            RETURN v_state;
+        END IF;
+        SELECT r.state INTO v_state FROM ${rd} r WHERE r.cms_schema = v_schema;
+        IF v_state IS NOT NULL THEN
+            RETURN v_state;   -- failed/absent: not overwritten with ready
+        END IF;
+        INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, last_error)
+        VALUES (v_schema, 'failed', now(), 'readiness row missing at mark (registration did not complete)')
+        ON CONFLICT (cms_schema) DO NOTHING;
+        SELECT r.state INTO v_state FROM ${rd} r WHERE r.cms_schema = v_schema;
+        RETURN CASE WHEN v_state = 'ready' THEN 'failed' ELSE COALESCE(v_state, 'failed') END;
+    END IF;
+    INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, last_error)
+    VALUES (v_schema, 'failed', now(), v_error)
+    ON CONFLICT (cms_schema) DO UPDATE
+        SET state = 'failed',
+            last_error = EXCLUDED.last_error;
+    RETURN 'failed';
+END;
+$$ LANGUAGE plpgsql;
+
+-- Admin tombstone aggregate: no row while not ready (previous body unchanged, renamed).
+ALTER FUNCTION ${s}.facts_tombstone_stats(INT) RENAME TO facts_tombstone_stats_0016;
+CREATE OR REPLACE FUNCTION ${s}.facts_tombstone_stats(
+    p_ttl_seconds INT DEFAULT 21600
+) RETURNS TABLE (
+    pending_total BIGINT,
+    unreconciled BIGINT,
+    ttl_blocked BIGINT,
+    oldest_unreconciled_age_seconds DOUBLE PRECISION,
+    reconciled_unswept BIGINT
+) AS $$
+BEGIN
+    IF ${ready} IS NOT TRUE THEN
+        RETURN;
+    END IF;
+    RETURN QUERY SELECT r.* FROM ${s}.facts_tombstone_stats_0016(p_ttl_seconds) r;
+END;
+$$ LANGUAGE plpgsql;
+`;
 }
 
 // ─── Migration 0016: durable identity readiness (WO-SEC-10) ──────────────────

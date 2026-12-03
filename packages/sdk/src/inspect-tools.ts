@@ -1417,7 +1417,11 @@ export function createInspectTools(opts: CreateInspectToolsOptions): Tool<any>[]
                 try {
                     return await factStore.getFactsTombstoneStats(args.ttl_seconds);
                 } catch (err: any) {
-                    return { error: `read_facts_tombstone_stats: ${err?.message || String(err)}` };
+                    // WO-SEC-11: surface the not-ready refusal (IDENTITY_FACTS_NOT_RECONCILED), never zero counts.
+                    return {
+                        error: `read_facts_tombstone_stats: ${err?.message || String(err)}`,
+                        ...(typeof err?.code === "string" ? { code: err.code } : {}),
+                    };
                 }
             },
         }));

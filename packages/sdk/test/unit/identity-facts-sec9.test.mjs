@@ -58,7 +58,9 @@ async function storeWith(pool, cmsSchema = "cms_sec9") {
 }
 
 // WO-SEC-10: initialize also reads the durable readiness (facts 0016, `ready`); it follows the reconcile answer.
-const answer = (value) => ({ rows: [{ facts_identity_reconcile: value, facts_identity_attach: value, reconciled: value, ok: value, ready: value }] });
+// WO-SEC-11: readiness begin/mark/own row answer a known state, and the pair readiness (facts 0017) follows it too.
+const answer = (value) => ({ rows: [{ facts_identity_reconcile: value, facts_identity_attach: value, reconciled: value, ok: value, ready: value,
+    state: value === true ? "ready" : "pending", own_state: value === true ? "ready" : "pending", pair_ready: value }] });
 
 test("SEC9-U1 recordIdentityFactsRefusal makes identitySessionsDisabledReason refuse with IDENTITY_FACTS_NOT_RECONCILED", (t) => {
     t.after(reset);
@@ -85,7 +87,8 @@ test("SEC9-U2 facts store initialize: reconcile FALSE or failing records the ref
     for (const [label, reconcile] of [
         ["returns false", () => answer(false)],
         ["returns null", () => answer(null)],
-        ["throws", () => { throw new Error("relation does not exist"); }],
+        // WO-SEC-11: a failing readiness registration no longer reconciles; the reconcile itself throws here.
+        ["throws", (sql) => { if (/facts_identity_reconcile\(/.test(sql)) throw new Error("relation does not exist"); return answer(false); }],
     ]) {
         reset();
         const pool = stubPool(reconcile);

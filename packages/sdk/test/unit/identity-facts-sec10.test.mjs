@@ -90,7 +90,12 @@ function fakeDb() {
                         return { rows: [{ state }] };
                     }
                     if (/facts_identity_ready\(/.test(text)) {
-                        return { rows: [{ ready: isReady(), own_state: params.length > 0 ? (readiness.get(params[0]) ?? null) : undefined }] };
+                        // WO-SEC-11: the store also asks facts_identity_pair_ready(cms) (own row ready AND ready()).
+                        return { rows: [{
+                            ready: isReady(),
+                            own_state: params.length > 0 ? (readiness.get(params[0]) ?? null) : undefined,
+                            pair_ready: params.length > 0 ? readiness.get(params[0]) === "ready" && isReady() : undefined,
+                        }] };
                     }
                     return { rows: [] };
                 },
@@ -178,7 +183,8 @@ test("SEC10-U2 the refusal registry is per facts store and clears after that sto
 
     await failing.initialize();
     assert.equal(identity.identityFactsRefusal(), null, "cleared after the failing store recovers");
-    assert.equal(await identity.identityFactsDurableRefusal?.(), null);
+    // WO-SEC-11: admission is checked for the configured catalog's pair.
+    assert.equal(await identity.identityFactsDurableRefusal?.("cms_x"), null);
 });
 
 test("SEC10-U2b another process's failure in the same facts schema makes this store not ready", async (t) => {

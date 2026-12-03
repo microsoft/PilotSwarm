@@ -13,6 +13,7 @@
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
+import { PgFactStore } from "../../dist/facts-store.js";
 import {
     IDENTITY_SESSION_DENIED,
     IDENTITY_SESSIONS_DISABLED,
@@ -22,6 +23,8 @@ import {
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tidsess_${Date.now().toString(36)}`;
+// WO-SEC-11: identity admission needs a facts store that is ready for this catalog's pair.
+const FACTS_SCHEMA = `${SCHEMA}_facts`;
 const GATE = "PILOTSWARM_IDENTITY_SESSIONS";
 
 const persona = (id) => ({ provider: "dev", subject: id, email: `${id}@dev.local`, displayName: id });
@@ -51,7 +54,7 @@ async function expectIdentityRefusal(promise) {
 }
 
 describe.skipIf(!DATABASE_URL)("identity sessions (S1, migration 0106)", () => {
-    let catalog, pool, savedGate;
+    let catalog, factStore, pool, savedGate;
     let root, child, managed, managedOther;
     const S = `"${SCHEMA}"`;
     const q = (text, values = []) => pool.query(text, values);
@@ -61,6 +64,8 @@ describe.skipIf(!DATABASE_URL)("identity sessions (S1, migration 0106)", () => {
         process.env[GATE] = "1";
         catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
         await catalog.initialize();
+        factStore = await PgFactStore.create(DATABASE_URL, FACTS_SCHEMA, { cmsSchema: SCHEMA });
+        await factStore.initialize();
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
 
@@ -77,6 +82,8 @@ describe.skipIf(!DATABASE_URL)("identity sessions (S1, migration 0106)", () => {
     afterAll(async () => {
         if (savedGate === undefined) delete process.env[GATE]; else process.env[GATE] = savedGate;
         try {
+            await factStore?.close?.().catch(() => {});
+            await pool?.query(`DROP SCHEMA IF EXISTS "${FACTS_SCHEMA}" CASCADE`);
             await pool?.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
             await pool?.end();
         } finally {

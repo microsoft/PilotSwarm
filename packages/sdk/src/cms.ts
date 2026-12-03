@@ -27,6 +27,7 @@ import {
     IDENTITY_SESSION_DENIED,
     IDENTITY_SESSIONS_DISABLED,
     IdentitySessionError,
+    identityCatalogSchema,
     identityFactsDurableRefusal,
     identityRequestValue,
     identitySessionsDisabledReason,
@@ -1760,6 +1761,14 @@ export class PgSessionCatalog implements SessionCatalog {
     /** WO-SEC-7: a refusal recorded from the worker's resolved storage settings (recordIdentityPlatformRefusal). */
     identityPlatformRefusalReason: string | null = null;
 
+    /**
+     * WO-SEC-11: this catalog's CMS schema — the pair whose facts identity readiness gates
+     * identity admission (identityFactsDurableRefusal). Empty when unknown (refused).
+     */
+    get cmsSchema(): string {
+        return this.sql?.schema ?? "";
+    }
+
     private constructor(pool: any, schema: string, platformUsesManagedIdentity = false) {
         this.platformUsesManagedIdentity = platformUsesManagedIdentity;
         this.pool = pool;
@@ -2012,10 +2021,18 @@ export class PgSessionCatalog implements SessionCatalog {
         /** Identity sessions (migration 0106); see the interface. */
         identityMode?: SessionIdentityMode;
     }): Promise<void> {
-        // WO-SEC-10: refresh this process's facts identity readiness (durable, cross-process) first,
-        // so the sync check below refuses while any facts store here is not positive.
-        if (opts?.identityMode === "user") await identityFactsDurableRefusal();
+        // WO-SEC-10: refresh this process's facts identity readiness (durable, cross-process) first.
+        // WO-SEC-11: identity admission needs positive readiness for THIS catalog's pair; the
+        // platform/flag refusal (assertIdentityRootRequest) keeps precedence, then the facts refusal.
+        const factsRefusal = opts?.identityMode === "user"
+            ? await identityFactsDurableRefusal(identityCatalogSchema(this))
+            : null;
         const identityOwner = opts?.identityMode === "user" ? assertIdentityRootRequest(sessionId, opts, this) : null;
+        if (opts?.identityMode === "user" && factsRefusal) {
+            throw new IdentitySessionError(
+                `Create refused: identity sessions are disabled: ${factsRefusal}; session ${sessionId} was not created.`,
+                IDENTITY_SESSIONS_DISABLED, 403);
+        }
         const explicitGroupId = typeof opts?.groupId === "string" && opts.groupId.trim()
             ? opts.groupId.trim()
             : null;

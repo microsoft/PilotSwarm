@@ -188,6 +188,8 @@ export function identityFactsRefusal(): string | null {
 /** A facts store that can check its durable identity readiness (PgFactStore). */
 export interface IdentityReadinessSource {
     identityReadiness(): Promise<{ ready: boolean; reason: string | null }>;
+    /** WO-SEC-11: the (facts schema, CMS schema) pair this source gates. */
+    identityPair(): { factsSchema: string; cmsSchema: string };
 }
 
 const identityReadinessSources = new Set<IdentityReadinessSource>();
@@ -203,22 +205,69 @@ export function unregisterIdentityReadinessSource(source: IdentityReadinessSourc
 }
 
 /**
- * WO-SEC-10: fresh durable readiness check of every facts store registered in this
- * process (each updates its own refusal), then the recorded refusal, or null.
- * Async admission points (identity create, identity session start/resume) await
- * this; the sync checks read the refreshed cache through identityFactsRefusal().
+ * WO-SEC-11: the CMS schema of a session catalog (PgSessionCatalog.cmsSchema), or null when
+ * the catalog does not expose one — callers then refuse identity admission (fail closed).
  */
-export async function identityFactsDurableRefusal(): Promise<string | null> {
+export function identityCatalogSchema(catalog: unknown): string | null {
+    if (!catalog || typeof catalog !== "object") return null;
+    try {
+        const value = (catalog as { cmsSchema?: unknown }).cmsSchema;
+        return typeof value === "string" && value.trim() ? value.trim() : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * WO-SEC-10 / WO-SEC-11: fresh durable readiness check of every facts store registered in
+ * this process (each updates its own refusal in the sync cache), then a refusal string, or
+ * null when identity admission may proceed for the catalog `cmsSchema`. Fail closed:
+ * refused when no facts store is registered, when any registered store is not ready or its
+ * check throws, when `cmsSchema` is missing/blank, and unless a registered store for exactly
+ * that CMS schema reports ready. Admission points (identity create, identity session
+ * start/resume) await this and throw on a non-null result.
+ */
+export async function identityFactsDurableRefusal(cmsSchema?: string | null): Promise<string | null> {
+    const sources = [...identityReadinessSources];
+    if (sources.length === 0) {
+        return `${IDENTITY_FACTS_NOT_RECONCILED}: no facts store is registered for identity readiness`;
+    }
     let failed = false;
-    await Promise.all([...identityReadinessSources].map(async (source) => {
+    let notReady: string | null = null;
+    const readyPairs = new Set<string>();
+    await Promise.all(sources.map(async (source) => {
+        let pair: string | null = null;
         try {
-            await source.identityReadiness();
+            const p = source.identityPair();
+            pair = typeof p?.cmsSchema === "string" ? p.cmsSchema.trim() : null;
+        } catch {
+            failed = true;
+        }
+        try {
+            const view = await source.identityReadiness();
+            if (view?.ready === true) {
+                if (pair) readyPairs.add(pair);
+            } else {
+                notReady ??= typeof view?.reason === "string" && view.reason.trim()
+                    ? view.reason.trim()
+                    : "a registered facts store is not ready";
+            }
         } catch {
             failed = true;   // PgFactStore never throws here; any other source fails closed.
         }
     }));
-    return identityFactsRefusal()
-        ?? (failed ? `${IDENTITY_FACTS_NOT_RECONCILED}: the facts identity readiness check failed` : null);
+    const cached = identityFactsRefusal();
+    if (cached) return cached;
+    if (failed) return `${IDENTITY_FACTS_NOT_RECONCILED}: the facts identity readiness check failed`;
+    if (notReady) return `${IDENTITY_FACTS_NOT_RECONCILED}: facts identity readiness is not positive (${notReady})`;
+    const target = typeof cmsSchema === "string" ? cmsSchema.trim() : "";
+    if (!target) {
+        return `${IDENTITY_FACTS_NOT_RECONCILED}: the session catalog schema could not be determined for identity readiness`;
+    }
+    if (!readyPairs.has(target)) {
+        return `${IDENTITY_FACTS_NOT_RECONCILED}: no ready facts store is registered for session catalog schema ${target}`;
+    }
+    return null;
 }
 
 /** Test-only: clear every recorded facts refusal. */

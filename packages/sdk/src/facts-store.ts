@@ -11,6 +11,7 @@ import { runFactsMigrations } from "./facts-migrator.js";
 import { DEFAULT_CMS_SCHEMA } from "./storage-config.js";
 import {
     IDENTITY_FACTS_NOT_RECONCILED,
+    IdentitySessionError,
     clearIdentityFactsRefusal,
     recordIdentityFactsRefusal,
     registerIdentityReadinessSource,
@@ -438,6 +439,7 @@ function sqlForSchema(schema: string) {
             identityReadinessBegin:    `${schema}.facts_identity_readiness_begin`,
             identityReadinessMark:     `${schema}.facts_identity_readiness_mark`,
             identityReady:             `${schema}.facts_identity_ready`,
+            identityPairReady:         `${schema}.facts_identity_pair_ready`,
         },
         table: {
             identityReadiness:         `${schema}.facts_identity_readiness`,
@@ -665,6 +667,11 @@ export class PgFactStore implements FactStore {
     private identityDetail = "";
     /** facts_identity_reconcile has registered this CMS schema (facts_identity_cms) at least once. */
     private identityRegistered = false;
+    /**
+     * WO-SEC-11: the last readiness registration (facts_identity_readiness_begin) failed or
+     * returned no known state. Never ready until a later registration succeeds.
+     */
+    private identityRegistrationFailed = false;
     /** Last recorded refusal reason of this store (to log transitions only). */
     private identityRefusal: string | null = null;
     private identityRetryDelayMs: number;
@@ -739,7 +746,15 @@ export class PgFactStore implements FactStore {
         }
     }
 
-    /** Fresh durable check: this store's pair is ready AND no pair sharing the facts schema is pending/failed. */
+    /** The (facts schema, CMS schema) pair whose readiness this store reports (IdentityReadinessSource). */
+    identityPair(): { factsSchema: string; cmsSchema: string } {
+        return { factsSchema: this.sql.schema, cmsSchema: this.cmsSchema };
+    }
+
+    /**
+     * Fresh durable check: this store's pair is positively ready (its readiness row exists and is
+     * ready, facts 0017 facts_identity_pair_ready) AND the facts schema is ready as a whole.
+     */
     async identityReadiness(): Promise<{ ready: boolean; reason: string | null }> {
         if (this.closed) return { ready: false, reason: `facts schema ${this.sql.schema}: the facts store is closed` };
         return this.runIdentity(() => this.checkIdentityReadiness(null));
@@ -757,19 +772,39 @@ export class PgFactStore implements FactStore {
      * marked on write, hard-deleted with their identity session, facts 0014),
      * protect tombstoned session ids and quarantine identity-era orphan facts
      * (0015). The attempt is recorded durably (0016): begin before (a crash or
-     * failure leaves a not-ready row), mark after.
+     * failure leaves a not-ready row), mark after. WO-SEC-11: a failed registration (begin
+     * throws or returns no known state) is not reconciled and never ends ready: the pair is
+     * recorded failed (best effort) and retried by the timer.
      */
     private async reconcileIdentity(): Promise<void> {
         if (this.closed) return;
         try {
             let begun: unknown;
+            let beginError: string | null = null;
             try {
                 const { rows } = await this.pool.query(
                     `SELECT ${this.sql.fn.identityReadinessBegin}($1) AS state`, [this.cmsSchema]);
                 begun = rows?.[0]?.state;
-            } catch {
-                begun = undefined;   // reconcile anyway; the mark (or its absence) records the outcome
+            } catch (err) {
+                beginError = shortError(err);
             }
+            if (beginError !== null || (begun !== "pending" && begun !== "ready" && begun !== "absent")) {
+                const why = beginError ?? `facts_identity_readiness_begin returned ${String(begun)}`;
+                this.identityRegistrationFailed = true;
+                this.identityState = "failed";
+                this.identityDetail = `readiness registration failed: ${why}`;
+                try {
+                    // Best effort: make the failure durable for every process (never 'ready').
+                    await this.pool.query(
+                        `SELECT ${this.sql.fn.identityReadinessMark}($1, $2, $3) AS state`,
+                        [this.cmsSchema, false, this.identityDetail]);
+                } catch {
+                    // The pair stays not ready here regardless; retried by the timer.
+                }
+                this.setIdentityView(false, this.identityReason(null));
+                return;
+            }
+            this.identityRegistrationFailed = false;
             if (begun === "absent") {
                 // No identity sessions table in this catalog: nothing to reconcile, nothing to retry
                 // (the poll re-runs begin, so a catalog migrated later is picked up). Identity mode
@@ -803,17 +838,21 @@ export class PgFactStore implements FactStore {
                 detail = `facts_identity_reconcile failed: ${shortError(err)}`;
             }
             let marked = false;
+            let markedState: unknown;
             try {
-                await this.pool.query(
+                const { rows } = await this.pool.query(
                     `SELECT ${this.sql.fn.identityReadinessMark}($1, $2, $3) AS state`,
                     [this.cmsSchema, ok, ok ? null : detail]);
-                marked = true;
+                markedState = rows?.[0]?.state;
+                // WO-SEC-11: ready only when the database recorded 'ready' for this pair's own row.
+                marked = !ok || markedState === "ready";
+                if (ok && !marked) detail = `facts_identity_readiness_mark returned ${String(markedState)}`;
             } catch (err) {
                 // The row stays pending: still not ready (fail closed); retried.
                 if (ok) detail = `facts_identity_readiness_mark failed: ${shortError(err)}`;
             }
             if (ok) this.identityRegistered = true;
-            this.identityState = ok && marked ? "ready" : ok ? "pending" : "failed";
+            this.identityState = ok && marked ? "ready" : ok && markedState !== "failed" ? "pending" : "failed";
             this.identityDetail = detail;
             ok = ok && marked;
             if (ok) this.identityRetryDelayMs = this.identityRetryBaseMs;
@@ -826,33 +865,40 @@ export class PgFactStore implements FactStore {
     /**
      * Read the durable readiness and update this store's entry in the process
      * refusal registry. `ownOk` is the outcome of the reconcile just run; null
-     * reads this pair's durable state instead.
+     * reads this pair's durable state instead. WO-SEC-11: the pair decision is
+     * facts_identity_pair_ready(cmsSchema) (facts 0017) — a missing own row is
+     * never ready, and local state alone never makes the pair ready.
      */
     private async checkIdentityReadiness(ownOk: boolean | null): Promise<{ ready: boolean; reason: string | null }> {
         let ready = false;
         let reason: string | null;
         try {
-            let durableReady: unknown;
-            if (ownOk === null) {
-                const { rows } = await this.pool.query(
-                    `SELECT (SELECT r.state FROM ${this.sql.table.identityReadiness} r WHERE r.cms_schema = $1) AS own_state, `
-                    + `${this.sql.fn.identityReady}() AS ready`, [this.cmsSchema]);
-                const own = rows?.[0]?.own_state;
-                durableReady = rows?.[0]?.ready;
-                if (typeof own === "string" && IDENTITY_STATES.has(own)) {
-                    this.identityState = own as IdentityPairState;
-                } else if (this.identityState !== "absent") {
-                    this.identityState = "pending";   // no durable row: a reconcile is due
-                }
-            } else {
-                const { rows } = await this.pool.query(`SELECT ${this.sql.fn.identityReady}() AS ready`);
-                durableReady = rows?.[0]?.ready;
+            const { rows } = await this.pool.query(
+                `SELECT (SELECT r.state FROM ${this.sql.table.identityReadiness} r WHERE r.cms_schema = $1) AS own_state, `
+                + `${this.sql.fn.identityPairReady}($1) AS pair_ready, `
+                + `${this.sql.fn.identityReady}() AS ready`, [this.cmsSchema]);
+            const own = rows?.[0]?.own_state;
+            const ownState = typeof own === "string" && IDENTITY_STATES.has(own) ? own as IdentityPairState : null;
+            const pairReady = rows?.[0]?.pair_ready === true;
+            const durableReady = rows?.[0]?.ready === true;
+            if (this.identityRegistrationFailed) {
+                this.identityState = "failed";
+            } else if (ownOk === null || (ownOk === true && ownState !== "ready")) {
+                if (ownState) this.identityState = ownState;
+                else if (this.identityState !== "absent") this.identityState = "pending";   // no durable row: a reconcile is due
             }
-            const ownReady = this.identityState === "ready";
-            ready = ownReady && durableReady === true;
-            reason = ready ? null : this.identityReason(ownReady
-                ? "another session catalog sharing this facts schema is not reconciled"
-                : null);
+            ready = pairReady && ownOk !== false && !this.identityRegistrationFailed && this.identityState === "ready";
+            let other: string | null = null;
+            if (!ready && !this.identityRegistrationFailed) {
+                if (this.identityState === "ready" && !durableReady) {
+                    other = "another session catalog sharing this facts schema is not reconciled";
+                } else if (!ownState && this.identityState !== "absent") {
+                    other = "this pair has no durable readiness row (not registered)";
+                } else if (this.identityState === "ready") {
+                    other = "this pair is not durably ready";
+                }
+            }
+            reason = ready ? null : this.identityReason(other);
         } catch (err) {
             reason = this.identityReason(`readiness check failed: ${shortError(err)}`);
         }
@@ -1116,7 +1162,15 @@ export class PgFactStore implements FactStore {
             `SELECT * FROM ${this.sql.fn.factsTombstoneStats}($1)`,
             [Math.max(0, Math.floor(ttlSeconds))],
         );
-        return mapTombstoneStatsRow(rows[0] ?? {});
+        if (!rows?.length) {
+            // WO-SEC-11: the aggregate is gated (facts 0017) while facts identity readiness is not
+            // positive. Fail closed with an explicit error instead of fabricated zero counts.
+            throw new IdentitySessionError(
+                `${IDENTITY_FACTS_NOT_RECONCILED}: facts tombstone stats are withheld while facts identity `
+                + `readiness is not positive (facts schema ${this.sql.schema})`,
+                IDENTITY_FACTS_NOT_RECONCILED, 503);
+        }
+        return mapTombstoneStatsRow(rows[0]);
     }
 
     async forcePurgeFacts(input: ForcePurgeFactsInput): Promise<number> {

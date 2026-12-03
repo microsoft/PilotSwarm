@@ -82,7 +82,7 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
-import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identityFactsDurableRefusal, identitySessionsDisabledReason, isIdentitySessionToolAllowed } from "./identity-sessions.js";
+import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identityCatalogSchema, identityFactsDurableRefusal, identitySessionsDisabledReason, isIdentitySessionToolAllowed } from "./identity-sessions.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -2761,7 +2761,8 @@ export class SessionManager {
      * platform uses managed identity (Entra) database auth or a facts store
      * outside the catalog's database (env, or as the catalog reports it).
      * WO-SEC-10: nor while a facts store in this process is not durably
-     * identity-ready (facts 0016, checked fresh here).
+     * identity-ready (facts 0016, checked fresh here). WO-SEC-11: positive
+     * readiness is required for the session catalog's own pair (facts 0017).
      * Returns true for an identity session (which then runs only the identity
      * tool allowlist, WO-SEC-6).
      */
@@ -2769,11 +2770,17 @@ export class SessionManager {
         const mode = await this._identityModeOf(sessionId);
         if (mode !== "user") return false;
         // WO-SEC-10: refresh the durable facts identity readiness of this process's facts stores first.
-        await identityFactsDurableRefusal();
+        // WO-SEC-11: and act on it for the session catalog's pair (platform/flag refusal first).
+        const factsRefusal = await identityFactsDurableRefusal(identityCatalogSchema(this.sessionCatalog));
         const disabled = identitySessionsDisabledReason(process.env, { catalog: this.sessionCatalog });
         if (disabled) {
             throw new IdentitySessionError(
                 `Session ${sessionId} is an identity session and ${disabled}.`,
+                IDENTITY_SESSIONS_DISABLED, 403);
+        }
+        if (factsRefusal) {
+            throw new IdentitySessionError(
+                `Session ${sessionId} is an identity session and identity sessions are disabled: ${factsRefusal}.`,
                 IDENTITY_SESSIONS_DISABLED, 403);
         }
         return true;
