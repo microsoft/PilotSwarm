@@ -19,6 +19,14 @@ import { dirname, join } from "node:path";
 import { rmSync } from "node:fs";
 
 const TIMEOUT = 180_000;
+// The first turn after worker A stops runs on worker B only after duroxide locks
+// A still holds expire: the session lock A owned (duroxide's 30 s default;
+// microsoft/duroxide#84) and, if a message for the session reached A while it
+// was stopping, an orchestration lock A's dispatcher claimed but never received
+// (orchestratorLockTimeoutMs, PilotSwarm's 60 s default; microsoft/duroxide#83).
+// This deadline is a generous ceiling for that wait plus the replayed turn, not
+// a latency check. Lower it once those issues are fixed.
+const HANDOFF_TURN_TIMEOUT = TIMEOUT;
 const getEnv = useSuiteEnv(import.meta.url);
 
 // Capture progress before teardown removes the isolated schema. A response
@@ -116,7 +124,7 @@ async function testMissingStateRecoversViaLossyReplay(env) {
         const resumed = await recovered.client.resumeSession(recovered.sessionId);
         const response = await resumed.sendAndWait(
             "State may have been lost. Explain briefly how you will proceed carefully.",
-            60_000,
+            HANDOFF_TURN_TIMEOUT,
         );
         assert(response && response.length > 0, "lossy replay should still return a response");
 
@@ -158,7 +166,7 @@ async function testRecoveredSessionsAcceptFutureMessages(env) {
         const resumed = await recovered.client.resumeSession(recovered.sessionId);
         const first = await resumed.sendAndWait(
             "You may have lost some state. In one short sentence, say you will continue carefully.",
-            60_000,
+            HANDOFF_TURN_TIMEOUT,
         );
         assert(first && first.length > 0, "recovery turn should succeed");
 
@@ -253,11 +261,13 @@ async function testLiveSessionLossRecoversFromWarmState(env) {
 describe("Failed Session Handling", () => {
     beforeAll(async () => { await preflightChecks(); });
 
-    it("recovers missing resumable-state sessions via lossy replay", { timeout: TIMEOUT * 2 }, async () => {
+    // Room for the first turn, A's stop and the hand-off deadline, so a stalled
+    // hand-off fails with its recovery diagnostics, not a runner timeout.
+    it("recovers missing resumable-state sessions via lossy replay", { timeout: TIMEOUT * 3 }, async () => {
         await testMissingStateRecoversViaLossyReplay(getEnv());
     });
 
-    it("keeps recovered sessions usable for future messages", { timeout: TIMEOUT * 2 }, async () => {
+    it("keeps recovered sessions usable for future messages", { timeout: TIMEOUT * 3 }, async () => {
         await testRecoveredSessionsAcceptFutureMessages(getEnv());
     });
 
