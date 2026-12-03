@@ -204,8 +204,8 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-10 durable facts identity readiness (fact
         await storeA.initialize();
         expect((await readiness(CMS_Y))?.state).toBe("ready");
         await expectOpen();
-        expect(await storeB.identityReadiness?.()).toEqual({ ready: true, reason: null });
-        expect(await storeA.identityReadiness?.()).toEqual({ ready: true, reason: null });
+        expect(await storeB.identityReadiness?.()).toMatchObject({ ready: true, reason: null, storeId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+        expect(await storeA.identityReadiness?.()).toMatchObject({ ready: true, reason: null, storeId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
         expect(identity.identityFactsRefusal()).toBeNull();
     }, 30_000);
 
