@@ -70,6 +70,8 @@ function fakeDb() {
                 reconcileCalls() { return calls.filter((c) => /facts_identity_reconcile(_and_mark)?\(/.test(c.sql)); },
                 async connect() { connects++; return client; },
                 async query(sql, params = []) {
+                    // WO-SEC-17: the runtime role check is always on; this mock role is unprivileged.
+                    if (/pg_has_role\(/.test(String(sql))) return { rows: [{ privileged: false, problem: null }] };
                     const text = String(sql);
                     const call = { sql: text, params, at: Date.now() };
                     calls.push(call);

@@ -43,6 +43,8 @@ function stubPool(reconcile) {
         calls,
         async connect() { return client; },
         async query(sql, params) {
+            // WO-SEC-17: the runtime role check is always on; this mock role is unprivileged.
+            if (/pg_has_role\(/.test(String(sql))) return { rows: [{ privileged: false, problem: null }] };
             calls.push({ sql: String(sql), params });
             return reconcile(String(sql), params);
         },
