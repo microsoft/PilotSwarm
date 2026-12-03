@@ -2061,6 +2061,9 @@ function baseReducer(state, action) {
             }
             const nextIndex = Math.max(0, Math.min(action.index ?? 0, modal.items.length - 1));
             const previewThemeId = modal.type === "themePicker" ? modal.items[nextIndex]?.id : null;
+            // WO-DEV-19: moving off Generic turns "Run as me" off; it is Generic-only.
+            const runAsMeOff = modal.type === "sessionAgentPicker" && modal.runAsMe?.checked
+                && modal.items[nextIndex]?.kind !== "generic";
             return {
                 ...state,
                 ui: {
@@ -2069,6 +2072,7 @@ function baseReducer(state, action) {
                     modal: {
                         ...modal,
                         selectedIndex: nextIndex,
+                        ...(runAsMeOff ? { runAsMe: { ...modal.runAsMe, checked: false } } : {}),
                     },
                 },
             };

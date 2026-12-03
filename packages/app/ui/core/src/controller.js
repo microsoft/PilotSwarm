@@ -83,7 +83,7 @@ import {
 import { sessionDefinitionFailure, sessionDefinitionReadKey } from "./workflow-session-definitions.js";
 import { workflowRerunPlanQuery, workflowRerunStartProblems } from "./workflow-rerun.js";
 import { getTheme, listThemes } from "./themes/index.js";
-import { IDENTITY_CREATE_OPTION_REFUSED, IDENTITY_SHARE_REFUSED, identityRefusalText, sessionAllowsSharing } from "./identity-ui.js";
+import { IDENTITY_SHARE_REFUSED, identityRefusalText, runAsMeForSelection, sessionAllowsSharing } from "./identity-ui.js";
 
 function preserveNativeTaskProgress(history, current, sessionId) {
     const retained = current?.nativeTaskSnapshot;
@@ -9494,7 +9494,8 @@ export class PilotSwarmUiController {
 
     setRunAsMe(on) {
         const modal = this.getState().ui.modal;
-        if (modal?.type !== "sessionAgentPicker" || !modal.runAsMe?.enabled) return;
+        if (modal?.type !== "sessionAgentPicker") return;
+        if (!runAsMeForSelection(modal.runAsMe, modal.items?.[modal.selectedIndex])?.enabled) return;
         this.dispatch({ type: "ui/modalRunAsMe", checked: Boolean(on) });
     }
 
@@ -11991,12 +11992,8 @@ export class PilotSwarmUiController {
                 });
                 return;
             }
-            const runAsMe = modal.runAsMe?.enabled === true && modal.runAsMe.checked === true;
-            // WO-DEV-19 (S1): Run as me is Generic-only. Keep the picker open so the owner can change the choice.
-            if (runAsMe && item && item.kind !== "generic") {
-                this.dispatch({ type: "ui/status", text: IDENTITY_CREATE_OPTION_REFUSED, code: "IDENTITY_SESSION_DENIED" });
-                return;
-            }
+            // WO-DEV-19 (S1): Run as me is Generic-only; for any other row the box is off and disabled.
+            const runAsMe = runAsMeForSelection(modal.runAsMe, item)?.checked === true;
             const previousFocus = modal.previousFocus;
             const sessionOptions = modal.sessionOptions || {};
             this.dispatch({ type: "ui/modal", modal: null });

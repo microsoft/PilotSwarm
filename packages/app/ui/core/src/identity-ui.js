@@ -14,6 +14,20 @@ export function identityRefusalText(error) {
     return null;
 }
 
+/** S1 allows Run as me only for a Generic session. */
+export const RUN_AS_ME_GENERIC_ONLY = "Generic sessions only";
+
+/**
+ * The "Run as me" box as the picker shows it for the highlighted row: off and disabled for a named agent or a
+ * Workflow, otherwise the deployment's availability and the owner's choice.
+ */
+export function runAsMeForSelection(runAsMe, selectedItem) {
+    if (!runAsMe) return null;
+    if (runAsMe.enabled !== true) return { checked: false, enabled: false, reason: runAsMe.reason ?? null };
+    if (selectedItem?.kind !== "generic") return { checked: false, enabled: false, reason: RUN_AS_ME_GENERIC_ONLY };
+    return { checked: runAsMe.checked === true, enabled: true, reason: null };
+}
+
 /** Identity ("Run as me") sessions are never shared; every other session follows the usual sharing rules. */
 export function sessionAllowsSharing(session) {
     return session?.identityMode !== "user";

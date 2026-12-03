@@ -132,25 +132,37 @@ test("R03 a Generic create sends identityMode:'user' only when the box is on", a
     assert.equal(created?.identityMode, "user", "the new row wears the badge before the next refresh");
 });
 
-test("R04 with the box on, an agent or a Workflow is not created and the status line says why", async () => {
+test("R04 for a named agent or a Workflow the box is off and disabled with a short reason; the create is managed", async () => {
     const { controller, store, calls } = makeController({
         listCreatableWorkflows: async () => [{ ref: "pkg/wf", name: "wf", title: "WF", packageName: "pkg" }],
     });
     await controller.openSessionAgentPicker({});
-    select(store, agentIndex(store));
+    select(store, genericIndex(store));
     setRunAsMe(controller, true);
-    await controller.confirmModal();
-    assert.equal(calls.createSessionForAgent.length, 0);
-    assert.equal(store.getState().ui.statusText, "Run as me sessions cannot use this create option. The session was not created.");
-    assert.equal(store.getState().ui.modal?.type, "sessionAgentPicker", "the picker stays open so the owner can change the choice");
+    assert.equal(picker(store).runAsMe.checked, true);
 
     const wfIndex = store.getState().ui.modal.items.findIndex((i) => i.kind === "workflow");
     assert.ok(wfIndex >= 0, "the picker lists the Workflow");
-    {
-        select(store, wfIndex);
-        await controller.confirmModal();
-        assert.equal(calls.createSessionForWorkflow.length, 0);
+    for (const index of [agentIndex(store), wfIndex]) {
+        select(store, index);
+        const view = picker(store);
+        assert.equal(view.runAsMe.enabled, false, "disabled for a named agent or a Workflow");
+        assert.equal(view.runAsMe.checked, false, "shown off");
+        assert.equal(view.runAsMe.reason, "Generic sessions only");
+        assert.match(text(view.detailsLines), /Identity: managed identity/);
+        assert.doesNotMatch(text(view.detailsLines), /Run as me is in beta/);
+        setRunAsMe(controller, true);
+        assert.equal(picker(store).runAsMe.checked, false, "cannot be turned on");
     }
+
+    select(store, genericIndex(store));
+    assert.equal(picker(store).runAsMe.enabled, true, "enabled again on Generic");
+    assert.equal(picker(store).runAsMe.checked, false, "a named-agent visit turns it off");
+
+    select(store, agentIndex(store));
+    await controller.confirmModal();
+    assert.equal(calls.createSessionForAgent.length, 1);
+    assert.equal(calls.createSessionForAgent[0].options.identityMode, undefined, "a named agent is created as a managed session");
 });
 
 test("R05 identity refusal codes map to plain status text; the code is kept for diagnostics", async () => {

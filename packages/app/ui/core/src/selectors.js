@@ -38,6 +38,7 @@ import {
     getContextHeaderBadge,
 } from "./context-usage.js";
 import { canonicalSystemTitle } from "./system-titles.js";
+import { runAsMeForSelection } from "./identity-ui.js";
 import { isWorkflowSession, WORKFLOW_SESSION_GLYPH } from "./workflow-sessions.js";
 import { isWorkflowChild, sessionGrowsWorkflows, WORKFLOW_OWNER_MARK_TITLE, workflowHighlightedSessionId, workflowNodeSessionTitle, workflowRowTitle, workflowStateOf,
 } from "./workflow-owner.js";
@@ -8217,7 +8218,8 @@ export function selectSessionAgentPickerModal(state, maxWidth = 76) {
     const selectedModel = modal.sessionOptions?.model || null;
     const selectedReasoningEffort = modal.sessionOptions?.reasoningEffort || null;
     // WO-DEV-19: the Identity line, and the yellow beta block when "Run as me" is on (identity-portal-ux.md).
-    const runAsMeOn = modal.runAsMe?.enabled === true && modal.runAsMe.checked === true;
+    const runAsMeView = runAsMeForSelection(modal.runAsMe, selectedItem);
+    const runAsMeOn = runAsMeView?.checked === true;
     const identityLines = [
         [{ text: runAsMeOn ? "Identity: Run as me (private, no sharing)" : "Identity: managed identity", color: "gray" }],
         ...(runAsMeOn ? RUN_AS_ME_BETA_LINES.map((line) => [{ text: line, color: "yellow" }]) : []),
@@ -8295,13 +8297,11 @@ export function selectSessionAgentPickerModal(state, maxWidth = 76) {
         selectedRowIndex: selectedRowIndex >= 0 ? selectedRowIndex : 0,
         detailsTitle: selectedItem?.kind === "workflow" ? "Workflow card" : "Agent Details",
         detailsLines,
-        runAsMe: modal.runAsMe
+        runAsMe: runAsMeView
             ? {
                 label: "Run as me (beta)",
                 tooltip: "Use your sign-in for tools in this session. You cannot change this later.",
-                checked: runAsMeOn,
-                enabled: modal.runAsMe.enabled === true,
-                reason: modal.runAsMe.reason ?? null,
+                ...runAsMeView,
             }
             : null,
         idealWidth: Math.min(
