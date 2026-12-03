@@ -44,7 +44,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
-import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, assertIdentityContactAllowed, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode } from "./identity-sessions.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, assertIdentityContactAllowed, identityFactsDurableRefusal, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode } from "./identity-sessions.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
@@ -245,6 +245,8 @@ export class PilotSwarmClient {
 
         if (config?.identityMode === "user") {
             // WO-SEC-7: also refused on a managed identity (Entra) database or a separate facts store (env or catalog).
+            // WO-SEC-10: and while a facts store in this process is not durably identity-ready (refreshed first).
+            await identityFactsDurableRefusal();
             const disabled = identitySessionsDisabledReason(process.env, { catalog: this._catalog });
             if (disabled) {
                 throw new IdentitySessionError(`Create refused: ${disabled}.`, IDENTITY_SESSIONS_DISABLED, 403);

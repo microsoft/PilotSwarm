@@ -57,7 +57,8 @@ async function storeWith(pool, cmsSchema = "cms_sec9") {
     return store;
 }
 
-const answer = (value) => ({ rows: [{ facts_identity_reconcile: value, facts_identity_attach: value, reconciled: value, ok: value }] });
+// WO-SEC-10: initialize also reads the durable readiness (facts 0016, `ready`); it follows the reconcile answer.
+const answer = (value) => ({ rows: [{ facts_identity_reconcile: value, facts_identity_attach: value, reconciled: value, ok: value, ready: value }] });
 
 test("SEC9-U1 recordIdentityFactsRefusal makes identitySessionsDisabledReason refuse with IDENTITY_FACTS_NOT_RECONCILED", (t) => {
     t.after(reset);
@@ -126,7 +127,8 @@ test("SEC9-U3 facts migration 0015 follows an unchanged 0014 and carries tombsto
     const next = list[i14 + 1];
     assert.ok(next, "a facts migration follows 0014");
     assert.equal(next.version, "0015");
-    assert.equal(i14 + 2, list.length, "0015 is the last facts migration");
+    // WO-SEC-10: 0016 (durable readiness) follows; 0015 itself is unchanged by it.
+    assert.ok(list.slice(i14 + 2).every((m) => m.version > "0015"), "only later facts migrations follow 0015");
     const sql = next.sql;
     assert.match(sql, /CREATE TABLE IF NOT EXISTS "fx_sec9"\.facts_identity_tombstones/);
     assert.match(sql, /session_id\s+TEXT PRIMARY KEY/);

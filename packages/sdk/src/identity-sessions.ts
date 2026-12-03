@@ -151,32 +151,79 @@ export function recordIdentityPlatformRefusal(
 }
 
 /**
- * WO-SEC-9: a facts store in this process could not reconcile identity
- * protection with its session catalog (PgFactStore.initialize:
- * facts_identity_reconcile returned FALSE or failed), so identity facts may be
- * unprotected or legacy orphan facts unquarantined. Identity mode is refused for
- * the whole process (fail closed); managed sessions are unaffected.
+ * WO-SEC-9 / WO-SEC-10: a facts store in this process could not reconcile
+ * identity protection with its session catalog (PgFactStore.initialize:
+ * facts_identity_reconcile returned FALSE or failed), or the facts schema's
+ * durable identity readiness (facts migration 0016) is not positive — another
+ * process's reconcile failed — so identity facts may be unprotected or legacy
+ * orphan facts unquarantined. Identity mode is refused for the whole process
+ * (fail closed); managed sessions are unaffected.
  */
 export const IDENTITY_FACTS_NOT_RECONCILED = "IDENTITY_FACTS_NOT_RECONCILED";
 
-let identityFactsRefusalReason: string | null = null;
+/** Recorded refusals by source (one per facts store; "default" for callers without one). Insertion ordered. */
+const identityFactsRefusals = new Map<string, string>();
 
-/** Record that a facts store did not reconcile (process-global). Never cleared except by the test hook. */
-export function recordIdentityFactsRefusal(reason?: string | null): void {
-    if (identityFactsRefusalReason) return;
+/**
+ * Record that a facts store did not reconcile / is not durably ready. Per source: a later
+ * record for the same source replaces its reason; clearIdentityFactsRefusal(source) clears it.
+ */
+export function recordIdentityFactsRefusal(reason?: string | null, source: string = "default"): void {
     const detail = typeof reason === "string" && reason.trim() ? ` (${reason.trim()})` : "";
-    identityFactsRefusalReason = `${IDENTITY_FACTS_NOT_RECONCILED}: the facts store could not reconcile `
-        + `identity-session protection with the session catalog${detail}`;
+    identityFactsRefusals.set(source, `${IDENTITY_FACTS_NOT_RECONCILED}: the facts store could not reconcile `
+        + `identity-session protection with the session catalog${detail}`);
 }
 
-/** The recorded facts refusal, or null. */
+/** Clear the refusal recorded by `source` (its facts identity readiness is positive again). */
+export function clearIdentityFactsRefusal(source: string = "default"): void {
+    identityFactsRefusals.delete(source);
+}
+
+/** The first recorded facts refusal (cached; refreshed by identityFactsDurableRefusal and the stores' timers), or null. */
 export function identityFactsRefusal(): string | null {
-    return identityFactsRefusalReason;
+    for (const reason of identityFactsRefusals.values()) return reason;
+    return null;
 }
 
-/** Test-only: clear the process-global facts refusal. */
+/** A facts store that can check its durable identity readiness (PgFactStore). */
+export interface IdentityReadinessSource {
+    identityReadiness(): Promise<{ ready: boolean; reason: string | null }>;
+}
+
+const identityReadinessSources = new Set<IdentityReadinessSource>();
+
+/** Register a facts store whose readiness gates identity admission in this process (PgFactStore.initialize). */
+export function registerIdentityReadinessSource(source: IdentityReadinessSource): void {
+    identityReadinessSources.add(source);
+}
+
+/** Unregister a facts store (PgFactStore.close). */
+export function unregisterIdentityReadinessSource(source: IdentityReadinessSource): void {
+    identityReadinessSources.delete(source);
+}
+
+/**
+ * WO-SEC-10: fresh durable readiness check of every facts store registered in this
+ * process (each updates its own refusal), then the recorded refusal, or null.
+ * Async admission points (identity create, identity session start/resume) await
+ * this; the sync checks read the refreshed cache through identityFactsRefusal().
+ */
+export async function identityFactsDurableRefusal(): Promise<string | null> {
+    let failed = false;
+    await Promise.all([...identityReadinessSources].map(async (source) => {
+        try {
+            await source.identityReadiness();
+        } catch {
+            failed = true;   // PgFactStore never throws here; any other source fails closed.
+        }
+    }));
+    return identityFactsRefusal()
+        ?? (failed ? `${IDENTITY_FACTS_NOT_RECONCILED}: the facts identity readiness check failed` : null);
+}
+
+/** Test-only: clear every recorded facts refusal. */
 export function __resetIdentityFactsRefusalForTests(): void {
-    identityFactsRefusalReason = null;
+    identityFactsRefusals.clear();
 }
 
 /**

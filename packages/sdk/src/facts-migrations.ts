@@ -89,7 +89,223 @@ export function FACTS_MIGRATIONS(schema: string): MigrationEntry[] {
             name: "identity_facts_orphans",
             sql: migration_0015_identity_facts_orphans(schema),
         },
+        {
+            version: "0016",
+            name: "identity_facts_readiness",
+            sql: migration_0016_identity_facts_readiness(schema),
+        },
     ];
+}
+
+// ─── Migration 0016: durable identity readiness (WO-SEC-10) ──────────────────
+//
+// A failed facts_identity_reconcile (0015) used to refuse identity mode only in
+// the process that ran it: every other process sharing the facts schema kept
+// serving rows that may be unprotected identity facts. 0016 makes the outcome
+// durable and gates the session-row reads on it.
+//
+// 1. facts_identity_readiness: one row per CMS schema attached to this facts
+//    schema — pending (a reconcile is due or running), ready, failed, or absent
+//    (the catalog has no identity sessions table). Pairs registered before 0016
+//    start pending: they are not ready until new code reconciles them.
+// 2. facts_identity_ready(): FALSE while any pending/failed row names a catalog
+//    that still has an identity sessions table. Dropped or non-identity catalogs
+//    never block.
+// 3. facts_identity_readiness_begin / _mark: PgFactStore.initialize (and its
+//    retry timer) runs begin in its own statement BEFORE the reconcile, so a
+//    crash or failure leaves a durable not-ready row, then marks the outcome.
+//    A ready row stays ready while it is re-verified (readers do not flap).
+// 4. Reads: facts_read_facts and facts_read_uncrawled return only rows without
+//    a session id while not ready; the three facts stats functions return no
+//    rows. Each wraps the 0015 function, renamed <name>_0015 (bodies unchanged).
+//    Independent of PILOTSWARM_IDENTITY_SESSIONS. Writes, deletes, purge,
+//    tombstone stats and crawl flags are unchanged.
+function migration_0016_identity_facts_readiness(schema: string): string {
+    const s = `"${schema}"`;
+    const rd = `${s}.facts_identity_readiness`;
+    const ready = `${s}.facts_identity_ready()`;
+    const factRow = `
+    scope_key  TEXT,
+    key        TEXT,
+    value      JSONB,
+    agent_id   TEXT,
+    session_id TEXT,
+    shared     BOOLEAN,
+    tags       TEXT[],
+    created_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ,
+    deleted_at TIMESTAMPTZ,
+    etag       BIGINT`;
+    const statsRow = `
+    namespace          TEXT,
+    fact_count         BIGINT,
+    total_value_bytes  BIGINT,
+    oldest_created_at  TIMESTAMPTZ,
+    newest_updated_at  TIMESTAMPTZ`;
+    return `
+CREATE TABLE IF NOT EXISTS ${rd} (
+    cms_schema    TEXT PRIMARY KEY,
+    state         TEXT NOT NULL CHECK (state IN ('pending', 'ready', 'failed', 'absent')),
+    attempted_at  TIMESTAMPTZ,
+    ready_at      TIMESTAMPTZ,
+    last_error    TEXT
+);
+
+-- Pairs attached before 0016 are not ready until new code reconciles them.
+INSERT INTO ${rd} (cms_schema, state)
+SELECT c.cms_schema, 'pending' FROM ${s}.facts_identity_cms c
+ON CONFLICT (cms_schema) DO NOTHING;
+
+-- TRUE when the catalog has a sessions table with an identity_mode column.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_catalog(p_cms_schema TEXT) RETURNS BOOLEAN
+LANGUAGE sql STABLE AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM pg_attribute a
+         WHERE a.attrelid = to_regclass(format('%I.sessions', NULLIF(btrim(p_cms_schema), '')))
+           AND a.attname = 'identity_mode'
+           AND NOT a.attisdropped
+    );
+$$;
+
+-- FALSE while a pending/failed pair names a catalog that still holds identity sessions.
+-- An 'absent' pair whose catalog has gained identity sessions since (CMS migrated after
+-- the facts store checked it) was never reconciled: it blocks too, until begin re-runs.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_ready() RETURNS BOOLEAN
+LANGUAGE sql STABLE AS $$
+    SELECT NOT EXISTS (
+        SELECT 1 FROM ${rd} r
+         WHERE r.state IN ('pending', 'failed', 'absent')
+           AND ${s}.facts_identity_catalog(r.cms_schema)
+    );
+$$;
+
+-- Run (own statement) before facts_identity_reconcile. Returns the resulting state.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_begin(p_cms_schema TEXT) RETURNS TEXT AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_state TEXT;
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN 'absent';
+    END IF;
+    IF NOT ${s}.facts_identity_catalog(v_schema) THEN
+        INSERT INTO ${rd} AS r (cms_schema, state, attempted_at) VALUES (v_schema, 'absent', now())
+        ON CONFLICT (cms_schema) DO UPDATE SET state = 'absent', attempted_at = now();
+        RETURN 'absent';
+    END IF;
+    INSERT INTO ${rd} AS r (cms_schema, state, attempted_at) VALUES (v_schema, 'pending', now())
+    ON CONFLICT (cms_schema) DO UPDATE
+        SET state = CASE WHEN r.state = 'ready' THEN 'ready' ELSE 'pending' END,
+            attempted_at = now()
+    RETURNING r.state INTO v_state;
+    RETURN v_state;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Record a reconcile outcome. Returns the resulting state.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_mark(p_cms_schema TEXT, p_ok BOOLEAN, p_error TEXT) RETURNS TEXT AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_ok BOOLEAN := p_ok IS TRUE;
+    v_state TEXT := CASE WHEN p_ok IS TRUE THEN 'ready' ELSE 'failed' END;
+    v_error TEXT := CASE WHEN p_ok IS TRUE THEN NULL ELSE left(COALESCE(p_error, 'not reconciled'), 500) END;
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN 'absent';
+    END IF;
+    INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, ready_at, last_error)
+    VALUES (v_schema, v_state, now(), CASE WHEN v_ok THEN now() END, v_error)
+    ON CONFLICT (cms_schema) DO UPDATE
+        SET state = EXCLUDED.state,
+            ready_at = CASE WHEN v_ok THEN now() ELSE r.ready_at END,
+            last_error = EXCLUDED.last_error;
+    RETURN v_state;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Reads: wrap the 0015 functions (bodies unchanged, renamed <name>_0015).
+ALTER FUNCTION ${s}.facts_read_facts(TEXT, TEXT, TEXT[], TEXT, TEXT[], TEXT, TEXT, INT, BOOLEAN, TEXT[], TEXT, TEXT, TEXT) RENAME TO facts_read_facts_0015;
+CREATE OR REPLACE FUNCTION ${s}.facts_read_facts(
+    p_scope              TEXT,
+    p_reader_session_id  TEXT,
+    p_granted_ids        TEXT[],
+    p_key_pattern        TEXT,
+    p_tags               TEXT[],
+    p_session_id         TEXT,
+    p_agent_id           TEXT,
+    p_limit              INT,
+    p_unrestricted       BOOLEAN DEFAULT FALSE,
+    p_scope_keys         TEXT[]  DEFAULT NULL,
+    p_cms_schema         TEXT    DEFAULT NULL,
+    p_principal_provider TEXT    DEFAULT NULL,
+    p_principal_subject  TEXT    DEFAULT NULL
+) RETURNS TABLE (${factRow}
+) AS $$
+DECLARE
+    v_ready BOOLEAN := ${ready};
+BEGIN
+    RETURN QUERY
+    SELECT r.* FROM ${s}.facts_read_facts_0015(
+        p_scope, p_reader_session_id, p_granted_ids, p_key_pattern, p_tags, p_session_id, p_agent_id,
+        p_limit, p_unrestricted, p_scope_keys, p_cms_schema, p_principal_provider, p_principal_subject) r
+    WHERE v_ready OR r.session_id IS NULL OR r.session_id = '';
+END;
+$$ LANGUAGE plpgsql;
+
+ALTER FUNCTION ${s}.facts_read_uncrawled(TEXT, INT) RENAME TO facts_read_uncrawled_0015;
+CREATE OR REPLACE FUNCTION ${s}.facts_read_uncrawled(
+    p_key_prefix TEXT,
+    p_limit      INT
+) RETURNS TABLE (${factRow}
+) AS $$
+DECLARE
+    v_ready BOOLEAN := ${ready};
+BEGIN
+    RETURN QUERY
+    SELECT r.* FROM ${s}.facts_read_uncrawled_0015(p_key_prefix, p_limit) r
+    WHERE v_ready OR r.session_id IS NULL OR r.session_id = '';
+END;
+$$ LANGUAGE plpgsql STABLE;
+
+-- Stats aggregate session rows: nothing while not ready.
+ALTER FUNCTION ${s}.facts_get_session_facts_stats(TEXT) RENAME TO facts_get_session_facts_stats_0015;
+CREATE OR REPLACE FUNCTION ${s}.facts_get_session_facts_stats(
+    p_session_id TEXT
+) RETURNS TABLE (${statsRow}
+) AS $$
+BEGIN
+    IF ${ready} IS NOT TRUE THEN
+        RETURN;
+    END IF;
+    RETURN QUERY SELECT r.* FROM ${s}.facts_get_session_facts_stats_0015(p_session_id) r;
+END;
+$$ LANGUAGE plpgsql;
+
+ALTER FUNCTION ${s}.facts_get_facts_stats_for_sessions(TEXT[]) RENAME TO facts_get_facts_stats_for_sessions_0015;
+CREATE OR REPLACE FUNCTION ${s}.facts_get_facts_stats_for_sessions(
+    p_session_ids TEXT[]
+) RETURNS TABLE (${statsRow}
+) AS $$
+BEGIN
+    IF ${ready} IS NOT TRUE THEN
+        RETURN;
+    END IF;
+    RETURN QUERY SELECT r.* FROM ${s}.facts_get_facts_stats_for_sessions_0015(p_session_ids) r;
+END;
+$$ LANGUAGE plpgsql;
+
+ALTER FUNCTION ${s}.facts_get_shared_facts_stats() RENAME TO facts_get_shared_facts_stats_0015;
+CREATE OR REPLACE FUNCTION ${s}.facts_get_shared_facts_stats()
+RETURNS TABLE (${statsRow}
+) AS $$
+BEGIN
+    IF ${ready} IS NOT TRUE THEN
+        RETURN;
+    END IF;
+    RETURN QUERY SELECT r.* FROM ${s}.facts_get_shared_facts_stats_0015() r;
+END;
+$$ LANGUAGE plpgsql;
+`;
 }
 
 // ─── Migration 0015: legacy orphan facts (WO-SEC-9) ──────────────────────────

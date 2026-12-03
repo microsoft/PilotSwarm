@@ -27,6 +27,7 @@ import {
     IDENTITY_SESSION_DENIED,
     IDENTITY_SESSIONS_DISABLED,
     IdentitySessionError,
+    identityFactsDurableRefusal,
     identityRequestValue,
     identitySessionsDisabledReason,
     isIdentitySessionRefusal,
@@ -2011,6 +2012,9 @@ export class PgSessionCatalog implements SessionCatalog {
         /** Identity sessions (migration 0106); see the interface. */
         identityMode?: SessionIdentityMode;
     }): Promise<void> {
+        // WO-SEC-10: refresh this process's facts identity readiness (durable, cross-process) first,
+        // so the sync check below refuses while any facts store here is not positive.
+        if (opts?.identityMode === "user") await identityFactsDurableRefusal();
         const identityOwner = opts?.identityMode === "user" ? assertIdentityRootRequest(sessionId, opts, this) : null;
         const explicitGroupId = typeof opts?.groupId === "string" && opts.groupId.trim()
             ? opts.groupId.trim()

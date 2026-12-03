@@ -9,7 +9,13 @@
 
 import { runFactsMigrations } from "./facts-migrator.js";
 import { DEFAULT_CMS_SCHEMA } from "./storage-config.js";
-import { IDENTITY_FACTS_NOT_RECONCILED, recordIdentityFactsRefusal } from "./identity-sessions.js";
+import {
+    IDENTITY_FACTS_NOT_RECONCILED,
+    clearIdentityFactsRefusal,
+    recordIdentityFactsRefusal,
+    registerIdentityReadinessSource,
+    unregisterIdentityReadinessSource,
+} from "./identity-sessions.js";
 
 export interface FactRecord {
     /**
@@ -429,6 +435,12 @@ function sqlForSchema(schema: string) {
             forcePurgeFacts:           `${schema}.facts_force_purge`,
             identityAttach:            `${schema}.facts_identity_attach`,
             identityReconcile:         `${schema}.facts_identity_reconcile`,
+            identityReadinessBegin:    `${schema}.facts_identity_readiness_begin`,
+            identityReadinessMark:     `${schema}.facts_identity_readiness_mark`,
+            identityReady:             `${schema}.facts_identity_ready`,
+        },
+        table: {
+            identityReadiness:         `${schema}.facts_identity_readiness`,
         },
     };
 }
@@ -605,17 +617,71 @@ export function resolveFactsTarget(cfg: {
     return { url, provider, schema };
 }
 
+/** Retry/poll timing of the facts identity readiness (WO-SEC-10). */
+export interface FactStoreIdentityTimingOptions {
+    /** First retry delay after a failed identity reconcile; doubles up to identityRetryMaxMs. Default 5000. */
+    identityRetryBaseMs?: number;
+    /** Maximum retry delay. Default 300000. */
+    identityRetryMaxMs?: number;
+    /** Durable readiness poll interval once this store's own pair is ready (or absent). Default 30000. */
+    identityPollMs?: number;
+}
+
+type IdentityPairState = "unknown" | "pending" | "ready" | "failed" | "absent";
+
+const IDENTITY_STATES: ReadonlySet<string> = new Set(["pending", "ready", "failed", "absent"]);
+
+function positiveMs(value: unknown, fallback: number): number {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/** A short, single-line error description for logs and facts_identity_readiness.last_error. */
+function shortError(err: unknown): string {
+    const message = String((err as Error)?.message ?? err ?? "unknown error").replace(/\s+/g, " ").trim();
+    return message.length > 200 ? `${message.slice(0, 200)}…` : message;
+}
+
+let nextIdentitySourceId = 0;
+
 export class PgFactStore implements FactStore {
     private pool: any;
+    /** Facts migrations have run (initialize). */
+    private migrated = false;
     private initialized = false;
     private sql: ReturnType<typeof sqlForSchema>;
     /** CMS schema (same database) consulted for identity sessions on reads. */
     private cmsSchema: string;
 
-    private constructor(pool: any, schema: string, cmsSchema: string) {
+    // ── Identity readiness (WO-SEC-10) ──
+    /** Key of this store's entry in the process refusal registry. */
+    private readonly identitySource: string;
+    private readonly identityRetryBaseMs: number;
+    private readonly identityRetryMaxMs: number;
+    private readonly identityPollMs: number;
+    /** This store's (facts schema, CMS schema) pair, as last seen. */
+    private identityState: IdentityPairState = "unknown";
+    /** Detail of the last failed reconcile of this pair. */
+    private identityDetail = "";
+    /** facts_identity_reconcile has registered this CMS schema (facts_identity_cms) at least once. */
+    private identityRegistered = false;
+    /** Last recorded refusal reason of this store (to log transitions only). */
+    private identityRefusal: string | null = null;
+    private identityRetryDelayMs: number;
+    private identityTimer: ReturnType<typeof setTimeout> | null = null;
+    /** Serializes reconcile attempts, polls and readiness checks: never two at once. */
+    private identityChain: Promise<unknown> = Promise.resolve();
+    private closed = false;
+
+    private constructor(pool: any, schema: string, cmsSchema: string, timing: FactStoreIdentityTimingOptions = {}) {
         this.pool = pool;
         this.sql = sqlForSchema(schema);
         this.cmsSchema = cmsSchema;
+        this.identitySource = `facts-store:${++nextIdentitySourceId}:${schema}:${cmsSchema}`;
+        this.identityRetryBaseMs = positiveMs(timing.identityRetryBaseMs, 5_000);
+        this.identityRetryMaxMs = Math.max(this.identityRetryBaseMs, positiveMs(timing.identityRetryMaxMs, 300_000));
+        this.identityPollMs = positiveMs(timing.identityPollMs, 30_000);
+        this.identityRetryDelayMs = this.identityRetryBaseMs;
     }
 
     static readonly DEFAULT_POOL_MAX = 3;
@@ -623,7 +689,7 @@ export class PgFactStore implements FactStore {
     static async create(
         connectionString: string,
         schema?: string,
-        opts: { useManagedIdentity?: boolean; aadUser?: string; cmsSchema?: string } = {},
+        opts: { useManagedIdentity?: boolean; aadUser?: string; cmsSchema?: string } & FactStoreIdentityTimingOptions = {},
     ): Promise<PgFactStore> {
         const { default: pg } = await import("pg");
         const { buildPgPoolConfig } = await import("./pg-pool-factory.js");
@@ -646,32 +712,221 @@ export class PgFactStore implements FactStore {
             console.error("[facts] pool idle client error (non-fatal):", err.message);
         });
 
-        return new PgFactStore(pool, schema ?? DEFAULT_SCHEMA, opts.cmsSchema?.trim() || DEFAULT_CMS_SCHEMA);
+        return new PgFactStore(pool, schema ?? DEFAULT_SCHEMA, opts.cmsSchema?.trim() || DEFAULT_CMS_SCHEMA, {
+            identityRetryBaseMs: opts.identityRetryBaseMs,
+            identityRetryMaxMs: opts.identityRetryMaxMs,
+            identityPollMs: opts.identityPollMs,
+        });
     }
 
+    /**
+     * Run the facts migrations (once), then reconcile identity protection with
+     * the CMS schema unless this store's pair is already ready: a second call
+     * re-attempts a failed reconcile. Never throws for reconcile problems —
+     * managed use of the store continues; session rows stay hidden by the
+     * database gate (facts 0016) until the readiness is positive.
+     */
     async initialize(): Promise<void> {
-        if (this.initialized) return;
-        await runFactsMigrations(this.pool, this.sql.schema);
-        // IDS-SEC-08 / WO-SEC-9: register the CMS schema (identity facts marked on
-        // write, hard-deleted with their identity session, facts 0014), protect
-        // tombstoned session ids and quarantine identity-era orphan facts (0015).
-        // Not reconciled ⇒ identity mode is refused for this process (fail
-        // closed); managed use of the store is unaffected, so never throw here.
-        let detail: string;
-        try {
-            const { rows } = await this.pool.query(
-                `SELECT ${this.sql.fn.identityReconcile}($1) AS reconciled`, [this.cmsSchema]);
-            const reconciled = rows?.[0]?.reconciled;
-            detail = reconciled === true ? "" : `facts_identity_reconcile returned ${String(reconciled)}`;
-        } catch (err) {
-            detail = `facts_identity_reconcile failed: ${String((err as Error)?.message ?? err)}`;
-        }
-        if (detail) {
-            const reason = `facts schema ${this.sql.schema}, CMS schema ${this.cmsSchema}: ${detail}`;
-            recordIdentityFactsRefusal(reason);
-            console.warn(`[facts] ${IDENTITY_FACTS_NOT_RECONCILED}: identity sessions are refused (${reason})`);
+        if (!this.migrated) {
+            await runFactsMigrations(this.pool, this.sql.schema);
+            this.migrated = true;
         }
         this.initialized = true;
+        if (this.closed) return;
+        registerIdentityReadinessSource(this);
+        if (this.identityState !== "ready") {
+            await this.runIdentity(() => this.reconcileIdentity());
+        }
+    }
+
+    /** Fresh durable check: this store's pair is ready AND no pair sharing the facts schema is pending/failed. */
+    async identityReadiness(): Promise<{ ready: boolean; reason: string | null }> {
+        if (this.closed) return { ready: false, reason: `facts schema ${this.sql.schema}: the facts store is closed` };
+        return this.runIdentity(() => this.checkIdentityReadiness(null));
+    }
+
+    /** Queue `fn` behind any running reconcile/poll/check (never overlapping). */
+    private runIdentity<T>(fn: () => Promise<T>): Promise<T> {
+        const run = this.identityChain.then(fn, fn);
+        this.identityChain = run.catch(() => undefined);
+        return run;
+    }
+
+    /**
+     * IDS-SEC-08 / WO-SEC-9 / WO-SEC-10: register the CMS schema (identity facts
+     * marked on write, hard-deleted with their identity session, facts 0014),
+     * protect tombstoned session ids and quarantine identity-era orphan facts
+     * (0015). The attempt is recorded durably (0016): begin before (a crash or
+     * failure leaves a not-ready row), mark after.
+     */
+    private async reconcileIdentity(): Promise<void> {
+        if (this.closed) return;
+        try {
+            let begun: unknown;
+            try {
+                const { rows } = await this.pool.query(
+                    `SELECT ${this.sql.fn.identityReadinessBegin}($1) AS state`, [this.cmsSchema]);
+                begun = rows?.[0]?.state;
+            } catch {
+                begun = undefined;   // reconcile anyway; the mark (or its absence) records the outcome
+            }
+            if (begun === "absent") {
+                // No identity sessions table in this catalog: nothing to reconcile, nothing to retry
+                // (the poll re-runs begin, so a catalog migrated later is picked up). Identity mode
+                // stays refused for this process, as before WO-SEC-10. Still register the catalog
+                // once (reconcile → attach): its session rows keep other pairs' reconciles from
+                // quarantining its facts as orphans.
+                if (!this.identityRegistered) {
+                    try {
+                        await this.pool.query(
+                            `SELECT ${this.sql.fn.identityReconcile}($1) AS reconciled`, [this.cmsSchema]);
+                        this.identityRegistered = true;
+                    } catch {
+                        // Retried by the next initialize / poll.
+                    }
+                }
+                this.identityState = "absent";
+                this.identityDetail = "the session catalog has no identity sessions table";
+                this.setIdentityView(false, this.identityReason(null));
+                return;
+            }
+
+            let ok = false;
+            let detail: string;
+            try {
+                const { rows } = await this.pool.query(
+                    `SELECT ${this.sql.fn.identityReconcile}($1) AS reconciled`, [this.cmsSchema]);
+                const reconciled = rows?.[0]?.reconciled;
+                ok = reconciled === true;
+                detail = ok ? "" : `facts_identity_reconcile returned ${String(reconciled)}`;
+            } catch (err) {
+                detail = `facts_identity_reconcile failed: ${shortError(err)}`;
+            }
+            let marked = false;
+            try {
+                await this.pool.query(
+                    `SELECT ${this.sql.fn.identityReadinessMark}($1, $2, $3) AS state`,
+                    [this.cmsSchema, ok, ok ? null : detail]);
+                marked = true;
+            } catch (err) {
+                // The row stays pending: still not ready (fail closed); retried.
+                if (ok) detail = `facts_identity_readiness_mark failed: ${shortError(err)}`;
+            }
+            if (ok) this.identityRegistered = true;
+            this.identityState = ok && marked ? "ready" : ok ? "pending" : "failed";
+            this.identityDetail = detail;
+            ok = ok && marked;
+            if (ok) this.identityRetryDelayMs = this.identityRetryBaseMs;
+            await this.checkIdentityReadiness(ok);
+        } finally {
+            this.scheduleIdentityTimer();
+        }
+    }
+
+    /**
+     * Read the durable readiness and update this store's entry in the process
+     * refusal registry. `ownOk` is the outcome of the reconcile just run; null
+     * reads this pair's durable state instead.
+     */
+    private async checkIdentityReadiness(ownOk: boolean | null): Promise<{ ready: boolean; reason: string | null }> {
+        let ready = false;
+        let reason: string | null;
+        try {
+            let durableReady: unknown;
+            if (ownOk === null) {
+                const { rows } = await this.pool.query(
+                    `SELECT (SELECT r.state FROM ${this.sql.table.identityReadiness} r WHERE r.cms_schema = $1) AS own_state, `
+                    + `${this.sql.fn.identityReady}() AS ready`, [this.cmsSchema]);
+                const own = rows?.[0]?.own_state;
+                durableReady = rows?.[0]?.ready;
+                if (typeof own === "string" && IDENTITY_STATES.has(own)) {
+                    this.identityState = own as IdentityPairState;
+                } else if (this.identityState !== "absent") {
+                    this.identityState = "pending";   // no durable row: a reconcile is due
+                }
+            } else {
+                const { rows } = await this.pool.query(`SELECT ${this.sql.fn.identityReady}() AS ready`);
+                durableReady = rows?.[0]?.ready;
+            }
+            const ownReady = this.identityState === "ready";
+            ready = ownReady && durableReady === true;
+            reason = ready ? null : this.identityReason(ownReady
+                ? "another session catalog sharing this facts schema is not reconciled"
+                : null);
+        } catch (err) {
+            reason = this.identityReason(`readiness check failed: ${shortError(err)}`);
+        }
+        this.setIdentityView(ready, reason);
+        return { ready, reason };
+    }
+
+    private identityReason(other: string | null): string {
+        const pair = `facts schema ${this.sql.schema}, CMS schema ${this.cmsSchema}`;
+        if (this.identityState === "absent") return `${pair}: ${this.identityDetail || "the session catalog has no identity sessions table"}`;
+        const own = other ?? (this.identityState === "failed" && this.identityDetail
+            ? this.identityDetail
+            : `identity reconcile ${this.identityState === "failed" ? "failed" : "pending"}`);
+        return `facts identity readiness is not positive (${pair}): ${own}`;
+    }
+
+    /** Update this store's entry in the process refusal registry; log transitions only. */
+    private setIdentityView(ready: boolean, reason: string | null): void {
+        if (this.closed) return;
+        if (ready) {
+            clearIdentityFactsRefusal(this.identitySource);
+            if (this.identityRefusal !== null) {
+                console.info(`[facts] identity readiness positive again (facts schema ${this.sql.schema}, CMS schema ${this.cmsSchema})`);
+            }
+            this.identityRefusal = null;
+            return;
+        }
+        const text = reason ?? this.identityReason(null);
+        recordIdentityFactsRefusal(text, this.identitySource);
+        if (this.identityRefusal !== text) {
+            console.warn(`[facts] ${IDENTITY_FACTS_NOT_RECONCILED}: identity sessions are refused (${text})`);
+        }
+        this.identityRefusal = text;
+    }
+
+    /**
+     * One timer per store (unref'd): while this pair is not ready, retry the
+     * reconcile with exponential backoff; once ready (or absent), poll the
+     * durable readiness so another process's failure becomes visible here.
+     */
+    private scheduleIdentityTimer(): void {
+        if (this.identityTimer) {
+            clearTimeout(this.identityTimer);
+            this.identityTimer = null;
+        }
+        if (this.closed) return;
+        const retry = this.identityState !== "ready" && this.identityState !== "absent";
+        let delay: number;
+        if (retry) {
+            delay = this.identityRetryDelayMs;
+            this.identityRetryDelayMs = Math.min(this.identityRetryDelayMs * 2, this.identityRetryMaxMs);
+        } else {
+            this.identityRetryDelayMs = this.identityRetryBaseMs;
+            delay = this.identityPollMs;
+        }
+        const timer = setTimeout(() => {
+            if (this.identityTimer === timer) this.identityTimer = null;
+            if (this.closed) return;
+            void this.runIdentity(async () => {
+                if (this.closed) return;
+                if (this.identityState !== "ready") {
+                    // Not ready: retry. Absent: re-run begin (a catalog migrated since is reconciled).
+                    await this.reconcileIdentity();   // reschedules itself
+                    return;
+                }
+                try {
+                    await this.checkIdentityReadiness(null);
+                } finally {
+                    this.scheduleIdentityTimer();
+                }
+            }).catch(() => undefined);
+        }, delay);
+        (timer as { unref?: () => void }).unref?.();
+        this.identityTimer = timer;
     }
 
     async storeFact(input: StoreFactInput): Promise<StoredFactResult>;
@@ -879,6 +1134,14 @@ export class PgFactStore implements FactStore {
     }
 
     async close(): Promise<void> {
+        this.closed = true;
+        if (this.identityTimer) {
+            clearTimeout(this.identityTimer);
+            this.identityTimer = null;
+        }
+        unregisterIdentityReadinessSource(this);
+        // Let a running reconcile/poll finish before the pool goes away (no query after close).
+        await this.identityChain.catch(() => undefined);
         try {
             await this.pool.end();
         } catch {}
