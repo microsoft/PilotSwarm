@@ -28,7 +28,7 @@
  * WHY A CALLBACK RATHER THAN A STORED KEY. The access token expires — an hour
  * by default, a day at most — while a PilotSwarm session outlives any of that
  * and may be resumed on a different worker days later. So the token is never
- * put in the session config; `@github/copilot-sdk` takes a `bearerTokenProvider`
+ * put in the session config; `@microsoft/copilot-sdk` takes a `bearerTokenProvider`
  * callback instead and asks for a token before each outbound request. The
  * runtime caches nothing, which is why the caching below is not an
  * optimisation: without it every single request would mint two fresh tokens.

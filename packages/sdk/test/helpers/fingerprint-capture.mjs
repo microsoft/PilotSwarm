@@ -18,6 +18,7 @@ import * as path from "node:path";
 import { SessionManager } from "../../dist/session-manager.js";
 import { FeatureFlagCache } from "../../dist/feature-flag-cache.js";
 import { FEATURE_FLAGS } from "../../dist/feature-flags.js";
+import { flatSessionOptions } from "./sdk-session-options.mjs";
 
 const SESSION_ID = "00000000-0000-4000-8000-0000000000c3";
 
@@ -54,8 +55,8 @@ export async function captureFingerprint(mode) {
         return { disconnect: async () => {} };
     };
     manager.ensureClient = async () => ({
-        createSession: async (config) => open("create", config),
-        resumeSession: async (_id, config) => open("resume", config),
+        createSession: async (config) => open("create", flatSessionOptions(config)),
+        resumeSession: async (id, config) => open("resume", flatSessionOptions(config, id)),
         deleteSession: async () => {},
     });
     try {

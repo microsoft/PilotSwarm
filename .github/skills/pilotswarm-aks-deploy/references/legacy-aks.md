@@ -213,7 +213,7 @@ corporate npm mirror. It is a package-source change, not a database reset.
      `file:release/<asset>.tgz`; `npm install --omit=dev --force` then installs
      the PilotSwarm package trees from those bytes while resolving only
      third-party dependencies through public npm.
-   - Do not add a postinstall compatibility patch. Copilot SDK 1.0.34 uses
+   - Do not add a postinstall compatibility patch. Copilot SDK 2.0.3 uses
      `vscode-jsonrpc` 10 and its shipped ESM exports directly.
    - Preserve existing manifest/runtime paths with symlinks:
      `/app/packages/sdk -> ../node_modules/pilotswarm-sdk`,

@@ -21,6 +21,7 @@ import { NATIVE_SYNCHRONOUS_TOOLS } from "../../dist/native-task-policy.js";
 import { isWorkflowControlTool } from "../../dist/workflow/tool-policy.js";
 import { interceptWorkflowTestTools } from "../../dist/workflow/test-agent-tools.js";
 import { CHOICE, fakeDecideHost } from "../helpers/decide-fixtures.mjs";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 /** A SessionManager with a stubbed Copilot transport (as workflow-agent-tool-limit.test.mjs): each handle's config. */
 function managerFixture(t, { host = fakeDecideHost().host } = {}) {
@@ -40,8 +41,8 @@ function managerFixture(t, { host = fakeDecideHost().host } = {}) {
         return { disconnect: async () => {}, rpc: { tasks: { list: async () => ({ tasks: [] }), cancel: async () => ({ cancelled: true }) } } };
     };
     manager.ensureClient = async () => ({
-        createSession: async config => open(config),
-        resumeSession: async (_id, config) => open(config),
+        createSession: async config => open(flatSessionOptions(config)),
+        resumeSession: async (id, config) => open(flatSessionOptions(config, id)),
         deleteSession: async () => {},
     });
     t.after(async () => {

@@ -25,8 +25,8 @@ function clientFixture(models = advertised, { authenticated = true, discoveryErr
         calls,
         createClient: async options => {
             calls.created++;
-            assert.equal(options.gitHubToken, credential);
-            assert.equal(options.useLoggedInUser, false);
+            assert.equal(options.github.token, credential);
+            assert.equal(options.github.useLoggedInUser, false);
             return {
                 start: async () => {},
                 getAuthStatus: async () => ({ isAuthenticated: authenticated }),

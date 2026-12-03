@@ -17,7 +17,7 @@
 //     returns the official pgsql-hackers archive entry points so the model can
 //     navigate the authoritative source even when DDG yields nothing.
 
-import { defineTool } from "@github/copilot-sdk";
+import { defineTool } from "@microsoft/copilot-sdk";
 
 const UA = "Mozilla/5.0 (X11; Linux x86_64; rv:124.0) Gecko/20100101 Firefox/124.0";
 const FETCH_TIMEOUT_MS = 15_000;

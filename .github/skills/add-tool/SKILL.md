@@ -5,7 +5,7 @@ description: Add a new tool to PilotSwarm. Covers defining the tool with defineT
 
 # Add a New Tool
 
-Tools are defined using `defineTool()` from `@github/copilot-sdk` and registered on the worker.
+Tools are defined using `defineTool()` from `@microsoft/copilot-sdk` and registered on the worker.
 
 ## Steps
 

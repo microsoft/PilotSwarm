@@ -19,6 +19,7 @@ import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.
 import { copilotRuntimeChildPids } from "../helpers/kill-harness.js";
 import { makeRunTurnHarness } from "../helpers/run-turn-activity-harness.mjs";
 import { makeSessionLayout } from "../helpers/snapshot-conformance.js";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const OWNER = { provider: "test", subject: "composition-rebuild" };
 const context = { traceInfo() {}, isCancelled: () => false, orchestrationVersion: "1.0.84" };
@@ -205,7 +206,7 @@ describe("1.0.84 composition after rebuilding a session", () => {
                 { transcriptEpoch: 0, workspaceRevision: 2 });
             await handlers.get(effect.name)(context, effect.input);
             expect(manager.sessionConfigs.get("parent").workspaceCleared).toBe(true);
-            expect(opening.mock.calls[0][1]).toMatchObject({ workingDirectory: process.cwd(), enableFileHooks: false });
+            expect(flatSessionOptions(opening.mock.calls[0][1])).toMatchObject({ workingDirectory: process.cwd(), enableFileHooks: false });
             expect(server.requests).toEqual([]);
         });
     });

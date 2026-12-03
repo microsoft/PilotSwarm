@@ -16,8 +16,8 @@
  * @module
  */
 
-import type { Tool } from "@github/copilot-sdk";
-import { defineTool } from "@github/copilot-sdk";
+import type { Tool } from "@microsoft/copilot-sdk";
+import { defineTool } from "@microsoft/copilot-sdk";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";

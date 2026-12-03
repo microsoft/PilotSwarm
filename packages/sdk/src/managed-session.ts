@@ -1,4 +1,6 @@
 import { CAPABILITY_TOOL_SPECS, capabilityToolDeclarations } from "./capability-runtime.js";
+import { catalogModelName } from "./copilot-client.js";
+import { ShellOutputCoalescer } from "./shell-output-coalescer.js";
 import { DURABLE_COMPOSITION_SPAWN_DESCRIPTION, DURABLE_SPAWN_DESCRIPTION } from "./base-agent-policy.js";
 import { isCapabilityToolGrant, isToolCeiling, TOOL_CEILING_PARAMETER, TOOL_GRANT_PARAMETER, type CapabilityToolGrant, type ToolCeiling } from "./tool-grant.js";
 import { isNativeChildEvent, settleNativeSubagents, guardNativeExternalTools } from "./native-subagents.js";
@@ -8,7 +10,7 @@ import {
 } from "./process-tree.js";
 import { fenceControlBridge } from "./control-bridge-fence.js";
 import { COPILOT_RUNTIME_EXIT_MARKER, copilotRuntimeExitMessage, isCopilotTransportLossMessage, type CopilotRuntimeExit, type CopilotRuntimeWatch } from "./copilot-runtime-monitor.js";
-import { defineTool, type Tool, type CopilotSession } from "@github/copilot-sdk";
+import { defineTool, type Tool, type CopilotSession } from "@microsoft/copilot-sdk";
 import type { ToolFactsAccessor } from "./tool-facts-accessor.js";
 import { normalizeCanvasResponseContract as normalizeCanvasContractShared } from "./canvas-app-manifest.js";
 import { CANVAS_SLOT_RANGE } from "../api/src/canvas-slots.js";
@@ -4236,6 +4238,16 @@ export class ManagedSession {
                 },
             })
             : null;
+        // Live shell output, coalesced per tool call (shell-output-coalescer.ts).
+        // Only live consumers and the CMS see it: nothing in the turn reads it
+        // back, so it stays out of collectedEvents. It carries no copied tool
+        // name or arguments (issue #121).
+        const shellOutput = new ShellOutputCoalescer(({ toolCallId, agentId, partialOutput }) => {
+            const captured: CapturedEvent = agentId
+                ? { eventType: "native.tool.execution_partial_result", data: { toolCallId, partialOutput, durableSessionId, nativeAgentId: agentId } }
+                : { eventType: "tool.execution_partial_result", data: { toolCallId, partialOutput, durableSessionId } };
+            try { opts?.onEvent?.(captured); } catch {}
+        });
         // Note: we used to emit a synthetic `assistant.streaming_progress`
         // heartbeat into CMS for the activity pane. The user found those
         // rows noisy compared to the actual reasoning snapshots, so the
@@ -4351,6 +4363,23 @@ export class ManagedSession {
                 this.copilotSession.on((event: any) => {
                     lastEventAt = Date.now();
                     const eventType = event.type ?? event.eventType ?? "unknown";
+                    // SDK 2 streams live shell output as append-only
+                    // `tool.shell_output` chunks. They are coalesced per tool
+                    // call into `tool.execution_partial_result` (see
+                    // shell-output-coalescer.ts), and a call's waiting output
+                    // is flushed before its completion is recorded.
+                    if (eventType === "tool.shell_output" || eventType === "tool.execution_complete") {
+                        const data = event.data;
+                        const toolCallId = data && typeof data === "object" && typeof data.toolCallId === "string" ? data.toolCallId : null;
+                        const nativeAgentId = isNativeChildEvent(event)
+                            ? String(event.agentId ?? data?.nativeAgentId ?? data?.parentToolCallId)
+                            : undefined;
+                        if (eventType === "tool.shell_output") {
+                            if (toolCallId && typeof data.text === "string") shellOutput.push(toolCallId, data.text, nativeAgentId);
+                            return;
+                        }
+                        if (toolCallId) shellOutput.flush(toolCallId, nativeAgentId);
+                    }
                     if (isStaleIdle(eventType, event)) return;
                     const rawEventData = event.data ?? event;
                     let eventData = rawEventData;
@@ -4368,6 +4397,13 @@ export class ManagedSession {
 
                     if (typeof rawEventData === "object" && rawEventData !== null) {
                         eventData = { ...rawEventData };
+                        // Model fields name the catalog model, not SDK 2's
+                        // canonical BYOK selection id (catalogModelName).
+                        for (const [key, value] of Object.entries(eventData)) {
+                            if ((key === "model" || key.endsWith("Model")) && typeof value === "string") {
+                                eventData[key] = catalogModelName(value);
+                            }
+                        }
 
                         // Streaming pieces take no part in the copy rule below.
                         // A piece is a fragment of the call: copying the call's
@@ -5185,6 +5221,9 @@ export class ManagedSession {
             nativeTasks?.finish(this.stopRequest ? "cancelled" : "interrupted");
             // Always clean up subscriptions
             for (const unsub of unsubscribers) unsub();
+            // The output tail of a call that never completed (an abort, an
+            // error, a timeout) is recorded too, and no flush timer survives.
+            shellOutput.flushAll();
             reportLateToolCallPieces();
             // F-C3: a turn that did not run to its end (a failure, a timeout) records the held error as before.
             if (quietedEmptyAnswer !== null && !turnRanToEnd) {

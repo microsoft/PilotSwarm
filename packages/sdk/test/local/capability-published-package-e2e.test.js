@@ -9,6 +9,7 @@ import { withClient } from "../helpers/local-workers.js";
 import { FeatureFlagCache } from "../../src/feature-flag-cache.ts";
 import { FEATURE_FLAGS } from "../../src/feature-flags.ts";
 import { FilesystemArtifactStore, publishAgentPackageDir } from "../../src/index.ts";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const OWNER = { provider: "test", subject: "generic-base-v2-owner", email: null, displayName: "Base V2 owner" };
@@ -181,8 +182,8 @@ async function exercisePublishedCapabilities(env, storedBaseV2) {
                 return handle;
             };
             worker.sessionManager.ensureClient = async () => ({
-                createSession: async config => open(config),
-                resumeSession: async (_id, config) => open(config),
+                createSession: async config => open(flatSessionOptions(config)),
+                resumeSession: async (id, config) => open(flatSessionOptions(config, id)),
                 deleteSession: async () => {},
             });
             try {

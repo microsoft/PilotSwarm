@@ -9,7 +9,7 @@
 // The bridge can RECORD every tool invocation (name, args, result) — SC2
 // replays the recorded mutating calls verbatim to prove replay immunity.
 
-import { defineTool } from "@github/copilot-sdk";
+import { defineTool } from "@microsoft/copilot-sdk";
 
 /**
  * Bridge the provider's AgentTool descriptors into Copilot SDK tools.

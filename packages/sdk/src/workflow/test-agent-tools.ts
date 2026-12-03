@@ -1,4 +1,4 @@
-import type { PermissionRequestResult } from "@github/copilot-sdk";
+import type { PermissionRequestResult } from "@microsoft/copilot-sdk";
 import { resolveEffectiveSpawnOwner } from "../cms.js";
 import type { SessionOwnerInfo } from "../types.js";
 import { COMPLETE_WORKFLOW_NODE_TOOL } from "./agent-node-service.js";

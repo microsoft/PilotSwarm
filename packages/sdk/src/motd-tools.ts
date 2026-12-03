@@ -1,4 +1,4 @@
-import { defineTool } from "@github/copilot-sdk";
+import { defineTool } from "@microsoft/copilot-sdk";
 import { MotdError, MOTD_IMAGE_MAX_BYTES, type MotdCreateInput, type MotdImageInput, type MotdStore, type MotdViewer } from "./motd-store.js";
 
 export const MOTD_OPERATION_SPECS = [

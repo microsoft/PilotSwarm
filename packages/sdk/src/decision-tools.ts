@@ -14,8 +14,8 @@
  * @internal
  */
 import { Buffer } from "node:buffer";
-import { defineTool } from "@github/copilot-sdk";
-import type { Tool } from "@github/copilot-sdk";
+import { defineTool } from "@microsoft/copilot-sdk";
+import type { Tool } from "@microsoft/copilot-sdk";
 import { executeDecisionCall, type DecisionCallCode, type DecisionCallFailureReason, type DecisionCallHost } from "./decision-call.js";
 import type { DecisionNodeOutput, DecisionUsage } from "./decision-provider.js";
 import type { ModelProviderRegistry } from "./model-providers.js";

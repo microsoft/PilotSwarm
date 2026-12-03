@@ -1,7 +1,7 @@
 /**
  * Regression: PilotSwarm-registered tools must not collide with
- * Copilot SDK built-in tools. The SDK validator (`validateExternalToolOverrides`
- * in @github/copilot/app.js) throws
+ * Copilot SDK built-in tools. The runtime validator (`validateExternalToolOverrides`)
+ * throws
  *
  *     External tool "<name>" conflicts with a built-in tool of the same name.
  *     Set overridesBuiltInTool: true to explicitly override it.
@@ -10,10 +10,13 @@
  * is set on that tool. PilotSwarm intentionally avoids overrides except where the
  * semantics genuinely overlap (currently none).
  *
- * The known SDK 1.0.34 / runtime 1.0.112 built-in tool names are listed below.
+ * The known SDK 2.0.3 / runtime 1.0.116 built-in tool names are listed below.
  * Keep this list aligned with the real runtime metadata regression. It covers the
- * default tool-initialization surface and the three 1.0.112 additions that
- * PilotSwarm intentionally excludes until they have an explicit product design.
+ * default tool-initialization surface, the three 1.0.112 additions that
+ * PilotSwarm intentionally excludes until they have an explicit product design,
+ * and the session-isolated built-ins SDK 2 names in `BuiltInTools.Isolated`.
+ * `ask_user` is not listed: PilotSwarm's durable ask_user deliberately
+ * overrides it (`overridesBuiltInTool`) and is attached per session.
  */
 
 import { describe, it, beforeAll } from "vitest";
@@ -44,6 +47,11 @@ const SDK_BUILT_IN_TOOL_NAMES = [
     "skill",
     "run_dynamic_workflow",
     "dynamic_workflows_manage",
+    // SDK 2.0.3 BuiltInTools.Isolated names not listed above.
+    "task_complete",
+    "exit_plan_mode",
+    "send_inbox",
+    "context_board",
 ];
 
 describe.concurrent("Tool name collisions with Copilot SDK built-ins", () => {

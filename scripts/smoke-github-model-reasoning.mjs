@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const catalogPath = process.env.PS_MODEL_PROVIDER_SMOKE_CONFIG
@@ -90,11 +90,11 @@ function waitForResponse(session, prompt, timeoutMs = 180_000) {
 async function runLiveCase(client, { model, reasoningEffort }) {
     const session = await client.createSession({
         model,
-        reasoningEffort,
+        inference: { reasoningEffort },
         systemMessage: {
             content: "You are validating a model provider catalog. Reply to validation prompts with exactly OK.",
         },
-        onPermissionRequest: () => ({ kind: "approve-once" }),
+        permissions: { onRequest: () => ({ kind: "approve-once" }) },
     });
     const response = await waitForResponse(session, "Reply with exactly OK.");
     if (!/\bok\b/i.test(response)) {
@@ -110,7 +110,11 @@ async function main() {
         throw new Error("GITHUB_TOKEN is required (set it in the environment or repo-root .env)");
     }
 
-    const client = new CopilotClient({ gitHubToken: process.env.GITHUB_TOKEN });
+    const client = new CopilotClient({
+        mode: "coding-agent",
+        github: { token: process.env.GITHUB_TOKEN },
+        runtime: RuntimeConnection.forSpawnedStdio(),
+    });
     await client.start();
     try {
         for (const testCase of EXPECTED_GITHUB_CASES) {

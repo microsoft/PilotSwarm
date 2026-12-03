@@ -1,4 +1,4 @@
-import { defineTool, type Tool } from "@github/copilot-sdk";
+import { defineTool, type Tool } from "@microsoft/copilot-sdk";
 import { CapabilityCatalog, capabilityHash, resolveCapabilitySource, visibleCapabilitySource,
     type CapabilitySource, type CapabilityState, type CapabilitySelection } from "./capability-catalog.js";
 import type { FeatureOwner } from "./feature-flags.js";

@@ -1,7 +1,7 @@
 /**
  * MCP config loader — reads .mcp.json files from plugin directories.
  *
- * File format (matches @github/copilot-sdk MCPServerConfig):
+ * File format (matches @microsoft/copilot-sdk MCPServerConfig):
  *
  *   {
  *     "my-server": {
@@ -42,7 +42,7 @@ import path from "node:path";
 
 // ─── Types ───────────────────────────────────────────────────────
 
-/** Matches @github/copilot-sdk MCPServerConfig union. */
+/** Matches @microsoft/copilot-sdk MCPServerConfig union. */
 export type MCPServerConfig = MCPLocalServerConfig | MCPRemoteServerConfig;
 
 export interface MCPLocalServerConfig {

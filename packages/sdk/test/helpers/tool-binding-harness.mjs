@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { SessionManager } from "../../src/session-manager.ts";
 import { PilotSwarmWorker } from "../../src/worker.ts";
 import { resolveWorkflowCapabilitySnapshot } from "../../src/workflow/package-pins.ts";
+import { flatSessionOptions } from "./sdk-session-options.mjs";
 
 /** Real manager and grant composition, with an in-memory catalog and no CLI/model process. */
 export function toolBindingHarness() {
@@ -54,8 +55,8 @@ export function toolBindingHarness() {
         return handle;
     };
     manager.ensureClient = async () => ({
-        createSession: async config => open(config),
-        resumeSession: async (_id, config) => open(config),
+        createSession: async config => open(flatSessionOptions(config)),
+        resumeSession: async (id, config) => open(flatSessionOptions(config, id)),
         deleteSession: async () => {},
     });
     const worker = Object.create(PilotSwarmWorker.prototype);

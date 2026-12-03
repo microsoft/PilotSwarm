@@ -90,6 +90,20 @@ describe("native task observation", () => {
         expect(h.summaries().at(-1).model).toBe("actual-critic");
     });
 
+    it("keeps encoded BYOK runtime ids as catalog names during task-list refreshes", async () => {
+        vi.useFakeTimers();
+        const row = {
+            type: "agent", id: "agent", toolCallId: "call", status: "running",
+            resolvedModel: "pilotswarm/m_b3JnL21vZGVs",
+        };
+        const h = harness({ list: async () => ({ tasks: [row] }) });
+        h.emit("tool.execution_start", { toolName: "task", toolCallId: "call", arguments: { description: "x" } });
+        h.emit("subagent.started", { toolCallId: "call" }, "agent");
+        await vi.advanceTimersByTimeAsync(600);
+        expect(h.tick().tasks[0].model).toBe("org/model");
+        h.observer.finish();
+    });
+
     it("coalesces bursts, refreshes once more after an in-flight change, and bounds progress", async () => {
         vi.useFakeTimers();
         let release;

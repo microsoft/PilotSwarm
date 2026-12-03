@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
+import { byokSessionOptions } from "../../src/copilot-client.ts";
 import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.mjs";
 import { createWorkflowToolExecutor } from "../../src/workflow/tool-executor.ts";
 import { captureWorkflowTools, workflowToolPermission } from "../../src/workflow/tool-policy.ts";
@@ -40,16 +41,16 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 });
 `);
         const provider = await createNativeCopilotProvider(() => { throw new Error("Unexpected inference"); });
-        const client = new CopilotClient({ env: { ...process.env, COPILOT_HOME: path.join(directory, "home") }, logLevel: "error" });
+        const client = new CopilotClient({ mode: "coding-agent", observability: { logLevel: "error" }, runtime: RuntimeConnection.forSpawnedStdio({ env: { ...process.env, COPILOT_HOME: path.join(directory, "home") } }) });
         let session, executor;
         const permissions = [];
         try {
             await client.start();
             session = await client.createSession({
-                model: "test-model", provider: { type: "openai", baseUrl: provider.baseUrl, apiKey: "test-only" },
-                workingDirectory: directory, excludedTools: ["task", "wait"], enableFileHooks: false,
-                mcpServers: { sampling: { command: process.execPath, args: [serverPath], tools: ["*"] } },
-                onPermissionRequest: request => { permissions.push(request.kind); return workflowToolPermission(request); },
+                ...byokSessionOptions({ type: "openai", baseUrl: provider.baseUrl, apiKey: "test-only" }, "test-model"),
+                workingDirectory: directory, tools: { excludedTools: ["task", "wait"] }, hooks: { enableRepositoryHooks: false },
+                mcp: { servers: { sampling: { command: process.execPath, args: [serverPath], tools: ["*"] } } },
+                permissions: { onRequest: request => { permissions.push(request.kind); return workflowToolPermission(request); } },
             });
             await session.rpc.tools.initializeAndValidate();
             const metadata = await session.rpc.tools.getCurrentMetadata();
@@ -76,14 +77,14 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
     it("stops its actual native background shell before releasing the state", { timeout: 60_000 }, async () => {
         const directory = await mkdtemp(path.join(os.tmpdir(), "workflow-shell-cleanup-"));
         const provider = await createNativeCopilotProvider(() => { throw new Error("Unexpected inference"); });
-        const client = new CopilotClient({ env: { ...process.env, COPILOT_HOME: path.join(directory, "home") }, logLevel: "error" });
+        const client = new CopilotClient({ mode: "coding-agent", observability: { logLevel: "error" }, runtime: RuntimeConnection.forSpawnedStdio({ env: { ...process.env, COPILOT_HOME: path.join(directory, "home") } }) });
         let session, executor;
         try {
             await client.start();
             session = await client.createSession({
-                model: "test-model", provider: { type: "openai", baseUrl: provider.baseUrl, apiKey: "test-only" },
-                workingDirectory: directory, availableTools: ["bash"], excludedTools: ["task", "wait"],
-                enableFileHooks: false, onPermissionRequest: workflowToolPermission,
+                ...byokSessionOptions({ type: "openai", baseUrl: provider.baseUrl, apiKey: "test-only" }, "test-model"),
+                workingDirectory: directory, tools: { availableTools: ["bash"], excludedTools: ["task", "wait"] },
+                hooks: { enableRepositoryHooks: false }, permissions: { onRequest: workflowToolPermission },
             });
             await session.rpc.tools.initializeAndValidate();
             const metadata = await session.rpc.tools.getCurrentMetadata();
@@ -118,23 +119,21 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
     it("uses the actual CLI file/shell tools, permission pipeline and no inference", { timeout: 60_000 }, async () => {
         const directory = await mkdtemp(path.join(os.tmpdir(), "workflow-native-"));
         const provider = await createNativeCopilotProvider(() => { throw new Error("Unexpected inference"); });
-        const client = new CopilotClient({ env: { ...process.env, COPILOT_HOME: path.join(directory, "home") }, logLevel: "error" });
+        const client = new CopilotClient({ mode: "coding-agent", observability: { logLevel: "error" }, runtime: RuntimeConnection.forSpawnedStdio({ env: { ...process.env, COPILOT_HOME: path.join(directory, "home") } }) });
         let session, executor, deny = false;
         const permissions = [];
         try {
             await writeFile(path.join(directory, "input.txt"), "native-workflow-marker\n");
             await client.start();
             session = await client.createSession({
-                model: "test-model",
-                provider: { type: "openai", baseUrl: provider.baseUrl, apiKey: "test-only" },
+                ...byokSessionOptions({ type: "openai", baseUrl: provider.baseUrl, apiKey: "test-only" }, "test-model"),
                 workingDirectory: directory,
-                availableTools: ["view", "bash"],
-                excludedTools: ["task", "wait"],
-                enableFileHooks: false,
-                onPermissionRequest: async request => {
+                tools: { availableTools: ["view", "bash"], excludedTools: ["task", "wait"] },
+                hooks: { enableRepositoryHooks: false },
+                permissions: { onRequest: async request => {
                     permissions.push(request.kind);
                     return deny ? { kind: "reject", feedback: "workflow permission fixture denied" } : { kind: "approve-once" };
-                },
+                } },
             });
             await session.rpc.tools.initializeAndValidate();
             const metadata = await session.rpc.tools.getCurrentMetadata();

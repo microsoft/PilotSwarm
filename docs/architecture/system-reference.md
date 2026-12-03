@@ -13,7 +13,7 @@ A complete source-level map of the PilotSwarm codebase. Complements `architectur
 | **Runtime** | Node.js 24.22.1+ within 24.x, or 26.12.1+ |
 | **Language** | TypeScript (`packages/sdk/src`), plain JS (tests, examples, CLI, portal) |
 | **Build** | `tsc` → `dist/`, ES2022 target, NodeNext resolution |
-| **Key deps** | `@github/copilot-sdk` ^1.0.0-beta.4, `duroxide` ^0.1.27, `pg` ^8.18, `@azure/storage-blob` ^12.31 |
+| **Key deps** | `@microsoft/copilot-sdk` 2.0.3, `duroxide` ^0.1.27, `pg` ^8.18, `@azure/storage-blob` ^12.31 |
 
 ### Build & Run
 

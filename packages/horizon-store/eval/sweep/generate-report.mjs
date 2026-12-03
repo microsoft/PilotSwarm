@@ -270,8 +270,8 @@ const REPORT_SYSTEM = [
     "document.",
 ].join("\n");
 
-const { CopilotClient } = await import("@github/copilot-sdk");
-const sdk = new CopilotClient({ gitHubToken: GH_TOKEN });
+const { CopilotClient, RuntimeConnection } = await import("@microsoft/copilot-sdk");
+const sdk = new CopilotClient({ mode: "coding-agent", github: { token: GH_TOKEN }, runtime: RuntimeConnection.forSpawnedStdio() });
 await sdk.start();
 try {
     const session = await sdk.createSession({
@@ -280,8 +280,8 @@ try {
         // Text-only: disable ALL tools (incl. SDK built-ins create/edit/bash) so the
         // model emits the Markdown document directly instead of acting like an
         // editing agent. Same pattern as the judge sessions in graph-quality.mjs.
-        tools: [], availableTools: [],
-        onPermissionRequest: () => ({ kind: "approve-for-session", approval: { kind: "custom-tool" } }),
+        tools: { definitions: [], availableTools: [] },
+        permissions: { onRequest: () => ({ kind: "approve-for-session", approval: { kind: "custom-tool" } }) },
     });
     let text = "";
     session.on("assistant.message", (e) => { if (e?.data?.content) text = e.data.content; });

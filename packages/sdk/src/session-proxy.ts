@@ -1,8 +1,11 @@
 import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, TURN_CONTROL_ACTIVITY_NAMES, WORKFLOW_INTAKE_TURN_ACTIVITY_NAMES, routeHandoffActivity, routedActivityName, registerHandoffActivity, registerTurnControlActivity, registerWorkflowIntakeTurnActivity, registerToolCompositionTurnActivity, routeToolCompositionActivity, routeTurnControlActivity, routeWorkflowRequestActivity, routeWorkspaceActivity, type ActivityRoutingContract } from "./activity-routing.js";
 import { agentSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
-import { sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
-import { createCopilotClient, sendCopilotPrompt, stopCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import { sessionTitleChangedForRecord } from "./session-title.js";
+import type { CreateSessionOptions } from "@microsoft/copilot-sdk";
+import { byokSessionOptions, createCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import { sessionSummaryTitlePrompt } from "./session-title.js";
+import { sendCopilotPrompt, stopCopilotClient } from "./copilot-client.js";
 import { isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
 import { assertControlBridgeOpen } from "./control-bridge-fence.js";
 import {
@@ -119,6 +122,7 @@ const TURN_EVENT_BATCH_WINDOW_MS = 12;
 const TURN_EVENT_BATCH_MAX_SIZE = 32;
 const TURN_EVENT_BATCH_MAX_SLICE_SIZE = 128;
 const TURN_EVENT_BATCH_FLUSH_TIMEOUT_MS = 10_000;
+const TURN_EVENT_PARTIAL_OUTPUT_BYTE_BUDGET = 4 * 1024 * 1024;
 const TURN_EVENT_IMMEDIATE_FLUSH_TYPES = new Set([
     "session.wait_started",
     "session.input_required_started",
@@ -144,12 +148,26 @@ export interface TurnEventBatcherOptions {
     windowMs?: number;
     maxBatchSize?: number;
     maxWriteSliceSize?: number;
+    maxPartialOutputBytes?: number;
     flushTimeoutMs?: number;
     isTransientError?: (err: unknown) => boolean;
     writeBatch: (events: { eventType: string; data: unknown }[]) => Promise<unknown>;
     writeSingle?: (event: { eventType: string; data: unknown }) => Promise<unknown>;
     onError?: (err: unknown, events: { eventType: string; data: unknown }[]) => void;
     onFlushPromise?: (promise: Promise<unknown>) => void;
+}
+
+const isPartialOutputEvent = (event: { eventType: string; data: unknown }) =>
+    event.eventType === "tool.execution_partial_result"
+    || event.eventType === "native.tool.execution_partial_result";
+
+function partialOutputBytes(event: { eventType: string; data: unknown }): number {
+    if (!isPartialOutputEvent(event)) return 0;
+    const value = event.data && typeof event.data === "object"
+        ? (event.data as { partialOutput?: unknown }).partialOutput
+        : undefined;
+    if (typeof value === "string") return Buffer.byteLength(value);
+    return value === undefined ? 0 : Buffer.byteLength(JSON.stringify(value));
 }
 
 /**
@@ -171,6 +189,7 @@ export class TurnEventBatcher {
     private readonly windowMs: number;
     private readonly maxBatchSize: number;
     private readonly maxWriteSliceSize: number;
+    private readonly maxPartialOutputBytes: number;
     private readonly flushTimeoutMs: number;
     private readonly isTransientError: (err: unknown) => boolean;
     private readonly writeBatch: (events: { eventType: string; data: unknown }[]) => Promise<unknown>;
@@ -183,6 +202,8 @@ export class TurnEventBatcher {
     private flushRequested = false;
     private immediatePending = false;
     private closed = false;
+    private pendingPartialOutputBytes = 0;
+    private partialOutputTruncated = false;
 
     constructor(options: TurnEventBatcherOptions) {
         this.windowMs = Math.max(0, options.windowMs ?? TURN_EVENT_BATCH_WINDOW_MS);
@@ -190,6 +211,10 @@ export class TurnEventBatcher {
         this.maxWriteSliceSize = Math.max(
             this.maxBatchSize,
             options.maxWriteSliceSize ?? TURN_EVENT_BATCH_MAX_SLICE_SIZE,
+        );
+        this.maxPartialOutputBytes = Math.max(
+            1,
+            options.maxPartialOutputBytes ?? TURN_EVENT_PARTIAL_OUTPUT_BYTE_BUDGET,
         );
         this.flushTimeoutMs = Math.max(1, options.flushTimeoutMs ?? TURN_EVENT_BATCH_FLUSH_TIMEOUT_MS);
         this.isTransientError = options.isTransientError ?? isTransientCmsError;
@@ -200,13 +225,33 @@ export class TurnEventBatcher {
     }
 
     enqueue(event: { eventType: string; data: unknown }): void {
-        const snapshot = {
+        let snapshot = {
             eventType: event.eventType,
             data: snapshotEventData(event.data),
         };
         if (this.closed) {
             this.onError?.(new Error("TurnEventBatcher is closed; late event dropped"), [snapshot]);
             return;
+        }
+        const bytes = partialOutputBytes(snapshot);
+        if (bytes > 0) {
+            if (this.pendingPartialOutputBytes + bytes > this.maxPartialOutputBytes) {
+                if (this.partialOutputTruncated) return;
+                const data = snapshot.data && typeof snapshot.data === "object"
+                    ? snapshot.data as Record<string, unknown>
+                    : {};
+                snapshot = {
+                    eventType: snapshot.eventType,
+                    data: {
+                        ...data,
+                        partialOutput: "[PilotSwarm: shell output truncated while durable event writes were backlogged.]",
+                    },
+                };
+                this.partialOutputTruncated = true;
+                this.pendingPartialOutputBytes += partialOutputBytes(snapshot);
+            } else {
+                this.pendingPartialOutputBytes += bytes;
+            }
         }
         this.pendingBuffer.push(snapshot);
         const isImmediate = TURN_EVENT_IMMEDIATE_FLUSH_TYPES.has(snapshot.eventType);
@@ -269,27 +314,32 @@ export class TurnEventBatcher {
     }
 
     private async _writeSliceWithFallback(slice: { eventType: string; data: unknown }[]): Promise<void> {
+        const slicePartialBytes = slice.reduce((total, event) => total + partialOutputBytes(event), 0);
         try {
-            await this.writeBatch(slice);
-        } catch (batchErr) {
-            // Only replay event-by-event for non-transient errors (e.g. invalid
-            // payload/constraint). On transient outage exhaustion, report once
-            // and drop the slice instead of serializing up to 128 timeouts.
-            if (slice.length <= 1 || this.isTransientError(batchErr)) {
-                this.onError?.(batchErr, slice);
-                return;
-            }
-            for (const ev of slice) {
-                try {
-                    if (this.writeSingle) {
-                        await this.writeSingle(ev);
-                    } else {
-                        await this.writeBatch([ev]);
+            try {
+                await this.writeBatch(slice);
+            } catch (batchErr) {
+                // Only replay event-by-event for non-transient errors (e.g. invalid
+                // payload/constraint). On transient outage exhaustion, report once
+                // and drop the slice instead of serializing up to 128 timeouts.
+                if (slice.length <= 1 || this.isTransientError(batchErr)) {
+                    this.onError?.(batchErr, slice);
+                    return;
+                }
+                for (const ev of slice) {
+                    try {
+                        if (this.writeSingle) {
+                            await this.writeSingle(ev);
+                        } else {
+                            await this.writeBatch([ev]);
+                        }
+                    } catch (singleErr) {
+                        this.onError?.(singleErr, [ev]);
                     }
-                } catch (singleErr) {
-                    this.onError?.(singleErr, [ev]);
                 }
             }
+        } finally {
+            this.pendingPartialOutputBytes = Math.max(0, this.pendingPartialOutputBytes - slicePartialBytes);
         }
     }
 
@@ -6704,7 +6754,7 @@ export function registerActivities(
     ): Promise<string> => {
         activityCtx.traceInfo("[listModels] fetching");
         if (githubToken) {
-            const sdk = createCopilotClient({ gitHubToken: githubToken });
+            const sdk = createCopilotClient({ github: { token: githubToken } });
             try {
                 await sdk.start();
                 const models = await sdk.listModels();
@@ -6840,7 +6890,7 @@ export function registerActivities(
             // Use a one-shot CopilotSession to generate the title.
             // Prefer the default provider from the registry (works without GitHub token).
             const defaultProvider = sessionManager.resolveDefaultProvider();
-            const sdk = createCopilotClient({ ...(githubToken ? { gitHubToken: githubToken } : {}) }, defaultProvider?.sdkProvider, defaultProvider?.toolCatalog);
+            const sdk = createCopilotClient({ ...(githubToken ? { github: { token: githubToken } } : {}) }, defaultProvider?.sdkProvider, defaultProvider?.toolCatalog);
             let title = "";
             let source: "llm" | "fallback" = "llm";
             // One budget for the whole one-shot: a runtime that stays alive but
@@ -6860,15 +6910,12 @@ export function registerActivities(
             try {
                 await withinBudget(sdk.start(), "runtime start");
                 // Resolve the default model + provider from the registry
-                const sessionOpts: any = {
-                    ...textOnlyCopilotSessionOptions(),
-                    onPermissionRequest: approvePermissionForSession,
-                };
+                const textOnly = { ...textOnlyCopilotSessionOptions(), permissions: { onRequest: approvePermissionForSession } };
+                let sessionOpts: CreateSessionOptions;
                 if (defaultProvider) {
-                    sessionOpts.model = defaultProvider.modelName;
-                    sessionOpts.provider = defaultProvider.sdkProvider;
+                    sessionOpts = { ...byokSessionOptions(defaultProvider.sdkProvider, defaultProvider.modelName), ...textOnly };
                 } else if (githubToken) {
-                    sessionOpts.model = "gpt-4o-mini";
+                    sessionOpts = { ...textOnly, model: "gpt-4o-mini" };
                 } else {
                     activityCtx.traceInfo("[summarizeSession] no provider and no GitHub token — skipping");
                     return "";

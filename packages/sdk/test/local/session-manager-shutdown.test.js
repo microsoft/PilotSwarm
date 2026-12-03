@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { CopilotSession } from "@github/copilot-sdk";
+import { CopilotSession } from "@microsoft/copilot-sdk";
 import { createCopilotClient } from "../../src/copilot-client.ts";
 import { SessionManager } from "../../src/session-manager.ts";
 import { ManagedSession } from "../../src/managed-session.ts";

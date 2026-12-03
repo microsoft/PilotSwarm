@@ -328,7 +328,7 @@ describe("self title persistence", () => {
         expect(row).toMatchObject({ title: "Old locked title", titleLocked: false });
         await h.handlers.summarizeSession({ traceInfo() {} }, { sessionId: "parent" });
         expect(summarize.factory).toHaveBeenCalledOnce();
-        expect(summarize.createSession).toHaveBeenCalledWith(expect.objectContaining({ availableTools: [] }));
+        expect(summarize.createSession).toHaveBeenCalledWith(expect.objectContaining({ tools: { availableTools: [] } }));
         expect(row).toMatchObject({ title: "Generated summary", titleLocked: false });
     });
 
@@ -636,7 +636,7 @@ describe("one-shot Copilot tool boundaries", () => {
                 artifactStore, catalog, trace: vi.fn(),
                 resolveModelOptions: vi.fn(() => ({ model: "fixture-model" })),
             }, { sessionId: "source-session", epoch: 1, attemptId: "attempt-1", distillerModel: "fixture:model" });
-            expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ availableTools: [] }));
+            expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ tools: { availableTools: [] } }));
             expect(deleteSession).toHaveBeenCalledWith("ephemeral-distiller");
             expect(stop).toHaveBeenCalledOnce();
         } finally {

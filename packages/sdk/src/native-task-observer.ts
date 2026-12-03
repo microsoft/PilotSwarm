@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { CopilotSession } from "@github/copilot-sdk";
+import type { CopilotSession } from "@microsoft/copilot-sdk";
+import { catalogModelName } from "./copilot-client.js";
 
 export interface NativeTaskSummary {
     id: string;
@@ -277,7 +278,8 @@ export class NativeTaskObserver {
                     this.agents.set(row.id, task.id);
                     if (row.status === "idle" || row.status === "running") task.status = row.status === "idle" ? "waiting" : "running";
                     // row.model is the requested override, not execution proof.
-                    task.model = text(row.resolvedModel) ?? task.model;
+                    const resolvedModel = text(row.resolvedModel);
+                    task.model = resolvedModel ? catalogModelName(resolvedModel) : task.model;
                 }
                 task.result ??= text(row.result, 4_096);
                 if (terminal(task.status)) { this.persistBoundary(task); return; }

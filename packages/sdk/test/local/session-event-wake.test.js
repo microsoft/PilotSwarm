@@ -657,6 +657,37 @@ describe("Migration 0105 and SessionEventWake", () => {
         assert(timeoutErrors.some((m) => m.includes("timed out")), "timed-out flush must report via onError");
     });
 
+    it("TurnEventBatcher bounds partial output behind a stalled write and records one truncation marker", async () => {
+        const writes = [];
+        let release;
+        const stalled = new Promise((resolve) => { release = resolve; });
+        const batcher = new TurnEventBatcher({
+            windowMs: 0,
+            maxBatchSize: 1,
+            maxPartialOutputBytes: 32,
+            writeBatch: async (events) => {
+                writes.push(...events);
+                await stalled;
+            },
+        });
+        const output = (text) => ({
+            eventType: "tool.execution_partial_result",
+            data: { toolCallId: "call", partialOutput: text },
+        });
+        batcher.enqueue(output("a".repeat(16)));
+        await new Promise(resolve => setImmediate(resolve));
+        batcher.enqueue(output("b".repeat(16)));
+        batcher.enqueue(output("c".repeat(16)));
+        batcher.enqueue(output("d".repeat(16)));
+        batcher.enqueue(output("e".repeat(16)));
+        release();
+        await batcher.close();
+        const payloads = writes.filter(event => event.eventType === "tool.execution_partial_result")
+            .map(event => event.data.partialOutput);
+        assertEqual(payloads.filter(value => value.includes("truncated")).length, 1);
+        assert(payloads.join("").length < 200, "the stalled writer cannot accumulate unbounded shell output");
+    });
+
     it("I-B1: cms_record_epoch_committed and cms_record_regenerated uphold sessions->advisory lock order with zero 40P01 deadlock", async () => {
         const env = getEnv();
         const catalog = await PgSessionCatalogProvider.create(env.store, env.cmsSchema);

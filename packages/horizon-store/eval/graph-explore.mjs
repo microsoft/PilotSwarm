@@ -102,9 +102,8 @@ async function answerOnce(sdk, { systemMessage, tools, availableTools, prompt, l
     const session = await sdk.createSession({
         model: MODEL,
         systemMessage: { mode: "replace", content: systemMessage },
-        tools: tools ?? [],
-        availableTools,
-        onPermissionRequest: () => ({ kind: "approve-for-session", approval: { kind: "custom-tool" } }),
+        tools: { definitions: tools ?? [], availableTools },
+        permissions: { onRequest: () => ({ kind: "approve-for-session", approval: { kind: "custom-tool" } }) },
     });
     let text = "";
     let toolCalls = 0;
@@ -420,8 +419,8 @@ function report(rows) {
 // ── main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
-    const { CopilotClient } = await import("@github/copilot-sdk");
-    const sdk = new CopilotClient({ gitHubToken: GH_TOKEN });
+    const { CopilotClient, RuntimeConnection } = await import("@microsoft/copilot-sdk");
+    const sdk = new CopilotClient({ mode: "coding-agent", github: { token: GH_TOKEN }, runtime: RuntimeConnection.forSpawnedStdio() });
     await sdk.start();
     try {
         if (MODE === "gen") await runGen(sdk);

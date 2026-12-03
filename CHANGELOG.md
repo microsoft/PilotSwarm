@@ -638,6 +638,18 @@ Stop ends its turn unsaved), and a recovery that starts a fresh conversation
   child Workflow started by a cut parallel branch; name the child with `from`
   or give the receive a `wait`.
 
+### Microsoft Copilot SDK 2.0.3
+
+- The SDK dependency moves from `@github/copilot-sdk` 1.0.34 to
+  `@microsoft/copilot-sdk` 2.0.3 (runtime 1.0.116, protocol 4). The runtime
+  now ships in the SDK's own platform packages, so the separate
+  `@github/copilot` dependency is removed.
+- Workers keep the runtime in a spawned child process (SDK 2 defaults to
+  hosting it in the application process). BYOK sessions route through one
+  named provider connection with Copilot API models disabled, matching the
+  old singular `provider` option. Saved sessions are not rewritten. See
+  `docs/developer/contributing/copilot-sdk-migration-2.0.3.md`.
+
 ## 0.8.19 — 2026-11-25
 
 **Upgrade: stop every worker, the portal and the MCP server, deploy, then start

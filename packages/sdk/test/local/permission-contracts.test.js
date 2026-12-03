@@ -3,6 +3,7 @@ import { SessionManager } from "../../src/session-manager.ts";
 import { approvePermissionForSession, sessionApprovalForPermissionRequest } from "../../src/permissions.ts";
 import { assertEqual, assertNotNull } from "../helpers/assertions.js";
 import { createTempSessionLayout } from "../helpers/temp-session-layout.js";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 class FakeCopilotSession {}
 
@@ -11,12 +12,12 @@ class FakeCopilotClient {
     session = new FakeCopilotSession();
 
     async createSession(config) {
-        this.createdSessionConfigs.push(config);
+        this.createdSessionConfigs.push(flatSessionOptions(config));
         return this.session;
     }
 
-    async resumeSession(_sessionId, config) {
-        this.createdSessionConfigs.push(config);
+    async resumeSession(sessionId, config) {
+        this.createdSessionConfigs.push(flatSessionOptions(config, sessionId));
         return this.session;
     }
 

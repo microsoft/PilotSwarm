@@ -9,6 +9,7 @@ import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import { FEATURE_OPERATION_SPECS } from "../../src/feature-tools.ts";
 import { FeatureFlagError } from "../../src/feature-flags.ts";
 import { createFeaturePolicy } from "../helpers/feature-policy.mjs";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const featureNames = FEATURE_OPERATION_SPECS.map(spec => spec.name).sort();
 const declarations = options => options.tools.filter(tool => featureNames.includes(tool.name));
@@ -42,7 +43,7 @@ async function fixture(run, { native = false, modelProviders } = {}) {
     const manager = new SessionManager(undefined, null, { nativeSubagents: native ? "sync" : "off", modelProviders }, join(home, "session-state"));
     manager.setSessionCatalog(catalog);
     manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });
-    manager.client = { createSession: async config => create(config), resumeSession: async (_id, config) => create(config), stop: async () => {} };
+    manager.client = { createSession: async config => create(flatSessionOptions(config)), resumeSession: async (id, config) => create(flatSessionOptions(config, id)), stop: async () => {} };
     const policy = await createFeaturePolicy(true);
     manager.setFeatureFlagCache(policy.cache);
     try {

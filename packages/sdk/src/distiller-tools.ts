@@ -14,8 +14,8 @@
  *
  * @internal
  */
-import { defineTool } from "@github/copilot-sdk";
-import type { Tool } from "@github/copilot-sdk";
+import { defineTool } from "@microsoft/copilot-sdk";
+import type { Tool } from "@microsoft/copilot-sdk";
 import type { ArtifactStore } from "./session-store.js";
 import type { SessionCatalog } from "./cms.js";
 

@@ -29,6 +29,7 @@ import { SessionManager } from "../../src/session-manager.ts";
 import { createInspectTools, isEnhancedFactStore } from "../../src/index.ts";
 import { assert, assertEqual } from "../helpers/assertions.js";
 import { TEST_ADMIN_VIEWER } from "../helpers/inspect-viewer.js";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -117,8 +118,8 @@ class FakeCopilotSession {
 class FakeCopilotClient {
     createdSessionConfigs = [];
     session = new FakeCopilotSession();
-    async createSession(config) { this.createdSessionConfigs.push(config); return this.session; }
-    async resumeSession(_id, config) { this.createdSessionConfigs.push(config); return this.session; }
+    async createSession(config) { this.createdSessionConfigs.push(flatSessionOptions(config)); return this.session; }
+    async resumeSession(id, config) { this.createdSessionConfigs.push(flatSessionOptions(config, id)); return this.session; }
     async deleteSession() {} async stop() {}
 }
 

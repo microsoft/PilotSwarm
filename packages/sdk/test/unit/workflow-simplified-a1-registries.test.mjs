@@ -19,6 +19,7 @@ import {
     WORKFLOW_DEFINITION_TOOLS_REFUSAL_TEXT, WORKFLOW_DEFINITION_TOOLS_REFUSED, workflowDefinitionMcpPermission, workflowDefinitionMcpToolFilters,
 } from "../../dist/workflow/input-policy.js";
 import { refuseDefinitionFromInsideWorkflow, updateWorkflowForPerson, workflowCommandStatus } from "../../dist/workflow/human-commands.js";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const ROOT = { childSessionId: "node-owner", nodeExecutionId: "nx-1", workflowSessionId: "W", controllingSessionId: "P", distance: 0 };
 
@@ -62,8 +63,8 @@ function managerFixture(t) {
         return { disconnect: async () => {}, rpc: { tasks: { list: async () => ({ tasks: [] }), cancel: async () => ({ cancelled: true }) } } };
     };
     manager.ensureClient = async () => ({
-        createSession: async config => open(config),
-        resumeSession: async (_id, config) => open(config),
+        createSession: async config => open(flatSessionOptions(config)),
+        resumeSession: async (id, config) => open(flatSessionOptions(config, id)),
         deleteSession: async () => {},
     });
     t.after(async () => {

@@ -34,6 +34,7 @@ import {
     ENABLE_WORKFLOWS_TOOL_SPEC, WORKFLOW_CONTEXT_STUB, WORKFLOW_INSIDE_GUIDANCE, WORKFLOW_SCHEDULING_HINT, WORKFLOW_SCHEDULING_HINT_OFF, WORKFLOW_SESSION_GUIDANCE,
     WORKFLOW_SKILLS_DIR, WORKFLOW_TEST_MODE_SKILLS_DIR,
 } from "../../src/workflow/guidance.ts";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const owner = { provider: "test", subject: "workflow-context-owner", email: null, displayName: null };
 const WORKFLOW_TOOLS = ["workflow_definition", "update_workflow", "read_workflow", "send_workflow_input", "respond_session_request"];
@@ -75,8 +76,8 @@ function fixture({ catalogStorage = true, agentIdentity, sources = [], native = 
         opened.push({ kind, config, handle });
         return handle;
     };
-    manager.ensureClient = async () => ({ createSession: async config => open("create", config),
-        resumeSession: async (_id, config) => open("resume", config), deleteSession: async () => {} });
+    manager.ensureClient = async () => ({ createSession: async config => open("create", flatSessionOptions(config)),
+        resumeSession: async (id, config) => open("resume", flatSessionOptions(config, id)), deleteSession: async () => {} });
     cleanup.push(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         rmSync(dir, { recursive: true, force: true });

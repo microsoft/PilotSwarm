@@ -3,7 +3,7 @@ import type {
     SystemMessageConfig,
     SystemMessageCustomizeConfig,
     SystemMessageSection,
-} from "@github/copilot-sdk";
+} from "@microsoft/copilot-sdk";
 import type { SerializableSessionConfig } from "./types.js";
 import type { PromptLayerDescriptor } from "./prompt-layers.js";
 import { renderPromptLayerManifest } from "./prompt-layers.js";

@@ -1,5 +1,16 @@
-import { CopilotClient, CopilotRequestHandler, RuntimeConnection } from "@github/copilot-sdk";
-import type { CopilotClientOptions, CopilotRequestContext, CopilotSession } from "@github/copilot-sdk";
+import { CopilotClient, CopilotRequestHandler, RuntimeConnection } from "@microsoft/copilot-sdk";
+import type {
+    ChildProcessRuntimeConnection,
+    CopilotClientMode,
+    CopilotClientOptions,
+    CopilotRequestContext,
+    CopilotSession,
+    ModelCapabilitiesOverride,
+    NamedProviderConfig,
+    SessionGitHubOptions,
+    SessionInferenceOptions,
+    SessionToolOptions,
+} from "@microsoft/copilot-sdk";
 import { createParser } from "eventsource-parser";
 import { normalizeToolCatalog, type ToolCatalogCapability } from "./model-providers.js";
 
@@ -8,8 +19,87 @@ type ToolGroup = { body: JsonObject; name: string; toolNames: Set<string> };
 export type ToolCatalogPolicyResolver = (request: Request, context: CopilotRequestContext, model: string) => ToolCatalogCapability | undefined;
 
 /** One-shot inference helpers answer from the prompt alone and must not receive runtime tools. */
-export function textOnlyCopilotSessionOptions(): { availableTools: string[] } {
-    return { availableTools: [] };
+export function textOnlyCopilotSessionOptions(): { tools: SessionToolOptions } {
+    return { tools: { availableTools: [] } };
+}
+
+/**
+ * The connection name of a session's BYOK provider. SDK 2 has no singular
+ * session `provider`: a session names its connections and model definitions
+ * under `inference`. PilotSwarm resolves one provider per session, so one
+ * fixed name is enough and keeps the selection id stable across resumes.
+ */
+export const BYOK_PROVIDER_NAME = "pilotswarm";
+
+/** A provider-local model id must be reversible and cannot contain `/`. */
+export function byokModelId(modelName: string): string {
+    return `m_${Buffer.from(modelName, "utf8").toString("base64url")}`;
+}
+
+// Registered ids back to their catalog names (bounded by the catalog's models).
+const byokModelNames = new Map<string, string>();
+
+/**
+ * The catalog model name for a model id the runtime reports. SDK 2 reports a
+ * registered BYOK model by its canonical selection id, `pilotswarm/<id>`;
+ * PilotSwarm records and shows the catalog's own name, as with SDK 1.x.
+ */
+export function catalogModelName(model: string): string {
+    const prefix = `${BYOK_PROVIDER_NAME}/`;
+    if (!model.startsWith(prefix)) return model;
+    const id = model.slice(prefix.length);
+    const mapped = byokModelNames.get(id);
+    if (mapped) return mapped;
+    if (!id.startsWith("m_")) return id;
+    try {
+        const decoded = Buffer.from(id.slice(2), "base64url").toString("utf8");
+        if (byokModelId(decoded) === id) return decoded;
+    } catch { /* fall through to the opaque SDK id */ }
+    return id;
+}
+
+/**
+ * Session options that route `modelName` through one BYOK provider
+ * connection, as the singular SDK 1.x `provider` option did: the model is
+ * registered under that connection (`wireModel` keeps the provider's own
+ * name), the connection is the default for the bare id, and Copilot API
+ * models are disabled so the session never needs GitHub authentication.
+ *
+ * Credentials and callbacks are not persisted by the runtime, so callers pass
+ * these options on every create and resume.
+ */
+export function byokSessionOptions(
+    provider: Record<string, unknown>,
+    modelName: string,
+    capabilities?: ModelCapabilitiesOverride,
+): { model: string; inference: SessionInferenceOptions; github: SessionGitHubOptions } {
+    const id = byokModelId(modelName);
+    byokModelNames.set(id, modelName);
+    return {
+        model: id,
+        inference: {
+            providers: [{ ...provider, name: BYOK_PROVIDER_NAME } as NamedProviderConfig],
+            models: [{
+                provider: BYOK_PROVIDER_NAME,
+                id,
+                wireModel: modelName,
+                modelId: modelName,
+                ...(capabilities ? { capabilities } : {}),
+            }],
+            defaultProvider: BYOK_PROVIDER_NAME,
+        },
+        github: { capi: { enabled: false } },
+    };
+}
+
+/**
+ * Session options for a Copilot API (GitHub) model. A session that ran on a
+ * BYOK model persists its disabled-CAPI routing and default connection, and
+ * resume preserves both when they are omitted, so they are restored
+ * explicitly when the session moves to a Copilot model.
+ */
+export function capiSessionOptions(): { inference: SessionInferenceOptions; github: SessionGitHubOptions } {
+    return { inference: { defaultProvider: null }, github: { capi: { enabled: true } } };
 }
 
 const SCHEMA_DOCUMENT_KEYS = new Set(["$ref", "$id", "$schema", "$anchor", "$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor"]);
@@ -230,22 +320,46 @@ export class ByokRequestCompatibility extends CopilotRequestHandler {
     }
 }
 
+/**
+ * Client options for {@link createCopilotClient}. The runtime connection is
+ * not configurable: it is always a spawned stdio child process.
+ */
+export type PilotSwarmCopilotClientOptions = Omit<CopilotClientOptions, "mode" | "runtime"> & {
+    /** Defaults to `"coding-agent"`, the SDK 1.x default capability set. */
+    mode?: CopilotClientMode;
+    /**
+     * The spawned runtime process. A supplied `env` replaces the inherited
+     * environment, so it must carry everything the runtime needs (`PATH`,
+     * and `SystemRoot` on Windows); spread `process.env` to inherit.
+     */
+    runtimeProcess?: ChildProcessRuntimeConnection;
+};
+
 /** Shared by durable sessions and the short-lived title/distillation clients. */
 export function createCopilotClient(
-    options: CopilotClientOptions,
+    options: PilotSwarmCopilotClientOptions,
     provider?: unknown,
     toolCatalog?: ToolCatalogCapability | ToolCatalogPolicyResolver,
 ): CopilotClient {
     if (toolCatalog && !needsByokRequestCompatibility(provider)) {
         throw new Error("toolCatalog requires an OpenAI-compatible Chat Completions provider.");
     }
+    const { mode = "coding-agent", runtimeProcess, models, ...rest } = options;
+    const requestHandler = toolCatalog && needsByokRequestCompatibility(provider)
+        ? new ByokRequestCompatibility(toolCatalog)
+        : undefined;
     return new CopilotClient({
-        ...options,
-        // Do not let ambient COPILOT_SDK_DEFAULT_CONNECTION opt a multi-tenant
-        // worker into the experimental process-global in-process transport.
-        // Stdio uses the pinned SDK runtime and honors COPILOT_CLI_PATH.
-        connection: RuntimeConnection.forStdio(),
-        ...(toolCatalog && needsByokRequestCompatibility(provider) ? { requestHandler: new ByokRequestCompatibility(toolCatalog) } : {}),
+        ...rest,
+        mode,
+        // SDK 2 hosts the runtime in this process by default. A worker keeps it
+        // in a child process: a native crash must not take the worker down,
+        // each client needs its own environment (COPILOT_HOME, credentials),
+        // and the runtime monitor watches that child (issue 329). An explicit
+        // connection also ignores an ambient COPILOT_SDK_DEFAULT_CONNECTION.
+        // The SDK spawns its platform package's runtime unless the runtime's
+        // environment sets COPILOT_CLI_PATH.
+        runtime: RuntimeConnection.forSpawnedStdio(runtimeProcess),
+        ...(models || requestHandler ? { models: { ...models, ...(requestHandler ? { requestHandler } : {}) } } : {}),
     });
 }
 

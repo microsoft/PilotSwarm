@@ -13,11 +13,11 @@
  */
 
 import { parseEpochSnapshotName } from "./session-store.js";
-import { defineTool } from "@github/copilot-sdk";
+import { defineTool } from "@microsoft/copilot-sdk";
 import { execSync } from "node:child_process";
 import type { SessionCatalog } from "./cms.js";
 import type { SessionBlobStore } from "./blob-store.js";
-import type { Tool } from "@github/copilot-sdk";
+import type { Tool } from "@microsoft/copilot-sdk";
 
 /**
  * Create resource manager tools bound to the given dependencies.

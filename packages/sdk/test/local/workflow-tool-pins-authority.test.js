@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
+import { byokSessionOptions } from "../../src/copilot-client.ts";
 import { z } from "zod";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,7 +16,7 @@ describe("FB-032 deployment compatibility", () => {
     it("a fresh pooled CLI does not retain an expired package-call budget", { timeout: 60_000 }, async () => {
         const directory = await mkdtemp(join(tmpdir(), "workflow-cold-pins-"));
         const provider = await createNativeCopilotProvider(() => { throw new Error("Unexpected inference"); });
-        const client = new CopilotClient({ env: { ...process.env, COPILOT_HOME: join(directory, "home") }, logLevel: "error" });
+        const client = new CopilotClient({ mode: "coding-agent", observability: { logLevel: "error" }, runtime: RuntimeConnection.forSpawnedStdio({ env: { ...process.env, COPILOT_HOME: join(directory, "home") } }) });
         const revision = "a".repeat(64);
         let session;
         const source = { id: "fixture-id", packageId: "fixture-id", name: "fixture-tools", source: "published",
@@ -47,7 +48,7 @@ describe("FB-032 deployment compatibility", () => {
         source.tools.set(tool.name, tool);
         try {
             session = await retryWorkflowPackageCheck(tool.name, () => manager._createCopilotSession(client, {
-                model: "gpt-test", provider: { type: "openai", baseUrl: provider.baseUrl, apiKey: "fixture" }, tools: [tool],
+                ...byokSessionOptions({ type: "openai", baseUrl: provider.baseUrl, apiKey: "fixture" }, "gpt-test"), tools: { definitions: [tool] },
             }));
             await session.rpc.tools.initializeAndValidate();
             manager.sessions.set("parent", { getWorkflowToolSession: () => session });
@@ -151,16 +152,16 @@ describe("FB-032 deployment compatibility", () => {
     it("matches real CLI contracts for Zod and parameterless registered tools", { timeout: 60_000 }, async () => {
         const directory = await mkdtemp(join(tmpdir(), "workflow-wire-pins-"));
         const provider = await createNativeCopilotProvider(() => { throw new Error("Unexpected inference"); });
-        const client = new CopilotClient({ env: { ...process.env, COPILOT_HOME: join(directory, "home") }, logLevel: "error" });
+        const client = new CopilotClient({ mode: "coding-agent", observability: { logLevel: "error" }, runtime: RuntimeConnection.forSpawnedStdio({ env: { ...process.env, COPILOT_HOME: join(directory, "home") } }) });
         let session;
         try {
             const tools = [
                 { name: "wire_zod", description: "Fixture", parameters: z.object({ value: z.string() }), handler: async () => "zod" },
                 { name: "wire_empty", description: "Fixture", handler: async () => "empty" },
             ];
-            session = await client.createSession({ model: "gpt-test", provider: {
+            session = await client.createSession({ ...byokSessionOptions({
                 type: "openai", baseUrl: provider.baseUrl, apiKey: "fixture",
-            }, tools });
+            }, "gpt-test"), tools: { definitions: tools } });
             await session.rpc.tools.initializeAndValidate();
             const metadata = await session.rpc.tools.getCurrentMetadata();
             const source = { id: "static:wire", name: "wire", source: "static", revision: "wire",

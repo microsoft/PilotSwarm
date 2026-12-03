@@ -6,6 +6,7 @@ import { SessionManager } from "../../src/session-manager.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const MODEL = "gpt-5.6-terra";
 const BUILTIN_AGENTS = ["explore", "task", "general-purpose", "code-review", "research", "security-review", "rubber-duck", "rem-agent"];
@@ -47,6 +48,15 @@ describe("native delegation policy", () => {
     });
     it("pins sync and the admitted parent model", async () => {
         expect((await invoke(task)).modifiedArgs).toEqual({ ...task, mode: "sync", model: MODEL });
+    });
+    it("accepts the catalog name for an encoded BYOK runtime model and pins the runtime id", async () => {
+        const runtimeId = "m_Z3B0LTUuNA";
+        const hooks = nativeSubagentHooks(runtimeId, undefined, () => true, undefined, undefined, undefined, "gpt-5.4");
+        const result = await hooks.onPreToolUse(
+            { toolName: "task", toolArgs: { ...task, model: "gpt-5.4" }, sessionId: "parent" },
+            { sessionId: "parent" },
+        );
+        expect(result.modifiedArgs).toMatchObject({ mode: "sync", model: runtimeId });
     });
     it("exposes only the two supported swarm profiles and refuses rubber duck", async () => {
         expect(nativeSubagentDefinitions(MODEL).map(agent => agent.name)).toEqual(["swarm-explore", "swarm-task"]);
@@ -346,7 +356,7 @@ describe("worker session assembly", () => {
         manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });
         const created = [];
         manager.client = {
-            createSession: async options => { created.push(options); return new FakeSession(); },
+            createSession: async options => { created.push(flatSessionOptions(options)); return new FakeSession(); },
             start: async () => {},
             rpc: { models: { list: async () => ({ models: [{ id: MODEL }] }) } },
             stop: async () => {},
@@ -396,7 +406,7 @@ describe("worker session assembly", () => {
         manager.setFactStore({ readFacts: async () => ({ count: 0, facts: [] }) });
         const created = [];
         manager.client = {
-            createSession: async options => { created.push(options); return new FakeSession(); },
+            createSession: async options => { created.push(flatSessionOptions(options)); return new FakeSession(); },
             start: async () => {},
             rpc: { models: { list: async () => ({ models: [{ id: MODEL }] }) } },
             stop: async () => {},

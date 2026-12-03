@@ -1,10 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { CopilotClient, RuntimeConnection } from "@github/copilot-sdk";
+import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { createCopilotClient } from "../../src/copilot-client.ts";
+import { byokSessionOptions, createCopilotClient } from "../../src/copilot-client.ts";
 import { pinToolsNeverDefer } from "../../src/tool-pinning.ts";
 import { ModelProviderRegistry, applyReasoningEffortToProviderConfig } from "../../src/model-providers.ts";
 import { attachWorkloadIdentity } from "../../src/wif-credentials.ts";
@@ -42,7 +42,7 @@ async function harness(run, serverOptions) {
     const server = await createCopilotProviderServer(serverOptions);
     const clients = [];
     try {
-        await run({ home, server, clients, options: { useLoggedInUser: false, env: { ...process.env, COPILOT_HOME: home }, logLevel: "error" } });
+        await run({ home, server, clients, options: { github: { useLoggedInUser: false }, runtimeProcess: { env: { ...process.env, COPILOT_HOME: home } }, observability: { logLevel: "error" } } });
     } finally {
         await Promise.all(clients.map(client => client.stop()));
         await server.close();
@@ -63,15 +63,15 @@ describe.concurrent("Copilot provider wire compatibility (real SDK/CLI, syntheti
             clients.push(client);
             const calls = [];
             const tools = largeCatalogTools(async args => { calls.push(args); return args.value; });
-            const config = { provider, tools, streaming: true, onPermissionRequest: () => ({ kind: "approved" }) };
+            const config = { tools: { definitions: tools }, events: { streaming: true }, permissions: { onRequest: () => ({ kind: "approved" }) } };
             let session;
             for (const model of [MODEL, "model-router", MODEL]) {
                 if (session) {
                     const id = session.sessionId;
                     await session.disconnect();
-                    session = await client.resumeSession(id, { ...config, model });
+                    session = await client.resumeSession(id, { ...config, ...byokSessionOptions(provider, model) });
                 } else {
-                    session = await client.createSession({ ...config, model });
+                    session = await client.createSession({ ...config, ...byokSessionOptions(provider, model) });
                 }
                 const requestStart = server.requests.length;
                 expect((await session.sendAndWait({ prompt: "call compat_echo with value violet-739" }, 20_000)).data.content).toContain("violet-739");
@@ -105,21 +105,21 @@ describe.concurrent("Copilot provider wire compatibility (real SDK/CLI, syntheti
             const guarded = [];
             let deny = false;
             const tools = largeCatalogTools(async args => { calls.push(args); return args.value; });
+            const routing = byokSessionOptions(provider, "gpt-5.4");
             const config = {
-                model: "gpt-5.4",
-                provider,
-                streaming,
-                onPermissionRequest: () => ({ kind: "approved" }),
-                hooks: { onPreToolUse: async input => {
+                ...routing,
+                events: { streaming },
+                permissions: { onRequest: () => ({ kind: "approved" }) },
+                hooks: { handlers: { onPreToolUse: async input => {
                     guarded.push({ name: input.toolName, args: input.toolArgs });
                     return deny ? { permissionDecision: "deny", permissionDecisionReason: "Synthetic denial" } : {};
-                } },
-                tools,
+                } } },
+                tools: { definitions: tools },
             };
             let session = await client.createSession(config);
             const status = await client.getStatus();
-            expect(status.version).toBe("1.0.112");
-            expect(status.protocolVersion).toBe(3);
+            expect(status.version).toBe("1.0.116");
+            expect(status.protocolVersion).toBe(4);
             const events = [];
             session.on(event => events.push(event));
             expect((await session.sendAndWait({ prompt: "call compat_echo with value violet-739" }, 20_000)).data.content).toContain("violet-739");
@@ -233,9 +233,10 @@ describe.concurrent("Copilot provider wire compatibility (real SDK/CLI, syntheti
 
     it("the unmodified runtime no longer sends the rejected snippy field", { timeout: 30_000 }, async () => {
         await harness(async ({ server, clients, options }) => {
-            const client = new CopilotClient({ ...options, connection: RuntimeConnection.forStdio() });
+            const { runtimeProcess, ...clientOptions } = options;
+            const client = new CopilotClient({ ...clientOptions, mode: "coding-agent", runtime: RuntimeConnection.forSpawnedStdio(runtimeProcess) });
             clients.push(client);
-            const session = await client.createSession({ model: MODEL, provider: { type: "openai", baseUrl: server.baseUrl + "/v1", apiKey: "synthetic-key" }, onPermissionRequest: () => ({ kind: "approved" }) });
+            const session = await client.createSession({ ...byokSessionOptions({ type: "openai", baseUrl: server.baseUrl + "/v1", apiKey: "synthetic-key" }, MODEL), permissions: { onRequest: () => ({ kind: "approved" }) } });
             const result = await session.sendAndWait({ prompt: "Say hello" }, 20_000);
             expect(result.data.content).toContain("violet-739");
             expect(server.requests.length).toBeGreaterThan(0);
@@ -261,13 +262,14 @@ describe.concurrent("Copilot provider wire compatibility (real SDK/CLI, syntheti
                     const client = createCopilotClient(options, provider);
                     clients.push(client);
                     const toolCalls = [];
-                    const config = { model, provider, streaming, reasoningEffort: "medium", onPermissionRequest: () => ({ kind: "approved" }), tools: [{
+                    const routing = byokSessionOptions(provider, model);
+                    const config = { ...routing, inference: { ...routing.inference, reasoningEffort: "medium" }, events: { streaming }, permissions: { onRequest: () => ({ kind: "approved" }) }, tools: { definitions: [{
                         name: "compat_echo", description: "Echo the supplied value.",
                         parameters: { type: "object", properties: { value: { type: "string" } }, required: ["value"] },
                         handler: async args => { toolCalls.push(args); return args.value; },
-                    }] };
+                    }] } };
                     let session = await client.createSession(config);
-                    expect((await client.getStatus()).version).toBe("1.0.112");
+                    expect((await client.getStatus()).version).toBe("1.0.116");
                     const events = [];
                     session.on(event => events.push(event));
                     const first = await session.sendAndWait({ prompt: "call compat_echo with value violet-739" }, 20_000);

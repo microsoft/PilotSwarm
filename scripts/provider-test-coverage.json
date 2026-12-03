@@ -119,6 +119,7 @@
     "test/local/session-stats.test.js",
     "test/local/session-store-layout.test.js",
     "test/local/set-model-effort-contract.test.js",
+    "test/local/shell-output-coalescing.test.js",
     "test/local/skill-usage.test.js",
     "test/local/snapshot-lineage-jump.test.js",
     "test/local/snapshot-protocol-blob.test.js",

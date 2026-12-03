@@ -507,7 +507,7 @@ This keeps the orchestration payloads minimal and serializable.
 ### 6.1 Copilot SDK (Non-Durable)
 
 ```typescript
-import { CopilotClient, defineTool } from "@github/copilot-sdk";
+import { CopilotClient, defineTool } from "@microsoft/copilot-sdk";
 
 const getWeather = defineTool("get_weather", {
     description: "Get current weather for a city",
@@ -522,13 +522,14 @@ const getWeather = defineTool("get_weather", {
 });
 
 const client = new CopilotClient({
-    githubToken: process.env.GITHUB_TOKEN,  // standard Copilot SDK
+    mode: "coding-agent",
+    github: { token: process.env.GITHUB_TOKEN },  // standard Copilot SDK
 });
 
 const session = await client.createSession({
     model: "claude-sonnet-4",
-    tools: [getWeather],
-    systemMessage: "You are a helpful weather assistant.",
+    tools: { definitions: [getWeather] },
+    systemMessage: { content: "You are a helpful weather assistant." },
 });
 
 session.on("assistant.message", (event) => {
@@ -542,7 +543,7 @@ session.on("tool.execution_start", (event) => {
 const response = await session.sendAndWait({ prompt: "What's the weather in NYC?" });
 console.log("Final:", response?.data.content);
 
-await session.destroy();
+await session.disconnect();
 await client.stop();
 ```
 
@@ -591,7 +592,7 @@ await client.stop();
 ```
 
 **Differences: 3 lines.**
-1. Import from `pilotswarm-sdk` instead of `@github/copilot-sdk`
+1. Import from `pilotswarm-sdk` instead of `@microsoft/copilot-sdk`
 2. Add `apiUrl` pointing at a deployed PilotSwarm portal (the client talks to its [Web API](../api/reference.md))
 3. Add `await client.start()` (explicit client start)
 

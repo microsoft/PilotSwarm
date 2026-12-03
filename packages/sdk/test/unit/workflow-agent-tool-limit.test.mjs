@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { compileWorkflow, parseWorkflowIr, WORKFLOW_AGENT_TOOLS_MAX } from "../../dist/workflow/compiler.js";
 import { describeWorkflowStates } from "../../dist/workflow/runtime.js";
 import { SessionManager, buildBindingFingerprintInput, workflowAgentToolAllowlist, workflowLimitedSdkTools } from "../../dist/session-manager.js";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 const yaml = (tools) => `
 apiVersion: pilotswarm.dev/v1
 kind: Workflow
@@ -130,8 +131,8 @@ function managerFixture(t) {
         return { disconnect: async () => {}, rpc: { tasks: { list: async () => ({ tasks: [] }), cancel: async () => ({ cancelled: true }) } } };
     };
     manager.ensureClient = async () => ({
-        createSession: async config => open(config),
-        resumeSession: async (_id, config) => open(config),
+        createSession: async config => open(flatSessionOptions(config)),
+        resumeSession: async (id, config) => open(flatSessionOptions(config, id)),
         deleteSession: async () => {},
     });
     t.after(async () => {

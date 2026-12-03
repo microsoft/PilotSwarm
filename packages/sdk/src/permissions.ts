@@ -1,4 +1,4 @@
-import type { PermissionRequestResult } from "@github/copilot-sdk";
+import type { PermissionRequestResult } from "@microsoft/copilot-sdk";
 
 type PermissionRequestLike = {
     kind?: string;
