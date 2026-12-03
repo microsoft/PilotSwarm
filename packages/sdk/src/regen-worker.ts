@@ -773,7 +773,9 @@ export async function runRegenDistill(
                 };
             }
             const session: any = await sdk.createSession(sessionOpts);
-            ephemeralSessionId = session.id ?? session.sessionId ?? null;
+            ephemeralSessionId = sdkVersion === "v2"
+                ? (session.id ?? session.sessionId ?? null)
+                : (session.id ?? null);
             if (sdkVersion === "v2" && typeof session.sendAndWait === "function") {
                 try {
                     structuredPackage = await session.sendAndWait({ prompt }, DistillerResponseSchema, DISTILL_TIMEOUT_MS);

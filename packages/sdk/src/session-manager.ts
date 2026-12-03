@@ -22,11 +22,15 @@ import {
     COPILOT_V2_CLIENT_PREFIX,
     buildCopilotV2SessionModelConfig,
     createCopilotClient,
+    isCopilotClientV1,
+    isCopilotClientV2,
     needsByokRequestCompatibility,
     prepareToolsForSdkVersion,
+    selectUtilityModel,
     stopCopilotClient,
     type AnyCopilotClient as CopilotClient,
     type AnyCopilotSession as CopilotSession,
+    type BuiltCopilotSessionModelConfig,
 } from "./copilot-client.js";
 import { resolveCopilotSdkVersion, type CopilotSdkVersion } from "./copilot-sdk-version.js";
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
@@ -525,13 +529,15 @@ const SHARED_WORKSPACE_SUBAGENT_CONTEXT =
     "Shared session workspace: do not switch branches, reset, or mutate git HEAD concurrently with parent.";
 const WORKFLOW_AGENT_STOP_BLOCK_REASON =
     "You have not called complete_workflow_node for this workflow step yet. Call complete_workflow_node with your outcome and output (or error) before finishing.";
+export const V2_SUBAGENT_RESPONSE_MAX_CHARS = 32_768;
+const V2_SUBAGENT_RESPONSE_TRUNCATED_SUFFIX = "\n...[truncated by PilotSwarm v2 subagent response guard]";
 
 function withV2LifecycleHooks(
     hooks: (SessionConfig["hooks"] & Partial<CopilotV2SessionHooks>) | undefined,
     opts: {
         onToolFailure: (payload: { toolCallId?: string; toolName: string; error: string }) => void;
         sharedWorkspace: boolean;
-        workflowAgentUndecided: (() => boolean) | null;
+        shouldBlockWorkflowAgentStop: (() => boolean) | null;
     },
 ): SessionConfig["hooks"] & Partial<CopilotV2SessionHooks> {
     return {
@@ -550,11 +556,19 @@ function withV2LifecycleHooks(
             const merged = [prev?.additionalContext, SHARED_WORKSPACE_SUBAGENT_CONTEXT].filter(Boolean).join("\n");
             return { ...prev, additionalContext: merged };
         },
-        ...(hooks?.onSubagentStop ? {
-            onSubagentStop: async (input, invocation) => hooks.onSubagentStop!(input, invocation),
-        } : {}),
+        onSubagentStop: async (input, invocation) => {
+            const callerResult = await hooks?.onSubagentStop?.(input, invocation);
+            if (callerResult !== undefined) return callerResult;
+            if (typeof input?.response === "string" && input.response.length > V2_SUBAGENT_RESPONSE_MAX_CHARS) {
+                return {
+                    decision: "allow" as const,
+                    modifiedResponse: input.response.slice(0, V2_SUBAGENT_RESPONSE_MAX_CHARS) + V2_SUBAGENT_RESPONSE_TRUNCATED_SUFFIX,
+                };
+            }
+            return undefined;
+        },
         onAgentStop: async (input, invocation) => {
-            if (opts.workflowAgentUndecided?.() === true && !input.stopHookActive) {
+            if (!input.stopHookActive && opts.shouldBlockWorkflowAgentStop?.() === true) {
                 return { decision: "block" as const, reason: WORKFLOW_AGENT_STOP_BLOCK_REASON };
             }
             return await hooks?.onAgentStop?.(input, invocation);
@@ -1264,14 +1278,20 @@ export class SessionManager {
         }
         if (value) {
             this.pinnedClients.add(value);
-            this.clients.set("", value);
-            this.clients.set(BYOK_CLIENT_PREFIX, value);
-            this.clients.set(COPILOT_V2_CLIENT_PREFIX, value);
-            this.clients.set(COPILOT_V2_CLIENT_PREFIX + BYOK_CLIENT_PREFIX, value);
-            if (this.githubToken) this.clients.set(this.githubToken, value);
-            if (this.githubToken) this.clients.set(BYOK_CLIENT_PREFIX + this.githubToken, value);
-            for (const token of providerTokens) this.clients.set(token, value);
-            for (const token of providerTokens) this.clients.set(BYOK_CLIENT_PREFIX + token, value);
+            const isRealV1 = isCopilotClientV1(value) || (value as any)?.connectionConfig?.kind === "stdio";
+            const isRealV2 = isCopilotClientV2(value);
+            if (!isRealV2) {
+                this.clients.set("", value);
+                this.clients.set(BYOK_CLIENT_PREFIX, value);
+                if (this.githubToken) this.clients.set(this.githubToken, value);
+                if (this.githubToken) this.clients.set(BYOK_CLIENT_PREFIX + this.githubToken, value);
+                for (const token of providerTokens) this.clients.set(token, value);
+                for (const token of providerTokens) this.clients.set(BYOK_CLIENT_PREFIX + token, value);
+            }
+            if (!isRealV1) {
+                this.clients.set(COPILOT_V2_CLIENT_PREFIX, value);
+                this.clients.set(COPILOT_V2_CLIENT_PREFIX + BYOK_CLIENT_PREFIX, value);
+            }
         } else {
             this.clients.delete("");
             this.clients.delete(BYOK_CLIENT_PREFIX);
@@ -1328,6 +1348,8 @@ export class SessionManager {
     private sessionClientKeys = new Map<string, string>();
     /** Last resolved Copilot SDK version ("v1" | "v2") per session id. */
     private sessionSdkVersions = new Map<string, CopilotSdkVersion>();
+    /** Last resolved SDK v2 model/auth routing per session id (used by v2 destroy-retry resume). */
+    private sessionModelRoutings = new Map<string, BuiltCopilotSessionModelConfig>();
     private sessionStore: SessionStateStore | null = null;
     /** In-memory configs with non-serializable fields (tools, hooks). */
     private sessionConfigs = new Map<string, ManagedSessionConfig>();
@@ -1922,6 +1944,38 @@ export class SessionManager {
     }
 
     /**
+     * Select a utility-tagged model (e.g. for title summarization or distillation)
+     * from a model list returned by `client.listModels()`.
+     */
+    selectUtilityModelFromList<T extends { id?: string; utility?: boolean }>(
+        models: readonly T[] | null | undefined,
+    ): T | undefined {
+        return selectUtilityModel(models);
+    }
+
+    /**
+     * Resolve a CAPI utility model id via `client.listModels()` and
+     * {@link selectUtilityModel}. Checks any cached catalog first when no
+     * explicit client is supplied.
+     */
+    async resolveCapiUtilityModel(client?: CopilotClient | null): Promise<string | undefined> {
+        if (!client) {
+            for (const cache of this.modelCatalogCaches.values()) {
+                const cached = this.selectUtilityModelFromList(cache.models);
+                if (cached?.id) return cached.id;
+            }
+        }
+        const target = client ?? this.client;
+        if (!target || typeof (target as any).listModels !== "function") return undefined;
+        try {
+            const models = await (target as any).listModels();
+            return this.selectUtilityModelFromList(models as any[])?.id;
+        } catch {
+            return undefined;
+        }
+    }
+
+    /**
      * Resolve the default model's SDK provider config.
      * Used by activities (e.g. summarizeSession) that need a lightweight LLM
      * without requiring a GitHub token.
@@ -2489,6 +2543,8 @@ export class SessionManager {
         // CopilotClient (= which token) it was bound to; the next
         // getOrCreate will re-resolve.
         this.sessionClientKeys.delete(sessionId);
+        this.sessionSdkVersions.delete(sessionId);
+        this.sessionModelRoutings.delete(sessionId);
 
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         if (fs.existsSync(sessionDir)) {
@@ -2529,6 +2585,8 @@ export class SessionManager {
         } catch {}
 
         this.sessionClientKeys.delete(sessionId);
+        this.sessionSdkVersions.delete(sessionId);
+        this.sessionModelRoutings.delete(sessionId);
 
         const sessionDir = path.join(this.sessionStateDir, sessionId);
         if (fs.existsSync(sessionDir)) {
@@ -2708,6 +2766,8 @@ export class SessionManager {
                     }
                     this.sessionLastTouchedAt.delete(sessionId);
                     this.sessionClientKeys.delete(sessionId);
+                    this.sessionSdkVersions.delete(sessionId);
+                    this.sessionModelRoutings.delete(sessionId);
                     this._forgetTurnState(sessionId);
                     this.clearTurnCut(sessionId);
                     reclaimed++;
@@ -3286,6 +3346,11 @@ export class SessionManager {
         leases?.push(this._leaseClient(client));
         this.sessionClientKeys.set(sessionId, desiredClientKey);
         this.sessionSdkVersions.set(sessionId, sdkVersion);
+        if (sdkVersion === "v2" && modelRouting) {
+            this.sessionModelRoutings.set(sessionId, modelRouting);
+        } else {
+            this.sessionModelRoutings.delete(sessionId);
+        }
         const sessionDir = path.join(this.sessionStateDir, sessionId);
 
         // Merge user tools with system tool definitions (wait, ask_user, sub-agent tools)
@@ -3701,7 +3766,20 @@ export class SessionManager {
         // whose handlers are registered per turn. Replace those stubs with the
         // catalog-backed tools, while retaining every other system tool group.
         const systemDeclarations = replaceRuntimeToolDeclarations(systemTools, providerTools);
-        const allTools = assertUniqueRuntimeTools([
+        const effectiveNativeTaskTools = boundAgentCopy?.nativeTaskTools ?? (config as any).nativeTaskTools;
+        const nativeGrantedToolNames = new Set<string>();
+        if (nativeEnabled && effectiveNativeTaskTools) {
+            for (const names of Object.values(effectiveNativeTaskTools)) {
+                for (const name of (names as string[] | undefined) ?? []) {
+                    if (typeof name === "string" && !name.includes("/")) nativeGrantedToolNames.add(name);
+                }
+            }
+        }
+        const computedSubagentOnlyTools = new Set<string>(config.subagentOnlyTools ?? []);
+        const rootRestrictedToolNames = Array.isArray(effectiveSerializableConfig.toolNames)
+            ? new Set(effectiveSerializableConfig.toolNames)
+            : null;
+        const baseAllTools = assertUniqueRuntimeTools([
             ...persistentSessionTools.filter((t: any) => !SYSTEM_TOOL_NAMES.has(t.name)),
             ...unlessService(systemDeclarations),
             ...unlessService(subAgentTools),
@@ -3712,9 +3790,42 @@ export class SessionManager {
             ...unlessService(motdTools),
             ...unlessService(decideTools),
         ].filter(tool => !options?.workflowTools || !isWorkflowControlTool(tool.name)));
-        config.tools = persistentSessionTools;
-        const nativeTaskAccess = nativeEnabled && boundAgentCopy?.nativeTaskTools
-            ? new NativeTaskAccess(boundAgentCopy.nativeTaskTools, allTools,
+        const existingToolNames = new Set(baseAllTools.map((t: any) => t.name));
+        const extraSubagentOnlyTools: Tool<any>[] = [];
+        if (nativeEnabled && nativeGrantedToolNames.size > 0) {
+            for (const tool of baseAllTools) {
+                if (!nativeGrantedToolNames.has(tool.name)) continue;
+                if ((tool as any).exposure === "explicit"
+                    || (rootRestrictedToolNames && !rootRestrictedToolNames.has(tool.name))) {
+                    computedSubagentOnlyTools.add(tool.name);
+                }
+            }
+            if (sdkVersion === "v2") {
+                const packageTools = boundAgentCopy?.packageId
+                    ? this.packageToolRegistry?.get(boundAgentCopy.packageId)
+                    : undefined;
+                for (const name of nativeGrantedToolNames) {
+                    if (existingToolNames.has(name) || SYSTEM_TOOL_NAMES.has(name)) continue;
+                    const staticTool = this.staticToolNames?.has(name) ? this.toolRegistry.get(name) : undefined;
+                    const packageTool = packageTools?.get(name);
+                    if (!staticTool && !packageTool && this.packageToolNames.has(name)) continue;
+                    const candidate = staticTool ?? packageTool ?? this.toolRegistry.get(name);
+                    if (!candidate) continue;
+                    if (options?.workflowTools && isWorkflowControlTool(candidate.name)) continue;
+                    extraSubagentOnlyTools.push({ ...candidate, exposure: "explicit" as const } as Tool<any>);
+                    existingToolNames.add(name);
+                    computedSubagentOnlyTools.add(name);
+                }
+            }
+        }
+        const allTools = extraSubagentOnlyTools.length > 0
+            ? assertUniqueRuntimeTools([...baseAllTools, ...extraSubagentOnlyTools])
+            : baseAllTools;
+        config.tools = extraSubagentOnlyTools.length > 0
+            ? [...persistentSessionTools, ...extraSubagentOnlyTools]
+            : persistentSessionTools;
+        const nativeTaskAccess = nativeEnabled && effectiveNativeTaskTools
+            ? new NativeTaskAccess(effectiveNativeTaskTools, allTools,
                 new Set([...systemTools, ...subAgentTools, ...factTools, ...inspectTools, ...graphTools, ...providerTools, ...featureTools, ...motdTools,
                     ...decideTools].map(t => t.name).concat(DECIDE_TOOL_NAME)),
                 effectiveMcpServers)
@@ -3833,7 +3944,7 @@ export class SessionManager {
         const bindingChanged = this.sessionBindingFingerprints.has(sessionId)
             && this.sessionBindingFingerprints.get(sessionId) !== bindingFingerprint;
 
-        const subagentOnlySet = config.subagentOnlyTools?.length ? new Set(config.subagentOnlyTools) : undefined;
+        const subagentOnlySet = computedSubagentOnlyTools.size > 0 ? computedSubagentOnlyTools : undefined;
         const rawSessionTools = pinToolsNeverDefer(nativeEnabled
             ? guardNativeExternalTools(workflowLimitedSdkTools(allTools, agentToolAllowlist), sessionId, nativeTaskAccess)
             : workflowLimitedSdkTools(allTools, agentToolAllowlist));
@@ -3959,8 +4070,8 @@ export class SessionManager {
                         this.sessions.get(sessionId)?.emitDiagnosticEvent("tool.execution_failure_hook", payload);
                     },
                     sharedWorkspace: Boolean(workspaceAttach),
-                    workflowAgentUndecided: config.workflowAgentChild === true
-                        ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() !== true
+                    shouldBlockWorkflowAgentStop: config.workflowAgentChild === true
+                        ? () => this.sessions.get(sessionId)?.shouldBlockWorkflowAgentStop() === true
                         : null,
                 })
                 : baseComposedHooks,
@@ -4277,6 +4388,8 @@ export class SessionManager {
         this.workflowParentAgentTools.delete(sessionId);
         this.sessionAgentCopies.delete(sessionId);
         this.sessionBindingFingerprints.delete(sessionId);
+        this.sessionSdkVersions.delete(sessionId);
+        this.sessionModelRoutings.delete(sessionId);
         if (readWorkflowToolBinding(this.sessionConfigs.get(sessionId)?.toolGrant)?.inMemory) {
             this.sessionConfigs.delete(sessionId);
         }
@@ -4464,6 +4577,8 @@ export class SessionManager {
 
         // Phase 1: Destroy the in-memory session (with retries). Its background
         // shells outlive disconnect() and the runtime, so stop them first (#331).
+        const dehydrateSdkVersion = this.sessionSdkVersions.get(sessionId) ?? "v1";
+        const dehydrateModelRouting = this.sessionModelRoutings.get(sessionId);
         await this._cancelSessionShells(sessionId, this.sessions.get(sessionId), "a dehydrate");
         for (let attempt = 1; attempt <= DESTROY_MAX_RETRIES; attempt++) {
             const session = this.sessions.get(sessionId);
@@ -4493,16 +4608,28 @@ export class SessionManager {
                             releaseClient = leased.release;
                             const client = leased.client;
                             const config = this.sessionConfigs.get(sessionId) ?? {};
-                            const retrySdkVersion = this.sessionSdkVersions.get(sessionId) ?? "v1";
+                            const retrySdkVersion = dehydrateSdkVersion;
                             const retryTools = prepareToolsForSdkVersion(
                                 [...ManagedSession.systemToolDefs({ sdkVersion: retrySdkVersion }), ...ManagedSession.subAgentToolDefs()],
                                 retrySdkVersion,
                             );
+                            const cachedToken = this.githubToken || undefined;
+                            const retryGithub = dehydrateModelRouting?.github ?? {
+                                capi: { enabled: true },
+                                ...(cachedToken ? { token: cachedToken } : {}),
+                            };
                             const copilotSession = await this._resumeCopilotSession(
                                 client,
                                 sessionId,
                                 retrySdkVersion === "v2"
-                                    ? { tools: { definitions: retryTools }, permissions: { onRequest: approvePermissionForSession } }
+                                    ? {
+                                        ...(dehydrateModelRouting?.model ? { model: dehydrateModelRouting.model } : {}),
+                                        github: retryGithub,
+                                        ...(dehydrateModelRouting?.inference ? { inference: dehydrateModelRouting.inference } : {}),
+                                        suppressResumeEvent: true,
+                                        tools: { definitions: retryTools },
+                                        permissions: { onRequest: approvePermissionForSession },
+                                    }
                                     : { tools: retryTools, onPermissionRequest: approvePermissionForSession },
                                 retrySdkVersion,
                             );
@@ -5141,6 +5268,8 @@ export class SessionManager {
         this.workflowSnapshots.clear();
         this.promptSectionDigests.clear();
         this.sessionClientKeys.clear();
+        this.sessionSdkVersions.clear();
+        this.sessionModelRoutings.clear();
         // Tool shells run in their own session and outlive client.stop() (#331). A cancel here would end a running
         // turn's tool call before the stop does, and its model run would go on to another step (M3b). So shutdown
         // only lists each warm session's shells here, with one short deadline, and kills them after the stop.

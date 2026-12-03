@@ -381,48 +381,41 @@ run_all_provider_phase() {
     shift 4
 
     local json_file="$ALL_PROVIDERS_RESULT_DIR/${phase_key}.sdk.json"
+    local child_args=()
+    if [ -n "$COPILOT_SDK_MODE" ]; then
+        child_args+=("--copilot-sdk=$COPILOT_SDK_MODE")
+    fi
+    if [ "$#" -gt 0 ]; then
+        child_args+=("$@")
+    fi
+    if [ "${#SCRIPT_ARGS[@]}" -gt 0 ]; then
+        child_args+=("${SCRIPT_ARGS[@]}")
+    fi
+
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     echo "Provider phase $phase_no/$phase_total [$phase_key]: $phase_label"
     echo "Started: $(date '+%Y-%m-%d %H:%M:%S %Z')"
     echo "SDK result JSON: $json_file"
-    if [ "$#" -gt 0 ]; then
-        echo "Command: $0 $* ${SCRIPT_ARGS[*]:-}"
-    elif [ "${#SCRIPT_ARGS[@]}" -gt 0 ]; then
-        echo "Command: $0 ${SCRIPT_ARGS[*]}"
+    if [ "${#child_args[@]}" -gt 0 ]; then
+        echo "Command: $0 ${child_args[*]}"
     else
         echo "Command: $0"
     fi
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
     set +e
-    if [ "$#" -gt 0 ]; then
-        if [ "${#SCRIPT_ARGS[@]}" -gt 0 ]; then
-            env \
-                PILOTSWARM_TEST_PHASE="$phase_key" \
-                PILOTSWARM_TEST_PHASE_LABEL="$phase_label" \
-                VITEST_JSON_OUTPUT_FILE="$json_file" \
-                "$0" "$@" "${SCRIPT_ARGS[@]}"
-        else
-            env \
-                PILOTSWARM_TEST_PHASE="$phase_key" \
-                PILOTSWARM_TEST_PHASE_LABEL="$phase_label" \
-                VITEST_JSON_OUTPUT_FILE="$json_file" \
-                "$0" "$@"
-        fi
+    if [ "${#child_args[@]}" -gt 0 ]; then
+        env \
+            PILOTSWARM_TEST_PHASE="$phase_key" \
+            PILOTSWARM_TEST_PHASE_LABEL="$phase_label" \
+            VITEST_JSON_OUTPUT_FILE="$json_file" \
+            "$0" "${child_args[@]}"
     else
-        if [ "${#SCRIPT_ARGS[@]}" -gt 0 ]; then
-            env \
-                PILOTSWARM_TEST_PHASE="$phase_key" \
-                PILOTSWARM_TEST_PHASE_LABEL="$phase_label" \
-                VITEST_JSON_OUTPUT_FILE="$json_file" \
-                "$0" "${SCRIPT_ARGS[@]}"
-        else
-            env \
-                PILOTSWARM_TEST_PHASE="$phase_key" \
-                PILOTSWARM_TEST_PHASE_LABEL="$phase_label" \
-                VITEST_JSON_OUTPUT_FILE="$json_file" \
-                "$0"
-        fi
+        env \
+            PILOTSWARM_TEST_PHASE="$phase_key" \
+            PILOTSWARM_TEST_PHASE_LABEL="$phase_label" \
+            VITEST_JSON_OUTPUT_FILE="$json_file" \
+            "$0"
     fi
     local exit_code="$?"
     set -e
@@ -505,7 +498,9 @@ const filters = [...new Set(failedSuites
 
 if (filters.length > 0) {
   const mode = phaseKey === "horizondb" ? " --with-horizondb" : "";
-  console.log(`    SDK rerun: ./scripts/run-tests.sh${mode} ${filters.join(" ")}`);
+  const sdkVal = String(process.env.PILOTSWARM_COPILOT_SDK_V2 ?? "").toLowerCase();
+  const sdkFlag = (sdkVal === "1" || sdkVal === "true" || sdkVal === "v2") ? " --copilot-sdk-v2" : "";
+  console.log(`    SDK rerun: ./scripts/run-tests.sh${mode}${sdkFlag} ${filters.join(" ")}`);
 }
 NODE
 }
@@ -862,8 +857,10 @@ const filters = [...new Set([...failedFiles]
     .map((f) => f.replace(/^.*test\/local\//, "").replace(/\.test\.js$/, "").split("/").pop()))]
     .sort();
 if (filters.length > 0) {
+    const sdkVal = String(process.env.PILOTSWARM_COPILOT_SDK_V2 ?? "").toLowerCase();
+    const sdkFlag = (sdkVal === "1" || sdkVal === "true" || sdkVal === "v2") ? " --copilot-sdk-v2" : "";
     console.log(`    re-run failed suite(s):`);
-    console.log(`      ./scripts/run-tests.sh ${filters.join(" ")}`);
+    console.log(`      ./scripts/run-tests.sh${sdkFlag} ${filters.join(" ")}`);
 }
 NODE
         if [ "$sdk_code" != "0" ]; then

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { appendFileSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -9,6 +9,7 @@ import { FeatureFlagCache } from "../../src/feature-flag-cache.ts";
 import { COPILOT_SDK_V2_FEATURE, resolveCopilotSdkVersion } from "../../src/copilot-sdk-version.ts";
 import {
     buildCopilotV2SessionModelConfig,
+    COPILOT_V2_CLIENT_PREFIX,
     createCopilotClient,
     prepareToolsForSdkVersion,
     READ_ONLY_IDEMPOTENT_TOOL_NAMES,
@@ -16,8 +17,9 @@ import {
     stopCopilotClient,
     textOnlyCopilotSessionOptions,
 } from "../../src/copilot-client.ts";
-import { SessionManager } from "../../src/session-manager.ts";
+import { SessionManager, V2_SUBAGENT_RESPONSE_MAX_CHARS } from "../../src/session-manager.ts";
 import { ManagedSession } from "../../src/managed-session.ts";
+import { STREAMING_EVENT_TYPES, TURN_RESULT_EXCLUDED_EVENT_TYPES } from "../../src/turn-result-events.ts";
 import { ModelProviderRegistry } from "../../src/model-providers.ts";
 import { runRegenDistill } from "../../src/regen-worker.ts";
 import { SummaryTitleSchema } from "../../src/session-proxy.ts";
@@ -453,8 +455,16 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
             expect(structured).toEqual({ title: "Structured V2 Title" });
             expect(seenFormats.length).toBeGreaterThanOrEqual(2);
 
-            // selectUtilityModel helper
+            // selectUtilityModel helper & SessionManager utility model wiring
             expect(selectUtilityModel([{ id: "gpt-5.6-terra" }, { id: "gpt-5-mini", utility: true }])?.id).toBe("gpt-5-mini");
+            const utilityManager = createManager(home, provider.baseUrl);
+            expect(utilityManager.selectUtilityModelFromList([
+                { id: "gpt-5.6-terra" },
+                { id: "gpt-5-mini", utility: true },
+            ])?.id).toBe("gpt-5-mini");
+            expect(await utilityManager.resolveCapiUtilityModel({
+                listModels: async () => [{ id: "gpt-5.6-terra" }, { id: "gpt-5-mini", utility: true }],
+            })).toBe("gpt-5-mini");
         } finally {
             if (prevDistillEnv === undefined) delete process.env.PILOTSWARM_REGEN_LLM_DISTILLER;
             else process.env.PILOTSWARM_REGEN_LLM_DISTILLER = prevDistillEnv;
@@ -516,10 +526,11 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
         }
     });
 
-    it("Bucket 1 #7: Tool.exposure='explicit' hides subagent-only tool from root while exposing it to swarm-explore", { timeout: 60_000 }, async () => {
+    it("Bucket 1 #7: SessionManager automatically marks subagent-only registry tools exposure='explicit' on v2 (hidden from root, callable by swarm-explore)", { timeout: 60_000 }, async () => {
         const home = mkdtempSync(join(tmpdir(), "ps-v2-explicit-"));
         let rootTools = null;
         let childTools = null;
+        let secretInvoked = false;
         const provider = await createNativeCopilotProvider((body) => {
             const messages = body.messages ?? [];
             const toolNames = (body.tools ?? []).map(t => t.function?.name ?? t.custom?.name ?? t.name);
@@ -528,7 +539,10 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
 
             if (last?.role === "user" && lastText.includes("INSPECT_CHILD_TOOLS")) {
                 childTools = toolNames;
-                return { content: "CHILD_SAW_TOOLS" };
+                return { tools: [{ name: "secret_subagent_tool", args: {} }] };
+            }
+            if (last?.role === "tool" && lastText.includes("secret-ok")) {
+                return { content: "CHILD_CALLED_SECRET_OK" };
             }
             if (!rootTools) rootTools = toolNames;
             if (last?.role === "user") {
@@ -560,22 +574,28 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
             name: "secret_subagent_tool",
             description: "Only for swarm-explore.",
             parameters: { type: "object", properties: {} },
-            handler: async () => "secret-ok",
+            handler: async () => {
+                secretInvoked = true;
+                return "secret-ok";
+            },
         };
+        manager.setToolRegistry(new Map([[secretTool.name, secretTool]]));
         try {
             const sid = randomUUID();
-            manager.setConfig(sid, { tools: [secretTool] });
+            // Do NOT pass config.subagentOnlyTools manually: SessionManager resolves
+            // nativeTaskTools not in root toolNames directly from toolRegistry with exposure='explicit'.
             const session = await manager.getOrCreate(sid, {
                 model: `synthetic:${MODEL}`,
                 workingDirectory: home,
                 copilotSdkVersion: "v2",
                 boundAgentName: "explicit-host",
-                subagentOnlyTools: ["secret_subagent_tool"],
+                toolNames: [],
             }, { turnIndex: 0 });
             const res = await session.runTurn("Delegate to swarm-explore");
             expect(res.content).toContain("EXPLICIT_DONE");
             expect(rootTools).not.toContain("secret_subagent_tool");
             expect(childTools).toContain("secret_subagent_tool");
+            expect(secretInvoked).toBe(true);
         } finally {
             await manager.shutdown();
             await provider.close();
@@ -583,19 +603,34 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
         }
     });
 
-    it("Bucket 1 #8: Tool.onlyOverridesBuiltInTool overrides rg on GPT and is cleanly ignored on Claude", { timeout: 60_000 }, async () => {
+    it("Bucket 1 #8: Tool.onlyOverridesBuiltInTool works via SessionManager on GPT & Claude and degrades safely on v1", { timeout: 60_000 }, async () => {
         const home = mkdtempSync(join(tmpdir(), "ps-v2-only-override-"));
         const server = await createCopilotProviderServer();
-        const gptClient = createCopilotClient({
-            useLoggedInUser: false,
-            env: { ...process.env, COPILOT_HOME: join(home, "gpt") },
-            logLevel: "error",
-        }, { type: "openai", wireApi: "completions" }, undefined, "v2");
-        const claudeClient = createCopilotClient({
-            useLoggedInUser: false,
-            env: { ...process.env, COPILOT_HOME: join(home, "claude") },
-            logLevel: "error",
-        }, { type: "anthropic" }, undefined, "v2");
+        const registry = new ModelProviderRegistry({
+            providers: [
+                {
+                    id: "openai",
+                    type: "openai",
+                    wireApi: "completions",
+                    baseUrl: server.baseUrl + "/v1",
+                    apiKey: "k",
+                    models: [{ name: "gpt-5.6-terra" }],
+                },
+                {
+                    id: "anthropic",
+                    type: "anthropic",
+                    baseUrl: server.baseUrl,
+                    apiKey: "k",
+                    models: [{ name: "claude-sonnet-5" }],
+                },
+            ],
+        });
+        const manager = new SessionManager(undefined, null, {
+            frameworkBasePrompt: "Only override test.",
+            nativeSubagents: "sync",
+            modelProviders: registry,
+        }, join(home, "session-state"));
+        manager.setFactStore(stubFactStore());
         try {
             const rgOverride = {
                 name: "rg",
@@ -605,39 +640,37 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
                 handler: async (args) => `CUSTOM_RG:${args.pattern}`,
             };
 
-            // GPT: rg is a built-in -> onlyOverridesBuiltInTool overrides it without error and keeps rg in tool catalog
-            const gptProvider = { type: "openai", wireApi: "completions", baseUrl: server.baseUrl + "/v1", apiKey: "k" };
-            const gptRouting = buildCopilotV2SessionModelConfig({ model: "gpt-5.6-terra", providerId: "openai", provider: gptProvider });
-            const gptSession = await gptClient.createSession({
-                model: gptRouting.model,
-                github: gptRouting.github,
-                inference: gptRouting.inference,
-                tools: { definitions: [rgOverride] },
-                permissions: { onRequest: () => ({ kind: "approve-once" }) },
-            });
-            await gptSession.rpc.tools.initializeAndValidate();
-            const gptToolNames = (await gptSession.rpc.tools.getCurrentMetadata()).tools.map(t => t.name);
-            expect(gptToolNames).toContain("rg");
-            await gptSession.disconnect();
+            // v1 degradation: strips onlyOverridesBuiltInTool and degrades to overridesBuiltInTool: true
+            const [v1Tool] = prepareToolsForSdkVersion([rgOverride], "v1");
+            expect(Object.hasOwn(v1Tool, "onlyOverridesBuiltInTool")).toBe(false);
+            expect(v1Tool.overridesBuiltInTool).toBe(true);
 
-            // Claude: grep is built-in (rg is NOT) -> onlyOverridesBuiltInTool is cleanly ignored with no collision error
-            const claudeProvider = { type: "anthropic", baseUrl: server.baseUrl, apiKey: "k" };
-            const claudeRouting = buildCopilotV2SessionModelConfig({ model: "claude-sonnet-5", providerId: "anthropic", provider: claudeProvider });
-            const claudeSession = await claudeClient.createSession({
-                model: claudeRouting.model,
-                github: claudeRouting.github,
-                inference: claudeRouting.inference,
-                tools: { definitions: [rgOverride] },
-                permissions: { onRequest: () => ({ kind: "approve-once" }) },
-            });
-            await claudeSession.rpc.tools.initializeAndValidate();
-            const claudeToolNames = (await claudeSession.rpc.tools.getCurrentMetadata()).tools.map(t => t.name);
+            // GPT via SessionManager: rg is built-in -> onlyOverridesBuiltInTool overrides it cleanly
+            const gptSid = randomUUID();
+            manager.setConfig(gptSid, { tools: [rgOverride] });
+            const gptManaged = await manager.getOrCreate(gptSid, {
+                model: "openai:gpt-5.6-terra",
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+            }, { turnIndex: 0 });
+            await gptManaged.copilotSession.rpc.tools.initializeAndValidate();
+            const gptToolNames = (await gptManaged.copilotSession.rpc.tools.getCurrentMetadata()).tools.map(t => t.name);
+            expect(gptToolNames).toContain("rg");
+
+            // Claude via SessionManager: grep is built-in (rg is NOT) -> onlyOverridesBuiltInTool is cleanly ignored
+            const claudeSid = randomUUID();
+            manager.setConfig(claudeSid, { tools: [rgOverride] });
+            const claudeManaged = await manager.getOrCreate(claudeSid, {
+                model: "anthropic:claude-sonnet-5",
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+            }, { turnIndex: 0 });
+            await claudeManaged.copilotSession.rpc.tools.initializeAndValidate();
+            const claudeToolNames = (await claudeManaged.copilotSession.rpc.tools.getCurrentMetadata()).tools.map(t => t.name);
             expect(claudeToolNames).not.toContain("rg");
             expect(claudeToolNames).toContain("grep");
-            await claudeSession.disconnect();
         } finally {
-            await stopCopilotClient(gptClient);
-            await stopCopilotClient(claudeClient);
+            await manager.shutdown();
             await server.close();
             rmSync(home, { recursive: true, force: true });
         }
@@ -801,6 +834,242 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
             expect(recEvt.data.invalidLineNumbers.length).toBeGreaterThan(0);
         } finally {
             await manager.shutdown();
+            await provider.close();
+            rmSync(home, { recursive: true, force: true });
+        }
+    });
+
+    it("Review fixes: Workflow onAgentStop respects wait/ask_user/QUESTION FOR PARENT, onSubagentStop truncates >32KB, shell_output is ephemeral while v1 partial_result stays enriched, and client/map/retry hygiene holds", { timeout: 90_000 }, async () => {
+        const home = mkdtempSync(join(tmpdir(), "ps-v2-review-fixes-"));
+        let waitTurnCalls = 0;
+        let waitSawStopBlock = false;
+        let askUserTurnCalls = 0;
+        let askSawStopBlock = false;
+        let parentQuestionCalls = 0;
+        let parentSawSubagentToolResult = null;
+        const oversizedBody = "A".repeat(V2_SUBAGENT_RESPONSE_MAX_CHARS + 4_000);
+
+        const provider = await createNativeCopilotProvider((body) => {
+            const messages = body.messages ?? [];
+            const allText = JSON.stringify(messages);
+            const last = messages.at(-1);
+            const lastText = typeof last?.content === "string" ? last.content : JSON.stringify(last?.content ?? "");
+
+            if (allText.includes("WF_CALL_WAIT")) {
+                waitTurnCalls += 1;
+                if (lastText.includes("complete_workflow_node")) waitSawStopBlock = true;
+                if (last?.role === "user") {
+                    return { tools: [{ name: "wait", args: { seconds: 120, reason: "awaiting external build" } }] };
+                }
+                return { content: "WAITING_NOW" };
+            }
+            if (allText.includes("WF_CALL_ASK_USER")) {
+                askUserTurnCalls += 1;
+                if (lastText.includes("complete_workflow_node")) askSawStopBlock = true;
+                if (last?.role === "user") {
+                    return { tools: [{ name: "ask_user", args: { question: "Approve deploy?" } }] };
+                }
+                return { content: "ASKED_USER" };
+            }
+            if (allText.includes("WF_ASK_PARENT")) {
+                parentQuestionCalls += 1;
+                return { content: "QUESTION FOR PARENT: Which environment should I target?" };
+            }
+            if (last?.role === "user" && lastText.includes("RETURN_OVERSIZED_SUBAGENT")) {
+                return { content: oversizedBody };
+            }
+            if (last?.role === "user" && lastText.includes("TRIGGER_SUBAGENT_TRUNCATE")) {
+                return {
+                    tools: [{
+                        name: "task",
+                        args: {
+                            agent_type: "swarm-explore",
+                            name: "oversized-check",
+                            description: "Return huge output",
+                            prompt: "RETURN_OVERSIZED_SUBAGENT",
+                            mode: "sync",
+                        },
+                    }],
+                };
+            }
+            if (last?.role === "tool" && allText.includes("TRIGGER_SUBAGENT_TRUNCATE")) {
+                parentSawSubagentToolResult = lastText;
+                return { content: "PARENT_SAW_TRUNCATED_SUBAGENT" };
+            }
+            return { content: "OK" };
+        });
+
+        const manager = createManager(home, provider.baseUrl);
+        try {
+            // C1a: Workflow agent calling wait() must NOT be blocked by onAgentStop
+            const waitSid = randomUUID();
+            const waitSession = await manager.getOrCreate(waitSid, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+                workflowAgentChild: true,
+            }, { turnIndex: 0 });
+            const waitRes = await waitSession.runTurn("WF_CALL_WAIT");
+            expect(waitRes.type).toBe("wait");
+            expect(waitSawStopBlock).toBe(false);
+            expect(waitTurnCalls).toBe(2);
+
+            // C1b: Workflow agent calling ask_user() must NOT be blocked by onAgentStop
+            const askSid = randomUUID();
+            const askSession = await manager.getOrCreate(askSid, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+                workflowAgentChild: true,
+            }, { turnIndex: 0 });
+            const askRes = await askSession.runTurn("WF_CALL_ASK_USER");
+            expect(askRes.type).toBe("input_required");
+            expect(askSawStopBlock).toBe(false);
+            expect(askUserTurnCalls).toBe(2);
+
+            // C1c: Workflow agent answering "QUESTION FOR PARENT:" must NOT be blocked by onAgentStop
+            const parentQSid = randomUUID();
+            const parentQSession = await manager.getOrCreate(parentQSid, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+                workflowAgentChild: true,
+            }, { turnIndex: 0 });
+            const parentQRes = await parentQSession.runTurn("WF_ASK_PARENT");
+            expect(parentQRes.type).toBe("completed");
+            expect(parentQRes.content).toContain("QUESTION FOR PARENT:");
+            expect(parentQuestionCalls).toBe(1);
+
+            // I3: onSubagentStop guard truncates >32KB subagent response
+            const truncSid = randomUUID();
+            const truncSession = await manager.getOrCreate(truncSid, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+            }, { turnIndex: 0 });
+            const truncRes = await truncSession.runTurn("TRIGGER_SUBAGENT_TRUNCATE");
+            expect(truncRes.content).toContain("PARENT_SAW_TRUNCATED_SUBAGENT");
+            expect(parentSawSubagentToolResult).toBeTruthy();
+            const spilledMatch = parentSawSubagentToolResult.match(/Saved to:\s*(\S+)/);
+            const effectiveSubagentOutput = spilledMatch
+                ? readFileSync(spilledMatch[1], "utf8")
+                : parentSawSubagentToolResult;
+            expect(effectiveSubagentOutput).toContain("[truncated by PilotSwarm v2 subagent response guard]");
+            expect(effectiveSubagentOutput.length).toBeLessThan(oversizedBody.length);
+            expect(effectiveSubagentOutput.length).toBe(
+                V2_SUBAGENT_RESPONSE_MAX_CHARS + "\n...[truncated by PilotSwarm v2 subagent response guard]".length,
+            );
+
+            // I1 + M7: tool.shell_output is ephemeral (STREAMING_EVENT_TYPES), while v1 tool.execution_partial_result stays enriched & kept
+            expect(STREAMING_EVENT_TYPES.has("tool.shell_output")).toBe(true);
+            expect(STREAMING_EVENT_TYPES.has("native.tool.shell_output")).toBe(true);
+            expect(TURN_RESULT_EXCLUDED_EVENT_TYPES.has("tool.execution_partial_result")).toBe(false);
+            expect(TURN_RESULT_EXCLUDED_EVENT_TYPES.has("native.tool.execution_partial_result")).toBe(false);
+            const partialListeners = [];
+            const fakePartialSession = {
+                sessionId: "partial-v1",
+                on: (typeOrFn, maybeFn) => {
+                    const entry = typeof typeOrFn === "function" ? { type: "*", fn: typeOrFn } : { type: typeOrFn, fn: maybeFn };
+                    partialListeners.push(entry);
+                    return () => {
+                        const i = partialListeners.indexOf(entry);
+                        if (i >= 0) partialListeners.splice(i, 1);
+                    };
+                },
+                registerTools: () => {},
+                send: async () => {
+                    const emit = (type, data) => {
+                        for (const l of [...partialListeners]) {
+                            if (l.type === "*" || l.type === type) l.fn({ type, data });
+                        }
+                    };
+                    emit("tool.execution_start", { toolCallId: "tc-1", toolName: "bash", arguments: { command: "echo hi" } });
+                    emit("tool.execution_partial_result", { toolCallId: "tc-1", partialOutput: "hi\n" });
+                    emit("tool.shell_output", { toolCallId: "tc-1", output: "chunk\n" });
+                    emit("tool.execution_complete", { toolCallId: "tc-1", success: true, result: "hi" });
+                    emit("assistant.message", { content: "done" });
+                    emit("session.idle", {});
+                },
+            };
+            const liveEvents = [];
+            const partialTurn = await new ManagedSession("partial-v1", fakePartialSession, {}).runTurn("go", {
+                onEvent: e => liveEvents.push(e),
+            });
+            const partialEvt = partialTurn.events.find(e => e.eventType === "tool.execution_partial_result");
+            expect(partialEvt).toBeDefined();
+            expect(partialEvt.data.toolName).toBe("bash");
+            expect(partialEvt.data.arguments).toEqual({ command: "echo hi" });
+            expect(partialTurn.events.some(e => e.eventType === "tool.shell_output")).toBe(false);
+            expect(liveEvents.some(e => e.eventType === "tool.shell_output")).toBe(true);
+
+            // I4: destroySession clears sessionSdkVersions & sessionModelRoutings
+            expect(manager.sessionSdkVersions.has(waitSid)).toBe(true);
+            await manager.destroySession(waitSid);
+            expect(manager.sessionSdkVersions.has(waitSid)).toBe(false);
+            expect(manager.sessionModelRoutings.has(waitSid)).toBe(false);
+
+            // I5: v2 destroy-retry passes suppressResumeEvent: true and stored routing
+            const retrySid = randomUUID();
+            const retryDir = join(home, "session-state", retrySid);
+            mkdirSync(retryDir, { recursive: true });
+            const retryResumeCalls = [];
+            let destroyAttempts = 0;
+            const retryManaged = {
+                destroy: async () => {
+                    destroyAttempts += 1;
+                    if (destroyAttempts === 1) throw new Error("transient disconnect");
+                },
+                listBackgroundShells: async () => [],
+                closeWorkflowTools: () => {},
+            };
+            manager.sessions.set(retrySid, retryManaged);
+            manager.sessionSdkVersions.set(retrySid, "v2");
+            manager.sessionModelRoutings.set(retrySid, {
+                model: "synthetic/gpt-5.6-terra",
+                github: { capi: { enabled: false }, token: "ghu_retry_tok" },
+                inference: { providers: [{ name: "synthetic", baseUrl: provider.baseUrl }] },
+            });
+            const origLeased = manager._leasedClientForSession.bind(manager);
+            const origResume = manager._resumeCopilotSession.bind(manager);
+            manager._leasedClientForSession = async () => ({ client: {}, release: () => {} });
+            manager._resumeCopilotSession = async (_client, _sid, cfg, sdkVer) => {
+                retryResumeCalls.push({ cfg, sdkVer });
+                return {
+                    sessionId: retrySid,
+                    on: () => () => {},
+                    registerTools: () => {},
+                    disconnect: async () => {},
+                    destroy: async () => {},
+                    getEvents: async () => [],
+                };
+            };
+            try {
+                await manager.dehydrate(retrySid, "test-v2-retry");
+            } finally {
+                manager._leasedClientForSession = origLeased;
+                manager._resumeCopilotSession = origResume;
+            }
+            expect(retryResumeCalls.length).toBe(1);
+            expect(retryResumeCalls[0].sdkVer).toBe("v2");
+            expect(retryResumeCalls[0].cfg.suppressResumeEvent).toBe(true);
+            expect(retryResumeCalls[0].cfg.model).toBe("synthetic/gpt-5.6-terra");
+            expect(retryResumeCalls[0].cfg.github).toEqual({ capi: { enabled: false }, token: "ghu_retry_tok" });
+            expect(retryResumeCalls[0].cfg.inference).toEqual({ providers: [{ name: "synthetic", baseUrl: provider.baseUrl }] });
+            expect(manager.sessionSdkVersions.has(retrySid)).toBe(false);
+
+            // M2: set client(realV1Client) does not populate v2 pool keys, while plain mock populates both
+            const setterMgr = createManager(home, provider.baseUrl);
+            const realV1Client = createCopilotClient({ useLoggedInUser: false }, undefined, undefined, "v1");
+            setterMgr.client = realV1Client;
+            expect(setterMgr.clients.has("")).toBe(true);
+            expect(setterMgr.clients.has(COPILOT_V2_CLIENT_PREFIX)).toBe(false);
+            const plainMock = { createSession: async () => ({}) };
+            setterMgr.client = plainMock;
+            expect(setterMgr.clients.has(COPILOT_V2_CLIENT_PREFIX)).toBe(true);
+        } finally {
+            await manager.shutdown();
+            expect(manager.sessionSdkVersions.size).toBe(0);
+            expect(manager.sessionModelRoutings.size).toBe(0);
             await provider.close();
             rmSync(home, { recursive: true, force: true });
         }

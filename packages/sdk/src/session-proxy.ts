@@ -6897,8 +6897,11 @@ export function registerActivities(
                 }
                 let sessionOpts: any;
                 if (sdkVersion === "v2") {
+                    const utilityModel: string | undefined = !defaultProvider && typeof sessionManager.resolveCapiUtilityModel === "function"
+                        ? await withinBudget<string | undefined>(sessionManager.resolveCapiUtilityModel(sdk), "utility model lookup").catch(() => undefined)
+                        : undefined;
                     const routing = buildCopilotV2SessionModelConfig({
-                        model: defaultProvider ? defaultProvider.modelName : "gpt-4o-mini",
+                        model: defaultProvider ? defaultProvider.modelName : (utilityModel || "gpt-4o-mini"),
                         providerId: defaultProvider?.providerId,
                         provider: defaultProvider?.sdkProvider,
                     });

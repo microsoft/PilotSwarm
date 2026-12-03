@@ -204,7 +204,10 @@ export function prepareToolsForSdkVersion<T extends Record<string, any>>(
             const hasV2Field = V2_ONLY_TOOL_KEYS.some((key) => Object.prototype.hasOwnProperty.call(tool, key));
             if (!hasV2Field) return tool;
             const cleaned: Record<string, any> = { ...tool };
+            const degradeOnlyOverride = cleaned.onlyOverridesBuiltInTool === true
+                && cleaned.overridesBuiltInTool === undefined;
             for (const key of V2_ONLY_TOOL_KEYS) delete cleaned[key];
+            if (degradeOnlyOverride) cleaned.overridesBuiltInTool = true;
             return cleaned as T;
         });
     }
@@ -619,6 +622,16 @@ export const BYOK_CLIENT_PREFIX = "byok-openai\0";
 
 /** Pool key prefix isolating SDK v2 runtime processes from v1 pools. */
 export const COPILOT_V2_CLIENT_PREFIX = "v2:";
+
+/** True when `value` is a real `@github/copilot-sdk` (v1) client instance. */
+export function isCopilotClientV1(value: unknown): boolean {
+    return value instanceof CopilotClientV1;
+}
+
+/** True when `value` is a real `@microsoft/copilot-sdk` (v2) client instance. */
+export function isCopilotClientV2(value: unknown): boolean {
+    return value instanceof CopilotClientV2;
+}
 
 /** How long `CopilotClient.stop()` may take before the client's local process is forced to stop. */
 export const COPILOT_CLIENT_STOP_TIMEOUT_MS = 10_000;
