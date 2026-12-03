@@ -134,9 +134,9 @@ A thin backend selector routes client pooling, session options, tool metadata, h
 | `packages/sdk/test/local/copilot-sdk-smoke.test.js`, `test/local/copilot-sdk-v2.test.js` | Add SDK-agnostic smoke suite and comprehensive `v2` feature + `v1 <-> v2` switch suite. |
 
 **Applicable `bf-quality-gates`:**
-- **Gate 2 (Database & Migrations):** CMS migration `0106` shape check + `--copilot-sdk-v2 --all-providers` across PG16 and live HorizonDB (`wdmchk-pse-hdb1`).
-- **Gate 3 (Model Provider / SDK Adapter):** Live unmocked turns on both `v1` and `v2` against Azure Foundry (`gpt-5.6-terra`, `gpt-6.1-sol`).
-- **Gate 5 (Portal & Admin UX):** Unit/UI/Web/TUI/MCP + Playwright E2E + live `pse-dec11-c675-preview` toggle verification with `daraffan@microsoft.com` write access.
+- **Gate 2 (Database & Migrations):** CMS migration `0106` shape check and `--copilot-sdk-v2 --all-providers` across PostgreSQL 16 and HorizonDB.
+- **Gate 3 (Model Provider / SDK Adapter):** Live unmocked turns on both `v1` and `v2` against Azure OpenAI chat models.
+- **Gate 5 (Portal & Admin UX):** Unit, UI, Web, and MCP suites plus Playwright E2E and live Portal feature-flag toggle verification.
 
 ---
 
