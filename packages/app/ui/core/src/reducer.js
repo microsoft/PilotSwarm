@@ -1444,8 +1444,19 @@ function baseReducer(state, action) {
                 ui: {
                     ...state.ui,
                     statusText: action.text,
+                    // WO-DEV-19: the server's refusal code, kept for diagnostics next to the plain text.
+                    statusCode: action.code ?? null,
                 },
             };
+
+        case "ui/modalRunAsMe": {
+            const modal = state.ui.modal;
+            if (!modal || modal.type !== "sessionAgentPicker" || !modal.runAsMe?.enabled) return state;
+            return {
+                ...state,
+                ui: { ...state.ui, modal: { ...modal, runAsMe: { ...modal.runAsMe, checked: Boolean(action.checked) } } },
+            };
+        }
 
         case "ui/theme":
             return {

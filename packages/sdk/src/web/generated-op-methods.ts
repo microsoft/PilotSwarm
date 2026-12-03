@@ -399,6 +399,7 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         workspace?: any;
+        identityMode?: any;
     }): Promise<any>;
 
     /**
@@ -413,6 +414,7 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         originatingSessionId?: any;
+        identityMode?: any;
     }): Promise<any>;
 
     /**

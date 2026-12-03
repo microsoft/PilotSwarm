@@ -83,6 +83,7 @@ import {
 import { sessionDefinitionFailure, sessionDefinitionReadKey } from "./workflow-session-definitions.js";
 import { workflowRerunPlanQuery, workflowRerunStartProblems } from "./workflow-rerun.js";
 import { getTheme, listThemes } from "./themes/index.js";
+import { IDENTITY_CREATE_OPTION_REFUSED, IDENTITY_SHARE_REFUSED, identityRefusalText, sessionAllowsSharing } from "./identity-ui.js";
 
 function preserveNativeTaskProgress(history, current, sessionId) {
     const retained = current?.nativeTaskSnapshot;
@@ -8666,12 +8667,16 @@ export class PilotSwarmUiController {
     async createSession(options = {}) {
         try {
             const requestOptions = this.applyActiveGroupDefault(options);
-            const created = await this.transport.createSession(requestOptions);
+            let created = await this.transport.createSession(requestOptions);
+            // The new row wears the "Run as me" badge before the next catalog refresh.
+            if (requestOptions.identityMode === "user" && created?.sessionId && created.identityMode == null) {
+                created = { ...created, identityMode: "user" };
+            }
             await this.placeCreatedSessionInGroup(created, requestOptions.groupId ?? null);
             await this.openCreatedSession(created, requestOptions);
             return created;
         } catch (error) {
-            this.dispatch({ type: "ui/status", text: error?.message || String(error) || "Failed to create session" });
+            this._createRefusalStatus(error, "Failed to create session");
             return null;
         }
     }
@@ -8691,9 +8696,18 @@ export class PilotSwarmUiController {
             await this.openCreatedSession(created, requestOptions);
             return created;
         } catch (error) {
-            this.dispatch({ type: "ui/status", text: error?.message || String(error) || "Failed to create session" });
+            this._createRefusalStatus(error, "Failed to create session");
             return null;
         }
+    }
+
+    _createRefusalStatus(error, fallback) {
+        const identityText = identityRefusalText(error);
+        this.dispatch({
+            type: "ui/status",
+            text: identityText ?? (error?.message || String(error) || fallback),
+            ...(identityText ? { code: error.code } : {}),
+        });
     }
 
     /**
@@ -8719,7 +8733,7 @@ export class PilotSwarmUiController {
             await this.openCreatedSession(created, requestOptions);
             return created;
         } catch (error) {
-            this.dispatch({ type: "ui/status", text: error?.message || String(error) || "The session for the Workflow could not be made." });
+            this._createRefusalStatus(error, "The session for the Workflow could not be made.");
             return null;
         }
     }
@@ -9456,9 +9470,32 @@ export class PilotSwarmUiController {
                 selectedIndex: agentPickerInitialIndex(items),
                 previousFocus,
                 sessionOptions: options,
+                // WO-DEV-19: "Run as me (beta)" starts off on every open.
+                runAsMe: this._runAsMeAvailability(),
             },
         });
         this.dispatch({ type: "ui/status", text: "Select an agent and press Enter" });
+    }
+
+    /**
+     * WO-DEV-19: whether the new-session picker can offer "Run as me". The deployment's capability signal decides; the
+     * server decides again on create. The box always starts off.
+     */
+    _runAsMeAvailability() {
+        const capability = typeof this.transport.getIdentitySessionsCapability === "function"
+            ? this.transport.getIdentitySessionsCapability()
+            : null;
+        let reason = null;
+        if (capability === "unavailable") reason = "Unavailable on this deployment";
+        else if (capability !== "available") reason = "Availability unknown";
+        else if (!this.getState().auth?.principal) reason = "Sign in first";
+        return { checked: false, enabled: reason === null, reason };
+    }
+
+    setRunAsMe(on) {
+        const modal = this.getState().ui.modal;
+        if (modal?.type !== "sessionAgentPicker" || !modal.runAsMe?.enabled) return;
+        this.dispatch({ type: "ui/modalRunAsMe", checked: Boolean(on) });
     }
 
     async openNewSessionFlow(options = {}) {
@@ -11311,6 +11348,10 @@ export class PilotSwarmUiController {
             this.dispatch({ type: "ui/status", text: "Groups don't have visibility" });
             return;
         }
+        if (!sessionAllowsSharing(session)) {
+            this.dispatch({ type: "ui/status", text: IDENTITY_SHARE_REFUSED });
+            return;
+        }
         if (typeof this.transport.getSessionAccess !== "function") {
             this.dispatch({ type: "ui/status", text: "Cannot verify sharing policy for this session" });
             return;
@@ -11366,6 +11407,10 @@ export class PilotSwarmUiController {
         }
         if (session.isGroup) {
             this.dispatch({ type: "ui/status", text: "Groups can't be shared" });
+            return;
+        }
+        if (!sessionAllowsSharing(session)) {
+            this.dispatch({ type: "ui/status", text: IDENTITY_SHARE_REFUSED });
             return;
         }
         if (typeof this.transport.getSessionAccess !== "function" || typeof this.transport.listSessionShares !== "function") {
@@ -11946,6 +11991,12 @@ export class PilotSwarmUiController {
                 });
                 return;
             }
+            const runAsMe = modal.runAsMe?.enabled === true && modal.runAsMe.checked === true;
+            // WO-DEV-19 (S1): Run as me is Generic-only. Keep the picker open so the owner can change the choice.
+            if (runAsMe && item && item.kind !== "generic") {
+                this.dispatch({ type: "ui/status", text: IDENTITY_CREATE_OPTION_REFUSED, code: "IDENTITY_SESSION_DENIED" });
+                return;
+            }
             const previousFocus = modal.previousFocus;
             const sessionOptions = modal.sessionOptions || {};
             this.dispatch({ type: "ui/modal", modal: null });
@@ -11953,7 +12004,7 @@ export class PilotSwarmUiController {
                 this.setFocus(previousFocus);
             }
             if (!item || item.kind === "generic") {
-                await this.createSession(sessionOptions);
+                await this.createSession(runAsMe ? { ...sessionOptions, identityMode: "user" } : sessionOptions);
                 return;
             }
             // Stage 2.3 (P2, D8): a package's Workflow Definition: a session that runs it, on the model chosen in the model step

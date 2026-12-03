@@ -4503,6 +4503,34 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
   height: 19px;
 }
 
+/* WO-DEV-19: "Run as me (beta)" in the agent picker footer; disabled with one short reason. */
+.ps-run-as-me-toggle.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.ps-run-as-me-toggle.is-disabled input {
+  cursor: not-allowed;
+}
+
+.ps-run-as-me-reason {
+  color: var(--ps-modal-muted);
+  font-style: italic;
+}
+
+.ps-identity-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  color: var(--ps-warning, #d7a700);
+  font-size: 0.8em;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
 .ps-modal-title,
 .ps-modal-details-title,
 .ps-filter-title {

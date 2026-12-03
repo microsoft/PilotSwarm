@@ -1,5 +1,5 @@
 import { NodeSdkTransport } from "pilotswarm/host";
-import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED } from "pilotswarm-sdk";
+import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, identitySessionsEnabled } from "pilotswarm-sdk";
 import { adminCanAccessResource, adminCapabilities, ADMIN_SCOPE_POLICY_VERSION, getOperation, isOwnerOnlyArtifact, normalizeCanvasSlot, CANVAS_SLOT_ERROR } from "pilotswarm-sdk/api";
 import { projectFleetAccounting, projectUserAccounting, projectAgentWorkerState, projectWorker } from "pilotswarm-sdk/api";
 import {
@@ -28,6 +28,11 @@ function packageSelectorParams(params, opts = {}) {
         ...(provider && subject ? { ownerProvider: provider, ownerSubject: subject } : {}),
     };
     return Object.keys(selector).length > 0 ? selector : null;
+}
+
+function assertManagedOnlyCreate(identityMode) {
+    if (identityMode == null || identityMode === "managed") return;
+    throw Object.assign(new Error("Run as me sessions cannot use this create option."), { code: "IDENTITY_SESSION_DENIED", status: 400 });
 }
 
 function normalizeParams(params) {
@@ -981,6 +986,8 @@ export class PortalRuntime {
             workflows: typeof this.transport.getWorkflowCapabilities === "function"
                 ? await this.transport.getWorkflowCapabilities()
                 : null,
+            // WO-DEV-19: whether "Run as me" can be offered. Configuration only; createSession decides again.
+            identitySessions: identitySessionsEnabled(process.env) ? "available" : "unavailable",
         };
     }
 
@@ -1434,6 +1441,8 @@ export class PortalRuntime {
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }
             case "createSessionForAgent": {
+                // WO-DEV-19 (S1): Run as me is Generic-only; agent and Workflow creates take no identity mode.
+                assertManagedOnlyCreate(safeParams.identityMode);
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 const created = await this.transport.createSessionForAgent(safeParams.agentName, {
                     model: safeParams.model,
@@ -1458,6 +1467,8 @@ export class PortalRuntime {
             case "listCreatableWorkflows":
                 return this.transport.listCreatableWorkflows(owner);
             case "createSessionForWorkflow": {
+                // WO-DEV-19 (S1): Run as me is Generic-only; agent and Workflow creates take no identity mode.
+                assertManagedOnlyCreate(safeParams.identityMode);
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 if (typeof safeParams.ref !== "string" || !safeParams.ref.includes("/")) {
                     throw Object.assign(new Error("createSessionForWorkflow requires ref: <package>/<name>"), { code: "INVALID_REQUEST", status: 400 });

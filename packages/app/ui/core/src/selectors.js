@@ -1388,6 +1388,9 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
         if (modelLabel) { titleRuns.push({ text: " · ", color: "gray" }); titleRuns.push({ text: modelLabel, color: "green" }); }
     }
 
+    // WO-DEV-19: an identity ("Run as me") session wears a badge next to its title. Tagged so the portal draws a chip.
+    if (session?.identityMode === "user" && !session?.isGroup) titleRuns.push(identityBadgeRun());
+
     const collapseBadge = getCollapseBadge(session?.sessionId, entry, totalDescendantCounts, visibleDescendantCounts);
     if (collapseBadge) {
         // Tagged `role: "collapseBadge"` so renderers that clip the title can
@@ -4408,6 +4411,8 @@ export function selectChatPaneChrome(state, options = {}) {
         ? options.growsWorkflows
         : sessionGrowsWorkflows(state, session.sessionId);
     if (!session.isSystem && growsWorkflows) title.push(workflowOwnerMarkRun());
+    // WO-DEV-19: an identity ("Run as me") session says so beside its title.
+    if (session.identityMode === "user") title.push(identityBadgeRun());
 
     const collapseBadge = Number.isFinite(options?.collapseBadgeCount)
         ? (options.collapseBadgeCount > 0 ? { text: `[+${options.collapseBadgeCount}]`, color: "cyan" } : null)
@@ -8113,6 +8118,17 @@ export function workflowPickerDetailsLines(item, chosenModel = null) {
     ];
 }
 
+function identityBadgeRun() {
+    return { text: " Run as me", color: "yellow", role: "identityBadge" };
+}
+
+const RUN_AS_ME_BETA_LINES = [
+    "Run as me is in beta.",
+    "- Many tools are off: facts, sharing, credential and cluster tools.",
+    "- Tools stop when your sign-in expires.",
+    "- Not for long or fully autonomous work. Use a managed identity session for that.",
+];
+
 export function selectSessionAgentPickerModal(state, maxWidth = 76) {
     const modal = state.ui.modal;
     if (!modal || modal.type !== "sessionAgentPicker") return null;
@@ -8200,8 +8216,14 @@ export function selectSessionAgentPickerModal(state, maxWidth = 76) {
     const selectedItem = items[selectedIndex] || null;
     const selectedModel = modal.sessionOptions?.model || null;
     const selectedReasoningEffort = modal.sessionOptions?.reasoningEffort || null;
+    // WO-DEV-19: the Identity line, and the yellow beta block when "Run as me" is on (identity-portal-ux.md).
+    const runAsMeOn = modal.runAsMe?.enabled === true && modal.runAsMe.checked === true;
+    const identityLines = [
+        [{ text: runAsMeOn ? "Identity: Run as me (private, no sharing)" : "Identity: managed identity", color: "gray" }],
+        ...(runAsMeOn ? RUN_AS_ME_BETA_LINES.map((line) => [{ text: line, color: "yellow" }]) : []),
+    ];
     const detailsLines = selectedItem?.kind === "workflow"
-        ? workflowPickerDetailsLines(selectedItem, selectedModel)
+        ? [...workflowPickerDetailsLines(selectedItem, selectedModel), [{ text: "", color: "gray" }], ...identityLines]
         : selectedItem?.kind === "section"
         ? [
             [{ text: selectedItem.title || "Section", color: "white", bold: true }],
@@ -8245,6 +8267,7 @@ export function selectSessionAgentPickerModal(state, maxWidth = 76) {
                 : []),
             ...(selectedModel ? [[{ text: `Model: ${selectedModel}`, color: "gray" }]] : []),
             ...(selectedReasoningEffort ? [[{ text: `Reasoning: ${selectedReasoningEffort}`, color: "gray" }]] : []),
+            ...identityLines,
             [{ text: "", color: "gray" }],
             [{
                 text: selectedItem.description || (
@@ -8272,6 +8295,15 @@ export function selectSessionAgentPickerModal(state, maxWidth = 76) {
         selectedRowIndex: selectedRowIndex >= 0 ? selectedRowIndex : 0,
         detailsTitle: selectedItem?.kind === "workflow" ? "Workflow card" : "Agent Details",
         detailsLines,
+        runAsMe: modal.runAsMe
+            ? {
+                label: "Run as me (beta)",
+                tooltip: "Use your sign-in for tools in this session. You cannot change this later.",
+                checked: runAsMeOn,
+                enabled: modal.runAsMe.enabled === true,
+                reason: modal.runAsMe.reason ?? null,
+            }
+            : null,
         idealWidth: Math.min(
             Math.max(
                 52,

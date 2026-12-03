@@ -182,6 +182,11 @@ export class HttpApiTransport {
         return this.bootstrap?.sessionCreationPolicy || null;
     }
 
+    // WO-DEV-19: "available" | "unavailable" from the portal bootstrap; null when the server did not say.
+    getIdentitySessionsCapability() {
+        return this.bootstrap?.identitySessions ?? null;
+    }
+
     // ── Sessions ────────────────────────────────────────────────────────
 
     async listSessions() {

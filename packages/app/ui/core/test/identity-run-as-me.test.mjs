@@ -31,7 +31,7 @@ const identityRefusalText = (...args) => {
 
 const ALICE = { provider: "dev", subject: "alice", displayName: "Alice" };
 
-function makeController({ capability = "available", principal = ALICE, sessions: seed = [], ...overrides } = {}) {
+function makeController({ capability = "available", noCapability = false, principal = ALICE, sessions: seed = [], ...overrides } = {}) {
     const sessions = [...seed];
     const calls = { createSession: [], createSessionForAgent: [], createSessionForWorkflow: [], setSessionVisibility: [], getSessionAccess: [], listSessionShares: [] };
     const transport = {
@@ -61,7 +61,7 @@ function makeController({ capability = "available", principal = ALICE, sessions:
         setSessionVisibility: async (id, v) => { calls.setSessionVisibility.push([id, v]); },
         ...overrides,
     };
-    if (capability === undefined) delete transport.getIdentitySessionsCapability;
+    if (noCapability) delete transport.getIdentitySessionsCapability;
     const store = createStore(appReducer, createInitialState({ mode: "remote" }));
     if (principal) store.dispatch({ type: "auth/context", principal, authorization: { role: "user" } });
     const controller = new PilotSwarmUiController({ store, transport });
@@ -99,7 +99,7 @@ test("R02 the checkbox is disabled with one short reason, and cannot be turned o
     const cases = [
         [{ capability: "unavailable" }, "Unavailable on this deployment"],
         [{ capability: "available", principal: null }, "Sign in first"],
-        [{ capability: undefined }, "Availability unknown"],
+        [{ noCapability: true }, "Availability unknown"],
         [{ capability: null }, "Availability unknown"],
     ];
     for (const [opts, reason] of cases) {
