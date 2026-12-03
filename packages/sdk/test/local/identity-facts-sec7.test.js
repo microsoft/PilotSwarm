@@ -59,6 +59,8 @@ describe.skipIf(!DATABASE_URL)("IDS-SEC-07 identity-session facts (facts migrati
         await catalog.initialize();
         store = await PgFactStore.create(DATABASE_URL, FACTS_SCHEMA, { cmsSchema: CMS_SCHEMA });
         await store.initialize();
+        // WO-SEC-12: identity admission needs the catalog's full pair (client/worker bind it in start()).
+        catalog.bindIdentityFactsSchema(FACTS_SCHEMA);
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
 

@@ -44,7 +44,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
-import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, assertIdentityContactAllowed, identityCatalogSchema, identityFactsDurableRefusal, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode } from "./identity-sessions.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, assertIdentityContactAllowed, bindCatalogIdentityFactsSchema, identityCatalogPair, identityFactsDurableRefusal, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode } from "./identity-sessions.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
@@ -247,7 +247,8 @@ export class PilotSwarmClient {
             // WO-SEC-7: also refused on a managed identity (Entra) database or a separate facts store (env or catalog).
             // WO-SEC-10: and while a facts store in this process is not durably identity-ready (refreshed first).
             // WO-SEC-11: positive readiness is required for this client's catalog pair; acted on here.
-            const factsRefusal = await identityFactsDurableRefusal(identityCatalogSchema(this._catalog));
+            // WO-SEC-12: for the catalog's full pair (database, bound facts schema, CMS schema).
+            const factsRefusal = await identityFactsDurableRefusal(await identityCatalogPair(this._catalog));
             const disabled = identitySessionsDisabledReason(process.env, { catalog: this._catalog });
             if (disabled) {
                 throw new IdentitySessionError(`Create refused: ${disabled}.`, IDENTITY_SESSIONS_DISABLED, 403);
@@ -844,6 +845,8 @@ export class PilotSwarmClient {
         trace("[client] facts create start...");
         this._factStore = await runtimeStorageProvider.createFactStore(storage.runtime);
         await this._factStore.initialize();
+        // WO-SEC-12: identity admission through this catalog is for this facts store's schema only.
+        bindCatalogIdentityFactsSchema(this._catalog, this._factStore);
         trace("[client] facts initialize done");
 
         this.started = true;
@@ -941,6 +944,8 @@ export class PilotSwarmClient {
         this.duroxideClient = new Client(shared.provider);
         this._catalog = shared.catalog;
         this._factStore = shared.factStore;
+        // WO-SEC-12: the worker bound them already; the same schema again is a no-op.
+        bindCatalogIdentityFactsSchema(this._catalog, this._factStore);
         this._modelProviderTypes = loadModelProviderTypes(this.config.modelProvidersPath);
         this.borrowedStorage = true;
         this.started = true;

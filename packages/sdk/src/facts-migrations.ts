@@ -99,7 +99,191 @@ export function FACTS_MIGRATIONS(schema: string): MigrationEntry[] {
             name: "identity_facts_pair_readiness",
             sql: migration_0017_identity_facts_pair_readiness(schema),
         },
+        {
+            version: "0018",
+            name: "identity_facts_monotonic_readiness",
+            sql: migration_0018_identity_facts_monotonic_readiness(schema),
+        },
     ];
+}
+
+// ─── Migration 0018: monotonic identity readiness (WO-SEC-12) ────────────────
+//
+// 0016/0017 begin rewrote a pending/failed row to 'absent' once its catalog was
+// no longer an identity catalog (e.g. dropped), and 'absent' counts as positive
+// readiness: a pair that never reconciled could open by losing its catalog. 0017
+// mark also set 'ready' without checking that every session fact was marked.
+// 0018 makes facts_identity_readiness.state monotonic, fail closed:
+//
+// - Closed states: pending, failed. Open states: ready, absent.
+// - Open -> closed: always allowed (mark(FALSE); begin closes an absent row
+//   whose catalog has become an identity catalog).
+// - Closed -> open: only pending|failed -> ready, only by
+//   facts_identity_readiness_mark(ok = TRUE), and only while
+//   facts_identity_unmarked_count() = 0. Otherwise the row is recorded failed
+//   ('unmarked session facts remain: <n>').
+// - 'absent' is written only when begin INSERTs a brand-new row for a catalog
+//   that is not an identity catalog while no session fact exists. Nothing
+//   UPDATEs a row to 'absent'; nothing sets an absent row to 'ready'.
+//
+// 1. facts_identity_unmarked_count(): session facts not yet safe — unprotected
+//    facts of identity sessions in any existing registered catalog, plus
+//    unprotected, unquarantined orphans (no row in any existing registered
+//    catalog) at or after the identity-era cutoff, with 0015's predicates. No
+//    registered catalog / unknown era: every unprotected, unquarantined orphan.
+// 2. facts_identity_readiness_begin / _mark: redefined (same signatures) per
+//    the rule above.
+// 3. Fix-up: every 'absent' row is set 'pending' while session facts exist
+//    (rows 0016/0017 begin may have downgraded).
+// facts_identity_ready() and facts_identity_pair_ready() keep 0017's
+// definitions. 0017 and earlier are unchanged.
+function migration_0018_identity_facts_monotonic_readiness(schema: string): string {
+    const s = `"${schema}"`;
+    const t = `${s}.facts`;
+    const rd = `${s}.facts_identity_readiness`;
+    // TRUE while any fact (soft-deleted included) carries a session id (idx_<schema>_facts_session).
+    const sessionFacts = `EXISTS (SELECT 1 FROM ${s}.facts f WHERE f.session_id > '')`;
+    return `
+-- Session facts that are not safe yet (see the header of migration_0018, item 1).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_unmarked_count() RETURNS BIGINT AS $$
+DECLARE
+    v_cms TEXT;
+    v_rel REGCLASS;
+    v_mig REGCLASS;
+    v_applied TIMESTAMPTZ;
+    v_cutoff TIMESTAMPTZ;
+    v_cutoff_known BOOLEAN := TRUE;
+    v_no_row TEXT := '';
+    v_n BIGINT;
+    v_total BIGINT := 0;
+BEGIN
+    FOR v_cms IN
+        SELECT DISTINCT c.cms_schema FROM ${s}.facts_identity_cms c WHERE c.cms_schema IS NOT NULL
+    LOOP
+        v_rel := to_regclass(format('%I.sessions', v_cms));
+        CONTINUE WHEN v_rel IS NULL;
+        -- A session row in any catalog (any mode, soft-deleted included) means not an orphan.
+        v_no_row := v_no_row || format(' AND NOT EXISTS (SELECT 1 FROM %s s WHERE s.session_id = f.session_id)', v_rel);
+        CONTINUE WHEN NOT EXISTS (
+            SELECT 1 FROM pg_attribute a
+             WHERE a.attrelid = v_rel AND a.attname = 'identity_mode' AND NOT a.attisdropped
+        );
+
+        -- Unprotected facts of an identity session (soft-deleted rows included).
+        EXECUTE format(
+            'SELECT count(*) FROM ${t} f WHERE f.identity_protected = FALSE AND f.session_id IN (SELECT s.session_id FROM %s s WHERE s.identity_mode = %L)',
+            v_rel, 'user')
+           INTO v_n;
+        v_total := v_total + COALESCE(v_n, 0);
+
+        -- Identity era: when this catalog applied CMS migration 0106 (0015's cutoff).
+        v_applied := NULL;
+        v_mig := to_regclass(format('%I.schema_migrations', v_cms));
+        IF v_mig IS NOT NULL AND (
+            SELECT count(*) FROM pg_attribute a
+             WHERE a.attrelid = v_mig AND a.attname IN ('version', 'applied_at') AND NOT a.attisdropped
+        ) = 2 THEN
+            EXECUTE format('SELECT max(m.applied_at) FROM %s m WHERE m.version = %L', v_mig, '0106')
+               INTO v_applied;
+        END IF;
+        IF v_applied IS NULL THEN
+            v_cutoff_known := FALSE;
+        ELSIF v_cutoff IS NULL OR v_applied < v_cutoff THEN
+            v_cutoff := v_applied;
+        END IF;
+    END LOOP;
+    IF NOT v_cutoff_known THEN
+        v_cutoff := NULL;   -- era unknown (or no identity catalog): every orphan counts
+    END IF;
+
+    -- Identity-era orphans the reconcile has not quarantined (0015's predicates).
+    EXECUTE
+        'SELECT count(*) FROM ${t} f'
+        || ' WHERE f.identity_protected = FALSE AND f.identity_quarantined_at IS NULL'
+        || ' AND f.session_id IS NOT NULL AND length(f.session_id) > 0'
+        || ' AND ($1::timestamptz IS NULL OR GREATEST(f.created_at, f.updated_at, f.deleted_at) >= $1::timestamptz)'
+        || v_no_row
+      INTO v_n
+      USING v_cutoff;
+    RETURN v_total + COALESCE(v_n, 0);
+END;
+$$ LANGUAGE plpgsql STABLE;
+
+-- Run (own statement) before facts_identity_reconcile. Returns the resulting state. Never opens a row:
+-- 'absent' only for a brand-new row (no identity catalog, no session fact); an existing pending/failed/ready
+-- row keeps its state; an absent row closes (pending) once its catalog is an identity catalog.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_begin(p_cms_schema TEXT) RETURNS TEXT AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_identity BOOLEAN;
+    v_state TEXT;
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN 'absent';
+    END IF;
+    v_identity := ${s}.facts_identity_catalog(v_schema);
+    INSERT INTO ${rd} AS r (cms_schema, state, attempted_at)
+    VALUES (v_schema,
+            CASE WHEN v_identity OR ${sessionFacts} THEN 'pending' ELSE 'absent' END,
+            now())
+    ON CONFLICT (cms_schema) DO UPDATE
+        SET state = CASE WHEN r.state = 'absent' AND v_identity THEN 'pending' ELSE r.state END,
+            attempted_at = now()
+    RETURNING r.state INTO v_state;
+    RETURN v_state;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Record a reconcile outcome. Returns the resulting state. pending/failed/ready -> 'ready' only with zero
+-- unmarked session facts; an absent row is never made ready; a missing row is recorded failed.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_mark(p_cms_schema TEXT, p_ok BOOLEAN, p_error TEXT) RETURNS TEXT AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_error TEXT := left(COALESCE(p_error, 'not reconciled'), 500);
+    v_state TEXT;
+    v_unmarked BIGINT;
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN 'absent';
+    END IF;
+    IF p_ok IS TRUE THEN
+        SELECT r.state INTO v_state FROM ${rd} r WHERE r.cms_schema = v_schema FOR UPDATE;
+        IF v_state IS NULL THEN
+            INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, last_error)
+            VALUES (v_schema, 'failed', now(), 'readiness row missing at mark (registration did not complete)')
+            ON CONFLICT (cms_schema) DO NOTHING;
+            SELECT r.state INTO v_state FROM ${rd} r WHERE r.cms_schema = v_schema;
+            RETURN CASE WHEN v_state = 'ready' THEN 'failed' ELSE COALESCE(v_state, 'failed') END;
+        END IF;
+        IF v_state = 'absent' THEN
+            RETURN 'absent';   -- never ready
+        END IF;
+        v_unmarked := ${s}.facts_identity_unmarked_count();
+        IF v_unmarked = 0 THEN
+            UPDATE ${rd} AS r
+               SET state = 'ready', ready_at = now(), last_error = NULL
+             WHERE r.cms_schema = v_schema;
+            RETURN 'ready';
+        END IF;
+        UPDATE ${rd} AS r
+           SET state = 'failed', last_error = 'unmarked session facts remain: ' || v_unmarked
+         WHERE r.cms_schema = v_schema;
+        RETURN 'failed';
+    END IF;
+    INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, last_error)
+    VALUES (v_schema, 'failed', now(), v_error)
+    ON CONFLICT (cms_schema) DO UPDATE
+        SET state = 'failed',
+            last_error = EXCLUDED.last_error;
+    RETURN 'failed';
+END;
+$$ LANGUAGE plpgsql;
+
+-- Fail closed: an absent row while session facts exist may have been downgraded by 0016/0017 begin.
+UPDATE ${rd}
+   SET state = 'pending', last_error = '0018: absent row with session facts'
+ WHERE state = 'absent' AND ${sessionFacts};
+`;
 }
 
 // ─── Migration 0017: positive readiness for the actual pair (WO-SEC-11) ──────

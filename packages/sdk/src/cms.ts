@@ -27,7 +27,8 @@ import {
     IDENTITY_SESSION_DENIED,
     IDENTITY_SESSIONS_DISABLED,
     IdentitySessionError,
-    identityCatalogSchema,
+    identityCatalogPair,
+    identityDatabaseId,
     identityFactsDurableRefusal,
     identityRequestValue,
     identitySessionsDisabledReason,
@@ -1769,6 +1770,52 @@ export class PgSessionCatalog implements SessionCatalog {
         return this.sql?.schema ?? "";
     }
 
+    /** WO-SEC-12: facts schema of the facts store wired to this catalog (bindIdentityFactsSchema; set once). */
+    private identityFactsSchemaBinding: string | null = null;
+    /** WO-SEC-12: this catalog's database identity (identityDatabaseId over its own pool), cached once known. */
+    private identityDatabaseIdValue: string | null = null;
+    private identityDatabaseIdLoading: Promise<string | null> | null = null;
+
+    /**
+     * WO-SEC-12: record the facts schema of the facts store wired to this catalog (client/worker
+     * start). Immutable: the same schema again is a no-op, a different one throws.
+     */
+    bindIdentityFactsSchema(schema: string): void {
+        const next = typeof schema === "string" ? schema.trim() : "";
+        if (!next) throw new Error("bindIdentityFactsSchema: the facts schema must be a non-empty string");
+        const bound = this.identityFactsSchemaBinding ?? null;
+        if (bound === null) {
+            this.identityFactsSchemaBinding = next;
+            return;
+        }
+        if (bound !== next) {
+            throw new Error(
+                `bindIdentityFactsSchema: this session catalog (CMS schema ${this.cmsSchema}) is already bound to `
+                + `facts schema ${bound}; it cannot be rebound to facts schema ${next}`);
+        }
+    }
+
+    /**
+     * WO-SEC-12: the full identity pair this catalog admits identity sessions for: its database
+     * identity (null until the catalog is initialized, or when unknown), the bound facts schema
+     * (null when none is bound) and its CMS schema. Any null part is refused.
+     */
+    async identityPairKey(): Promise<{ databaseId: string | null; cmsSchema: string | null; factsSchema: string | null }> {
+        const cmsSchema = this.cmsSchema.trim() || null;
+        const factsSchema = this.identityFactsSchemaBinding ?? null;
+        let databaseId = this.identityDatabaseIdValue ?? null;
+        if (databaseId === null && this.initialized === true && this.pool) {
+            this.identityDatabaseIdLoading ??= identityDatabaseId(async (text) => (await this.pool.query(text))?.rows);
+            try {
+                databaseId = await this.identityDatabaseIdLoading;
+            } finally {
+                this.identityDatabaseIdLoading = null;
+            }
+            if (databaseId !== null) this.identityDatabaseIdValue = databaseId;
+        }
+        return { databaseId, cmsSchema, factsSchema };
+    }
+
     private constructor(pool: any, schema: string, platformUsesManagedIdentity = false) {
         this.platformUsesManagedIdentity = platformUsesManagedIdentity;
         this.pool = pool;
@@ -2024,8 +2071,9 @@ export class PgSessionCatalog implements SessionCatalog {
         // WO-SEC-10: refresh this process's facts identity readiness (durable, cross-process) first.
         // WO-SEC-11: identity admission needs positive readiness for THIS catalog's pair; the
         // platform/flag refusal (assertIdentityRootRequest) keeps precedence, then the facts refusal.
+        // WO-SEC-12: the full pair (database, bound facts schema, CMS schema).
         const factsRefusal = opts?.identityMode === "user"
-            ? await identityFactsDurableRefusal(identityCatalogSchema(this))
+            ? await identityFactsDurableRefusal(await identityCatalogPair(this))
             : null;
         const identityOwner = opts?.identityMode === "user" ? assertIdentityRootRequest(sessionId, opts, this) : null;
         if (opts?.identityMode === "user" && factsRefusal) {

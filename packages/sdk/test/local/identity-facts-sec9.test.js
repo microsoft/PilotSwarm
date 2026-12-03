@@ -92,6 +92,8 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-9 legacy orphan facts (facts migration 00
         await catalog.initialize();
         store = await PgFactStore.create(DATABASE_URL, FACTS_SCHEMA, { cmsSchema: CMS_SCHEMA });
         await store.initialize();
+        // WO-SEC-12: identity admission needs the catalog's full pair (client/worker bind it in start()).
+        catalog.bindIdentityFactsSchema(FACTS_SCHEMA);
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
         aliceRoot = sid("alice-root");
@@ -214,14 +216,20 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-9 legacy orphan facts (facts migration 00
                 .rejects.toThrow(new RegExp(CODE));
             expect(await catalog.getSession(refused)).toBeNull();
 
-            // Managed: create, write, read.
+            // WO-SEC-12: session facts exist, so the broken store's readiness row is closed ('failed'),
+            // never 'absent' — the facts schema is not ready and session-row reads fail closed.
+            const row = await pool.query(
+                `SELECT state FROM "${FACTS_SCHEMA}".facts_identity_readiness WHERE cms_schema = $1`, [MISSING_CMS_SCHEMA]);
+            expect(row.rows[0]?.state).toBe("failed");
+
+            // Managed: create and write still work; the session-row read is empty while not ready.
             const m2 = sid("managed2");
             await catalog.createSession(m2, { model: "m", owner: ALICE });
             expect((await catalog.getSessionIdentity(m2))?.mode).toBe("managed");
             const key = `${P}/managed-ok/k`;
             await broken.storeFact({ key, value: 7, sessionId: m2 });
             const read = await broken.readFacts({ keyPattern: `${P}/managed-ok/%`, limit: 10 }, { readerSessionId: m2 });
-            expect(keysOf(read)).toEqual([key]);
+            expect(keysOf(read)).toEqual([]);
         } finally {
             resetRefusal();
         }

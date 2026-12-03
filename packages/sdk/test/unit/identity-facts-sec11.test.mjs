@@ -40,6 +40,7 @@ const DISABLED = "IDENTITY_SESSIONS_DISABLED";
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const FACTS = "fx_sec11";
 const CMS = "cms_sec11";
+const DB = "db_sec11";   // WO-SEC-12: fake database identity of the admission pair
 const ALICE = { provider: "test", subject: "alice" };
 // Every env name the platform check reads; cleared per test so the host environment cannot leak in.
 const PLATFORM_ENV = ["PILOTSWARM_USE_MANAGED_IDENTITY", "PILOTSWARM_RUNTIME_PROVIDER", "HORIZON_DATABASE_URL",
@@ -69,11 +70,15 @@ function platformEnv(t) {
  * Register a fake readiness source for (FACTS, cmsSchema). It answers identityReadiness() itself and
  * never touches the sync refusal cache. Unregistered after the test.
  */
+/** The full admission pair for `cmsSchema` on the fake database (WO-SEC-12). */
+const pairOf = (cmsSchema) => ({ databaseId: DB, factsSchema: FACTS, cmsSchema });
+
 function addSource(t, cmsSchema, ready, opts = {}) {
     assert.equal(typeof identity.registerIdentityReadinessSource, "function", "registerIdentityReadinessSource is exported");
     const source = {
         calls: 0,
-        identityPair: () => ({ factsSchema: FACTS, cmsSchema }),
+        // WO-SEC-12: a source answers the full pair (database identity, facts schema, CMS schema).
+        identityPair: () => ({ databaseId: DB, factsSchema: FACTS, cmsSchema }),
         async identityReadiness() {
             source.calls++;
             if (opts.throws) throw new Error("fake readiness query failed");
@@ -113,13 +118,14 @@ test("SEC11-U2 a ready store for a different CMS schema, an unknown schema, or a
     const refusal = await identity.identityFactsDurableRefusal(CMS);
     assert.match(refusal ?? "", new RegExp(CODE), "the configured catalog has no ready facts store");
     assert.ok(other.calls >= 1, "the registered store was asked fresh");
-    assert.equal(await identity.identityFactsDurableRefusal("cms_other"), null, "control: the matching pair is admitted");
+    // WO-SEC-12: admission takes the full pair; a bare CMS schema string is refused (see SEC12-U8).
+    assert.equal(await identity.identityFactsDurableRefusal(pairOf("cms_other")), null, "control: the matching pair is admitted");
     assert.match(await identity.identityFactsDurableRefusal() ?? "", new RegExp(CODE), "no CMS schema: refused");
     assert.match(await identity.identityFactsDurableRefusal("  ") ?? "", new RegExp(CODE), "blank CMS schema: refused");
 
     // The configured pair is ready, but another registered store is not (and does not touch the cache).
     addSource(t, CMS, true);
-    assert.equal(await identity.identityFactsDurableRefusal(CMS), null, "control: own pair ready, all ready");
+    assert.equal(await identity.identityFactsDurableRefusal(pairOf(CMS)), null, "control: own pair ready, all ready");
     addSource(t, "cms_third", false);
     assert.match(await identity.identityFactsDurableRefusal(CMS) ?? "", new RegExp(CODE), "any not-ready store refuses");
     assert.equal(identity.identityFactsRefusal(), null, "the fake never touched the sync cache");

@@ -34,8 +34,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * One fake database shared by several pools (= processes): facts migrations already applied,
  * an in-memory facts_identity_readiness table, and a scripted facts_identity_reconcile.
  */
+let fakeDbCount = 0;
 function fakeDb() {
     const readiness = new Map();
+    // WO-SEC-12: each fake database has its own identity (identityDatabaseId reads pg_control_system).
+    const sysid = `sec10-${++fakeDbCount}`;
     const versions = FACTS_MIGRATIONS(SCHEMA).map((m) => ({ version: m.version }));
     const isReady = () => [...readiness.values()].every((s) => s !== "pending" && s !== "failed");
     return {
@@ -66,6 +69,7 @@ function fakeDb() {
                     const text = String(sql);
                     const call = { sql: text, params, at: Date.now() };
                     calls.push(call);
+                    if (/pg_control_system/.test(text)) return { rows: [{ sysid, db: "fake", oid: "1" }] };
                     if (/facts_identity_readiness_begin\(/.test(text)) {
                         const cms = params[0];
                         const next = readiness.get(cms) === "ready" ? "ready" : "pending";
@@ -184,7 +188,8 @@ test("SEC10-U2 the refusal registry is per facts store and clears after that sto
     await failing.initialize();
     assert.equal(identity.identityFactsRefusal(), null, "cleared after the failing store recovers");
     // WO-SEC-11: admission is checked for the configured catalog's pair.
-    assert.equal(await identity.identityFactsDurableRefusal?.("cms_x"), null);
+    // WO-SEC-12: the pair is (database, facts schema, CMS schema), not a bare CMS schema string.
+    assert.equal(await identity.identityFactsDurableRefusal?.(failing.identityPair()), null);
 });
 
 test("SEC10-U2b another process's failure in the same facts schema makes this store not ready", async (t) => {

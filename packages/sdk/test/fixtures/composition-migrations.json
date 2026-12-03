@@ -5,7 +5,7 @@
   },
   {
     "path": "src/facts-migrations.ts",
-    "blob": "a36f37cf9a3daec2c543d338aae9f9613995c65c"
+    "blob": "db8433e54cc372ef6b276d40375dea75ff51d217"
   },
   {
     "path": "src/migrations/0002_facts_diff.md",
@@ -102,6 +102,10 @@
   {
     "path": "src/migrations/0018_diff.md",
     "blob": "c32c3176f7e9cc09b1eccede0b16b6f2e60af2e3"
+  },
+  {
+    "path": "src/migrations/0018_facts_diff.md",
+    "blob": "f2074ba93656e6ee23169e4ce9201949f6a7dce8"
   },
   {
     "path": "src/migrations/0019_diff.md",

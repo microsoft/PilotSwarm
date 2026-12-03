@@ -13,6 +13,7 @@ import {
     IDENTITY_FACTS_NOT_RECONCILED,
     IdentitySessionError,
     clearIdentityFactsRefusal,
+    identityDatabaseId,
     recordIdentityFactsRefusal,
     registerIdentityReadinessSource,
     unregisterIdentityReadinessSource,
@@ -679,6 +680,8 @@ export class PgFactStore implements FactStore {
     /** Serializes reconcile attempts, polls and readiness checks: never two at once. */
     private identityChain: Promise<unknown> = Promise.resolve();
     private closed = false;
+    /** WO-SEC-12: the database this store's pool is connected to (identityDatabaseId), computed in initialize. */
+    private identityDatabase: string | null = null;
 
     private constructor(pool: any, schema: string, cmsSchema: string, timing: FactStoreIdentityTimingOptions = {}) {
         this.pool = pool;
@@ -740,15 +743,23 @@ export class PgFactStore implements FactStore {
         }
         this.initialized = true;
         if (this.closed) return;
+        if (this.identityDatabase === null) {
+            // WO-SEC-12: computed once (re-attempted while unknown); null is never admitted.
+            this.identityDatabase = await identityDatabaseId(async (text) => (await this.pool.query(text))?.rows);
+        }
+        if (this.closed) return;
         registerIdentityReadinessSource(this);
         if (this.identityState !== "ready") {
             await this.runIdentity(() => this.reconcileIdentity());
         }
     }
 
-    /** The (facts schema, CMS schema) pair whose readiness this store reports (IdentityReadinessSource). */
-    identityPair(): { factsSchema: string; cmsSchema: string } {
-        return { factsSchema: this.sql.schema, cmsSchema: this.cmsSchema };
+    /**
+     * The (database, facts schema, CMS schema) pair whose readiness this store reports
+     * (IdentityReadinessSource). WO-SEC-12: databaseId is null until initialize() could read it.
+     */
+    identityPair(): { databaseId: string | null; factsSchema: string; cmsSchema: string } {
+        return { databaseId: this.identityDatabase, factsSchema: this.sql.schema, cmsSchema: this.cmsSchema };
     }
 
     /**
@@ -788,7 +799,8 @@ export class PgFactStore implements FactStore {
             } catch (err) {
                 beginError = shortError(err);
             }
-            if (beginError !== null || (begun !== "pending" && begun !== "ready" && begun !== "absent")) {
+            // WO-SEC-12 (facts 0018): begin never opens a row; it answers the row's state (a failed row stays failed).
+            if (beginError !== null || (begun !== "pending" && begun !== "ready" && begun !== "failed" && begun !== "absent")) {
                 const why = beginError ?? `facts_identity_readiness_begin returned ${String(begun)}`;
                 this.identityRegistrationFailed = true;
                 this.identityState = "failed";
@@ -806,11 +818,12 @@ export class PgFactStore implements FactStore {
             }
             this.identityRegistrationFailed = false;
             if (begun === "absent") {
-                // No identity sessions table in this catalog: nothing to reconcile, nothing to retry
-                // (the poll re-runs begin, so a catalog migrated later is picked up). Identity mode
-                // stays refused for this process, as before WO-SEC-10. Still register the catalog
-                // once (reconcile → attach): its session rows keep other pairs' reconciles from
-                // quarantining its facts as orphans.
+                // The database recorded 'absent' for this row (facts 0018: only a brand-new row of a
+                // catalog without identity sessions while no session fact existed; never a downgrade).
+                // Nothing to reconcile, nothing to retry (the poll re-runs begin, which closes the row
+                // once the catalog has identity sessions). Identity mode stays refused for this
+                // process. Still register the catalog once (reconcile → attach): its session rows keep
+                // other pairs' reconciles from quarantining its facts as orphans.
                 if (!this.identityRegistered) {
                     try {
                         await this.pool.query(
@@ -845,6 +858,7 @@ export class PgFactStore implements FactStore {
                     [this.cmsSchema, ok, ok ? null : detail]);
                 markedState = rows?.[0]?.state;
                 // WO-SEC-11: ready only when the database recorded 'ready' for this pair's own row.
+                // WO-SEC-12: mark refuses 'ready' while unmarked session facts remain (row failed).
                 marked = !ok || markedState === "ready";
                 if (ok && !marked) detail = `facts_identity_readiness_mark returned ${String(markedState)}`;
             } catch (err) {
@@ -884,15 +898,16 @@ export class PgFactStore implements FactStore {
             if (this.identityRegistrationFailed) {
                 this.identityState = "failed";
             } else if (ownOk === null || (ownOk === true && ownState !== "ready")) {
-                if (ownState) this.identityState = ownState;
-                else if (this.identityState !== "absent") this.identityState = "pending";   // no durable row: a reconcile is due
+                // WO-SEC-12: the durable row decides; local 'absent' only while the row says absent.
+                // No durable row: a reconcile is due (never assumed absent).
+                this.identityState = ownState ?? "pending";
             }
             ready = pairReady && ownOk !== false && !this.identityRegistrationFailed && this.identityState === "ready";
             let other: string | null = null;
             if (!ready && !this.identityRegistrationFailed) {
                 if (this.identityState === "ready" && !durableReady) {
                     other = "another session catalog sharing this facts schema is not reconciled";
-                } else if (!ownState && this.identityState !== "absent") {
+                } else if (!ownState) {
                     other = "this pair has no durable readiness row (not registered)";
                 } else if (this.identityState === "ready") {
                     other = "this pair is not durably ready";

@@ -134,6 +134,8 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-10 durable facts identity readiness (fact
 
         storeB = await openStore(CMS_X);
         await storeB.initialize();
+        // WO-SEC-12: identity admission needs catalog X's full pair (client/worker bind it in start()).
+        catalogX.bindIdentityFactsSchema(FACTS_SCHEMA);
         managed = sid("managed");
         await catalogX.createSession(managed, { model: "m", owner: ALICE });
         K.s1 = `${NS}/s1`;
@@ -218,12 +220,13 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-10 durable facts identity readiness (fact
         expect(await waitForState(CMS_Z, "ready", 15_000), "timer reconciled").toBe(true);
         await expectOpen();
         // WO-SEC-11: admission is checked for the configured catalog's pair (B serves CMS_X).
-        expect(await identity.identityFactsDurableRefusal?.(CMS_X)).toBeNull();
+        // WO-SEC-12: the full pair (database, facts schema, CMS schema), not a bare CMS schema string.
+        expect(await identity.identityFactsDurableRefusal?.(await identity.identityCatalogPair(catalogX))).toBeNull();
         expect(identity.identityFactsRefusal()).toBeNull();
     }, 40_000);
 
     it("SEC10-G5 identity sessions are refused while not ready and allowed after recovery", async () => {
-        expect(await identity.identityFactsDurableRefusal?.(CMS_X), "precondition: ready").toBeNull();
+        expect(await identity.identityFactsDurableRefusal?.(await identity.identityCatalogPair(catalogX)), "precondition: ready").toBeNull();
         const releaseW = await holdSessionsLock(CMS_W);
         storeD = await openStore(CMS_W);
         await storeD.initialize();

@@ -82,7 +82,7 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
-import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identityCatalogSchema, identityFactsDurableRefusal, identitySessionsDisabledReason, isIdentitySessionToolAllowed } from "./identity-sessions.js";
+import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identityCatalogPair, identityFactsDurableRefusal, identitySessionsDisabledReason, isIdentitySessionToolAllowed } from "./identity-sessions.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -2771,7 +2771,8 @@ export class SessionManager {
         if (mode !== "user") return false;
         // WO-SEC-10: refresh the durable facts identity readiness of this process's facts stores first.
         // WO-SEC-11: and act on it for the session catalog's pair (platform/flag refusal first).
-        const factsRefusal = await identityFactsDurableRefusal(identityCatalogSchema(this.sessionCatalog));
+        // WO-SEC-12: for the session catalog's full pair (database, bound facts schema, CMS schema).
+        const factsRefusal = await identityFactsDurableRefusal(await identityCatalogPair(this.sessionCatalog));
         const disabled = identitySessionsDisabledReason(process.env, { catalog: this.sessionCatalog });
         if (disabled) {
             throw new IdentitySessionError(
