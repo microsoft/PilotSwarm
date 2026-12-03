@@ -11,8 +11,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import {
-    bindShellProcess, killListedShells, killListedShellsEach, killProcessTree, killShellProcessScope, killShellProcessScopes,
-    processIds, processStartTimeMs, readProcess, shellProcessScope, taskProcessAlive,
+    bindShellProcess, defaultProcessHost, killListedShells, killListedShellsEach, killProcessTree, killShellProcessScope,
+    killShellProcessScopes, processIds, processStartTimeMs, readProcess, shellProcessScope, taskProcessAlive,
 } from "../../dist/process-tree.js";
 import { ManagedSession } from "../../dist/managed-session.js";
 import { cancelBackgroundTasksWithin } from "../../dist/session-manager.js";
@@ -208,6 +208,51 @@ test("#385 (review V-2): a group signal proves nothing about one member: the fre
     assert.equal(group.table.has(204), false);
 });
 
+test("#385 (review F-1): on a host without /proc, each signal and leader check reads its target again, so a pid that changed hands since the table read is spared", () => {
+    // A tree kill from a table read before a child's pid passed to another process.
+    const tree = cliLayout({ platform: "darwin", freshReads: false });
+    const treeBound = bindShellProcess(201, T, { host: tree });
+    const table = tree.snapshot();
+    tree.remove(210);
+    tree.add({ pid: 210, ppid: 1, pgid: 210, start: T + 900 });
+    assert.equal(killProcessTree(201, { identity: treeBound.identity, snapshot: table, host: tree }), true);
+    assert.equal(tree.kills.includes(210), false, "the pid's new process is not signalled");
+    assert.equal(tree.table.get(210)?.start, T + 900);
+
+    // A group sweep whose table still lists a member after its pid passed to another process.
+    let grouped = false;
+    const group = cliLayout({
+        platform: "darwin", freshReads: false,
+        onKill: (target, h) => { if (target === -200) { grouped = true; h.add({ pid: 205, ppid: 1, pgid: 205, start: T + 900 }); } },
+    });
+    group.add({ pid: 205, ppid: 1, pgid: 200, start: T + 30 });
+    const groupBound = bindShellProcess(201, T, { host: group });
+    const groupSnapshot = group.snapshot;
+    group.snapshot = () => {
+        const rows = groupSnapshot();
+        if (grouped) rows.set(205, { pid: 205, ppid: 1, pgid: 200, zombie: false, start: T + 30 });
+        return rows;
+    };
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...groupBound }], { host: group }), [{ killed: true, confirmed: true }]);
+    assert.equal(group.kills.includes(205), false, "the stale member's pid is not signalled");
+    assert.equal(group.table.get(205)?.start, T + 900);
+
+    // A scope whose group emptied and whose id a new leader took, while the table still lists the old leader.
+    const reused = cliLayout({ platform: "darwin", freshReads: false });
+    const reusedBound = bindShellProcess(201, T, { host: reused });
+    for (const pid of [200, 201, 210]) reused.remove(pid);
+    reused.add({ pid: 200, ppid: 1, pgid: 200, start: T + 900 });
+    reused.add({ pid: 206, ppid: 200, pgid: 200, start: T + 901 });
+    const reusedSnapshot = reused.snapshot;
+    reused.snapshot = () => {
+        const rows = reusedSnapshot();
+        rows.set(200, { pid: 200, ppid: 100, pgid: 200, zombie: false, start: T - 5 });
+        return rows;
+    };
+    assert.deepEqual(killShellProcessScopes([reusedBound.scope], { host: reused }), [false]);
+    assert.deepEqual(reused.kills, [], "neither the new group nor its members are signalled");
+});
+
 test("#385 (review V-2): a scope kill is not confirmed when members keep appearing or a later table read fails", () => {
     // Every member signalled starts another in the session, in a group of its own.
     let next = 300;
@@ -362,6 +407,40 @@ async function until(predicate, what, ms = 5_000) {
         await pause(20);
     }
 }
+
+test("#385 (review C-N2): the Linux host reads a /proc error as gone (ENOENT), hidden (EACCES, EPERM) or unknown (EIO); only an unknown row marks a table partial", { skip: linuxOnly }, (t) => {
+    const host = defaultProcessHost();
+    assert.equal(host.freshReads, true, "the /proc host");
+    const errors = { 4002: "EACCES", 4003: "EIO", 4004: "ENOENT", 4005: "EPERM" };
+    const readFileSync = fs.readFileSync;
+    t.mock.method(fs, "readFileSync", (path, ...rest) => {
+        const pid = /^\/proc\/(\d+)\/stat$/.exec(String(path))?.[1];
+        if (pid === "4001") return "4001 (a (b) c) S 1 4001 4001 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 12345 0 0";
+        if (pid === "4006") return "4006 (garbage)";
+        if (pid in errors) throw Object.assign(new Error(errors[pid]), { code: errors[pid] });
+        return readFileSync.call(fs, path, ...rest);
+    });
+    assert.deepEqual(host.read(4001), { pid: 4001, ppid: 1, pgid: 4001, sid: 4001, zombie: false, start: 12345 });
+    assert.equal(host.read(4004), undefined, "ENOENT: gone");
+    assert.equal(host.read(4002), null, "EACCES: hidden, it may still run");
+    assert.equal(host.read(4005), null, "EPERM: hidden");
+    assert.equal(host.read(4003), null, "EIO: unknown");
+    assert.equal(host.read(4006), null, "a row that cannot be parsed: unknown");
+
+    const readdirSync = fs.readdirSync;
+    let entries = [];
+    t.mock.method(fs, "readdirSync", (path, ...rest) => (String(path) === "/proc" ? entries : readdirSync.call(fs, path, ...rest)));
+    entries = ["self", "4001", "4002", "4004", "4005"];
+    const clean = host.snapshot();
+    assert.deepEqual([...clean.keys()], [4001]);
+    assert.equal(clean.partial, undefined, "a hidden or vanished row is left out without a mark");
+    for (const unknown of ["4003", "4006"]) {
+        entries = ["4001", unknown];
+        const partial = host.snapshot();
+        assert.deepEqual([...partial.keys()], [4001]);
+        assert.equal(partial.partial, true, `row ${unknown} marks the table partial`);
+    }
+});
 
 test("a process's start time is read from the host, to within a couple of seconds", { skip: process.platform === "win32" && "process start times use Linux /proc" }, async (t) => {
     const before = Date.now();

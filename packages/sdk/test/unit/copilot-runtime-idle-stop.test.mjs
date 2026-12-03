@@ -1043,7 +1043,7 @@ test("#385 (review V-1): a teardown's task list answered after the runtime exite
 });
 
 test("#385 (review V-9): a worker shutdown's shell list answered after the runtime exited binds nothing; the shutdown kills the shells listed while it ran", async (t) => {
-    t.mock.method(console, "warn", () => {});
+    const warn = t.mock.method(console, "warn", () => {});
     const s = await listedShellFixture(t);
     const held = deferred();
     s.h.hooks.list = (id) => (id === s.id ? held.promise : undefined);
@@ -1056,6 +1056,10 @@ test("#385 (review V-9): a worker shutdown's shell list answered after the runti
     s.fire();
     s.host.snapshot = snapshot;
     assert.deepEqual(s.host.kills, []);
+    const exits = warn.mock.calls.map((call) => String(call.arguments[0]))
+        .filter((line) => line.includes(`session=${s.id} `) && line.includes("Copilot runtime exited"));
+    assert.equal(exits.length, 1);
+    assert.match(exits[0], /1 unconfirmed \(the shutdown's kill also tries them\)/, "review F-3: not reported as never retried");
 
     s.host.add({ pid: 520, ppid: 1, start: s.startedAt - 50 });
     s.handle.tasks.set("shell-2", { id: "shell-2", type: "shell", status: "running", pid: 520, startedAt: new Date(s.startedAt).toISOString() });

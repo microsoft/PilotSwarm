@@ -235,11 +235,16 @@ function isMissingDehydrateSnapshotError(error: unknown): boolean {
 }
 
 /**
- * Issue 385: what a runtime exit did to a session's listed shells, for its trace. `retained`: the manager still holds
- * the handle, so a shell whose kill was not confirmed is tried again at its next teardown; otherwise it is not.
+ * Issue 385: who tries a session's unconfirmed shells again after its runtime exit. "teardown": the manager still holds
+ * the handle, so its next teardown does. "shutdown": a worker shutdown dropped the handle, and its own kill tries the
+ * shells it listed before the stop. "none": the handle was dropped (invalidated or destroyed), so nothing does.
  */
-function describeLostRuntimeShells(shells: LostRuntimeShells, retained: boolean): string {
-    const left = retained ? "kept for the next teardown" : "not retried";
+type LostShellRetry = "teardown" | "shutdown" | "none";
+
+/** Issue 385: what a runtime exit did to a session's listed shells, for its trace. */
+function describeLostRuntimeShells(shells: LostRuntimeShells, retry: LostShellRetry): string {
+    const left = retry === "teardown" ? "kept for the next teardown"
+        : retry === "shutdown" ? "the shutdown's kill also tries them" : "not retried";
     if (shells.error !== undefined) {
         return `background shells not ended: ${normalizeError(shells.error).message}; ${shells.tracked} listed shell(s) ${left}`;
     }
@@ -1168,6 +1173,8 @@ export class SessionManager {
     );
     /** The client each warm session was created or resumed on, for the runtime-loss log (review S8). */
     private readonly runtimeClients = new WeakMap<ManagedSession, CopilotClient>();
+    /** Issue 385: handles a worker shutdown dropped; its own kill tries their listed shells after the stop. */
+    private readonly shutdownHandles = new WeakSet<ManagedSession>();
     /**
      * Clients this manager created over the SDK's stdio transport
      * (`createCopilotClient`), whose start must spawn a runtime the monitor
@@ -2086,10 +2093,12 @@ export class SessionManager {
         managed.bindRuntimeWatch(this.runtimeMonitor.watch(client), (shells, exit) => {
             // A requested stop of a runtime that never listed a shell has nothing to report.
             if (shells.tracked === 0 && !shells.stale && shells.error === undefined && !shells.listed && exit.requested) return;
-            // Review V-3: only a handle the manager still holds has a next teardown to retry its shells.
-            const retained = this.sessions.get(sessionId) === managed;
+            // Review V-3: only a handle the manager still holds has a next teardown to retry its shells; a shutdown's
+            // own kill tries the ones it listed.
+            const retry: LostShellRetry = this.sessions.get(sessionId) === managed ? "teardown"
+                : this.shutdownHandles.has(managed) ? "shutdown" : "none";
             emitSessionManagerTrace(sessionId,
-                `Copilot runtime ${exit.requested ? "stopped" : "exited"}: ${describeLostRuntimeShells(shells, retained)}`,
+                `Copilot runtime ${exit.requested ? "stopped" : "exited"}: ${describeLostRuntimeShells(shells, retry)}`,
                 { level: lostRuntimeShellsLevel(shells) });
         });
         this.runtimeClients.set(managed, client);
@@ -4229,7 +4238,7 @@ export class SessionManager {
             const shells = managed.killShellsOfLostRuntime();
             if (!shells) return 0;
             if (shells.tracked > 0) {
-                emitSessionManagerTrace(sessionId, `after its Copilot runtime exited: ${describeLostRuntimeShells(shells, false)}`,
+                emitSessionManagerTrace(sessionId, `after its Copilot runtime exited: ${describeLostRuntimeShells(shells, "none")}`,
                     { level: lostRuntimeShellsLevel(shells) });
             }
             return shells.ended;
@@ -4237,7 +4246,7 @@ export class SessionManager {
             const listed = typeof managed.listedShells === "function" ? managed.listedShells().length : 0;
             emitSessionManagerTrace(sessionId, `after its Copilot runtime exited: ${describeLostRuntimeShells({
                 tracked: listed, ended: 0, unbound: 0, unconfirmed: listed, stale: false, listed: true, error,
-            }, false)}`, { level: "warn" });
+            }, "none")}`, { level: "warn" });
             return 0;
         }
     }
@@ -5043,6 +5052,7 @@ export class SessionManager {
         this.clientLeases.clear();
         const retiring = this.clientRetirement;
         const warmSessions = [...this.sessions];
+        for (const [, managed] of warmSessions) this.shutdownHandles.add(managed);
         for (const session of this.sessions.values()) session.closeWorkflowTools();
         this.sessions.clear();
         this.workflowParentAgentTools.clear();

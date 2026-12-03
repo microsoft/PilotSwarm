@@ -508,11 +508,14 @@ exit, including a teardown's or a shutdown's, binds and cancels nothing. A
 kill counts as done only when every process it had to check was signalled or
 proven gone; otherwise the shell stays listed and is killed again at the
 session's next teardown. A process the worker cannot read (a `/proc` that
-hides it) is not found. Shells on a handle the manager no longer holds
-(invalidated or destroyed before the exit kill ran, or the worker is shutting
-down) are logged as a warning and not retried. Not covered: a shell started
-just before the exit, and a daemon whose shell had already ended. Ending the
-whole process tree on an exit belongs in the SDK. POSIX only.
+hides it) is not found. Each signal reads its target again first (`/proc`, or
+`ps -p` elsewhere), so a pid that changed hands since the listing is spared.
+Shells on a handle the manager no longer holds (invalidated or destroyed
+before the exit kill ran) are logged as a warning and not retried. At a worker
+shutdown, the shutdown's own kill also tries the shells it listed before the
+stop. Not covered: a shell started just before the exit, and a daemon whose
+shell had already ended. Ending the whole process tree on an exit belongs in
+the SDK. POSIX only.
 
 With a versioned session store, the retry starts a fresh runtime and its
 preamble resumes from the last committed snapshot on whichever worker takes
