@@ -22,6 +22,7 @@ async function fixture(run, { native = false, modelProviders } = {}) {
     let failure = false;
     const featureCalls = [];
     const catalog = {
+        getSessionIdentity: async () => null,
         getSession: vi.fn(async () => { if (failure) throw new Error("catalog unavailable"); return row; }),
         getUserRole: vi.fn(async () => ({ role, seenAt: new Date() })),
         recordEvents: async () => {},

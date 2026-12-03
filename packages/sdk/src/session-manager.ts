@@ -2788,7 +2788,11 @@ export class SessionManager {
         leases?: Array<() => void>,
     ): Promise<ManagedSession> {
         this.sessionLastTouchedAt.set(sessionId, Date.now());
-        const identityRestricted = await this._identityRestrictedSession(sessionId);
+        // No catalog and no cached mode: no identity row can exist, and skipping
+        // the await keeps resume ordering as it was before identity sessions.
+        const identityRestricted = this.sessionCatalog || this.sessionIdentityModes.has(sessionId)
+            ? await this._identityRestrictedSession(sessionId)
+            : false;
         if (identityRestricted && (options?.workflowTools || options?.workflowAgentTools || readWorkflowToolBinding(serializableConfig.toolGrant))) {
             throw new IdentitySessionError(
                 `Session ${sessionId} is an identity session; workflow tool bindings are not available to identity sessions.`);

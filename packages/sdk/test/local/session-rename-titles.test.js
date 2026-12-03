@@ -75,6 +75,7 @@ describe("session rename titles", () => {
         let session = { sessionId: "rename-test", agentId: "ops", title: "Ops: Fleet Watcher: old" };
         const writes = [];
         client._catalog = {
+            getSessionIdentity: async () => null,
             getSession: async (id) => { expect(id).toBe(session.sessionId); return session; },
             updateSession: async (id, update) => { writes.push({ id, update }); session = { ...session, ...update }; },
         };
