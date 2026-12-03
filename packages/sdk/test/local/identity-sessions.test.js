@@ -14,6 +14,7 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
+import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
 import {
     IDENTITY_SESSION_DENIED,
     IDENTITY_SESSIONS_DISABLED,
@@ -72,6 +73,8 @@ describe.skipIf(!DATABASE_URL)("identity sessions (S1, migration 0106)", () => {
         await catalog.establishIdentityStoreBinding();
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
+        // WO-SEC-15: the deployment pins the facts store once it exists.
+        await pinIdentityStore(pool, FACTS_SCHEMA);
 
         root = sid("root");
         child = sid("child");

@@ -17,6 +17,7 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
+import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
 import { createFactTools } from "../../dist/facts-tools.js";
 import { PilotSwarmManagementClient } from "../../dist/index.js";
 
@@ -65,6 +66,8 @@ describe.skipIf(!DATABASE_URL)("IDS-SEC-07 identity-session facts (facts migrati
         await catalog.establishIdentityStoreBinding();
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
+        // WO-SEC-15: the deployment pins the facts store once it exists.
+        await pinIdentityStore(pool, FACTS_SCHEMA);
 
         root = sid("root");
         child = sid("child");

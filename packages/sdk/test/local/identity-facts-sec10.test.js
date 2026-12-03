@@ -22,6 +22,7 @@
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
+import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
 import * as identity from "../../dist/identity-sessions.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -65,6 +66,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-10 durable facts identity readiness (fact
     };
     const openStore = async (cmsSchema, opts = NO_TIMER) => {
         const s = await PgFactStore.create(DATABASE_URL, FACTS_SCHEMA, { cmsSchema, ...opts });
+        pinOnInitialize(s, DATABASE_URL, FACTS_SCHEMA);  // WO-SEC-15: pinned once it exists
         stores.push(s);
         return s;
     };

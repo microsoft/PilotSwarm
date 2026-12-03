@@ -23,6 +23,7 @@
 import { describe, it, beforeAll, afterAll, afterEach, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
+import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
 import { FACTS_MIGRATIONS } from "../../dist/facts-migrations.js";
 import * as identity from "../../dist/identity-sessions.js";
 
@@ -61,6 +62,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness a
     };
     const openStore = async (factsSchema, cmsSchema) => {
         const s = await PgFactStore.create(DATABASE_URL, factsSchema, { cmsSchema, ...NO_TIMER });
+        pinOnInitialize(s, DATABASE_URL, factsSchema);  // WO-SEC-15: pinned once it exists
         stores.push(s);
         return s;
     };
@@ -163,6 +165,16 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness a
         expect(keysOf(await r.uncrawled()), `${label}: crawler queue`).toEqual([K.global]);
     };
 
+    /**
+     * WO-SEC-15: with the flag on and no readable store identity, the external pin cannot match:
+     * every read path (shared facts included) is refused, stricter than the identity-only block.
+     */
+    const expectPinRefused = async (r, label) => {
+        for (const [name, read] of Object.entries(r)) {
+            await expect(read(), `${label}: ${name} read`).rejects.toThrow(/IDENTITY_FACTS_STORE_PIN_MISMATCH/);
+        }
+    };
+
     /** The row is open again: stamped with epoch 19 and the live store id. */
     const expectStamped = async (p, label) => {
         const row = await readiness(p.f, p.c);
@@ -248,7 +260,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness a
         await expectBlocked(p.reads(p.store), p.K, "no epoch");
 
         // mark(ok) re-stamps it.
-        const { rows } = await pool.query(`SELECT "${p.f}".facts_identity_readiness_mark($1, TRUE, NULL) AS state`, [p.c]);
+        const { rows } = await pool.query(`SELECT "${p.f}".facts_identity_readiness_mark($1, TRUE, NULL, "${p.f}".facts_identity_store_generation()) AS state`, [p.c]);
         expect(rows[0].state).toBe("ready");
         await expectStamped(p, "after mark(ok)");
         expect(await admission(p.catalog), "admitted after mark(ok)").toBeNull();
@@ -275,17 +287,18 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness a
         expect(view.storeId ?? null).toBeNull();
         expect(await factsReady(p.f)).toBe(false);
         expect(await pairReady(p.f, p.c)).toBe(false);
-        await expectBlocked(p.reads(p.store), p.K, "no store table");
+        await expectPinRefused(p.reads(p.store), "no store table");
 
         // A retry does not re-admit (the table is not recreated; mark records the missing identity).
         await p.store.initialize();
         expect(await storeTableExists(p.f), "initialize does not recreate the table").toBe(false);
         const row = await readiness(p.f, p.c);
         expect(row?.state).toBe("failed");
-        expect(row?.last_error).toBe("store identity not bound to this server (missing)");
+        // WO-SEC-15 (0021): begin reads the store generation, so the missing table fails registration itself.
+        expect(row?.last_error).toMatch(/store identity not bound to this server \(missing\)|facts_identity_store" does not exist/);
         expect(await admission(p.catalog) ?? "").toContain(CODE);
         expect(String((await createIdentity(p.catalog, "l3"))?.message)).toContain(CODE);
-        await expectBlocked(p.reads(p.store), p.K, "after a retry");
+        await expectPinRefused(p.reads(p.store), "after a retry");
     }, 60_000);
 
     it("SEC13-L4 a swapped store id refuses at once and stays refused until an owner rotation and a fresh reconcile", async () => {

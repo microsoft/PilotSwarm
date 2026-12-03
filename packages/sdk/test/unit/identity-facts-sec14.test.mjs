@@ -195,8 +195,11 @@ test("SEC14-U5 facts 0020 is last, 0019 is unchanged, and 0020 adds the server i
     const list = factsMigrations.FACTS_MIGRATIONS(X);
     const m19 = list.find((x) => x.version === "0019");
     assert.equal(createHash("sha256").update(m19.sql).digest("hex"), BASE_0019, "0019 SQL unchanged");
-    const m = list.at(-1);
-    assert.equal(m.version, "0020", "the last facts migration is 0020");
+    // WO-SEC-15: 0021 (generation and authority) follows 0020.
+    const i20 = list.findIndex((x) => x.version === "0020");
+    const m = list[i20];
+    assert.ok(m, "facts migration 0020 exists");
+    assert.equal(list[i20 - 1]?.version, "0019", "0020 follows 0019");
     assert.equal(m.name, "identity_facts_server_identity");
     const sql = m.sql;
     const S = `"${X}"`;

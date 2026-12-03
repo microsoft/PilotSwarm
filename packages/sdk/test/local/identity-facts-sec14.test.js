@@ -27,6 +27,7 @@ import { describe, it, beforeAll, afterAll, afterEach, expect } from "vitest";
 import { spawnSync } from "node:child_process";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
+import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
 import * as identity from "../../dist/identity-sessions.js";
 
 const DATABASE_URL = process.env.DATABASE_URL ?? process.env.PS_TEST_DATABASE_URL;
@@ -76,6 +77,8 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-14 the facts store identity cannot be cop
     };
     const openStore = async (factsSchema, cmsSchema, url = DATABASE_URL) => {
         const s = await PgFactStore.create(url, factsSchema, { cmsSchema, ...NO_TIMER });
+        // WO-SEC-15: pinned once it exists (a copy server's entry is added, never replacing the source).
+        pinOnInitialize(s, url, factsSchema, { add: url !== DATABASE_URL });
         stores.push(s);
         return s;
     };
@@ -242,6 +245,8 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-14 the facts store identity cannot be cop
         expect(await admission(p.catalog) ?? "", "admission before the reconcile").toContain(CODE);
         expect(await identity.identityFactsDurableRefusal({ storeId: oldId, factsSchema: p.f, cmsSchema: p.c }) ?? "",
             "the old store id never admits again").toContain(CODE);
+        // WO-SEC-15 procedure: the operator updates the external pin; the stamps still keep it closed.
+        await pinIdentityStore(pool, p.f);
         await expectBlocked(p.reads(p.store), p.K, "after the rotation");
         expect((await binding(pool, p.c))?.store_id, "the catalog's binding follows the rotation").toBe(newId);
 

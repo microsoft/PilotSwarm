@@ -46,3 +46,39 @@ export async function pinIdentityStore(db, factsSchema, { add = false } = {}) {
     setIdentityPinEntries(factsSchema, [entry], { add });
     return entry;
 }
+
+const pinPools = new Map();
+
+/**
+ * For tests that predate WO-SEC-15: after every initialize() of `store`, pin its facts schema to
+ * the live identity on `url` (the deployment step an operator performs once the store exists).
+ * A store that cannot be pinned (no schema, unbound, unreadable) stays unpinned and refused.
+ */
+export function pinOnInitialize(store, url, factsSchema, { add = false } = {}) {
+    const init = store.initialize.bind(store);
+    store.initialize = async (...args) => {
+        const result = await init(...args);
+        try {
+            let db = pinPools.get(url);
+            if (!db) {
+                const { default: pg } = await import("pg");
+                db = new pg.Pool({ connectionString: url, max: 1, allowExitOnIdle: true });
+                pinPools.set(url, db);
+            }
+            await pinIdentityStore(db, factsSchema, { add });
+            // Refresh this store's readiness view now that the pin exists (read live).
+            await store.identityReadiness?.();
+        } catch {
+            // Not pinnable: the store stays refused (PIN_MISSING / PIN_MISMATCH).
+        }
+        return result;
+    };
+    return store;
+}
+
+/** Close the pools opened by pinOnInitialize. */
+export async function closePinPools() {
+    const pools = [...pinPools.values()];
+    pinPools.clear();
+    await Promise.all(pools.map((p) => p.end().catch(() => {})));
+}

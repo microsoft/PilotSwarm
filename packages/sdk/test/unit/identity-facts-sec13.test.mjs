@@ -274,8 +274,8 @@ test("SEC13-U7 facts migration 0019 follows 0018 (0020 follows it); 0015, 0016, 
     const i19 = list.findIndex((x) => x.version === "0019");
     assert.equal(list[i19].name, "identity_facts_store_epoch");
     assert.equal(list[i19 - 1].version, "0018", "0019 follows 0018");
-    // WO-SEC-14: 0020 (server identity) is the last migration.
-    assert.equal(list.at(-1).version, "0020", "the last facts migration is 0020");
+    // WO-SEC-14: 0020 (server identity) follows 0019 (WO-SEC-15: 0021 follows 0020).
+    assert.equal(list[i19 + 1]?.version, "0020", "0020 follows 0019");
     assert.equal(factsMigrations.IDENTITY_RULE_EPOCH, 19, "IDENTITY_RULE_EPOCH is exported and is 19");
 });
 

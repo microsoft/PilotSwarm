@@ -21,6 +21,7 @@
 import { describe, it, beforeAll, afterAll, afterEach, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
+import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
 import * as identity from "../../dist/identity-sessions.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -59,6 +60,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-12 monotonic facts identity readiness and
     };
     const openStore = async (factsSchema, cmsSchema) => {
         const s = await PgFactStore.create(DATABASE_URL, factsSchema, { cmsSchema, ...NO_TIMER });
+        pinOnInitialize(s, DATABASE_URL, factsSchema);  // WO-SEC-15: pinned once it exists
         stores.push(s);
         return s;
     };
@@ -217,7 +219,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-12 monotonic facts identity readiness and
         expect(g[0].identity_quarantined_at, "precondition: unquarantined").toBeNull();
 
         await pool.query(`UPDATE "${p.f}".facts_identity_readiness SET state = 'pending' WHERE cms_schema = $1`, [p.c]);
-        const { rows } = await pool.query(`SELECT "${p.f}".facts_identity_readiness_mark($1, TRUE, NULL) AS state`, [p.c]);
+        const { rows } = await pool.query(`SELECT "${p.f}".facts_identity_readiness_mark($1, TRUE, NULL, "${p.f}".facts_identity_store_generation()) AS state`, [p.c]);
         const row = await readiness(p.f, p.c);
         expect(rows[0].state, "mark(ok) with an unmarked session fact left does not answer ready").not.toBe("ready");
         expect(row?.state, "the row is not opened").not.toBe("ready");
@@ -228,7 +230,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-12 monotonic facts identity readiness and
 
         // A ready row with an unmarked fact is closed too (open -> closed is always allowed).
         await pool.query(`UPDATE "${p.f}".facts_identity_readiness SET state = 'ready', last_error = NULL WHERE cms_schema = $1`, [p.c]);
-        const { rows: again } = await pool.query(`SELECT "${p.f}".facts_identity_readiness_mark($1, TRUE, NULL) AS state`, [p.c]);
+        const { rows: again } = await pool.query(`SELECT "${p.f}".facts_identity_readiness_mark($1, TRUE, NULL, "${p.f}".facts_identity_store_generation()) AS state`, [p.c]);
         expect(again[0].state, "ready + unmarked fact: closed by mark(ok)").toBe("failed");
     }, 60_000);
 
