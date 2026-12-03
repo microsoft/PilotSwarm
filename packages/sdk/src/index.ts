@@ -148,7 +148,13 @@ export {
     isIdentitySessionToolAllowed,
     assertIdentityTreeAccessStrict,
     assertIdentityContactAllowed,
+    IDENTITY_FACTS_STORE_COPIED,
+    IDENTITY_FACTS_STORE_UNBOUND,
+    IDENTITY_FACTS_CATALOG_UNBOUND,
+    IDENTITY_ADMIN_REQUIRED,
 } from "./identity-sessions.js";
+export { rotateIdentityFactsStore } from "./identity-store-rotation.js";
+export type { IdentityStoreRotationResult, IdentityStoreRotationOptions } from "./identity-store-rotation.js";
 export type { SessionIdentity, SessionIdentityMode, SessionIdentityCatalog, IdentityAccess } from "./identity-sessions.js";
 export {
     USER_AUTH_NOT_IMPLEMENTED,

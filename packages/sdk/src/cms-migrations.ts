@@ -454,7 +454,26 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0105", name: "session_catalog_perf_and_event_notify", sql: catalogAndEventWakeMigration(schema) },
         { version: "0106", name: "identity_sessions", sql: identitySessionsMigration(schema) },
         { version: "0107", name: "identity_group_discovery", sql: identityGroupDiscoveryMigration(schema) },
+        { version: "0108", name: "identity_facts_binding", sql: identityFactsBindingMigration(schema) },
     ];
+}
+
+/**
+ * WO-SEC-14: the catalog's durable binding to one facts store (store id and server identity).
+ * Written only while the catalog is created against that store, or by the owner-only store
+ * rotation; never on first admission. No row: the catalog is unbound and refuses identity.
+ */
+function identityFactsBindingMigration(schema: string): string {
+    const s = `"${schema}"`;
+    return `
+CREATE TABLE IF NOT EXISTS ${s}.identity_facts_binding (
+    singleton       BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+    facts_schema    TEXT NOT NULL,
+    store_id        UUID NOT NULL,
+    server_identity TEXT NOT NULL,
+    bound_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+`;
 }
 
 /** Additive page filter used by the portal's independent system-session load. */

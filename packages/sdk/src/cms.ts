@@ -23,6 +23,9 @@ import type { TurnControlListenClient } from "./turn-control.js";
 import { WorkflowStore, insertStopNotForTurn, workflowVisitOfStopRequestId } from "./workflow/store.js";
 import { canonicalJson } from "./workflow/json.js";
 import {
+    IDENTITY_FACTS_CATALOG_UNBOUND,
+    IDENTITY_FACTS_STORE_COPIED,
+    IDENTITY_FACTS_STORE_UNBOUND,
     IDENTITY_REQUEST_GUC,
     IDENTITY_SESSION_DENIED,
     IDENTITY_SESSIONS_DISABLED,
@@ -1772,11 +1775,10 @@ export class PgSessionCatalog implements SessionCatalog {
     /** WO-SEC-12: facts schema of the facts store wired to this catalog (bindIdentityFactsSchema; set once). */
     private identityFactsSchemaBinding: string | null = null;
     /**
-     * WO-SEC-13: the first live store id (facts_identity_store_id() of the bound facts schema) this
-     * catalog saw. Bind-once: a later different live value is refused (a swapped store never
-     * re-admits). Never returned on its own — every identityPairKey() reads the live value.
+     * WO-SEC-14: TRUE only while this process created this catalog's CMS schema (initialize ran its
+     * migrations on an empty schema) and has not yet recorded the catalog's facts store binding.
      */
-    private identityStoreBinding: string | null = null;
+    private createdFresh = false;
 
     /**
      * WO-SEC-12: record the facts schema of the facts store wired to this catalog (client/worker
@@ -1798,37 +1800,82 @@ export class PgSessionCatalog implements SessionCatalog {
     }
 
     /**
-     * WO-SEC-12 / WO-SEC-13: the full identity pair this catalog admits identity sessions for: the
-     * store id of the bound facts schema, read LIVE over this catalog's own pool on every call
-     * (null when not initialized, no facts schema is bound, the read fails or returns NULL, or the
-     * live value differs from the first one this catalog saw), the bound facts schema (null when
-     * none is bound) and its CMS schema. Any null part is refused.
+     * WO-SEC-14: record this catalog's durable binding (CMS 0108) to the live store id and server
+     * identity of its bound facts schema — only when this process created the catalog's schema
+     * (no trust-on-first-use: an existing catalog is never bound here, only by the owner-only
+     * store rotation). Never overwrites a binding. Errors propagate; the catalog stays unbound.
      */
-    async identityPairKey(): Promise<{ storeId: string | null; cmsSchema: string | null; factsSchema: string | null }> {
+    async establishIdentityStoreBinding(): Promise<void> {
+        if (this.createdFresh !== true) return;
+        const factsSchema = this.identityFactsSchemaBinding ?? null;
+        if (factsSchema === null || !this.pool) return;
+        const f = `"${factsSchema.replace(/"/g, '""')}"`;
+        const result = await this.pool.query(
+            `INSERT INTO "${this.sql.schema.replace(/"/g, '""')}".identity_facts_binding `
+            + `(facts_schema, store_id, server_identity) `
+            + `SELECT $1, v.id, v.srv FROM (SELECT ${f}.facts_identity_store_id() AS id, ${f}.facts_identity_server_identity() AS srv) v `
+            + `WHERE v.id IS NOT NULL AND v.srv IS NOT NULL `
+            + `ON CONFLICT (singleton) DO NOTHING RETURNING store_id::text AS store_id, server_identity`,
+            [factsSchema]);
+        // Bound (or the store is not bound yet: the next call in this process retries).
+        if ((result?.rows?.length ?? 0) > 0) this.createdFresh = false;
+    }
+
+    /**
+     * WO-SEC-12 / WO-SEC-13 / WO-SEC-14: the full identity pair this catalog admits identity
+     * sessions for. One live read per call, over this catalog's own pool, of the bound facts
+     * schema's store id, server identity and store state, and of the catalog's persisted binding
+     * (CMS 0108). The store id is returned only when the binding names this facts schema and BOTH
+     * the store id and the server identity match the live values. Otherwise storeId is null, with
+     * a `refusal` naming a copied store (IDENTITY_FACTS_STORE_COPIED), an unbound store
+     * (IDENTITY_FACTS_STORE_UNBOUND) or an unbound catalog (IDENTITY_FACTS_CATALOG_UNBOUND) where
+     * known. Never writes, never caches.
+     */
+    async identityPairKey(): Promise<{ storeId: string | null; cmsSchema: string | null; factsSchema: string | null; refusal?: string }> {
         const cmsSchema = this.cmsSchema.trim() || null;
         const factsSchema = this.identityFactsSchemaBinding ?? null;
-        let storeId: string | null = null;
-        if (factsSchema !== null && this.initialized === true && this.pool) {
-            let live: string | null = null;
-            try {
-                const quoted = `"${factsSchema.replace(/"/g, '""')}"`;
-                const result = await this.pool.query(`SELECT ${quoted}.facts_identity_store_id()::text AS store_id`);
-                const value = result?.rows?.[0]?.store_id;
-                live = typeof value === "string" && value.trim() ? value.trim() : null;
-            } catch {
-                live = null;   // never fall back to the binding
-            }
-            if (live !== null) {
-                const bound = this.identityStoreBinding ?? null;
-                if (bound === null) {
-                    this.identityStoreBinding = live;
-                    storeId = live;
-                } else if (bound === live) {
-                    storeId = live;
-                }
-            }
+        const refused = (refusal?: string) => (refusal ? { storeId: null, cmsSchema, factsSchema, refusal } : { storeId: null, cmsSchema, factsSchema });
+        if (factsSchema === null || cmsSchema === null || this.initialized !== true || !this.pool) return refused();
+        const pair = `facts schema ${factsSchema}, CMS schema ${cmsSchema}`;
+        let row: any;
+        try {
+            const f = `"${factsSchema.replace(/"/g, '""')}"`;
+            const c = `"${cmsSchema.replace(/"/g, '""')}"`;
+            const result = await this.pool.query(
+                `SELECT v.store_id, v.server_identity, v.store_state, `
+                + `b.facts_schema AS bound_facts_schema, b.store_id::text AS bound_store_id, b.server_identity AS bound_server_identity `
+                + `FROM (SELECT ${f}.facts_identity_store_id()::text AS store_id, ${f}.facts_identity_server_identity() AS server_identity, `
+                + `${f}.facts_identity_store_state() AS store_state) v `
+                + `LEFT JOIN ${c}.identity_facts_binding b ON b.singleton IS TRUE`);
+            row = result?.rows?.[0];
+        } catch {
+            return refused();
         }
-        return { storeId, cmsSchema, factsSchema };
+        const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+        const live = text(row?.store_id);
+        const server = text(row?.server_identity);
+        const state = text(row?.store_state);
+        const boundSchema = text(row?.bound_facts_schema);
+        const boundStore = text(row?.bound_store_id);
+        const boundServer = text(row?.bound_server_identity);
+        if (state === "copied") {
+            return refused(`${IDENTITY_FACTS_STORE_COPIED}: the facts store (${pair}) is a copy from another server; `
+                + `run the identity store rotation before serving traffic`);
+        }
+        if (state === "unbound") {
+            return refused(`${IDENTITY_FACTS_STORE_UNBOUND}: the facts store (${pair}) has no server identity; `
+                + `run the identity store rotation`);
+        }
+        if (boundSchema === null || boundStore === null || boundServer === null) {
+            return refused(`${IDENTITY_FACTS_CATALOG_UNBOUND}: the session catalog (${pair}) was not bound to a facts store `
+                + `when it was created; run the identity store rotation`);
+        }
+        if (server !== null && boundServer !== server) {
+            return refused(`${IDENTITY_FACTS_STORE_COPIED}: the session catalog (${pair}) is bound to a facts store on another server; `
+                + `run the identity store rotation before serving traffic`);
+        }
+        if (live === null || server === null || boundSchema !== factsSchema || boundStore !== live) return refused();
+        return { storeId: live, cmsSchema, factsSchema };
     }
 
     private constructor(pool: any, schema: string, platformUsesManagedIdentity = false) {
@@ -1911,7 +1958,8 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async initialize(): Promise<void> {
         if (this.initialized) return;
-        await runCmsMigrations(this.pool, this.sql.schema);
+        const { created } = await runCmsMigrations(this.pool, this.sql.schema);
+        this.createdFresh = created === true;
         this.initialized = true;
     }
 

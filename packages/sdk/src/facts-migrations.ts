@@ -109,6 +109,11 @@ export function FACTS_MIGRATIONS(schema: string): MigrationEntry[] {
             name: "identity_facts_store_epoch",
             sql: migration_0019_identity_facts_store_epoch(schema),
         },
+        {
+            version: "0020",
+            name: "identity_facts_server_identity",
+            sql: migration_0020_identity_facts_server_identity(schema),
+        },
     ];
 }
 
@@ -329,6 +334,264 @@ BEGIN
     RETURN 'failed';
 END;
 $$ LANGUAGE plpgsql;
+`;
+}
+
+// ─── Migration 0020: server identity and owner-only rotation (WO-SEC-14) ─────
+//
+// 0019's store id lives in a row, so a dump/restore or a clone carries it (and
+// every stamp) to another server, where it was trusted as the same store. 0020
+// adds a second factor that is not in any copied row: the server identity,
+// "<pg_control_system().system_identifier>/<database oid>".
+//
+// 1. facts_identity_server_identity(): the live server identity, or NULL when
+//    it cannot be read (identity then stays refused).
+// 2. facts_identity_store gains server_identity TEXT. Existing rows keep NULL:
+//    an unbound store. Nothing in 0020 binds an existing store (no
+//    trust-on-first-use); only facts_identity_store_rotate() does.
+// 3. facts_identity_store_state(): 'ok' (bound to this server), 'copied'
+//    (bound to another server), 'unbound', 'missing' or 'unverifiable'.
+//    facts_identity_store_id() (redefined) returns the id only when 'ok'.
+// 4. facts_identity_readiness gains server_identity TEXT. A row is OPEN only
+//    when 0019's rule holds AND its server_identity equals the live one.
+//    ready, pair_ready, begin and mark are redefined (same signatures): begin
+//    and mark stamp the live server identity with the store id.
+// 5. facts_identity_store_rotate() (owner-only: EXECUTE revoked from PUBLIC):
+//    writes a new store id bound to the live server identity, moves every
+//    readiness row to 'pending' (stamps cleared), and returns the new id. A
+//    fresh reconcile is required before any read opens. The migrator calls it
+//    once when it creates the facts schema; operators run it after every
+//    clone or restore (docs/developer/deploy/identity-store-rotation.md).
+// 0019 and earlier are unchanged.
+function migration_0020_identity_facts_server_identity(schema: string): string {
+    const s = `"${schema}"`;
+    const rd = `${s}.facts_identity_readiness`;
+    const st = `${s}.facts_identity_store`;
+    const schemaLit = schema.replace(/'/g, "''");
+    const epoch = String(IDENTITY_RULE_EPOCH);
+    const storeId = `${s}.facts_identity_store_id()`;
+    const server = `${s}.facts_identity_server_identity()`;
+    const sessionFacts = `EXISTS (SELECT 1 FROM ${s}.facts f WHERE f.session_id > '')`;
+    // A readiness row r is open (never NULL): 0019's rule plus the live server identity.
+    const open = (v: string, srv: string) => `COALESCE(r.state IN ('ready', 'absent') AND r.rule_epoch IS NOT NULL AND r.rule_epoch = ${epoch}`
+        + ` AND r.store_id IS NOT NULL AND ${v} IS NOT NULL AND r.store_id = ${v}`
+        + ` AND r.server_identity IS NOT NULL AND ${srv} IS NOT NULL AND r.server_identity = ${srv}, FALSE)`;
+    return `
+-- The live server identity: system identifier and database oid (NULL when unreadable).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_server_identity() RETURNS TEXT
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN (SELECT c.system_identifier::text FROM pg_control_system() c)
+        || '/' || (SELECT d.oid::text FROM pg_database d WHERE d.datname = current_database());
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END;
+$$;
+
+ALTER TABLE ${st}
+    ADD COLUMN IF NOT EXISTS server_identity TEXT;
+
+ALTER TABLE ${rd}
+    ADD COLUMN IF NOT EXISTS server_identity TEXT;
+
+-- 'ok' | 'copied' | 'unbound' | 'missing' | 'unverifiable'.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_store_state() RETURNS TEXT
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    v_rel REGCLASS;
+    v_id UUID;
+    v_bound TEXT;
+    v_live TEXT;
+BEGIN
+    v_rel := to_regclass(format('%I.facts_identity_store', '${schemaLit}'));
+    IF v_rel IS NULL THEN
+        RETURN 'missing';
+    END IF;
+    EXECUTE format('SELECT t.store_id, t.server_identity FROM %s t WHERE t.singleton IS TRUE LIMIT 1', v_rel)
+        INTO v_id, v_bound;
+    IF v_id IS NULL THEN
+        RETURN 'missing';
+    END IF;
+    v_live := ${server};
+    IF v_live IS NULL THEN
+        RETURN 'unverifiable';
+    END IF;
+    IF v_bound IS NULL THEN
+        RETURN 'unbound';
+    END IF;
+    IF v_bound <> v_live THEN
+        RETURN 'copied';
+    END IF;
+    RETURN 'ok';
+EXCEPTION WHEN OTHERS THEN
+    RETURN 'unverifiable';
+END;
+$$;
+
+-- The store id only while the store is bound to this server; NULL otherwise (identity refused).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_store_id() RETURNS UUID
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    v_rel REGCLASS;
+    v_id UUID;
+BEGIN
+    IF ${s}.facts_identity_store_state() <> 'ok' THEN
+        RETURN NULL;
+    END IF;
+    v_rel := to_regclass(format('%I.facts_identity_store', '${schemaLit}'));
+    EXECUTE format('SELECT t.store_id FROM %s t WHERE t.singleton IS TRUE AND t.server_identity = $1 LIMIT 1', v_rel)
+        INTO v_id USING ${server};
+    RETURN v_id;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END;
+$$;
+
+-- Positive readiness: only rows open under the store id AND the server identity count.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_ready() RETURNS BOOLEAN
+LANGUAGE sql STABLE AS $$
+    WITH cur AS (SELECT ${storeId} AS id, ${server} AS srv)
+    SELECT COALESCE((
+        SELECT cur.id IS NOT NULL
+           AND cur.srv IS NOT NULL
+           AND NOT EXISTS (
+                   SELECT 1 FROM ${rd} r
+                    WHERE NOT ${open("cur.id", "cur.srv")}
+                      AND (${s}.facts_identity_catalog(r.cms_schema) OR ${sessionFacts})
+               )
+           AND NOT EXISTS (
+                   SELECT 1 FROM ${rd} r
+                    WHERE r.state = 'absent'
+                      AND ${s}.facts_identity_catalog(r.cms_schema)
+               )
+           AND NOT EXISTS (
+                   SELECT 1 FROM ${s}.facts_identity_cms c
+                    WHERE NOT EXISTS (SELECT 1 FROM ${rd} r WHERE r.cms_schema = c.cms_schema)
+               )
+           AND (NOT ${sessionFacts}
+                OR EXISTS (SELECT 1 FROM ${rd} r WHERE ${open("cur.id", "cur.srv")}))
+          FROM cur), FALSE);
+$$;
+
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_pair_ready(p_cms_schema TEXT) RETURNS BOOLEAN
+LANGUAGE sql STABLE AS $$
+    WITH cur AS (SELECT ${storeId} AS id, ${server} AS srv)
+    SELECT COALESCE((
+        SELECT cur.id IS NOT NULL
+           AND cur.srv IS NOT NULL
+           AND NULLIF(btrim(p_cms_schema), '') IS NOT NULL
+           AND EXISTS (
+                   SELECT 1 FROM ${rd} r
+                    WHERE r.cms_schema = btrim(p_cms_schema)
+                      AND r.state = 'ready'
+                      AND ${open("cur.id", "cur.srv")}
+               )
+           AND ${s}.facts_identity_ready()
+          FROM cur), FALSE);
+$$;
+
+-- 0019's begin; a brand-new 'absent' row is also stamped with the server identity.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_begin(p_cms_schema TEXT) RETURNS TEXT AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_identity BOOLEAN;
+    v_new TEXT;
+    v_state TEXT;
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN 'absent';
+    END IF;
+    v_identity := ${s}.facts_identity_catalog(v_schema);
+    v_new := CASE WHEN v_identity OR ${sessionFacts} THEN 'pending' ELSE 'absent' END;
+    INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, rule_epoch, store_id, server_identity)
+    VALUES (v_schema, v_new, now(),
+            CASE WHEN v_new = 'absent' THEN ${epoch} END,
+            CASE WHEN v_new = 'absent' THEN ${storeId} END,
+            CASE WHEN v_new = 'absent' THEN ${server} END)
+    ON CONFLICT (cms_schema) DO UPDATE
+        SET state = CASE WHEN r.state = 'absent' AND v_identity THEN 'pending' ELSE r.state END,
+            attempted_at = now()
+    RETURNING r.state INTO v_state;
+    RETURN v_state;
+END;
+$$ LANGUAGE plpgsql;
+
+-- 0019's mark; 'ready' also stamps the server identity. No bound store id: recorded failed.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_mark(p_cms_schema TEXT, p_ok BOOLEAN, p_error TEXT) RETURNS TEXT AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_error TEXT := left(COALESCE(p_error, 'not reconciled'), 500);
+    v_state TEXT;
+    v_unmarked BIGINT;
+    v_store UUID;
+    v_server TEXT;
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN 'absent';
+    END IF;
+    IF p_ok IS TRUE THEN
+        SELECT r.state INTO v_state FROM ${rd} r WHERE r.cms_schema = v_schema FOR UPDATE;
+        IF v_state IS NULL THEN
+            INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, last_error)
+            VALUES (v_schema, 'failed', now(), 'readiness row missing at mark (registration did not complete)')
+            ON CONFLICT (cms_schema) DO NOTHING;
+            SELECT r.state INTO v_state FROM ${rd} r WHERE r.cms_schema = v_schema;
+            RETURN CASE WHEN v_state = 'ready' THEN 'failed' ELSE COALESCE(v_state, 'failed') END;
+        END IF;
+        IF v_state = 'absent' THEN
+            RETURN 'absent';   -- never ready
+        END IF;
+        v_store := ${storeId};
+        v_server := ${server};
+        IF v_store IS NULL OR v_server IS NULL THEN
+            UPDATE ${rd} AS r
+               SET state = 'failed',
+                   last_error = 'store identity not bound to this server (' || ${s}.facts_identity_store_state() || ')'
+             WHERE r.cms_schema = v_schema;
+            RETURN 'failed';
+        END IF;
+        v_unmarked := ${s}.facts_identity_unmarked_count();
+        IF v_unmarked = 0 THEN
+            UPDATE ${rd} AS r
+               SET state = 'ready', ready_at = now(), last_error = NULL,
+                   rule_epoch = ${epoch}, store_id = v_store, server_identity = v_server
+             WHERE r.cms_schema = v_schema;
+            RETURN 'ready';
+        END IF;
+        UPDATE ${rd} AS r
+           SET state = 'failed', last_error = 'unmarked session facts remain: ' || v_unmarked
+         WHERE r.cms_schema = v_schema;
+        RETURN 'failed';
+    END IF;
+    INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, last_error)
+    VALUES (v_schema, 'failed', now(), v_error)
+    ON CONFLICT (cms_schema) DO UPDATE
+        SET state = 'failed',
+            last_error = EXCLUDED.last_error;
+    RETURN 'failed';
+END;
+$$ LANGUAGE plpgsql;
+
+-- Owner-only rotation: a new store id bound to this server; every stamp cleared, every row pending.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_store_rotate() RETURNS UUID AS $$
+DECLARE
+    v_server TEXT := ${server};
+    v_id UUID := md5(random()::text || clock_timestamp()::text)::uuid;
+BEGIN
+    IF v_server IS NULL THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_STORE_UNVERIFIABLE: the server identity (pg_control_system) cannot be read';
+    END IF;
+    INSERT INTO ${st} AS t (singleton, store_id, server_identity)
+    VALUES (TRUE, v_id, v_server)
+    ON CONFLICT (singleton) DO UPDATE
+        SET store_id = EXCLUDED.store_id, server_identity = EXCLUDED.server_identity, created_at = now();
+    UPDATE ${rd} AS r
+       SET state = 'pending', rule_epoch = NULL, store_id = NULL, server_identity = NULL,
+           last_error = 'store rotated', attempted_at = now();
+    RETURN v_id;
+END;
+$$ LANGUAGE plpgsql;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_store_rotate() FROM PUBLIC;
 `;
 }
 

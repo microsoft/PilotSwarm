@@ -104,13 +104,18 @@ export function validateMigrationEntries(migrations: MigrationEntry[]): void {
  * @param schema    - target schema name (e.g. "copilot_sessions", "pilotswarm_facts")
  * @param migrations - ordered list of migrations to apply
  * @param lockSeed  - unique seed per system so different schemas don't block each other
+ * @param opts.afterCreate - SQL run once, under the migration lock, after the migrations of a
+ *                   schema that had none applied (this call created it). Errors propagate.
+ * @returns `created`: TRUE when this call applied migrations to a schema that had none.
  */
 export async function runMigrations(
     pool: any,
     schema: string,
     migrations: MigrationEntry[],
     lockSeed: number,
-): Promise<void> {
+    opts: { afterCreate?: string } = {},
+): Promise<{ created: boolean }> {
+    let created = false;
     validateMigrationEntries(migrations);
     const lockKey = hashSchemaName(schema, lockSeed);
     const client = await pool.connect();
@@ -165,6 +170,7 @@ export async function runMigrations(
             `SELECT version FROM ${migrationsTable} ORDER BY version`,
         );
         const appliedSet = new Set(applied.map((r: any) => r.version));
+        const fresh = appliedSet.size === 0 && migrations.length > 0;
 
         for (const migration of migrations) {
             if (appliedSet.has(migration.version)) continue;
@@ -207,6 +213,13 @@ export async function runMigrations(
             }
             await restoreSettings();
         }
+        if (fresh) {
+            if (opts.afterCreate) {
+                await client.query(opts.afterCreate);
+                await restoreSettings();
+            }
+            created = true;
+        }
     } finally {
         if (unusable === null && restoreSettings) {
             await restoreSettings().catch((error: unknown) => { unusable = error; });
@@ -217,6 +230,7 @@ export async function runMigrations(
         // node-postgres: release(error) closes the connection instead of returning it to the pool.
         client.release(unusable === null ? undefined : (unusable instanceof Error ? unusable : new Error(String(unusable))));
     }
+    return { created };
 }
 
 /** Stable 32-bit hash of a schema name combined with a per-system seed. */

@@ -17,6 +17,6 @@ const CMS_LOCK_SEED = 0x63_6D_73; // "cms"
  * @param pool   - node-postgres pool
  * @param schema - target schema name (e.g. "copilot_sessions")
  */
-export async function runCmsMigrations(pool: any, schema: string): Promise<void> {
-    await runMigrations(pool, schema, CMS_MIGRATIONS(schema), CMS_LOCK_SEED);
+export async function runCmsMigrations(pool: any, schema: string): Promise<{ created: boolean }> {
+    return runMigrations(pool, schema, CMS_MIGRATIONS(schema), CMS_LOCK_SEED);
 }

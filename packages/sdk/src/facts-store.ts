@@ -12,6 +12,8 @@ import { IDENTITY_RULE_EPOCH } from "./facts-migrations.js";
 import { DEFAULT_CMS_SCHEMA } from "./storage-config.js";
 import {
     IDENTITY_FACTS_NOT_RECONCILED,
+    IDENTITY_FACTS_STORE_COPIED,
+    IDENTITY_FACTS_STORE_UNBOUND,
     IdentitySessionError,
     clearIdentityFactsRefusal,
     recordIdentityFactsRefusal,
@@ -442,6 +444,9 @@ function sqlForSchema(schema: string) {
             identityReady:             `${schema}.facts_identity_ready`,
             identityPairReady:         `${schema}.facts_identity_pair_ready`,
             identityStoreId:           `${schema}.facts_identity_store_id`,
+            identityStoreState:        `${schema}.facts_identity_store_state`,
+            identityServerIdentity:    `${schema}.facts_identity_server_identity`,
+            identityStoreRotate:       `${schema}.facts_identity_store_rotate`,
         },
         table: {
             identityReadiness:         `${schema}.facts_identity_readiness`,
@@ -743,16 +748,9 @@ export class PgFactStore implements FactStore {
         }
         this.initialized = true;
         if (this.closed) return;
-        // WO-SEC-13 (facts 0019): the store-owned identity row exists (created by the migration; a
-        // missing row is re-created here). Errors are swallowed: with no store id identity stays refused.
-        try {
-            await this.pool.query(
-                `INSERT INTO ${this.sql.table.identityStore} (singleton, store_id) `
-                + `VALUES (TRUE, md5(random()::text || clock_timestamp()::text)::uuid) ON CONFLICT DO NOTHING`);
-        } catch {
-            // Table missing or not writable: facts_identity_store_id() is NULL, every pair refused.
-        }
-        if (this.closed) return;
+        // WO-SEC-14: no store identity row is created here (no trust-on-first-use). The store is
+        // bound to this server when the migrator creates the facts schema, or by the owner-only
+        // rotation (rotateIdentityFactsStore); otherwise facts_identity_store_id() is NULL and refused.
         registerIdentityReadinessSource(this);
         if (this.identityState !== "ready") {
             await this.runIdentity(() => this.reconcileIdentity());
@@ -901,6 +899,7 @@ export class PgFactStore implements FactStore {
                 + `(SELECT r.store_id::text FROM ${this.sql.table.identityReadiness} r WHERE r.cms_schema = $1) AS own_store_id, `
                 + `(SELECT r.rule_epoch FROM ${this.sql.table.identityReadiness} r WHERE r.cms_schema = $1) AS own_rule_epoch, `
                 + `${this.sql.fn.identityStoreId}()::text AS store_id, `
+                + `${this.sql.fn.identityStoreState}() AS store_state, `
                 + `${this.sql.fn.identityPairReady}($1) AS pair_ready, `
                 + `${this.sql.fn.identityReady}() AS ready`, [this.cmsSchema]);
             const row = rows?.[0];
@@ -924,7 +923,14 @@ export class PgFactStore implements FactStore {
             }
             ready = pairReady && ownStamped && ownOk !== false && !this.identityRegistrationFailed && this.identityState === "ready";
             let other: string | null = null;
-            if (!ready && !this.identityRegistrationFailed) {
+            const storeState = typeof row?.store_state === "string" ? row.store_state : null;
+            if (!ready && storeState === "copied") {
+                // WO-SEC-14: named even when registration failed; the copy is the cause to act on.
+                other = `${IDENTITY_FACTS_STORE_COPIED}: this facts store is a copy from another server `
+                    + `(clone or restore); run the identity store rotation before serving traffic`;
+            } else if (!ready && storeState === "unbound") {
+                other = `${IDENTITY_FACTS_STORE_UNBOUND}: this facts store has no server identity; run the identity store rotation`;
+            } else if (!ready && !this.identityRegistrationFailed) {
                 if (storeId === null) {
                     other = "the facts store identity (facts_identity_store) is missing or unreadable";
                 } else if (ownState === "ready" && !ownStamped) {
@@ -948,6 +954,9 @@ export class PgFactStore implements FactStore {
 
     private identityReason(other: string | null): string {
         const pair = `facts schema ${this.sql.schema}, CMS schema ${this.cmsSchema}`;
+        if (other !== null && (other.startsWith(IDENTITY_FACTS_STORE_COPIED) || other.startsWith(IDENTITY_FACTS_STORE_UNBOUND))) {
+            return `facts identity readiness is not positive (${pair}): ${other}`;
+        }
         if (this.identityState === "absent") return `${pair}: ${this.identityDetail || "the session catalog has no identity sessions table"}`;
         const own = other ?? (this.identityState === "failed" && this.identityDetail
             ? this.identityDetail

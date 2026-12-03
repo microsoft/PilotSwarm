@@ -44,7 +44,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
-import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, assertIdentityContactAllowed, bindCatalogIdentityFactsSchema, identityCatalogPair, identityFactsDurableRefusal, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode } from "./identity-sessions.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, assertIdentityContactAllowed, bindCatalogIdentityFactsSchema, bindCatalogIdentityFactsStore, identityCatalogPair, identityFactsDurableRefusal, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode } from "./identity-sessions.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
@@ -846,7 +846,8 @@ export class PilotSwarmClient {
         this._factStore = await runtimeStorageProvider.createFactStore(storage.runtime);
         await this._factStore.initialize();
         // WO-SEC-12: identity admission through this catalog is for this facts store's schema only.
-        bindCatalogIdentityFactsSchema(this._catalog, this._factStore);
+        // WO-SEC-14: a catalog this client created records its durable binding to the store here.
+        await bindCatalogIdentityFactsStore(this._catalog, this._factStore);
         trace("[client] facts initialize done");
 
         this.started = true;

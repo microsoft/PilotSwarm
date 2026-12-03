@@ -8,6 +8,9 @@ pilotswarm v${PILOTSWARM_CLI_VERSION} — PilotSwarm command-line interface
 USAGE
   pilotswarm auth <login|status|logout> [options]   Manage Web API sign-in
   pilotswarm agents <command> [options]             Manage registry agent packages
+  pilotswarm identity rotate-facts-store --facts-schema <schema> [--store <url>]
+                                                    Rotate the facts store identity (owner-only;
+                                                    run after every clone or restore)
   pilotswarm --version | -v                         Print version
   pilotswarm --help | -h                            Show this help
 
@@ -36,6 +39,12 @@ if (!cmd || cmd === "--help" || cmd === "-h") {
 } else if (cmd === "agents") {
     const { runAgentsCommand } = await import("../src/agents-cli.js");
     process.exitCode = await runAgentsCommand(argv.slice(1)).catch((error) => {
+        console.error(`[pilotswarm] ${error?.message || error}`);
+        return 1;
+    });
+} else if (cmd === "identity") {
+    const { runIdentityCommand } = await import("../src/identity-cli.js");
+    process.exitCode = await runIdentityCommand(argv.slice(1)).catch((error) => {
         console.error(`[pilotswarm] ${error?.message || error}`);
         return 1;
     });

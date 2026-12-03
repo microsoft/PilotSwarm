@@ -36,7 +36,7 @@ import { createDistillerTools } from "./distiller-tools.js";
 import { isEnhancedFactStore, PgFactStore, type FactStore } from "./facts-store.js";
 import type { GraphStore } from "./graph-store.js";
 import { DEFAULT_CMS_SCHEMA, resolveStorageConfig, type StorageConfig } from "./storage-config.js";
-import { bindCatalogIdentityFactsSchema, recordIdentityPlatformRefusal } from "./identity-sessions.js";
+import { bindCatalogIdentityFactsStore, recordIdentityPlatformRefusal } from "./identity-sessions.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
 import { createSweeperTools } from "./sweeper-tools.js";
 import { createResourceManagerTools } from "./resourcemgr-tools.js";
@@ -896,7 +896,8 @@ export class PilotSwarmWorker {
         this.factStore = await runtimeStorageProvider.createFactStore(storage.runtime);
         await this.factStore.initialize();
         // WO-SEC-12: identity admission through this worker's catalog is for this facts store's schema only.
-        bindCatalogIdentityFactsSchema(this._catalog, this.factStore);
+        // WO-SEC-14: a catalog this worker created records its durable binding to the store here.
+        await bindCatalogIdentityFactsStore(this._catalog, this.factStore);
         const enhancedFactStore = runtimeStorageProvider.getEnhancedFactStore?.(this.factStore)
             ?? (isEnhancedFactStore(this.factStore) ? this.factStore : undefined);
 

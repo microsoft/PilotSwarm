@@ -160,6 +160,14 @@ export function recordIdentityPlatformRefusal(
  * (fail closed); managed sessions are unaffected.
  */
 export const IDENTITY_FACTS_NOT_RECONCILED = "IDENTITY_FACTS_NOT_RECONCILED";
+/** WO-SEC-14: the facts store (or the catalog's binding) belongs to another server: a clone or restore not yet rotated. */
+export const IDENTITY_FACTS_STORE_COPIED = "IDENTITY_FACTS_STORE_COPIED";
+/** WO-SEC-14: the facts store has no server identity (an upgraded store not yet rotated). */
+export const IDENTITY_FACTS_STORE_UNBOUND = "IDENTITY_FACTS_STORE_UNBOUND";
+/** WO-SEC-14: the session catalog was not bound to a facts store when it was created. */
+export const IDENTITY_FACTS_CATALOG_UNBOUND = "IDENTITY_FACTS_CATALOG_UNBOUND";
+/** WO-SEC-14: an owner-only identity operation (store rotation) was called without the owner. */
+export const IDENTITY_ADMIN_REQUIRED = "IDENTITY_ADMIN_REQUIRED";
 
 /** Recorded refusals by source (one per facts store; "default" for callers without one). Insertion ordered. */
 const identityFactsRefusals = new Map<string, string>();
@@ -194,6 +202,8 @@ export interface IdentityPairKey {
     storeId: string | null;
     factsSchema: string | null;
     cmsSchema: string | null;
+    /** WO-SEC-14: why the catalog refuses this pair (copied / unbound store or catalog), when known. */
+    refusal?: string;
 }
 
 /** A facts store that can check its durable identity readiness (PgFactStore). */
@@ -257,11 +267,14 @@ export async function identityCatalogPair(catalog: unknown): Promise<IdentityPai
         const fn = (catalog as { identityPairKey?: unknown }).identityPairKey;
         if (typeof fn !== "function") return { ...NULL_PAIR };
         const key = await fn.call(catalog);
-        return {
+        const pair: IdentityPairKey = {
             storeId: pairPart(key?.storeId),
             factsSchema: pairPart(key?.factsSchema),
             cmsSchema: pairPart(key?.cmsSchema),
         };
+        const refusal = pairPart(key?.refusal);
+        if (refusal) pair.refusal = refusal;
+        return pair;
     } catch {
         return { ...NULL_PAIR };
     }
@@ -287,6 +300,23 @@ export function bindCatalogIdentityFactsSchema(catalog: unknown, factStore: unkn
 }
 
 /**
+ * WO-SEC-14: bind the catalog to its facts schema (bindCatalogIdentityFactsSchema), then record
+ * the catalog's durable store binding when this process created the catalog's schema
+ * (PgSessionCatalog.establishIdentityStoreBinding). Call after both are initialized. A failed
+ * binding write is logged and leaves the catalog unbound (identity refused), never throws.
+ */
+export async function bindCatalogIdentityFactsStore(catalog: unknown, factStore: unknown): Promise<void> {
+    bindCatalogIdentityFactsSchema(catalog, factStore);
+    const establish = (catalog as { establishIdentityStoreBinding?: unknown } | null | undefined)?.establishIdentityStoreBinding;
+    if (typeof establish !== "function") return;
+    try {
+        await establish.call(catalog);
+    } catch (err) {
+        console.warn(`[identity] the session catalog's facts store binding was not recorded (identity stays refused): ${(err as Error)?.message ?? String(err)}`);
+    }
+}
+
+/**
  * WO-SEC-10 / WO-SEC-11 / WO-SEC-12 / WO-SEC-13: fresh durable readiness check of every facts
  * store registered in this process (each updates its own refusal in the sync cache), then a
  * refusal string, or null when identity admission may proceed for the caller's full `pair`
@@ -299,8 +329,11 @@ export function bindCatalogIdentityFactsSchema(catalog: unknown, factStore: unkn
  * identityCatalogPair(catalog) and throw on a non-null result.
  */
 export async function identityFactsDurableRefusal(
-    pair?: { storeId?: string | null; factsSchema?: string | null; cmsSchema?: string | null } | null,
+    pair?: { storeId?: string | null; factsSchema?: string | null; cmsSchema?: string | null; refusal?: string | null } | null,
 ): Promise<string | null> {
+    // WO-SEC-14: the catalog's own refusal (copied or unbound store / catalog) wins.
+    const pairRefusal = pair && typeof pair === "object" ? pairPart(pair.refusal) : null;
+    if (pairRefusal) return pairRefusal;
     const sources = [...identityReadinessSources];
     if (sources.length === 0) {
         return `${IDENTITY_FACTS_NOT_RECONCILED}: no facts store is registered for identity readiness`;
