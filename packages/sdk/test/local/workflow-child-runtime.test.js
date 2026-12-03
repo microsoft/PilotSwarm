@@ -716,7 +716,9 @@ ${spawn("s1", "blocked-child", "{}", "s2")}${spawn("s2", "sleep-child", "{ id: 2
                         transition: { next: { joined: "after_recv", blocked: "after_recv", failure: "failed" } },
                     },
                     after_recv: {
-                        type: "messaging", mode: "receive", contract: "WorkflowEnded@1", wait: { seconds: 4 },
+                        // Long enough for the released child to start, sleep 1 s and end under a loaded run;
+                        // if the window elapsed first, the parent would end and cancel the child.
+                        type: "messaging", mode: "receive", contract: "WorkflowEnded@1", wait: { seconds: 15 },
                         transition: { next: { received: "took_cut_child", elapsed: "stayed_clean", failure: "failed" } },
                     },
                     took_cut_child: { type: "terminal", outcome: "failed", output: { bug: "took-cut-child", notice: "${input}" } },
