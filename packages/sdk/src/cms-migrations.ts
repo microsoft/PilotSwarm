@@ -456,6 +456,7 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0107", name: "identity_group_discovery", sql: identityGroupDiscoveryMigration(schema) },
         { version: "0108", name: "identity_facts_binding", sql: identityFactsBindingMigration(schema) },
         { version: "0109", name: "identity_facts_binding_authority", sql: identityFactsBindingAuthorityMigration(schema) },
+        { version: "0110", name: "identity_cms_runtime_role", sql: identityCmsRuntimeRoleMigration(schema) },
     ];
 }
 
@@ -533,6 +534,44 @@ BEGIN
         GRANT SELECT, INSERT, UPDATE ON ${b} TO ${role};
     END IF;
 END $$;
+`;
+}
+
+/**
+ * WO-SEC-17: the role session catalogs run as. The catalog migrates with a separate migration
+ * credential (the schema owner) and serves traffic as a LOGIN member of pilotswarm_cms_runtime:
+ * data access to the CMS tables, sequences and functions, but never ownership, and never a write
+ * of the identity binding (only its owner or pilotswarm_identity_admin, CMS 0109).
+ */
+function identityCmsRuntimeRoleMigration(schema: string): string {
+    const s = `"${schema}"`;
+    const b = `${s}.identity_facts_binding`;
+    const role = "pilotswarm_cms_runtime";
+    return `
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${role}') THEN
+        CREATE ROLE pilotswarm_cms_runtime NOLOGIN;
+    END IF;
+EXCEPTION WHEN insufficient_privilege OR duplicate_object OR unique_violation THEN
+    NULL;
+END $$;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${role}') THEN
+        GRANT USAGE ON SCHEMA ${s} TO ${role};
+        GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ${s} TO ${role};
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ${s} TO ${role};
+        GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${s} TO ${role};
+        ALTER DEFAULT PRIVILEGES IN SCHEMA ${s} GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${role};
+        ALTER DEFAULT PRIVILEGES IN SCHEMA ${s} GRANT USAGE, SELECT ON SEQUENCES TO ${role};
+        ALTER DEFAULT PRIVILEGES IN SCHEMA ${s} GRANT EXECUTE ON FUNCTIONS TO ${role};
+        REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${b} FROM ${role};
+        REVOKE EXECUTE ON FUNCTION ${s}.identity_facts_binding_admin_guard() FROM ${role};
+    END IF;
+END $$;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${b} FROM PUBLIC;
 `;
 }
 

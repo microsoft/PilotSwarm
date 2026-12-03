@@ -23,6 +23,8 @@ import type { TurnControlListenClient } from "./turn-control.js";
 import { WorkflowStore, insertStopNotForTurn, workflowVisitOfStopRequestId } from "./workflow/store.js";
 import { canonicalJson } from "./workflow/json.js";
 import {
+    IDENTITY_CMS_ROLE_PRIVILEGED,
+    IDENTITY_CMS_RUNTIME_ROLE,
     IDENTITY_FACTS_CATALOG_UNBOUND,
     IDENTITY_FACTS_STORE_COPIED,
     IDENTITY_FACTS_STORE_UNBOUND,
@@ -1750,6 +1752,9 @@ function sqlForSchema(schema: string) {
 export class PgSessionCatalog implements SessionCatalog {
     private pool: any;
     private initialized = false;
+    private migrated = false;
+    /** WO-SEC-17: the separate migration credential's pool (none: migrate over the runtime pool). */
+    private migrationPool: any = null;
     private sql: ReturnType<typeof sqlForSchema>;
     private _providers: ProviderStore;
     readonly features: FeatureStore;
@@ -1808,9 +1813,10 @@ export class PgSessionCatalog implements SessionCatalog {
     async establishIdentityStoreBinding(): Promise<void> {
         if (this.createdFresh !== true) return;
         const factsSchema = this.identityFactsSchemaBinding ?? null;
-        if (factsSchema === null || !this.pool) return;
+        const pool = this.migrationPool ?? this.pool;
+        if (factsSchema === null || !pool) return;
         const f = `"${factsSchema.replace(/"/g, '""')}"`;
-        const result = await this.pool.query(
+        const result = await pool.query(
             `INSERT INTO "${this.sql.schema.replace(/"/g, '""')}".identity_facts_binding `
             + `(facts_schema, store_id, server_identity) `
             + `SELECT $1, v.id, v.srv FROM (SELECT ${f}.facts_identity_store_id() AS id, ${f}.facts_identity_server_identity() AS srv) v `
@@ -1903,7 +1909,16 @@ export class PgSessionCatalog implements SessionCatalog {
     static async create(
         connectionString: string,
         schema?: string,
-        opts: { useManagedIdentity?: boolean; aadUser?: string } = {},
+        opts: {
+            useManagedIdentity?: boolean;
+            aadUser?: string;
+            /**
+             * WO-SEC-17: a separate migration credential (the CMS schema owner). Migrations and the
+             * create-time identity binding run over it (one connection, closed with the catalog);
+             * the runtime pool only serves traffic and must be unprivileged.
+             */
+            migrationConnectionString?: string;
+        } = {},
     ): Promise<PgSessionCatalog> {
         const { default: pg } = await import("pg");
         const { buildPgPoolConfig } = await import("./pg-pool-factory.js");
@@ -1934,6 +1949,19 @@ export class PgSessionCatalog implements SessionCatalog {
         });
 
         const catalog = new PgSessionCatalog(pool, schema ?? DEFAULT_SCHEMA, opts.useManagedIdentity === true);
+        if (opts.migrationConnectionString) {
+            const migrationConfig = buildPgPoolConfig({
+                connectionString: opts.migrationConnectionString,
+                useManagedIdentity: opts.useManagedIdentity,
+                max: 1,
+            });
+            migrationConfig.connectionTimeoutMillis = 10_000;
+            const migrationPool = new pg.Pool(migrationConfig);
+            migrationPool.on('error', (err: Error) => {
+                console.error('[cms] migration pool idle client error (non-fatal):', err.message);
+            });
+            catalog.migrationPool = migrationPool;
+        }
         const { max: _max, idleTimeoutMillis: _idle, ...listenConfig } = poolConfig as Record<string, unknown>;
         catalog.listenConfig = listenConfig;
         return catalog;
@@ -1958,9 +1986,56 @@ export class PgSessionCatalog implements SessionCatalog {
 
     async initialize(): Promise<void> {
         if (this.initialized) return;
-        const { created } = await runCmsMigrations(this.pool, this.sql.schema);
-        this.createdFresh = created === true;
+        if (!this.migrated) {
+            const { created } = await runCmsMigrations(this.migrationPool ?? this.pool, this.sql.schema);
+            this.createdFresh = created === true;
+            this.migrated = true;
+        }
+        await this.assertCmsRuntimeRole();
         this.initialized = true;
+    }
+
+    /**
+     * WO-SEC-17: before the catalog serves traffic, verify that the role of its pool is not
+     * privileged: not a superuser, not the owner (or a member of the owner) of the CMS schema or
+     * of any table in it, not a member of pilotswarm_identity_admin, and with no write privilege
+     * on the identity binding. Always checked, whatever the identity flag. Refuses with
+     * IDENTITY_CMS_ROLE_PRIVILEGED; an answer that cannot be read refuses too.
+     */
+    private async assertCmsRuntimeRole(): Promise<void> {
+        const schema = this.sql.schema;
+        const binding = `"${schema.replace(/"/g, '""')}".identity_facts_binding`;
+        let row: { problem?: unknown } | undefined;
+        try {
+            const { rows } = await this.pool.query(
+                `SELECT CASE WHEN x.superuser THEN 'is a superuser' `
+                + `WHEN x.owner THEN 'owns (or is a member of the owner of) the CMS schema or one of its tables' `
+                + `WHEN x.admin THEN 'is a member of the pilotswarm_identity_admin maintenance role' `
+                + `WHEN x.binding THEN 'can write the identity binding (identity_facts_binding)' `
+                + `ELSE '' END AS problem `
+                + `FROM (SELECT COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user), true) AS superuser, `
+                + `(COALESCE(pg_catalog.pg_has_role(current_user, (SELECT n.nspowner FROM pg_catalog.pg_namespace n WHERE n.nspname = $1), 'MEMBER'), true) `
+                + `OR EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace `
+                + `WHERE n.nspname = $1 AND pg_catalog.pg_has_role(current_user, c.relowner, 'MEMBER'))) AS owner, `
+                + `CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'pilotswarm_identity_admin') `
+                + `THEN pg_catalog.pg_has_role(current_user, 'pilotswarm_identity_admin', 'MEMBER') ELSE false END AS admin, `
+                + `CASE WHEN to_regclass($2) IS NULL THEN true `
+                + `ELSE pg_catalog.has_table_privilege(current_user, to_regclass($2), 'INSERT, UPDATE, DELETE, TRUNCATE') END AS binding) x`,
+                [schema, binding]);
+            row = rows?.[0];
+        } catch (err) {
+            throw new IdentitySessionError(
+                `${IDENTITY_CMS_ROLE_PRIVILEGED}: the session catalog role could not be checked (CMS schema ${schema}): `
+                + `${err instanceof Error ? err.message : String(err)}`,
+                IDENTITY_CMS_ROLE_PRIVILEGED, 503);
+        }
+        if (row?.problem === "") return;
+        const problem = typeof row?.problem === "string" && row.problem ? row.problem : "could not be shown to be unprivileged";
+        throw new IdentitySessionError(
+            `${IDENTITY_CMS_ROLE_PRIVILEGED}: the session catalog role ${problem} (CMS schema ${schema}); `
+            + `run the catalog as a LOGIN member of ${IDENTITY_CMS_RUNTIME_ROLE} and migrate with `
+            + `PILOTSWARM_CMS_MIGRATION_DATABASE_URL`,
+            IDENTITY_CMS_ROLE_PRIVILEGED, 503);
     }
 
     private _workflowStore: WorkflowStore | null = null;
@@ -4726,6 +4801,11 @@ export class PgSessionCatalog implements SessionCatalog {
         if (this.pool) {
             await this.pool.end();
             this.pool = null;
+        }
+        if (this.migrationPool) {
+            const migrationPool = this.migrationPool;
+            this.migrationPool = null;
+            await migrationPool.end().catch(() => {});
         }
     }
 }

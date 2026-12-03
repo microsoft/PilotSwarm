@@ -506,6 +506,8 @@ export async function createFactStoreForUrl(
          * to keep identity-session facts with their owner. Default: copilot_sessions.
          */
         cmsSchema?: string;
+        /** WO-SEC-17: run the facts migrations over this (migration) credential, not the runtime one. */
+        migrationConnectionString?: string;
     } = {},
 ): Promise<FactStore> {
     if (!(storeUrl.startsWith("postgres://") || storeUrl.startsWith("postgresql://"))) {
@@ -566,6 +568,7 @@ export async function createFactStoreForUrl(
         useManagedIdentity: opts.useManagedIdentity,
         aadUser: opts.aadUser,
         cmsSchema: opts.cmsSchema,
+        ...(opts.migrationConnectionString ? { migrationConnectionString: opts.migrationConnectionString } : {}),
     });
 }
 
@@ -708,6 +711,8 @@ export class PgFactStore implements FactStore {
     /** Serializes reconcile attempts, polls and readiness checks: never two at once. */
     private identityChain: Promise<unknown> = Promise.resolve();
     private closed = false;
+    /** WO-SEC-17: the separate migration credential's pool (none: migrate over the runtime pool). */
+    private migrationPool: any = null;
 
     private constructor(pool: any, schema: string, cmsSchema: string, timing: FactStoreIdentityTimingOptions = {}) {
         this.pool = pool;
@@ -725,7 +730,16 @@ export class PgFactStore implements FactStore {
     static async create(
         connectionString: string,
         schema?: string,
-        opts: { useManagedIdentity?: boolean; aadUser?: string; cmsSchema?: string } & FactStoreIdentityTimingOptions = {},
+        opts: {
+            useManagedIdentity?: boolean;
+            aadUser?: string;
+            cmsSchema?: string;
+            /**
+             * WO-SEC-17: a separate migration credential. The facts migrations run over it (one
+             * connection, closed with the store); the runtime pool only serves traffic.
+             */
+            migrationConnectionString?: string;
+        } & FactStoreIdentityTimingOptions = {},
     ): Promise<PgFactStore> {
         const { default: pg } = await import("pg");
         const { buildPgPoolConfig } = await import("./pg-pool-factory.js");
@@ -748,11 +762,23 @@ export class PgFactStore implements FactStore {
             console.error("[facts] pool idle client error (non-fatal):", err.message);
         });
 
-        return new PgFactStore(pool, schema ?? DEFAULT_SCHEMA, opts.cmsSchema?.trim() || DEFAULT_CMS_SCHEMA, {
+        const store = new PgFactStore(pool, schema ?? DEFAULT_SCHEMA, opts.cmsSchema?.trim() || DEFAULT_CMS_SCHEMA, {
             identityRetryBaseMs: opts.identityRetryBaseMs,
             identityRetryMaxMs: opts.identityRetryMaxMs,
             identityPollMs: opts.identityPollMs,
         });
+        if (opts.migrationConnectionString) {
+            const migrationPool = new pg.Pool(buildPgPoolConfig({
+                connectionString: opts.migrationConnectionString,
+                useManagedIdentity: opts.useManagedIdentity,
+                max: 1,
+            }));
+            migrationPool.on("error", (err: Error) => {
+                console.error("[facts] migration pool idle client error (non-fatal):", err.message);
+            });
+            store.migrationPool = migrationPool;
+        }
+        return store;
     }
 
     /**
@@ -764,7 +790,7 @@ export class PgFactStore implements FactStore {
      */
     async initialize(): Promise<void> {
         if (!this.migrated) {
-            await runFactsMigrations(this.pool, this.sql.schema);
+            await runFactsMigrations(this.migrationPool ?? this.pool, this.sql.schema);
             this.migrated = true;
         }
         this.initialized = true;
@@ -828,12 +854,13 @@ export class PgFactStore implements FactStore {
     }
 
     /**
-     * WO-SEC-16: refuse to run as a role that owns the identity control tables, is a superuser or
-     * is a member of the maintenance (admin) role. Checked with the identity flag on, and on a store
-     * that has held identity data whatever the flag.
+     * WO-SEC-16 / WO-SEC-17: refuse to run as a role that owns the identity control tables, is a
+     * superuser or is a member of the maintenance (admin) role. WO-SEC-17: always checked, before
+     * the store serves traffic, whatever the identity flag and whether or not the store has held
+     * identity data. Migrations run over the separate migration credential
+     * (PILOTSWARM_FACTS_MIGRATION_DATABASE_URL), never over this pool.
      */
     private async assertRuntimeRole(): Promise<void> {
-        const flag = identityFlagOn(process.env);
         let row: { privileged?: unknown; problem?: unknown; held?: unknown } | undefined;
         try {
             const { rows } = await this.pool.query(
@@ -858,7 +885,6 @@ export class PgFactStore implements FactStore {
                 `${IDENTITY_RUNTIME_ROLE_PRIVILEGED}: the facts store role could not be checked (facts schema ${this.sql.schema}): ${shortError(err)}`,
                 IDENTITY_RUNTIME_ROLE_PRIVILEGED, 503);
         }
-        if (!flag && row?.held !== true) return;
         if (row?.privileged === false) return;
         const problem = typeof row?.problem === "string" && row.problem ? row.problem : "could not be shown to be unprivileged";
         throw new IdentitySessionError(
@@ -1262,6 +1288,13 @@ export class PgFactStore implements FactStore {
         try {
             await this.pool.end();
         } catch {}
+        if (this.migrationPool) {
+            const migrationPool = this.migrationPool;
+            this.migrationPool = null;
+            try {
+                await migrationPool.end();
+            } catch {}
+        }
     }
 }
 

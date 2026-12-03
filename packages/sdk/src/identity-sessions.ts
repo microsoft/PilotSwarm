@@ -204,6 +204,15 @@ export const IDENTITY_FACTS_DEPLOYMENT_MISMATCH = "IDENTITY_FACTS_DEPLOYMENT_MIS
  * unclassified store counts as held: flag-off managed reads refuse and writes need the pin.
  */
 export const IDENTITY_FACTS_STORE_UNCLASSIFIED = "IDENTITY_FACTS_STORE_UNCLASSIFIED";
+/**
+ * WO-SEC-17: the role a session catalog runs as is privileged (a superuser, the owner of the CMS
+ * schema or of a table in it, a member of pilotswarm_identity_admin, or able to write the identity
+ * binding). Catalogs run as a LOGIN member of pilotswarm_cms_runtime and migrate with a separate
+ * migration credential (PILOTSWARM_CMS_MIGRATION_DATABASE_URL).
+ */
+export const IDENTITY_CMS_ROLE_PRIVILEGED = "IDENTITY_CMS_ROLE_PRIVILEGED";
+/** WO-SEC-17: the role catalogs run as (CMS 0110); granted to the worker's runtime LOGIN. */
+export const IDENTITY_CMS_RUNTIME_ROLE = "pilotswarm_cms_runtime";
 
 /**
  * WO-SEC-16: the pin entries of `factsSchema` as the JSON array the facts statements check inside

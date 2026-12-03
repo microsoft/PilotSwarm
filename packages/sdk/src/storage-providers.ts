@@ -92,6 +92,7 @@ const postgresRuntimeStorageProvider: RuntimeStorageProvider = {
         return PgSessionCatalog.create(url, args.cmsSchema, {
             useManagedIdentity: args.useManagedIdentity,
             aadUser: args.aadDbUser,
+            ...(args.cmsMigrationUrl ? { migrationConnectionString: args.cmsMigrationUrl } : {}),
         });
     },
     async createFactStore(args) {
@@ -100,6 +101,7 @@ const postgresRuntimeStorageProvider: RuntimeStorageProvider = {
             useManagedIdentity: args.useManagedIdentity,
             aadUser: args.aadDbUser,
             provider: "pg",
+            ...(args.factsMigrationUrl ? { migrationConnectionString: args.factsMigrationUrl } : {}),
             // Identity sessions (IDS-SEC-07): reads consult this CMS schema's
             // sessions table (same database by default) to keep identity facts
             // with their owner.
@@ -121,6 +123,7 @@ const horizondbRuntimeStorageProvider: RuntimeStorageProvider = {
         return PgSessionCatalog.create(url, args.cmsSchema, {
             useManagedIdentity: args.useManagedIdentity,
             aadUser: args.aadDbUser,
+            ...(args.cmsMigrationUrl ? { migrationConnectionString: args.cmsMigrationUrl } : {}),
         });
     },
     async createFactStore(args) {

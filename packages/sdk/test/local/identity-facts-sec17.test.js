@@ -143,6 +143,13 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-17 the database is the boundary", () => {
         resetRefusal();
         ({ default: pg } = await import("pg"));
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 4 });
+        // Warm-up: run the CMS migrations once (as the owner) so the CMS runtime role exists before
+        // openCatalog decides which path to take. On builds without that role this only migrates.
+        const warm = `tsec17_warm_c_${STAMP}`;
+        schemas.push(warm);
+        await PgSessionCatalog.create(DATABASE_URL, warm)
+            .then((c) => c.initialize().finally(() => c.close()))
+            .catch(() => {});
     }, 60_000);
 
     afterEach(async () => {

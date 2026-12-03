@@ -17,6 +17,13 @@ export interface RuntimeStorageConfig {
     url: string;
     sessionCatalogUrl?: string;
     factStoreUrl?: string;
+    /**
+     * WO-SEC-17: separate migration credentials. When set, the facts store / session catalog run
+     * their migrations over this URL and serve traffic over the runtime URL, whose role is then
+     * verified unprivileged (PILOTSWARM_FACTS_MIGRATION_DATABASE_URL / PILOTSWARM_CMS_MIGRATION_DATABASE_URL).
+     */
+    factsMigrationUrl?: string;
+    cmsMigrationUrl?: string;
     cmsSchema?: string;
     factsSchema?: string;
     embedding?: EmbeddingEndpointConfig;
@@ -179,6 +186,8 @@ export function resolveStorageConfig(input: ResolveStorageConfigInput = {}): Sto
         runtimeProvider === "horizondb" ? env.HORIZON_DATABASE_URL : undefined,
     );
     const factStoreUrl = explicitFactStoreUrl ?? first(options.cmsFactsDatabaseUrl);
+    const factsMigrationUrl = first(env.PILOTSWARM_FACTS_MIGRATION_DATABASE_URL);
+    const cmsMigrationUrl = first(env.PILOTSWARM_CMS_MIGRATION_DATABASE_URL);
 
     const graphUrl = first(
         options.graphDatabaseUrl,
@@ -202,6 +211,8 @@ export function resolveStorageConfig(input: ResolveStorageConfigInput = {}): Sto
         url: runtimeUrl,
         ...(sessionCatalogUrl ? { sessionCatalogUrl } : {}),
         ...(factStoreUrl ? { factStoreUrl } : {}),
+        ...(factsMigrationUrl ? { factsMigrationUrl } : {}),
+        ...(cmsMigrationUrl ? { cmsMigrationUrl } : {}),
         cmsSchema: first(options.cmsSchema, env.PILOTSWARM_CMS_SCHEMA, DEFAULT_CMS_SCHEMA),
         factsSchema: runtimeFactsSchema,
         ...(embedding ? { embedding } : {}),

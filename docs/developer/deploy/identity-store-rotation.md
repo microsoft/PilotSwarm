@@ -219,6 +219,37 @@ At startup, always (whatever the flag), a worker refuses to run with
 - owns the identity control tables, or is a member of their owner role;
 - is a member of `pilotswarm_identity_admin`.
 
+### Three Credentials
+
+Every deployment uses three separate database credentials:
+
+| Credential | Used by | Config |
+|---|---|---|
+| Migration | Schema migrations for facts and CMS. Owns the schemas. | `PILOTSWARM_FACTS_MIGRATION_DATABASE_URL`, `PILOTSWARM_CMS_MIGRATION_DATABASE_URL` |
+| Maintenance | `set-deployment`, `classify-never-held`, `reconcile`, rotation. Member of `pilotswarm_identity_admin`. | The operator's own direct connection only. |
+| Runtime | Workers and portals serving traffic. | `DATABASE_URL` (and the facts and catalog URLs) |
+
+The runtime login is a member of `pilotswarm_identity_runtime` (facts) and of
+`pilotswarm_cms_runtime` (CMS migration 0110). `pilotswarm_cms_runtime` has
+data access to the CMS tables, sequences and functions. It owns nothing and
+cannot write `identity_facts_binding`.
+
+```sql
+GRANT pilotswarm_identity_runtime, pilotswarm_cms_runtime TO <worker login>;
+```
+
+Before serving traffic, always (whatever the flag), each session catalog
+refuses with `IDENTITY_CMS_ROLE_PRIVILEGED` when its runtime role:
+
+- is a superuser;
+- owns the CMS schema or one of its tables, or is a member of that owner;
+- is a member of `pilotswarm_identity_admin`;
+- can write `identity_facts_binding`.
+
+A check that cannot be read also refuses. If the migration URLs are not set,
+the catalog and the facts store migrate over the runtime URL; a runtime role
+that may migrate is privileged, so the worker refuses to start.
+
 It needs the operator's own direct database connection; the Web API cannot
 rotate. Any other role is refused with `IDENTITY_ADMIN_REQUIRED` (SQLSTATE
 `42501` in the database).
@@ -294,6 +325,7 @@ store stays unbound.
 | `IDENTITY_FACTS_CATALOG_UNBOUND` | The session catalog was not bound to this store when it was created. | Rotate with `--cms-schema` for that catalog. |
 | `IDENTITY_FACTS_STORE_UNCLASSIFIED` | The flag is off, and the store has no "never held identity data" classification. | If the store never held identity data, run `pilotswarm identity classify-never-held` as the maintenance role. Otherwise turn the flag on with a pin. |
 | `IDENTITY_FACTS_STORE_HELD` | The flag is off, and this store has held identity data. | Turn the flag on with a pin, or keep the store out of use. |
+| `IDENTITY_CMS_ROLE_PRIVILEGED` | The session catalog role is a superuser, owns the CMS schema or a table in it, is in `pilotswarm_identity_admin`, or can write the identity binding. | Migrate with `PILOTSWARM_CMS_MIGRATION_DATABASE_URL`; run the catalog as a login member of `pilotswarm_cms_runtime`. |
 | `IDENTITY_RUNTIME_ROLE_PRIVILEGED` | The runtime role is a superuser, owns the identity control tables, or is in the owner or admin role. | Run workers as a member of `pilotswarm_identity_runtime` only. |
 | `IDENTITY_FACTS_STORE_PIN_MISSING` | The flag is on and `PILOTSWARM_IDENTITY_FACTS_STORE_PIN` has no entry for this facts schema. | Set the pin in deployment config. |
 | `IDENTITY_FACTS_STORE_PIN_MISMATCH` | The live store id, server identity or address differs from the pin. | If this is a restore or clone: rotate, reconcile, update the pin. After a verified failover: update the pin. |
