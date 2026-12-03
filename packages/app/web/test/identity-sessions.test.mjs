@@ -546,3 +546,46 @@ test("P23 WO-DEV-18: managed-session facts REST is unchanged", async () => {
     assert.deepEqual(await runtime.call("storeFact", { input: { key: "k", value: 1, sessionId: "m1" } }, bob), { stored: true });
     assert.equal(called("readFacts").length, 1);
 });
+
+test("P24 WO-DEV-19: bootstrap advertises the Run as me capability from the deployment flag", async () => {
+    const { runtime } = fixture();
+    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    try {
+        process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+        assert.equal((await runtime.getBootstrap()).identitySessions, "available");
+        delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
+        assert.equal((await runtime.getBootstrap()).identitySessions, "unavailable");
+    } finally {
+        if (saved === undefined) delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
+        else process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
+    }
+});
+
+test("P25 WO-DEV-19: agent and Workflow creates refuse identityMode user with 400 IDENTITY_SESSION_DENIED; no transport call", async () => {
+    const { runtime, called } = fixture();
+    let agentCalls = 0;
+    runtime.transport.createSessionForAgent = async () => { agentCalls += 1; return { sessionId: "new-agent" }; };
+    const denied = (err) => {
+        assert.equal(err.status, 400, `expected 400, got ${err.status} ${err.code}: ${err.message}`);
+        assert.equal(err.code, "IDENTITY_SESSION_DENIED");
+        return true;
+    };
+    for (const identityMode of ["user", "other"]) {
+        await assert.rejects(runtime.call("createSessionForAgent", { agentName: "alpha", identityMode }, alice), denied);
+        await assert.rejects(runtime.call("createSessionForWorkflow", { ref: "pkg/wf", identityMode }, alice), denied);
+    }
+    assert.equal(agentCalls, 0);
+    assert.equal(called("createSessionForWorkflow").length, 0);
+
+    await runtime.call("createSessionForAgent", { agentName: "alpha", identityMode: "managed" }, alice);
+    await runtime.call("createSessionForWorkflow", { ref: "pkg/wf" }, alice);
+    assert.equal(agentCalls, 1);
+    assert.equal(called("createSessionForWorkflow").length, 1);
+});
+
+test("P26 WO-DEV-19: the HTTP agent and Workflow create routes carry identityMode to the server, so the refusal is reachable", async () => {
+    const { getOperation } = await import("pilotswarm-sdk/api");
+    for (const name of ["createSession", "createSessionForAgent", "createSessionForWorkflow"]) {
+        assert.equal(getOperation(name)?.params?.identityMode?.in, "body", name);
+    }
+});
