@@ -716,7 +716,9 @@ ${spawn("s1", "blocked-child", "{}", "s2")}${spawn("s2", "sleep-child", "{ id: 2
                         transition: { next: { joined: "after_recv", blocked: "after_recv", failure: "failed" } },
                     },
                     after_recv: {
-                        type: "messaging", mode: "receive", contract: "WorkflowEnded@1", wait: { seconds: 4 },
+                        // Long enough for the released child to start, sleep 1 s and end under a loaded run;
+                        // if the window elapsed first, the parent would end and cancel the child.
+                        type: "messaging", mode: "receive", contract: "WorkflowEnded@1", wait: { seconds: 15 },
                         transition: { next: { received: "took_cut_child", elapsed: "stayed_clean", failure: "failed" } },
                     },
                     took_cut_child: { type: "terminal", outcome: "failed", output: { bug: "took-cut-child", notice: "${input}" } },
@@ -782,9 +784,21 @@ ${spawn("s1", "blocked-child", "{}", "s2")}${spawn("s2", "sleep-child", "{ id: 2
                     await new Promise(r => setTimeout(r, 50));
                 }
             }
+            // The notice must arrive while after_recv can still take it (the store's claim rule: deadline_at > accepted_at);
+            // a notice accepted after the window would make step 5 pass without testing anything.
+            const noticeWindow = await h.q(
+                `SELECT (i.accepted_at > n.entered_at AND i.accepted_at < n.deadline_at) AS in_window,
+                        i.accepted_at, n.entered_at, n.deadline_at
+                   FROM SCHEMA.workflow_inbox i
+                   JOIN SCHEMA.workflow_node_executions n ON n.run_id = i.run_id
+                  WHERE i.run_id = $1 AND i.sender_session_id = $2 AND n.node_id = 'after_recv'`,
+                [p.runId, child.workflowSessionId],
+            );
+            expect(noticeWindow).toHaveLength(1);
+            expect(noticeWindow[0].in_window, JSON.stringify(noticeWindow[0])).toBe(true);
 
             // 5) Parent's no-from after_recv must NOT take the cut child's notice; it must elapse cleanly to stayed_clean.
-            const parentEnd = await h.waitForRunStatus(p.runId, ["completed", "failed"], 25_000);
+            const parentEnd = await h.waitForRunStatus(p.runId, ["completed", "failed"], 40_000);
             expect(parentEnd.status, JSON.stringify(parentEnd.terminalOutput)).toBe("completed");
             expect(parentEnd.terminalOutput).toEqual({ clean: true });
             const inboxRows = await h.q("SELECT consumed_by FROM SCHEMA.workflow_inbox WHERE run_id = $1 AND sender_session_id = $2", [p.runId, child.workflowSessionId]);
