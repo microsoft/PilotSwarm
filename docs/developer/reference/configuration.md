@@ -507,6 +507,11 @@ new PilotSwarmWorker({
     // Schema isolation (for multi-tenant on same database)
     duroxideSchema: "ps_duroxide",      // orchestration schema (default: "ps_duroxide")
     cmsSchema: "copilot_sessions",       // session catalog schema (default: "copilot_sessions")
+
+    // Remote compute targets (opt-in; see "Compute targets" below). No state
+    // policy is implemented yet, so a worker refuses to start with an enabled target.
+    computeTargets: ComputeTarget[],     // kinds of remote compute your deployment offers, by id (default: none)
+    computeProviders: ComputeProvider[], // one provider per target kind
 });
 ```
 
@@ -516,6 +521,70 @@ new PilotSwarmWorker({
   `PILOTSWARM_TURN_TIMEOUT_MS`, then the 20-minute SDK default. The idle
   runtime stop works the same way: `copilotClientIdleStopMs`, then
   `PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS`, then 30 seconds.
+
+### Compute targets
+
+A **compute target** is a named kind of remote compute, such as a sandbox
+pool, that your deployment defines here and names with an `id`. It is not a
+particular sandbox. A **compute provider** is code you supply for one `kind`
+of target; for each turn it creates or reuses a sandbox. A session stores only
+the target id, so every worker that may serve it must define that target. A
+worker without targets and providers, and every session that names no target,
+behave as before. The design, with every rule and why, is
+[docs/proposals/remote-compute-targets.md](../../proposals/remote-compute-targets.md).
+
+```typescript
+const worker = new PilotSwarmWorker({
+    store: process.env.DATABASE_URL,
+    computeTargets: [{
+        id: "sandboxes",            // your name for the target; sessions store it. 1 to 128 letters, digits or ._:-
+        kind: "my-provider",        // 1 to 64 lowercase letters, digits or -, starting with a letter or digit
+        statePolicy: "store-owned", // how state survives between turns; the only policy so far
+        displayName: "Sandboxes",   // optional label for people
+        enabled: false,
+        config: {},                 // plain JSON that the provider reads
+    }],
+    computeProviders: [myProvider],
+});
+
+// Or register a provider in code, before start():
+worker.registerComputeProvider(otherProvider);
+```
+
+- A target with an unknown top-level key, or a `config` that is not plain JSON,
+  is refused (`ComputeTargetError`, code `COMPUTE_TARGET_INVALID`).
+- `registerComputeProvider()` works only before `start()`, and takes one
+  provider per `kind`.
+- `start()` checks every enabled target before it starts the runtime: it needs
+  a provider of its `kind` that lists the target's `statePolicy` in
+  `supportedStatePolicies`. No state policy is implemented yet, so `start()`
+  refuses every enabled target. Disabled targets are accepted.
+
+A session chooses a target by id when it is created, as
+`computeTarget: { targetId }`. The provider picks the sandbox for each turn:
+
+```typescript
+const session = await client.createSession({
+    computeTarget: { targetId: "sandboxes" },
+});
+const agentSession = await client.createSessionForAgent("planner", {
+    computeTarget: { targetId: "sandboxes" },
+});
+```
+
+- `null` or absent means none: the session runs on the worker.
+- The client checks the option before it writes anything. It refuses it
+  together with a `workspace`, non-null `workspaceDefaults` or a
+  `workingDirectory`.
+- The target never changes; the sandbox may change from turn to turn. `resumeSession(sessionId, { computeTarget })`
+  may only repeat the stored target; a different or added target is refused.
+  Sub-agents a session spawns run on the same target.
+- Compute targets are direct mode only. The web client (`{ apiUrl }`) refuses a
+  non-null `computeTarget` (`WEB_MODE_UNSUPPORTED`) rather than dropping it.
+- The runtime of a session on a target never falls back to the worker. A
+  worker with no compute targets fails the session's turn for a retry, because
+  another worker may serve it. A worker whose enabled targets do not include
+  it refuses the turn for good (`COMPUTE_TARGET_INVALID`).
 
 ## Enhanced Facts & Knowledge Graph (optional)
 

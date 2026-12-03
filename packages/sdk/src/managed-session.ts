@@ -47,6 +47,7 @@ import { workflowScheduleRefusal } from "./workflow/agent-scheduling.js";
 import { WORKFLOW_SCRIPT_CANVAS_TOOLS, WorkflowToolAuthorityError, workflowScriptCanvasResult } from "./workflow/tool-policy.js";
 import type { CanvasOperations } from "./canvas-operations.js";
 import { interceptWorkflowTestTools } from "./workflow/test-agent-tools.js";
+import { guardRemoteToolHandlers } from "./remote-tool-policy.js";
 
 /**
  * Mutable state shared between the wait tool handler and runTurn().
@@ -4042,7 +4043,7 @@ export class ManagedSession {
             }),
         ] : [];
 
-        const allTools: Tool<any>[] = [
+        const turnTools: Tool<any>[] = [
             ...wrappedUserTools,
             ...systemToolsForTurn,
             ...providerToolsForTurn,
@@ -4052,6 +4053,8 @@ export class ManagedSession {
             ...manageAgentSessionForTurn,
             ...workspaceToolsForTurn,
         ];
+        // A remote runtime calls these handlers with arguments it chooses: the remote tool policy answers a call it refuses.
+        const allTools = this.remoteRuntime ? guardRemoteToolHandlers(turnTools) : turnTools;
         // Workflow real-agent test runs: a session
         // in a test run's agent state subtree runs no framework tool; each call is intercepted for the test to answer.
         const workflowTestToolCall = controlBridge?.workflowTestToolCall;
@@ -5434,6 +5437,9 @@ export class ManagedSession {
 
     /** The host's process table, for the shell kills below. Tests inject a fake. @internal */
     processHost?: ProcessHost;
+
+    /** The session runs on a remote runtime (set by SessionManager): its handlers are guarded by the remote tool policy (remote-tool-policy.ts). @internal */
+    remoteRuntime = false;
 
     /**
      * Cancel every background shell (attached or detached) and agent task
