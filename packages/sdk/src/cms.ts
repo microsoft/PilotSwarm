@@ -28,7 +28,6 @@ import {
     IDENTITY_SESSIONS_DISABLED,
     IdentitySessionError,
     identityCatalogPair,
-    identityDatabaseId,
     identityFactsDurableRefusal,
     identityRequestValue,
     identitySessionsDisabledReason,
@@ -1772,9 +1771,12 @@ export class PgSessionCatalog implements SessionCatalog {
 
     /** WO-SEC-12: facts schema of the facts store wired to this catalog (bindIdentityFactsSchema; set once). */
     private identityFactsSchemaBinding: string | null = null;
-    /** WO-SEC-12: this catalog's database identity (identityDatabaseId over its own pool), cached once known. */
-    private identityDatabaseIdValue: string | null = null;
-    private identityDatabaseIdLoading: Promise<string | null> | null = null;
+    /**
+     * WO-SEC-13: the first live store id (facts_identity_store_id() of the bound facts schema) this
+     * catalog saw. Bind-once: a later different live value is refused (a swapped store never
+     * re-admits). Never returned on its own — every identityPairKey() reads the live value.
+     */
+    private identityStoreBinding: string | null = null;
 
     /**
      * WO-SEC-12: record the facts schema of the facts store wired to this catalog (client/worker
@@ -1796,24 +1798,37 @@ export class PgSessionCatalog implements SessionCatalog {
     }
 
     /**
-     * WO-SEC-12: the full identity pair this catalog admits identity sessions for: its database
-     * identity (null until the catalog is initialized, or when unknown), the bound facts schema
-     * (null when none is bound) and its CMS schema. Any null part is refused.
+     * WO-SEC-12 / WO-SEC-13: the full identity pair this catalog admits identity sessions for: the
+     * store id of the bound facts schema, read LIVE over this catalog's own pool on every call
+     * (null when not initialized, no facts schema is bound, the read fails or returns NULL, or the
+     * live value differs from the first one this catalog saw), the bound facts schema (null when
+     * none is bound) and its CMS schema. Any null part is refused.
      */
-    async identityPairKey(): Promise<{ databaseId: string | null; cmsSchema: string | null; factsSchema: string | null }> {
+    async identityPairKey(): Promise<{ storeId: string | null; cmsSchema: string | null; factsSchema: string | null }> {
         const cmsSchema = this.cmsSchema.trim() || null;
         const factsSchema = this.identityFactsSchemaBinding ?? null;
-        let databaseId = this.identityDatabaseIdValue ?? null;
-        if (databaseId === null && this.initialized === true && this.pool) {
-            this.identityDatabaseIdLoading ??= identityDatabaseId(async (text) => (await this.pool.query(text))?.rows);
+        let storeId: string | null = null;
+        if (factsSchema !== null && this.initialized === true && this.pool) {
+            let live: string | null = null;
             try {
-                databaseId = await this.identityDatabaseIdLoading;
-            } finally {
-                this.identityDatabaseIdLoading = null;
+                const quoted = `"${factsSchema.replace(/"/g, '""')}"`;
+                const result = await this.pool.query(`SELECT ${quoted}.facts_identity_store_id()::text AS store_id`);
+                const value = result?.rows?.[0]?.store_id;
+                live = typeof value === "string" && value.trim() ? value.trim() : null;
+            } catch {
+                live = null;   // never fall back to the binding
             }
-            if (databaseId !== null) this.identityDatabaseIdValue = databaseId;
+            if (live !== null) {
+                const bound = this.identityStoreBinding ?? null;
+                if (bound === null) {
+                    this.identityStoreBinding = live;
+                    storeId = live;
+                } else if (bound === live) {
+                    storeId = live;
+                }
+            }
         }
-        return { databaseId, cmsSchema, factsSchema };
+        return { storeId, cmsSchema, factsSchema };
     }
 
     private constructor(pool: any, schema: string, platformUsesManagedIdentity = false) {
@@ -2071,7 +2086,7 @@ export class PgSessionCatalog implements SessionCatalog {
         // WO-SEC-10: refresh this process's facts identity readiness (durable, cross-process) first.
         // WO-SEC-11: identity admission needs positive readiness for THIS catalog's pair; the
         // platform/flag refusal (assertIdentityRootRequest) keeps precedence, then the facts refusal.
-        // WO-SEC-12: the full pair (database, bound facts schema, CMS schema).
+        // WO-SEC-12 / WO-SEC-13: the full pair (live store id, bound facts schema, CMS schema).
         const factsRefusal = opts?.identityMode === "user"
             ? await identityFactsDurableRefusal(await identityCatalogPair(this))
             : null;

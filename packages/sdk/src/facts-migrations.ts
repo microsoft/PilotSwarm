@@ -104,7 +104,232 @@ export function FACTS_MIGRATIONS(schema: string): MigrationEntry[] {
             name: "identity_facts_monotonic_readiness",
             sql: migration_0018_identity_facts_monotonic_readiness(schema),
         },
+        {
+            version: "0019",
+            name: "identity_facts_store_epoch",
+            sql: migration_0019_identity_facts_store_epoch(schema),
+        },
     ];
+}
+
+/**
+ * WO-SEC-13 (facts migration 0019): the readiness rule epoch. A readiness row is open only when it
+ * carries this epoch and the live store identity (facts_identity_store_id()); rows written before
+ * 0019 (rule_epoch NULL) are never trusted until a fresh successful mark stamps them.
+ */
+export const IDENTITY_RULE_EPOCH = 19;
+
+// ─── Migration 0019: rule epoch and store-owned identity (WO-SEC-13) ─────────
+//
+// Before 0019 a 'ready' row written under an older rule (0016/0017 mark set
+// ready without counting unmarked session facts) stayed trusted, and the
+// admission pair named the database by its server identity (system identifier
+// or host/port), which a restored or cloned database shares. 0019:
+//
+// 1. facts_identity_store: a singleton row with a random store_id (no
+//    extension: md5(random() || clock_timestamp())::uuid), created once per
+//    facts schema. facts_identity_store_id() returns it, or NULL when the table
+//    is missing or empty (identity then stays refused everywhere).
+// 2. facts_identity_readiness gains rule_epoch INT and store_id UUID. Existing
+//    rows keep NULL (pre-0019).
+// 3. Fix-up, in order: (a) every 'ready' row -> 'pending' while
+//    facts_identity_unmarked_count() > 0; (b) every 'absent' row -> 'pending'
+//    while session facts exist (0018's fix-up, kept); (c) 'absent' rows with no
+//    session facts are stamped (rule_epoch 19, current store id). Remaining
+//    'ready' rows keep NULL: closed until a fresh successful mark.
+// 4. A row is OPEN only when state IN ('ready','absent') AND rule_epoch = 19
+//    AND store_id = facts_identity_store_id() (both non-null). Any other row
+//    is closed, exactly like pending/failed. facts_identity_ready() and
+//    facts_identity_pair_ready() (redefined, same signatures) use it; both are
+//    FALSE while facts_identity_store_id() is NULL. Every 0016 read wrapper
+//    calls facts_identity_ready(), so all session-row reads are gated by it.
+// 5. facts_identity_readiness_mark: 0018's rule, and a 'ready' outcome also
+//    stamps rule_epoch = 19 and the current store id; with no store id the row
+//    is recorded failed ('store identity missing').
+// 6. facts_identity_readiness_begin: 0018's rule; a brand-new 'absent' row is
+//    stamped. A stale 'ready' row stays 'ready' (closed by the gate) and is
+//    reconciled by the caller.
+// 0018 and earlier are unchanged.
+function migration_0019_identity_facts_store_epoch(schema: string): string {
+    const s = `"${schema}"`;
+    const rd = `${s}.facts_identity_readiness`;
+    const st = `${s}.facts_identity_store`;
+    const schemaLit = schema.replace(/'/g, "''");
+    const epoch = String(IDENTITY_RULE_EPOCH);
+    const storeId = `${s}.facts_identity_store_id()`;
+    // TRUE while any fact (soft-deleted included) carries a session id (idx_<schema>_facts_session).
+    const sessionFacts = `EXISTS (SELECT 1 FROM ${s}.facts f WHERE f.session_id > '')`;
+    // A readiness row r is open (never NULL): ready/absent, current epoch, current store (v_store non-null).
+    const open = (v: string) => `COALESCE(r.state IN ('ready', 'absent') AND r.rule_epoch IS NOT NULL AND r.rule_epoch = ${epoch}`
+        + ` AND r.store_id IS NOT NULL AND ${v} IS NOT NULL AND r.store_id = ${v}, FALSE)`;
+    return `
+-- Store-owned identity: one random id per facts schema.
+CREATE TABLE IF NOT EXISTS ${st} (
+    singleton   BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+    store_id    UUID NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO ${st} (singleton, store_id)
+VALUES (TRUE, md5(random()::text || clock_timestamp()::text)::uuid)
+ON CONFLICT DO NOTHING;
+
+-- The store id, or NULL when the table is missing, empty or unreadable (identity refused).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_store_id() RETURNS UUID
+LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    v_rel REGCLASS;
+    v_id UUID;
+BEGIN
+    v_rel := to_regclass(format('%I.facts_identity_store', '${schemaLit}'));
+    IF v_rel IS NULL THEN
+        RETURN NULL;
+    END IF;
+    EXECUTE format('SELECT t.store_id FROM %s t WHERE t.singleton IS TRUE LIMIT 1', v_rel) INTO v_id;
+    RETURN v_id;
+EXCEPTION WHEN OTHERS THEN
+    RETURN NULL;
+END;
+$$;
+
+ALTER TABLE ${rd}
+    ADD COLUMN IF NOT EXISTS rule_epoch INT,
+    ADD COLUMN IF NOT EXISTS store_id UUID;
+
+-- Fix-up (a): a ready row is not trusted while session facts are unmarked.
+UPDATE ${rd}
+   SET state = 'pending', last_error = '0019: ready row with unmarked session facts'
+ WHERE state = 'ready' AND (SELECT ${s}.facts_identity_unmarked_count()) > 0;
+
+-- Fix-up (b): an absent row while session facts exist (as 0018).
+UPDATE ${rd}
+   SET state = 'pending', last_error = '0019: absent row with session facts'
+ WHERE state = 'absent' AND ${sessionFacts};
+
+-- Fix-up (c): an absent row with no session facts is legitimate under the current rule.
+UPDATE ${rd}
+   SET rule_epoch = ${epoch}, store_id = ${storeId}
+ WHERE state = 'absent' AND NOT ${sessionFacts};
+
+-- Positive readiness: only open rows (current epoch and store) count as ready/absent.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_ready() RETURNS BOOLEAN
+LANGUAGE sql STABLE AS $$
+    WITH cur AS (SELECT ${storeId} AS id)
+    SELECT COALESCE((
+        SELECT cur.id IS NOT NULL
+           AND NOT EXISTS (
+                   SELECT 1 FROM ${rd} r
+                    WHERE NOT ${open("cur.id")}
+                      AND (${s}.facts_identity_catalog(r.cms_schema) OR ${sessionFacts})
+               )
+           AND NOT EXISTS (
+                   SELECT 1 FROM ${rd} r
+                    WHERE r.state = 'absent'
+                      AND ${s}.facts_identity_catalog(r.cms_schema)
+               )
+           AND NOT EXISTS (
+                   SELECT 1 FROM ${s}.facts_identity_cms c
+                    WHERE NOT EXISTS (SELECT 1 FROM ${rd} r WHERE r.cms_schema = c.cms_schema)
+               )
+           AND (NOT ${sessionFacts}
+                OR EXISTS (SELECT 1 FROM ${rd} r WHERE ${open("cur.id")}))
+          FROM cur), FALSE);
+$$;
+
+-- The pair (this facts schema, p_cms_schema) is positively ready: its own row is open and ready.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_pair_ready(p_cms_schema TEXT) RETURNS BOOLEAN
+LANGUAGE sql STABLE AS $$
+    WITH cur AS (SELECT ${storeId} AS id)
+    SELECT COALESCE((
+        SELECT cur.id IS NOT NULL
+           AND NULLIF(btrim(p_cms_schema), '') IS NOT NULL
+           AND EXISTS (
+                   SELECT 1 FROM ${rd} r
+                    WHERE r.cms_schema = btrim(p_cms_schema)
+                      AND r.state = 'ready'
+                      AND ${open("cur.id")}
+               )
+           AND ${s}.facts_identity_ready()
+          FROM cur), FALSE);
+$$;
+
+-- 0018's begin; a brand-new 'absent' row is stamped with the epoch and the current store id.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_begin(p_cms_schema TEXT) RETURNS TEXT AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_identity BOOLEAN;
+    v_new TEXT;
+    v_state TEXT;
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN 'absent';
+    END IF;
+    v_identity := ${s}.facts_identity_catalog(v_schema);
+    v_new := CASE WHEN v_identity OR ${sessionFacts} THEN 'pending' ELSE 'absent' END;
+    INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, rule_epoch, store_id)
+    VALUES (v_schema, v_new, now(),
+            CASE WHEN v_new = 'absent' THEN ${epoch} END,
+            CASE WHEN v_new = 'absent' THEN ${storeId} END)
+    ON CONFLICT (cms_schema) DO UPDATE
+        SET state = CASE WHEN r.state = 'absent' AND v_identity THEN 'pending' ELSE r.state END,
+            attempted_at = now()
+    RETURNING r.state INTO v_state;
+    RETURN v_state;
+END;
+$$ LANGUAGE plpgsql;
+
+-- 0018's mark; 'ready' also stamps the epoch and the current store id (none: recorded failed).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_mark(p_cms_schema TEXT, p_ok BOOLEAN, p_error TEXT) RETURNS TEXT AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_error TEXT := left(COALESCE(p_error, 'not reconciled'), 500);
+    v_state TEXT;
+    v_unmarked BIGINT;
+    v_store UUID;
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN 'absent';
+    END IF;
+    IF p_ok IS TRUE THEN
+        SELECT r.state INTO v_state FROM ${rd} r WHERE r.cms_schema = v_schema FOR UPDATE;
+        IF v_state IS NULL THEN
+            INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, last_error)
+            VALUES (v_schema, 'failed', now(), 'readiness row missing at mark (registration did not complete)')
+            ON CONFLICT (cms_schema) DO NOTHING;
+            SELECT r.state INTO v_state FROM ${rd} r WHERE r.cms_schema = v_schema;
+            RETURN CASE WHEN v_state = 'ready' THEN 'failed' ELSE COALESCE(v_state, 'failed') END;
+        END IF;
+        IF v_state = 'absent' THEN
+            RETURN 'absent';   -- never ready
+        END IF;
+        v_store := ${storeId};
+        IF v_store IS NULL THEN
+            UPDATE ${rd} AS r
+               SET state = 'failed', last_error = 'store identity missing'
+             WHERE r.cms_schema = v_schema;
+            RETURN 'failed';
+        END IF;
+        v_unmarked := ${s}.facts_identity_unmarked_count();
+        IF v_unmarked = 0 THEN
+            UPDATE ${rd} AS r
+               SET state = 'ready', ready_at = now(), last_error = NULL,
+                   rule_epoch = ${epoch}, store_id = v_store
+             WHERE r.cms_schema = v_schema;
+            RETURN 'ready';
+        END IF;
+        UPDATE ${rd} AS r
+           SET state = 'failed', last_error = 'unmarked session facts remain: ' || v_unmarked
+         WHERE r.cms_schema = v_schema;
+        RETURN 'failed';
+    END IF;
+    INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, last_error)
+    VALUES (v_schema, 'failed', now(), v_error)
+    ON CONFLICT (cms_schema) DO UPDATE
+        SET state = 'failed',
+            last_error = EXCLUDED.last_error;
+    RETURN 'failed';
+END;
+$$ LANGUAGE plpgsql;
+`;
 }
 
 // ─── Migration 0018: monotonic identity readiness (WO-SEC-12) ────────────────

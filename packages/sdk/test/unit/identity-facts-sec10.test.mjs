@@ -37,12 +37,14 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let fakeDbCount = 0;
 function fakeDb() {
     const readiness = new Map();
-    // WO-SEC-12: each fake database has its own identity (identityDatabaseId reads pg_control_system).
-    const sysid = `sec10-${++fakeDbCount}`;
+    // WO-SEC-13: each fake database has its own store identity (facts_identity_store_id()); the
+    // readiness rows are stamped with it and the current rule epoch by mark.
+    const storeId = `5ec10000-0000-4000-8000-${String(++fakeDbCount).padStart(12, "0")}`;
     const versions = FACTS_MIGRATIONS(SCHEMA).map((m) => ({ version: m.version }));
     const isReady = () => [...readiness.values()].every((s) => s !== "pending" && s !== "failed");
     return {
         readiness,
+        storeId,
         /** `answers`: reconcile results in order (true / false / Error); the last one repeats. */
         pool(answers, opts = {}) {
             const queue = [...answers];
@@ -69,7 +71,6 @@ function fakeDb() {
                     const text = String(sql);
                     const call = { sql: text, params, at: Date.now() };
                     calls.push(call);
-                    if (/pg_control_system/.test(text)) return { rows: [{ sysid, db: "fake", oid: "1" }] };
                     if (/facts_identity_readiness_begin\(/.test(text)) {
                         const cms = params[0];
                         const next = readiness.get(cms) === "ready" ? "ready" : "pending";
@@ -99,6 +100,9 @@ function fakeDb() {
                             ready: isReady(),
                             own_state: params.length > 0 ? (readiness.get(params[0]) ?? null) : undefined,
                             pair_ready: params.length > 0 ? readiness.get(params[0]) === "ready" && isReady() : undefined,
+                            store_id: storeId,
+                            own_store_id: params.length > 0 && readiness.has(params[0]) ? storeId : null,
+                            own_rule_epoch: params.length > 0 && readiness.has(params[0]) ? 19 : null,
                         }] };
                     }
                     return { rows: [] };
@@ -173,14 +177,16 @@ test("SEC10-U2 the refusal registry is per facts store and clears after that sto
     assert.equal(identity.identityFactsRefusal(), null);
 
     // Stores in separate databases: one failing, one ok ⇒ still refused.
-    const failing = await storeWith(fakeDb().pool([false, true]), "cms_x", NO_TIMER);
-    const ok = await storeWith(fakeDb().pool([true]), "cms_y", NO_TIMER);
+    const failingDb = fakeDb();
+    const okDb = fakeDb();
+    const failing = await storeWith(failingDb.pool([false, true]), "cms_x", NO_TIMER);
+    const ok = await storeWith(okDb.pool([true]), "cms_y", NO_TIMER);
     await ok.initialize();
     assert.equal(identity.identityFactsRefusal(), null, "a positive store records nothing");
     await failing.initialize();
     assert.match(identity.identityFactsRefusal() ?? "", new RegExp(CODE));
     assert.equal(typeof ok.identityReadiness, "function", "PgFactStore.identityReadiness exists");
-    assert.deepEqual(await ok.identityReadiness?.(), { ready: true, reason: null });
+    assert.deepEqual(await ok.identityReadiness?.(), { ready: true, reason: null, storeId: okDb.storeId });
     assert.match(identity.identityFactsRefusal() ?? "", new RegExp(CODE), "another store's success does not clear the refusal");
     const durable = await identity.identityFactsDurableRefusal?.();
     assert.match(durable ?? "", new RegExp(CODE), "async durable check refuses");
@@ -188,8 +194,11 @@ test("SEC10-U2 the refusal registry is per facts store and clears after that sto
     await failing.initialize();
     assert.equal(identity.identityFactsRefusal(), null, "cleared after the failing store recovers");
     // WO-SEC-11: admission is checked for the configured catalog's pair.
-    // WO-SEC-12: the pair is (database, facts schema, CMS schema), not a bare CMS schema string.
-    assert.equal(await identity.identityFactsDurableRefusal?.(failing.identityPair()), null);
+    // WO-SEC-12: the pair is (store identity, facts schema, CMS schema), not a bare CMS schema string.
+    // WO-SEC-13: the store identity is the live one reported by the store's readiness check.
+    const failingPair = { ...failing.identityPair(), storeId: (await failing.identityReadiness()).storeId };
+    assert.equal(failingPair.storeId, failingDb.storeId);
+    assert.equal(await identity.identityFactsDurableRefusal?.(failingPair), null);
 });
 
 test("SEC10-U2b another process's failure in the same facts schema makes this store not ready", async (t) => {

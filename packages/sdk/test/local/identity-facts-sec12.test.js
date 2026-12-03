@@ -1,15 +1,16 @@
 /**
  * WO-SEC-12 — facts identity readiness is monotonic, and admission is keyed on the FULL pair
- * (database identity, facts schema, CMS schema) (failing-first).
+ * (store identity, facts schema, CMS schema) (failing-first). WO-SEC-13: the store-owned identity
+ * (facts_identity_store, read live) replaced the database identity.
  *
  * - L1/L2: a pending/failed readiness row is never downgraded to 'absent' (and so never reads as
  *   ready) after its catalog is dropped while session facts remain: a new store's initialize and a
  *   retry leave the row closed; every session-row read stays closed.
  * - L3: leaving pending/failed for 'ready' needs zero unmarked session facts: mark(ok = TRUE) with an
  *   unprotected identity-era orphan fact left over does not open the pair.
- * - L4: admission needs a ready facts store for exactly the caller's (database, facts schema, CMS
- *   schema); a catalog with no bound facts schema, a different facts schema or a different database
- *   is refused, the exact pair is admitted.
+ * - L4: admission needs a ready facts store for exactly the caller's (store identity, facts schema,
+ *   CMS schema); a catalog with no bound facts schema, a different facts schema or a different store
+ *   identity is refused, the exact pair is admitted.
  *
  * Each case uses its own throwaway schemas (tsec12_<tag>_{f,c}_<stamp>), dropped in afterAll.
  * DB-only (no workers, no LLM).
@@ -229,7 +230,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-12 monotonic facts identity readiness and
         expect(again[0].state, "ready + unmarked fact: closed by mark(ok)").toBe("failed");
     }, 60_000);
 
-    it("SEC12-L4 admission needs a ready store for the full (database, facts schema, CMS schema) pair", async () => {
+    it("SEC12-L4 admission needs a ready store for the full (store identity, facts schema, CMS schema) pair", async () => {
         const p = await openPair("l4");
         // A second catalog handle for the same CMS schema N, with no facts schema bound.
         const unbound = await openCatalog(p.c);
@@ -247,14 +248,17 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-12 monotonic facts identity readiness and
         expect(String(errY?.message)).toContain(CODE);
         expect(() => unbound.bindIdentityFactsSchema(p.f), "the binding is immutable").toThrow();
 
-        const pair = p.store.identityPair();
-        expect(typeof pair.databaseId, "the store's pair carries the database identity").toBe("string");
-        expect(pair.databaseId.length).toBeGreaterThan(0);
+        // WO-SEC-13: the store id comes live with the store's readiness check.
+        const { storeId } = await p.store.identityReadiness();
+        const pair = { storeId, ...p.store.identityPair() };
+        expect(typeof pair.storeId, "the store's readiness carries the store identity").toBe("string");
+        expect(pair.storeId.length).toBeGreaterThan(0);
         expect(pair.factsSchema).toBe(p.f);
         expect(pair.cmsSchema).toBe(p.c);
         expect(await identity.identityFactsDurableRefusal({ ...pair, factsSchema: Y }) ?? "", "facts schema Y").toContain(CODE);
-        expect(await identity.identityFactsDurableRefusal({ ...pair, databaseId: "other-db" }) ?? "", "another database").toContain(CODE);
-        expect(await identity.identityFactsDurableRefusal({ ...pair, databaseId: null }) ?? "", "unknown database").toContain(CODE);
+        expect(await identity.identityFactsDurableRefusal({ ...pair, storeId: "00000000-0000-4000-8000-000000000000" }) ?? "",
+            "another store identity").toContain(CODE);
+        expect(await identity.identityFactsDurableRefusal({ ...pair, storeId: null }) ?? "", "unknown store identity").toContain(CODE);
         expect(await identity.identityFactsDurableRefusal(p.c) ?? "", "a bare CMS schema name is not a pair").toContain(CODE);
         expect(await identity.identityFactsDurableRefusal(pair), "the exact pair is admitted").toBeNull();
 

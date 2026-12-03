@@ -8,12 +8,12 @@
  */
 
 import { runFactsMigrations } from "./facts-migrator.js";
+import { IDENTITY_RULE_EPOCH } from "./facts-migrations.js";
 import { DEFAULT_CMS_SCHEMA } from "./storage-config.js";
 import {
     IDENTITY_FACTS_NOT_RECONCILED,
     IdentitySessionError,
     clearIdentityFactsRefusal,
-    identityDatabaseId,
     recordIdentityFactsRefusal,
     registerIdentityReadinessSource,
     unregisterIdentityReadinessSource,
@@ -441,9 +441,11 @@ function sqlForSchema(schema: string) {
             identityReadinessMark:     `${schema}.facts_identity_readiness_mark`,
             identityReady:             `${schema}.facts_identity_ready`,
             identityPairReady:         `${schema}.facts_identity_pair_ready`,
+            identityStoreId:           `${schema}.facts_identity_store_id`,
         },
         table: {
             identityReadiness:         `${schema}.facts_identity_readiness`,
+            identityStore:             `${schema}.facts_identity_store`,
         },
     };
 }
@@ -680,8 +682,6 @@ export class PgFactStore implements FactStore {
     /** Serializes reconcile attempts, polls and readiness checks: never two at once. */
     private identityChain: Promise<unknown> = Promise.resolve();
     private closed = false;
-    /** WO-SEC-12: the database this store's pool is connected to (identityDatabaseId), computed in initialize. */
-    private identityDatabase: string | null = null;
 
     private constructor(pool: any, schema: string, cmsSchema: string, timing: FactStoreIdentityTimingOptions = {}) {
         this.pool = pool;
@@ -743,9 +743,14 @@ export class PgFactStore implements FactStore {
         }
         this.initialized = true;
         if (this.closed) return;
-        if (this.identityDatabase === null) {
-            // WO-SEC-12: computed once (re-attempted while unknown); null is never admitted.
-            this.identityDatabase = await identityDatabaseId(async (text) => (await this.pool.query(text))?.rows);
+        // WO-SEC-13 (facts 0019): the store-owned identity row exists (created by the migration; a
+        // missing row is re-created here). Errors are swallowed: with no store id identity stays refused.
+        try {
+            await this.pool.query(
+                `INSERT INTO ${this.sql.table.identityStore} (singleton, store_id) `
+                + `VALUES (TRUE, md5(random()::text || clock_timestamp()::text)::uuid) ON CONFLICT DO NOTHING`);
+        } catch {
+            // Table missing or not writable: facts_identity_store_id() is NULL, every pair refused.
         }
         if (this.closed) return;
         registerIdentityReadinessSource(this);
@@ -755,19 +760,22 @@ export class PgFactStore implements FactStore {
     }
 
     /**
-     * The (database, facts schema, CMS schema) pair whose readiness this store reports
-     * (IdentityReadinessSource). WO-SEC-12: databaseId is null until initialize() could read it.
+     * The (facts schema, CMS schema) pair whose readiness this store reports
+     * (IdentityReadinessSource). WO-SEC-13: the store identity is not part of it; it is read live
+     * by every identityReadiness() call (never cached on this object).
      */
-    identityPair(): { databaseId: string | null; factsSchema: string; cmsSchema: string } {
-        return { databaseId: this.identityDatabase, factsSchema: this.sql.schema, cmsSchema: this.cmsSchema };
+    identityPair(): { factsSchema: string; cmsSchema: string } {
+        return { factsSchema: this.sql.schema, cmsSchema: this.cmsSchema };
     }
 
     /**
-     * Fresh durable check: this store's pair is positively ready (its readiness row exists and is
-     * ready, facts 0017 facts_identity_pair_ready) AND the facts schema is ready as a whole.
+     * Fresh durable check: this store's pair is positively ready (its readiness row exists, is
+     * ready and stamped with the current rule epoch and store id, facts 0019
+     * facts_identity_pair_ready) AND the facts schema is ready as a whole. `storeId` is the live
+     * facts_identity_store_id() read by this same query (null when unreadable: never ready).
      */
-    async identityReadiness(): Promise<{ ready: boolean; reason: string | null }> {
-        if (this.closed) return { ready: false, reason: `facts schema ${this.sql.schema}: the facts store is closed` };
+    async identityReadiness(): Promise<{ ready: boolean; reason: string | null; storeId: string | null }> {
+        if (this.closed) return { ready: false, reason: `facts schema ${this.sql.schema}: the facts store is closed`, storeId: null };
         return this.runIdentity(() => this.checkIdentityReadiness(null));
     }
 
@@ -883,29 +891,45 @@ export class PgFactStore implements FactStore {
      * facts_identity_pair_ready(cmsSchema) (facts 0017) — a missing own row is
      * never ready, and local state alone never makes the pair ready.
      */
-    private async checkIdentityReadiness(ownOk: boolean | null): Promise<{ ready: boolean; reason: string | null }> {
+    private async checkIdentityReadiness(ownOk: boolean | null): Promise<{ ready: boolean; reason: string | null; storeId: string | null }> {
         let ready = false;
         let reason: string | null;
+        let storeId: string | null = null;
         try {
             const { rows } = await this.pool.query(
                 `SELECT (SELECT r.state FROM ${this.sql.table.identityReadiness} r WHERE r.cms_schema = $1) AS own_state, `
+                + `(SELECT r.store_id::text FROM ${this.sql.table.identityReadiness} r WHERE r.cms_schema = $1) AS own_store_id, `
+                + `(SELECT r.rule_epoch FROM ${this.sql.table.identityReadiness} r WHERE r.cms_schema = $1) AS own_rule_epoch, `
+                + `${this.sql.fn.identityStoreId}()::text AS store_id, `
                 + `${this.sql.fn.identityPairReady}($1) AS pair_ready, `
                 + `${this.sql.fn.identityReady}() AS ready`, [this.cmsSchema]);
-            const own = rows?.[0]?.own_state;
+            const row = rows?.[0];
+            const own = row?.own_state;
             const ownState = typeof own === "string" && IDENTITY_STATES.has(own) ? own as IdentityPairState : null;
-            const pairReady = rows?.[0]?.pair_ready === true;
-            const durableReady = rows?.[0]?.ready === true;
+            // WO-SEC-13: the live store identity of this query; the own row must carry it and the current rule epoch.
+            storeId = typeof row?.store_id === "string" && row.store_id.trim() ? row.store_id.trim() : null;
+            const ownStamped = storeId !== null
+                && Number(row?.own_rule_epoch) === IDENTITY_RULE_EPOCH
+                && typeof row?.own_store_id === "string" && row.own_store_id.trim() === storeId;
+            const pairReady = row?.pair_ready === true;
+            const durableReady = row?.ready === true;
             if (this.identityRegistrationFailed) {
                 this.identityState = "failed";
             } else if (ownOk === null || (ownOk === true && ownState !== "ready")) {
                 // WO-SEC-12: the durable row decides; local 'absent' only while the row says absent.
                 // No durable row: a reconcile is due (never assumed absent).
-                this.identityState = ownState ?? "pending";
+                // WO-SEC-13: a ready row from an older rule epoch or another store identity is closed:
+                // a reconcile is due (the timer / next initialize re-runs it and mark re-stamps the row).
+                this.identityState = ownState === "ready" && !ownStamped ? "pending" : ownState ?? "pending";
             }
-            ready = pairReady && ownOk !== false && !this.identityRegistrationFailed && this.identityState === "ready";
+            ready = pairReady && ownStamped && ownOk !== false && !this.identityRegistrationFailed && this.identityState === "ready";
             let other: string | null = null;
             if (!ready && !this.identityRegistrationFailed) {
-                if (this.identityState === "ready" && !durableReady) {
+                if (storeId === null) {
+                    other = "the facts store identity (facts_identity_store) is missing or unreadable";
+                } else if (ownState === "ready" && !ownStamped) {
+                    other = "this pair's readiness predates the current rule epoch or store identity (reconcile due)";
+                } else if (this.identityState === "ready" && !durableReady) {
                     other = "another session catalog sharing this facts schema is not reconciled";
                 } else if (!ownState) {
                     other = "this pair has no durable readiness row (not registered)";
@@ -916,9 +940,10 @@ export class PgFactStore implements FactStore {
             reason = ready ? null : this.identityReason(other);
         } catch (err) {
             reason = this.identityReason(`readiness check failed: ${shortError(err)}`);
+            storeId = null;
         }
         this.setIdentityView(ready, reason);
-        return { ready, reason };
+        return { ready, reason, storeId };
     }
 
     private identityReason(other: string | null): string {

@@ -74,9 +74,10 @@ function managerFixture(t, catalog) {
     // WO-SEC-11: identity admission needs a registered facts store that is ready for the catalog's pair.
     // This fake declares (fx_sec6, cms_sec6) and goes through the same pair/readiness check; it reports ready.
     const readySource = {
-        // WO-SEC-12: the pair includes the database identity; the catalog below answers the same triple.
-        identityPair: () => ({ databaseId: "db_sec6", factsSchema: "fx_sec6", cmsSchema: CMS_SCHEMA }),
-        identityReadiness: async () => ({ ready: true, reason: null }),
+        // WO-SEC-12: the pair includes the store identity (WO-SEC-13: reported live with readiness);
+        // the catalog below answers the same triple.
+        identityPair: () => ({ factsSchema: "fx_sec6", cmsSchema: CMS_SCHEMA }),
+        identityReadiness: async () => ({ ready: true, reason: null, storeId: "store_sec6" }),
     };
     identitySessions.registerIdentityReadinessSource(readySource);
     t.after(async () => {
@@ -90,8 +91,8 @@ function managerFixture(t, catalog) {
 const CMS_SCHEMA = "cms_sec6";
 const identityCatalog = () => ({
     cmsSchema: CMS_SCHEMA,
-    // WO-SEC-12: admission reads the catalog's full pair (database, bound facts schema, CMS schema).
-    identityPairKey: async () => ({ databaseId: "db_sec6", factsSchema: "fx_sec6", cmsSchema: CMS_SCHEMA }),
+    // WO-SEC-12: admission reads the catalog's full pair (store identity, bound facts schema, CMS schema).
+    identityPairKey: async () => ({ storeId: "store_sec6", factsSchema: "fx_sec6", cmsSchema: CMS_SCHEMA }),
     getSessionIdentity: async (id) => identityOf(id), getSession: async (id) => rowOf(id) });
 const declared = (config) => (config.tools ?? []).map((tool) => tool.name);
 

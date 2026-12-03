@@ -247,7 +247,7 @@ export class PilotSwarmClient {
             // WO-SEC-7: also refused on a managed identity (Entra) database or a separate facts store (env or catalog).
             // WO-SEC-10: and while a facts store in this process is not durably identity-ready (refreshed first).
             // WO-SEC-11: positive readiness is required for this client's catalog pair; acted on here.
-            // WO-SEC-12: for the catalog's full pair (database, bound facts schema, CMS schema).
+            // WO-SEC-12 / WO-SEC-13: for the catalog's full pair (live store id, bound facts schema, CMS schema).
             const factsRefusal = await identityFactsDurableRefusal(await identityCatalogPair(this._catalog));
             const disabled = identitySessionsDisabledReason(process.env, { catalog: this._catalog });
             if (disabled) {

@@ -40,7 +40,7 @@ const DISABLED = "IDENTITY_SESSIONS_DISABLED";
 const FLAG = "PILOTSWARM_IDENTITY_SESSIONS";
 const FACTS = "fx_sec11";
 const CMS = "cms_sec11";
-const DB = "db_sec11";   // WO-SEC-12: fake database identity of the admission pair
+const STORE = "5ec11000-0000-4000-8000-000000000011";   // WO-SEC-13: fake store identity of the admission pair
 const ALICE = { provider: "test", subject: "alice" };
 // Every env name the platform check reads; cleared per test so the host environment cannot leak in.
 const PLATFORM_ENV = ["PILOTSWARM_USE_MANAGED_IDENTITY", "PILOTSWARM_RUNTIME_PROVIDER", "HORIZON_DATABASE_URL",
@@ -70,19 +70,19 @@ function platformEnv(t) {
  * Register a fake readiness source for (FACTS, cmsSchema). It answers identityReadiness() itself and
  * never touches the sync refusal cache. Unregistered after the test.
  */
-/** The full admission pair for `cmsSchema` on the fake database (WO-SEC-12). */
-const pairOf = (cmsSchema) => ({ databaseId: DB, factsSchema: FACTS, cmsSchema });
+/** The full admission pair for `cmsSchema` on the fake store (WO-SEC-12; store identity since WO-SEC-13). */
+const pairOf = (cmsSchema) => ({ storeId: STORE, factsSchema: FACTS, cmsSchema });
 
 function addSource(t, cmsSchema, ready, opts = {}) {
     assert.equal(typeof identity.registerIdentityReadinessSource, "function", "registerIdentityReadinessSource is exported");
     const source = {
         calls: 0,
-        // WO-SEC-12: a source answers the full pair (database identity, facts schema, CMS schema).
-        identityPair: () => ({ databaseId: DB, factsSchema: FACTS, cmsSchema }),
+        // WO-SEC-12: a source answers the full pair; WO-SEC-13: the store identity comes live with readiness.
+        identityPair: () => ({ factsSchema: FACTS, cmsSchema }),
         async identityReadiness() {
             source.calls++;
             if (opts.throws) throw new Error("fake readiness query failed");
-            return ready ? { ready: true, reason: null } : { ready: false, reason: `fake: ${cmsSchema} not ready` };
+            return ready ? { ready: true, reason: null, storeId: STORE } : { ready: false, reason: `fake: ${cmsSchema} not ready` };
         },
     };
     identity.registerIdentityReadinessSource(source);
@@ -275,7 +275,8 @@ test("SEC11-U5 a failed readiness registration (begin throws) never ends ready, 
         if (/facts_identity_reconcile\(/.test(sql)) return { rows: [{ reconciled: true }] };
         if (isMark(sql)) return { rows: [{ state: params[1] === true ? "ready" : "failed" }] };
         // Another process left this pair ready: durable state alone would say ready.
-        return { rows: [{ ready: true, pair_ready: true, own_state: "ready", state: "ready" }] };
+        return { rows: [{ ready: true, pair_ready: true, own_state: "ready", state: "ready",
+            store_id: STORE, own_store_id: STORE, own_rule_epoch: 19 }] };
     });
     const store = await storeWith(pool);
     await assert.doesNotReject(() => store.initialize(), "initialize never throws for identity problems");
@@ -295,7 +296,7 @@ test("SEC11-U6 a missing own readiness row is never ready (pair readiness, not l
         if (/facts_identity_reconcile\(/.test(sql)) return { rows: [{ reconciled: true }] };
         if (isMark(sql)) return { rows: [{ state: params[1] === true ? "ready" : "failed" }] };
         // The row was deleted behind the store's back: facts_identity_ready() alone says TRUE.
-        return { rows: [{ ready: true, pair_ready: false, own_state: null }] };
+        return { rows: [{ ready: true, pair_ready: false, own_state: null, store_id: STORE, own_store_id: null, own_rule_epoch: null }] };
     });
     const store = await storeWith(pool);
     await store.initialize();

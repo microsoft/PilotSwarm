@@ -59,8 +59,11 @@ async function storeWith(pool, cmsSchema = "cms_sec9") {
 
 // WO-SEC-10: initialize also reads the durable readiness (facts 0016, `ready`); it follows the reconcile answer.
 // WO-SEC-11: readiness begin/mark/own row answer a known state, and the pair readiness (facts 0017) follows it too.
+// WO-SEC-13: the own row is stamped with the live store identity and the current rule epoch (facts 0019).
+const STORE = "5ec09000-0000-4000-8000-000000000009";
 const answer = (value) => ({ rows: [{ facts_identity_reconcile: value, facts_identity_attach: value, reconciled: value, ok: value, ready: value,
-    state: value === true ? "ready" : "pending", own_state: value === true ? "ready" : "pending", pair_ready: value }] });
+    state: value === true ? "ready" : "pending", own_state: value === true ? "ready" : "pending", pair_ready: value,
+    store_id: STORE, own_store_id: STORE, own_rule_epoch: 19 }] });
 
 test("SEC9-U1 recordIdentityFactsRefusal makes identitySessionsDisabledReason refuse with IDENTITY_FACTS_NOT_RECONCILED", (t) => {
     t.after(reset);

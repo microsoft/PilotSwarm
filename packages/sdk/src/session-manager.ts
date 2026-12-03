@@ -2771,7 +2771,7 @@ export class SessionManager {
         if (mode !== "user") return false;
         // WO-SEC-10: refresh the durable facts identity readiness of this process's facts stores first.
         // WO-SEC-11: and act on it for the session catalog's pair (platform/flag refusal first).
-        // WO-SEC-12: for the session catalog's full pair (database, bound facts schema, CMS schema).
+        // WO-SEC-12 / WO-SEC-13: for the session catalog's full pair (live store id, bound facts schema, CMS schema).
         const factsRefusal = await identityFactsDurableRefusal(await identityCatalogPair(this.sessionCatalog));
         const disabled = identitySessionsDisabledReason(process.env, { catalog: this.sessionCatalog });
         if (disabled) {

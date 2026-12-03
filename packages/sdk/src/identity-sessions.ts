@@ -186,20 +186,25 @@ export function identityFactsRefusal(): string | null {
 }
 
 /**
- * WO-SEC-12: the full identity pair — the database (identityDatabaseId), the facts schema and the
+ * WO-SEC-12 / WO-SEC-13: the full identity pair — the facts store's own identity (the random
+ * store id of facts_identity_store, facts migration 0019, read live), the facts schema and the
  * CMS schema. A null/blank part is unknown: never admitted.
  */
 export interface IdentityPairKey {
-    databaseId: string | null;
+    storeId: string | null;
     factsSchema: string | null;
     cmsSchema: string | null;
 }
 
 /** A facts store that can check its durable identity readiness (PgFactStore). */
 export interface IdentityReadinessSource {
-    identityReadiness(): Promise<{ ready: boolean; reason: string | null }>;
-    /** WO-SEC-11 / WO-SEC-12: the (database, facts schema, CMS schema) pair this source gates. */
-    identityPair(): { databaseId?: string | null; factsSchema: string | null; cmsSchema: string | null };
+    /**
+     * WO-SEC-13: `storeId` is the live store identity read by this same check; a ready answer
+     * without one is not ready.
+     */
+    identityReadiness(): Promise<{ ready: boolean; reason: string | null; storeId?: string | null }>;
+    /** WO-SEC-11 / WO-SEC-13: the (facts schema, CMS schema) this source gates (the store id is live). */
+    identityPair(): { factsSchema: string | null; cmsSchema: string | null };
 }
 
 const identityReadinessSources = new Set<IdentityReadinessSource>();
@@ -233,57 +238,18 @@ function pairPart(value: unknown): string | null {
     return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-/** A short, non-reversible label of a database identity for messages (never the system identifier). */
-function shortDatabaseLabel(databaseId: string): string {
-    let h = 0x811c9dc5;
-    for (let i = 0; i < databaseId.length; i++) {
-        h ^= databaseId.charCodeAt(i);
-        h = Math.imul(h, 0x01000193) >>> 0;
-    }
-    return `#${h.toString(16).padStart(8, "0")}`;
+/** A short label of a store id for messages: its first 8 hex characters (a random UUID, not a secret). */
+function shortStoreLabel(storeId: string): string {
+    return storeId.replace(/[^0-9a-fA-F]/g, "").slice(0, 8).toLowerCase();
 }
 
-/**
- * WO-SEC-12: a stable identity of the database a pool/client is connected to:
- * `<system_identifier>:<current_database()>:<pg_database oid>`; when pg_control_system() is not
- * readable, `<inet_server_addr()>:<inet_server_port()>:<current_database()>:<oid>`; null when
- * neither is known (a Unix socket without a system identifier) or on any error. Null is never
- * admitted. `query` runs one SQL text and returns its rows (pg pool/client: `(sql) => pool.query(sql).then(r => r.rows)`).
- */
-export async function identityDatabaseId(query: (sql: string) => Promise<any[] | null | undefined>): Promise<string | null> {
-    try {
-        try {
-            const rows = await query(
-                "SELECT (SELECT system_identifier::text FROM pg_control_system()) AS sysid, current_database()::text AS db, "
-                + "(SELECT d.oid::text FROM pg_database d WHERE d.datname = current_database()) AS oid");
-            const row = rows?.[0];
-            const sysid = pairPart(row?.sysid);
-            const db = pairPart(row?.db);
-            const oid = pairPart(row?.oid);
-            if (sysid && db && oid) return `${sysid}:${db}:${oid}`;
-        } catch {
-            // pg_control_system() not permitted: fall back to the server address.
-        }
-        const rows = await query(
-            "SELECT host(inet_server_addr()) AS host, inet_server_port()::text AS port, current_database()::text AS db, "
-            + "(SELECT d.oid::text FROM pg_database d WHERE d.datname = current_database()) AS oid");
-        const row = rows?.[0];
-        const host = pairPart(row?.host);
-        const port = pairPart(row?.port);
-        const db = pairPart(row?.db);
-        const oid = pairPart(row?.oid);
-        return host && port && db && oid ? `${host}:${port}:${db}:${oid}` : null;
-    } catch {
-        return null;
-    }
-}
-
-const NULL_PAIR: Readonly<IdentityPairKey> = Object.freeze({ databaseId: null, factsSchema: null, cmsSchema: null });
+const NULL_PAIR: Readonly<IdentityPairKey> = Object.freeze({ storeId: null, factsSchema: null, cmsSchema: null });
 
 /**
- * WO-SEC-12: the full identity pair of a session catalog (PgSessionCatalog.identityPairKey: its
- * database, the facts schema bound to it, its CMS schema). All-null when the catalog has no
- * identityPairKey or it fails — callers then refuse identity admission (fail closed).
+ * WO-SEC-12 / WO-SEC-13: the full identity pair of a session catalog
+ * (PgSessionCatalog.identityPairKey: the live store id of its bound facts schema, that facts
+ * schema, its CMS schema). All-null when the catalog has no identityPairKey or it fails —
+ * callers then refuse identity admission (fail closed).
  */
 export async function identityCatalogPair(catalog: unknown): Promise<IdentityPairKey> {
     if (!catalog || typeof catalog !== "object") return { ...NULL_PAIR };
@@ -292,7 +258,7 @@ export async function identityCatalogPair(catalog: unknown): Promise<IdentityPai
         if (typeof fn !== "function") return { ...NULL_PAIR };
         const key = await fn.call(catalog);
         return {
-            databaseId: pairPart(key?.databaseId),
+            storeId: pairPart(key?.storeId),
             factsSchema: pairPart(key?.factsSchema),
             cmsSchema: pairPart(key?.cmsSchema),
         };
@@ -321,18 +287,19 @@ export function bindCatalogIdentityFactsSchema(catalog: unknown, factStore: unkn
 }
 
 /**
- * WO-SEC-10 / WO-SEC-11 / WO-SEC-12: fresh durable readiness check of every facts store
- * registered in this process (each updates its own refusal in the sync cache), then a refusal
- * string, or null when identity admission may proceed for the caller's full `pair` (database,
- * facts schema, CMS schema). Fail closed: refused when no facts store is registered, when any
- * registered store is not ready or its check throws, when the pair is missing or any of its
- * three parts is null/blank (a bare CMS schema string is not a pair), and unless a registered
- * store that reports ready has exactly that pair (all three parts, compared after trim).
+ * WO-SEC-10 / WO-SEC-11 / WO-SEC-12 / WO-SEC-13: fresh durable readiness check of every facts
+ * store registered in this process (each updates its own refusal in the sync cache), then a
+ * refusal string, or null when identity admission may proceed for the caller's full `pair`
+ * (store id, facts schema, CMS schema). Fail closed: refused when no facts store is registered,
+ * when any registered store is not ready, its check throws or it reports ready without a live
+ * store id, when the pair is missing or any of its three parts is null/blank (a bare CMS schema
+ * string is not a pair), and unless a registered store that reports ready has exactly that pair
+ * (its live store id from this check, facts schema, CMS schema; compared after trim).
  * Admission points (identity create, identity session start/resume) await this with
  * identityCatalogPair(catalog) and throw on a non-null result.
  */
 export async function identityFactsDurableRefusal(
-    pair?: { databaseId?: string | null; factsSchema?: string | null; cmsSchema?: string | null } | null,
+    pair?: { storeId?: string | null; factsSchema?: string | null; cmsSchema?: string | null } | null,
 ): Promise<string | null> {
     const sources = [...identityReadinessSources];
     if (sources.length === 0) {
@@ -342,20 +309,23 @@ export async function identityFactsDurableRefusal(
     let notReady: string | null = null;
     const readyPairs = new Set<string>();
     await Promise.all(sources.map(async (source) => {
-        let key: string | null = null;
+        let factsSchema: string | null = null;
+        let cmsSchema: string | null = null;
         try {
             const p = source.identityPair();
-            const databaseId = pairPart(p?.databaseId);
-            const factsSchema = pairPart(p?.factsSchema);
-            const cmsSchema = pairPart(p?.cmsSchema);
-            key = databaseId && factsSchema && cmsSchema ? JSON.stringify([databaseId, factsSchema, cmsSchema]) : null;
+            factsSchema = pairPart(p?.factsSchema);
+            cmsSchema = pairPart(p?.cmsSchema);
         } catch {
             failed = true;
         }
         try {
             const view = await source.identityReadiness();
-            if (view?.ready === true) {
-                if (key) readyPairs.add(key);
+            // WO-SEC-13: the store id is the live value of this very check (never cached).
+            const storeId = pairPart(view?.storeId);
+            if (view?.ready === true && storeId) {
+                if (factsSchema && cmsSchema) readyPairs.add(JSON.stringify([storeId, factsSchema, cmsSchema]));
+            } else if (view?.ready === true) {
+                notReady ??= "a registered facts store reported ready without a store identity";
             } else {
                 notReady ??= typeof view?.reason === "string" && view.reason.trim()
                     ? view.reason.trim()
@@ -371,22 +341,22 @@ export async function identityFactsDurableRefusal(
     if (notReady) return `${IDENTITY_FACTS_NOT_RECONCILED}: facts identity readiness is not positive (${notReady})`;
     // Untyped (JS) callers may still pass a bare CMS schema string: not a pair, refused.
     if (!pair || typeof pair !== "object") {
-        return `${IDENTITY_FACTS_NOT_RECONCILED}: the session catalog's identity pair (database, facts schema, CMS schema) could not be determined`;
+        return `${IDENTITY_FACTS_NOT_RECONCILED}: the session catalog's identity pair (store identity, facts schema, CMS schema) could not be determined`;
     }
-    const databaseId = pairPart(pair.databaseId);
+    const storeId = pairPart(pair.storeId);
     const factsSchema = pairPart(pair.factsSchema);
     const cmsSchema = pairPart(pair.cmsSchema);
     const missing = [
-        databaseId ? null : "database identity",
+        storeId ? null : "store identity",
         factsSchema ? null : "facts schema",
         cmsSchema ? null : "CMS schema",
     ].filter((part): part is string => part !== null);
     if (missing.length > 0) {
         return `${IDENTITY_FACTS_NOT_RECONCILED}: the session catalog's identity pair is incomplete (unknown ${missing.join(", ")})`;
     }
-    if (!readyPairs.has(JSON.stringify([databaseId, factsSchema, cmsSchema]))) {
+    if (!readyPairs.has(JSON.stringify([storeId, factsSchema, cmsSchema]))) {
         return `${IDENTITY_FACTS_NOT_RECONCILED}: no ready facts store is registered for pair `
-            + `db=${shortDatabaseLabel(databaseId as string)} facts=${factsSchema} cms=${cmsSchema}`;
+            + `store=${shortStoreLabel(storeId as string)} facts=${factsSchema} cms=${cmsSchema}`;
     }
     return null;
 }
