@@ -2,7 +2,7 @@
  * WO-SEC-15 — external pin, race-free and DB-role-authorized rotation, safe bootstrap
  * (failing-first, no database).
  *
- * - U1: facts migration 0021 is last and binds reconcile and mark to one store generation.
+ * - U1: facts migration 0021 (followed by 0022 since WO-SEC-16) binds reconcile and mark to one store generation.
  * - U2: 0021 derives rotation authority from the database role: write guards (row and TRUNCATE)
  *   on the store and readiness tables, the pilotswarm_identity_admin role, SECURITY DEFINER
  *   begin/mark, rotation EXECUTE only for the admin role.
@@ -12,7 +12,8 @@
  * - U5: with the flag on, facts reads require PILOTSWARM_IDENTITY_FACTS_STORE_PIN to match the
  *   live store id, server identity and server address (missing / mismatch refused, live).
  * - U6: the rotation SDK maps a database privilege refusal to IDENTITY_ADMIN_REQUIRED/403.
- * - U7: reconcileIdentity reads the store generation and passes it to the mark.
+ * - U7: reconcileIdentity reads the store generation and passes it to the mark (WO-SEC-16: one
+ *   server-side reconcile-and-mark call that reads the generation itself).
  *
  * Run: node --test test/unit/identity-facts-sec15.test.mjs
  */
@@ -49,11 +50,12 @@ const withEnv = (vars) => {
     for (const [k, v] of Object.entries(vars)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     return () => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } };
 };
-const last = () => factsMigrations.FACTS_MIGRATIONS(X).at(-1);
+// WO-SEC-16: 0022 follows 0021; these assertions hold for 0021 itself.
+const last = () => factsMigrations.FACTS_MIGRATIONS(X).find((m) => m.version === "0021");
 
 test("SEC15-U1 facts 0021 is last and binds reconcile and mark to one store generation", () => {
     const m = last();
-    assert.equal(m.version, "0021", "the last facts migration is 0021");
+    assert.equal(m?.version, "0021", "facts migration 0021 exists");
     const sql = m.sql ?? (m.steps ?? []).join("\n");
     assert.match(sql, new RegExp(`ALTER TABLE ${S}\\.facts_identity_store[\\s\\S]*ADD COLUMN IF NOT EXISTS generation BIGINT NOT NULL DEFAULT 0`));
     assert.match(sql, new RegExp(`ALTER TABLE ${S}\\.facts_identity_readiness[\\s\\S]*ADD COLUMN IF NOT EXISTS begin_generation BIGINT`));
@@ -156,7 +158,19 @@ function scriptedPool(answer) {
 
 const PIN_OK = `schema=${X},uuid=${STORE_A},server=${SERVER_1},addr=10.0.0.5:5432`;
 const live = { uuid: STORE_A, server: SERVER_1, host: "10.0.0.5", port: 5432 };
-const answers = (generation = "7") => (sql) => {
+const LIVE_PIN = { uuid: STORE_A, server: SERVER_1, addr: "10.0.0.5:5432" };
+const answers = (generation = "7") => (sql, params = []) => {
+    // WO-SEC-16 (facts 0022): the runtime role check, and the in-statement pin gate (its last three
+    // parameters are the pin entries for this schema, the flag and read/write), emulated here.
+    if (/AS privileged/.test(sql)) return { rows: [{ privileged: false, problem: null, held: true }] };
+    if (/facts_identity_gate\(/.test(sql) && params.length >= 3 && params.at(-2) === true) {
+        const pins = JSON.parse(String(params.at(-3) ?? "[]"));
+        if (pins.length === 0) throw new Error(`${PIN_MISSING}: no pin entry for facts schema ${X}`);
+        if (!pins.some((p) => p.uuid === LIVE_PIN.uuid && p.server === LIVE_PIN.server && p.addr === LIVE_PIN.addr)) {
+            throw new Error(`${PIN_MISMATCH}: the live facts store is not the pinned one`);
+        }
+    }
+    if (/facts_identity_reconcile_and_mark\(/.test(sql)) return { rows: [{ state: "ready" }] };
     if (/inet_server_addr\(\)/.test(sql)) return { rows: [{ ...live }] };
     if (/facts_identity_store_generation\(/.test(sql)) return { rows: [{ generation }] };
     if (/facts_identity_readiness_begin\(/.test(sql)) return { rows: [{ state: "pending" }] };
@@ -219,30 +233,27 @@ test("SEC15-U6 the rotation SDK maps a database privilege refusal to IDENTITY_AD
         const client = {
             async query(sql) {
                 if (/facts_identity_store_rotate\(/.test(String(sql))) throw err;
+                if (/facts_identity_cms/.test(String(sql))) return { rows: [{ known: true }] };   // WO-SEC-16: a registered catalog
                 return { rows: [] };
             },
             release() {},
         };
-        const e = await rotate({ isAdmin: true }, { pool: { async connect() { return client; } }, factsSchema: X }).then(() => null, (x) => x);
+        const e = await rotate({ isAdmin: true }, { pool: { async connect() { return client; } }, factsSchema: X, cmsSchema: N }).then(() => null, (x) => x);
         assert.match(String(e?.message ?? "(rotated)"), new RegExp(ADMIN), `refused: ${err.message}`);
         assert.equal(e?.code, ADMIN);
         assert.equal(e?.status, 403);
     }
 });
 
-test("SEC15-U7 reconcileIdentity reads the store generation and passes it to the mark", async (t) => {
+test("SEC15-U7 reconcileIdentity binds reconcile and mark to one store generation (facts 0022: one server-side call)", async (t) => {
     const restore = withEnv({ [GATE]: "1" });
     t.after(restore);
     const { store, pool } = await scriptedStore(t);
     await store.initialize();
-    const gen = pool.calls.findIndex((c) => /facts_identity_store_generation\(/.test(c.sql));
-    const begin = pool.calls.findIndex((c) => /facts_identity_readiness_begin\(/.test(c.sql));
-    const marks = pool.calls.filter((c) => /facts_identity_readiness_mark\(/.test(c.sql));
-    assert.ok(gen >= 0, "the generation is read");
-    assert.ok(begin > gen, "before begin");
-    assert.ok(marks.length > 0, "the row is marked");
-    for (const m of marks) {
-        assert.equal(m.params?.length, 4, "the generation-bound mark");
-        assert.equal(String(m.params[3]), "7", "with the generation read before begin");
-    }
+    // WO-SEC-16: begin, reconcile and mark run in one trusted transaction that reads the generation
+    // itself; the store sends no generation, no begin and no mark of its own.
+    const calls = pool.calls.filter((c) => /facts_identity_reconcile_and_mark\(/.test(c.sql));
+    assert.ok(calls.length > 0, "the pair is reconciled and marked by one call");
+    for (const c of calls) assert.equal(c.params?.length, 3, "cms schema, pin, flag only");
+    assert.equal(pool.calls.filter((c) => /facts_identity_readiness_(begin|mark)\(/.test(c.sql)).length, 0, "no separate begin or mark");
 });

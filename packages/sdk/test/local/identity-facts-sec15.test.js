@@ -31,8 +31,10 @@ import { describe, it, beforeAll, afterAll, afterEach, expect } from "vitest";
 import { spawnSync } from "node:child_process";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
+import { runFactsMigrations } from "../../dist/facts-migrator.js";
 import * as identity from "../../dist/identity-sessions.js";
 import { PIN_ENV, pinIdentityStore, setIdentityPinEntries, clearIdentityPin, liveIdentityPinEntry } from "../helpers/identity-pin.js";
+import { runtimeStoreUrl, closeRuntimePools, prepareRestoreRoles } from "../helpers/identity-runtime.js";
 
 const DATABASE_URL = process.env.DATABASE_URL ?? process.env.PS_TEST_DATABASE_URL;
 const COPY_URL = process.env.PS_TEST_COPY_DATABASE_URL;
@@ -83,7 +85,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-15 pinned store identity, race-free and r
         return c;
     };
     const openStore = async (factsSchema, cmsSchema, url = DATABASE_URL) => {
-        const s = await PgFactStore.create(url, factsSchema, { cmsSchema, ...NO_TIMER });
+        const s = await PgFactStore.create(await runtimeStoreUrl(url, factsSchema, [cmsSchema]), factsSchema, { cmsSchema, ...NO_TIMER });
         stores.push(s);
         return s;
     };
@@ -111,9 +113,10 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-15 pinned store identity, race-free and r
         schemas.push(f, c);
         const catalog = await openCatalog(c);
         const store = await openStore(f, c);
+        // WO-SEC-16: the pin is checked inside the reconcile, so the deployment pins before the first reconcile.
+        const pin = await pinIdentityStore(pool, f);
         await store.initialize();
         await bind(catalog, f);
-        const pin = await pinIdentityStore(pool, f);
         expect((await readiness(pool, f, c))?.state, "precondition: the pair is ready").toBe("ready");
         expect(await admission(catalog), "precondition: the pinned pair is admitted").toBeNull();
         const managed = sid(`${tag}-managed`);
@@ -177,6 +180,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-15 pinned store identity, race-free and r
                 await pool?.query(`DROP OWNED BY "${role}" CASCADE`).catch(() => {});
                 await pool?.query(`DROP ROLE IF EXISTS "${role}"`).catch(() => {});
             }
+            await closeRuntimePools().catch(() => {});
             await pool?.end();
             if (COPY_URL && copySchemas.length) {
                 const copy = new pg.Pool({ connectionString: COPY_URL, max: 1 });
@@ -220,23 +224,29 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-15 pinned store identity, race-free and r
         await expectOpen(p, p.store, "re-pinned");
 
         // Rotation + reconcile: the old pin still refuses until it is updated.
-        await rotate(OWNER, { connectionString: DATABASE_URL, factsSchema: p.f });
+        await rotate(OWNER, { connectionString: DATABASE_URL, factsSchema: p.f, cmsSchema: p.c });
         const next = await openStore(p.f, p.c);
         await next.initialize();
-        expect((await readiness(pool, p.f, p.c))?.state, "the reconcile re-stamped the row").toBe("ready");
+        // WO-SEC-16: the reconcile runs behind the pin, so under the old pin it re-stamps nothing.
+        expect((await readiness(pool, p.f, p.c))?.state, "the reconcile under the old pin re-stamped nothing").not.toBe("ready");
         await p.store.close();
         stores.splice(stores.indexOf(p.store), 1);
         await expectPinRefused(p.reads(next), p.catalog, PIN_MISMATCH, "old pin after rotation");
         await pinIdentityStore(pool, p.f);
-        await expectOpen(p, next, "new pin after rotation");
+        const repinned = await openStore(p.f, p.c);
+        await repinned.initialize();
+        expect((await readiness(pool, p.f, p.c))?.state, "the reconcile under the new pin re-stamped the row").toBe("ready");
+        await expectOpen(p, repinned, "new pin after rotation");
     }, 180_000);
 
     it("SEC15-L1b a copy made internally consistent (as a physical / PITR restore is) stays closed under the source pin", async () => {
         expect(COPY_URL, "PS_TEST_COPY_DATABASE_URL names a second PostgreSQL server").toBeTruthy();
         const p = await openPair("l1b");
         copySchemas.push(p.f, p.c);
+        // WO-SEC-16: restored with its grants (roles created first), so the copy runs as the runtime role.
+        await prepareRestoreRoles(COPY_URL);
         const dump = spawnSync("bash", ["-o", "pipefail", "-c",
-            `pg_dump --dbname="$SRC" --no-owner --no-acl -n "$F" -n "$C" | psql --dbname="$DST" -q -v ON_ERROR_STOP=1 >/dev/null`],
+            `pg_dump --dbname="$SRC" --no-owner -n "$F" -n "$C" | psql --dbname="$DST" -q -v ON_ERROR_STOP=1 >/dev/null`],
             { env: { PATH: process.env.PATH, SRC: DATABASE_URL, DST: COPY_URL, F: p.f, C: p.c }, encoding: "utf8", timeout: 120_000 });
         expect(dump.status, "pg_dump | psql into the second server").toBe(0);
         const copy = new pg.Pool({ connectionString: COPY_URL, max: 2 });
@@ -281,7 +291,8 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-15 pinned store identity, race-free and r
         expect(await pairReady(pool, p.f, p.c), "pair_ready stays false").toBe(false);
         // The generation-bound mark with the generation read before the rotation is stale.
         const stale = (await one(pool, `SELECT ${F}.facts_identity_readiness_mark($1, TRUE, NULL, $2::bigint) AS v`, [p.c, gen0]))?.v ?? null;
-        expect(stale, "the mark of the pre-rotation generation is stale").toBe("stale");
+        // WO-SEC-16: the caller-driven marks are inert (only facts_identity_reconcile_and_mark changes readiness).
+        expect(stale, "the mark of the pre-rotation generation changes nothing").toBe("refused");
         expect((await readiness(pool, p.f, p.c))?.state, "still closed").not.toBe("ready");
 
         // PgFactStore: a rotation lands right after its reconcile statement.
@@ -290,9 +301,10 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-15 pinned store identity, race-free and r
         let rotated = false;
         store.pool.query = async (sql, params) => {
             const result = await original(sql, params);
-            if (!rotated && /facts_identity_reconcile\(/.test(String(sql))) {
+            // WO-SEC-16: reconcile and mark are one statement; the rotation lands right after it.
+            if (!rotated && /facts_identity_reconcile(_and_mark)?\(/.test(String(sql))) {
                 rotated = true;
-                await rotate(OWNER, { connectionString: DATABASE_URL, factsSchema: p.f });
+                await rotate(OWNER, { connectionString: DATABASE_URL, factsSchema: p.f, cmsSchema: p.c });
             }
             return result;
         };
@@ -304,8 +316,8 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-15 pinned store identity, race-free and r
         // A fresh reconcile (no rotation in between) opens it under the new pin.
         store.pool.query = original;
         const fresh = await openStore(p.f, p.c);
-        await fresh.initialize();
         await pinIdentityStore(pool, p.f);
+        await fresh.initialize();
         expect((await readiness(pool, p.f, p.c))?.state, "a clean reconcile marks ready").toBe("ready");
         await p.store.close();
         await store.close();
@@ -361,7 +373,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-15 pinned store identity, race-free and r
             expect(await binding(pool, p.c), "the binding is unchanged").toEqual(beforeBinding);
 
             // The SDK derives authority from the role: an isAdmin viewer on a runtime connection is refused.
-            const sdk = await outcome(rotate(OWNER, { connectionString: urlAs(runtime), factsSchema: p.f }));
+            const sdk = await outcome(rotate(OWNER, { connectionString: urlAs(runtime), factsSchema: p.f, cmsSchema: p.c }));
             expect(String(sdk?.message ?? "(rotated)"), "SDK rotation as the runtime role").toContain(ADMIN);
             expect(sdk?.status, "403").toBe(403);
             expect(await rawStoreId(pool, p.f), "still unchanged").toBe(before);
@@ -374,7 +386,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-15 pinned store identity, race-free and r
         expect(adminRole, `the ${ADMIN_ROLE} role exists`).toEqual({ v: 1 });
         await pool.query(`CREATE ROLE "${admin}" LOGIN`);
         await pool.query(`GRANT "${ADMIN_ROLE}" TO "${admin}"`);
-        const done = await rotate(OWNER, { connectionString: urlAs(admin), factsSchema: p.f });
+        const done = await rotate(OWNER, { connectionString: urlAs(admin), factsSchema: p.f, cmsSchema: p.c });
         expect(done?.storeId, "the admin role rotated").toBeTruthy();
         expect(await rawStoreId(pool, p.f), "a new store id").toBe(done.storeId);
         expect(done.storeId).not.toBe(before);
@@ -397,11 +409,15 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-15 pinned store identity, race-free and r
                 schemas.push(f, c);
                 if (flag === "off") delete process.env[GATE]; else process.env[GATE] = "1";
                 const catalog = await openCatalog(c, urlAs(role));
-                const store = await PgFactStore.create(urlAs(role), f, { cmsSchema: c, ...NO_TIMER });
-                stores.push(store);
-                const e = await outcome(store.initialize());
-                results[flag] = { f, c, catalog, store, error: e };
+                // WO-SEC-16: the (unprivileged) owning role migrates; the store runs as the runtime role.
+                const owner = new pg.Pool({ connectionString: urlAs(role), max: 1 });
+                const e = await outcome(runFactsMigrations(owner, f)).finally(() => owner.end());
                 expect(e?.message ?? null, `flag ${flag}: the fresh store bootstraps`).toBeNull();
+                const store = await PgFactStore.create(await runtimeStoreUrl(DATABASE_URL, f, [c]), f, { cmsSchema: c, ...NO_TIMER });
+                stores.push(store);
+                const ie = await outcome(store.initialize());
+                results[flag] = { f, c, catalog, store, error: e ?? ie };
+                expect(ie?.message ?? null, `flag ${flag}: the runtime store initializes`).toBeNull();
                 expect(await liveStoreId(pool, f), `flag ${flag}: no live store id`).toBeNull();
                 expect(await pairReady(pool, f, c), `flag ${flag}: the pair is not ready`).toBe(false);
             }
@@ -417,8 +433,8 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-15 pinned store identity, race-free and r
         }
         // With pg_control_system readable again, the owner's rotation binds the store.
         for (const flag of ["off", "on"]) {
-            const { f } = results[flag];
-            const r = await rotate(OWNER, { connectionString: DATABASE_URL, factsSchema: f });
+            const { f, c } = results[flag];
+            const r = await rotate(OWNER, { connectionString: DATABASE_URL, factsSchema: f, cmsSchema: c });
             expect(r?.storeId, `flag ${flag}: rotation binds the store`).toBeTruthy();
             expect(await liveStoreId(pool, f), `flag ${flag}: live store id after rotation`).toBe(r.storeId);
             expect(await liveIdentityPinEntry(pool, f), `flag ${flag}: a pin can be computed`).toContain(`uuid=${r.storeId}`);

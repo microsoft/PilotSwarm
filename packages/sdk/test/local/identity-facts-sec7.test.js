@@ -18,6 +18,7 @@ import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
 import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
+import { runtimeFactsUrl, dropRuntimeLogin } from "../helpers/identity-runtime.js";
 import { createFactTools } from "../../dist/facts-tools.js";
 import { PilotSwarmManagementClient } from "../../dist/index.js";
 
@@ -41,7 +42,7 @@ const byName = (tools) => Object.fromEntries(tools.map((t) => [t.name, t]));
 const refusedText = (res) => JSON.stringify(res ?? null);
 
 describe.skipIf(!DATABASE_URL)("IDS-SEC-07 identity-session facts (facts migration 0013)", () => {
-    let catalog, store, pool, savedGate;
+    let catalog, store, pool, savedGate, runtimeUrl;
     let root, child, managed, bobRoot;
     const K = {
         marker: `${P}/marker`,          // private, alice's identity root
@@ -58,14 +59,18 @@ describe.skipIf(!DATABASE_URL)("IDS-SEC-07 identity-session facts (facts migrati
         process.env[GATE] = "1";
         catalog = await PgSessionCatalog.create(DATABASE_URL, CMS_SCHEMA);
         await catalog.initialize();
-        store = await PgFactStore.create(DATABASE_URL, FACTS_SCHEMA, { cmsSchema: CMS_SCHEMA });
+        const { default: pg } = await import("pg");
+        pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
+        // WO-SEC-16: the owner migrates the facts schema; the deployment pins it before the store (a runtime
+        // role, never the owner) first reconciles.
+        runtimeUrl = await runtimeFactsUrl(pool, DATABASE_URL, FACTS_SCHEMA, [CMS_SCHEMA]);
+        await pinIdentityStore(pool, FACTS_SCHEMA);
+        store = await PgFactStore.create(runtimeUrl, FACTS_SCHEMA, { cmsSchema: CMS_SCHEMA });
         await store.initialize();
         // WO-SEC-12: identity admission needs the catalog's full pair (client/worker bind it in start()).
         catalog.bindIdentityFactsSchema(FACTS_SCHEMA);
         // WO-SEC-14: the catalog was created here, so it records its store binding (CMS 0108).
         await catalog.establishIdentityStoreBinding();
-        const { default: pg } = await import("pg");
-        pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
         // WO-SEC-15: the deployment pins the facts store once it exists.
         await pinIdentityStore(pool, FACTS_SCHEMA);
 
@@ -96,6 +101,7 @@ describe.skipIf(!DATABASE_URL)("IDS-SEC-07 identity-session facts (facts migrati
             for (const schema of [FACTS_SCHEMA, CMS_SCHEMA, DUROXIDE_SCHEMA]) {
                 await pool?.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => {});
             }
+            await dropRuntimeLogin(pool).catch(() => {});
             await pool?.end();
         }
     });
@@ -141,6 +147,8 @@ describe.skipIf(!DATABASE_URL)("IDS-SEC-07 identity-session facts (facts migrati
             duroxideSchema: DUROXIDE_SCHEMA,
             cmsSchema: CMS_SCHEMA,
             factsSchema: FACTS_SCHEMA,
+            // WO-SEC-16: the facts store runs as the unprivileged runtime role.
+            cmsFactsDatabaseUrl: runtimeUrl,
         });
         await mgmt.start();
         try {

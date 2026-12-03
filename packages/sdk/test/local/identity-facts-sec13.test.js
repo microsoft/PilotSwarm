@@ -24,6 +24,7 @@ import { describe, it, beforeAll, afterAll, afterEach, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
 import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
+import { runtimeStoreUrl, closeRuntimePools } from "../helpers/identity-runtime.js";
 import { FACTS_MIGRATIONS } from "../../dist/facts-migrations.js";
 import * as identity from "../../dist/identity-sessions.js";
 
@@ -61,7 +62,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness a
         return c;
     };
     const openStore = async (factsSchema, cmsSchema) => {
-        const s = await PgFactStore.create(DATABASE_URL, factsSchema, { cmsSchema, ...NO_TIMER });
+        const s = await PgFactStore.create(await runtimeStoreUrl(DATABASE_URL, factsSchema, [cmsSchema]), factsSchema, { cmsSchema, ...NO_TIMER });
         pinOnInitialize(s, DATABASE_URL, factsSchema);  // WO-SEC-15: pinned once it exists
         stores.push(s);
         return s;
@@ -206,6 +207,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness a
             for (const c of catalogs) await c?.close?.().catch(() => {});
         } finally {
             for (const schema of schemas) await pool?.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => {});
+            await closeRuntimePools().catch(() => {});
             await pool?.end();
             resetRefusal();
         }
@@ -259,14 +261,12 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness a
         expect(await admission(p.catalog) ?? "", "admission refused").toContain(CODE);
         await expectBlocked(p.reads(p.store), p.K, "no epoch");
 
-        // mark(ok) re-stamps it.
+        // WO-SEC-16: the old mark(ok) no longer re-stamps it (inert); only the trusted reconcile does.
         const { rows } = await pool.query(`SELECT "${p.f}".facts_identity_readiness_mark($1, TRUE, NULL, "${p.f}".facts_identity_store_generation()) AS state`, [p.c]);
-        expect(rows[0].state).toBe("ready");
-        await expectStamped(p, "after mark(ok)");
-        expect(await admission(p.catalog), "admitted after mark(ok)").toBeNull();
+        expect(rows[0].state).toBe("refused");
+        expect(await pairReady(p.f, p.c), "still no epoch after the old mark").toBe(false);
+        expect(await admission(p.catalog) ?? "", "still refused after the old mark").toContain(CODE);
 
-        // And the store's own reconcile does too.
-        await makePre0019Ready(p.f, p.c);
         expect((await p.store.identityReadiness()).ready, "the store sees the stale row as not ready").toBe(false);
         await p.store.initialize();
         await expectStamped(p, "after the store's reconcile");
@@ -292,10 +292,11 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness a
         // A retry does not re-admit (the table is not recreated; mark records the missing identity).
         await p.store.initialize();
         expect(await storeTableExists(p.f), "initialize does not recreate the table").toBe(false);
-        const row = await readiness(p.f, p.c);
-        expect(row?.state).toBe("failed");
-        // WO-SEC-15 (0021): begin reads the store generation, so the missing table fails registration itself.
-        expect(row?.last_error).toMatch(/store identity not bound to this server \(missing\)|facts_identity_store" does not exist/);
+        // WO-SEC-16: the in-statement pin gate refuses the trusted reconcile+mark (no live store id
+        // matches the pin), so the row is never re-opened; readiness stays closed.
+        expect(await factsReady(p.f), "still not ready after a retry").toBe(false);
+        expect(await pairReady(p.f, p.c), "the pair is still not ready after a retry").toBe(false);
+        expect((await p.store.identityReadiness()).ready).toBe(false);
         expect(await admission(p.catalog) ?? "").toContain(CODE);
         expect(String((await createIdentity(p.catalog, "l3"))?.message)).toContain(CODE);
         await expectPinRefused(p.reads(p.store), "after a retry");
@@ -339,7 +340,8 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness a
 
         // Only the owner's rotation re-binds the catalog, and a fresh reconcile must stamp its new id.
         const { rotateIdentityFactsStore } = await import("../../dist/identity-store-rotation.js");
-        const rotated = await rotateIdentityFactsStore({ isAdmin: true }, { pool, factsSchema: p.f });
+        // WO-SEC-16: the maintenance operation, scoped to the catalog and facts store, as the owner role.
+        const rotated = await rotateIdentityFactsStore({ isAdmin: true }, { pool, factsSchema: p.f, cmsSchema: p.c });
         expect(rotated.storeId).not.toBe(newId);
         expect(await admission(fresh) ?? "", "refused after the rotation until a reconcile").toContain(CODE);
         await next.initialize();

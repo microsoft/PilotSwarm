@@ -28,6 +28,7 @@ import { spawnSync } from "node:child_process";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
 import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
+import { runtimeStoreUrl, closeRuntimePools, prepareRestoreRoles } from "../helpers/identity-runtime.js";
 import * as identity from "../../dist/identity-sessions.js";
 
 const DATABASE_URL = process.env.DATABASE_URL ?? process.env.PS_TEST_DATABASE_URL;
@@ -76,7 +77,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-14 the facts store identity cannot be cop
         return c;
     };
     const openStore = async (factsSchema, cmsSchema, url = DATABASE_URL) => {
-        const s = await PgFactStore.create(url, factsSchema, { cmsSchema, ...NO_TIMER });
+        const s = await PgFactStore.create(await runtimeStoreUrl(url, factsSchema, [cmsSchema]), factsSchema, { cmsSchema, ...NO_TIMER });
         // WO-SEC-15: pinned once it exists (a copy server's entry is added, never replacing the source).
         pinOnInitialize(s, url, factsSchema, { add: url !== DATABASE_URL });
         stores.push(s);
@@ -132,12 +133,24 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-14 the facts store identity cannot be cop
         return { f, c, catalog, store, managed, K, ns, reads };
     };
 
-    /** Only the shared fact is visible through every read path of `r`. */
+    /**
+     * Only the shared fact is visible through every read path of `r`, or the read refuses outright
+     * with a store pin code (WO-SEC-16: the pin is checked in the read statement itself).
+     */
+    const PIN_REFUSAL = /IDENTITY_FACTS_STORE_PIN_(MISMATCH|MISSING)/;
+    const blockedKeys = async (read) => {
+        try {
+            return keysOf(await read());
+        } catch (e) {
+            if (PIN_REFUSAL.test(String(e?.message))) return "refused";
+            throw e;
+        }
+    };
     const expectBlocked = async (r, K, label) => {
-        expect(keysOf(await r.ownSession()), `${label}: own session read`).toEqual([]);
-        expect(keysOf(await r.accessible()), `${label}: accessible read`).toEqual([K.global]);
-        expect(keysOf(await r.unrestricted()), `${label}: unrestricted (scope all) read`).toEqual([K.global]);
-        expect(keysOf(await r.uncrawled()), `${label}: crawler queue`).toEqual([K.global]);
+        expect([[], "refused"], `${label}: own session read`).toContainEqual(await blockedKeys(r.ownSession));
+        expect([[K.global], "refused"], `${label}: accessible read`).toContainEqual(await blockedKeys(r.accessible));
+        expect([[K.global], "refused"], `${label}: unrestricted (scope all) read`).toContainEqual(await blockedKeys(r.unrestricted));
+        expect([[K.global], "refused"], `${label}: crawler queue`).toContainEqual(await blockedKeys(r.uncrawled));
     };
 
     beforeAll(async () => {
@@ -162,6 +175,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-14 the facts store identity cannot be cop
         } finally {
             for (const schema of schemas) await pool?.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => {});
             for (const role of roles) await pool?.query(`DROP ROLE IF EXISTS "${role}"`).catch(() => {});
+            await closeRuntimePools().catch(() => {});
             await pool?.end();
             if (COPY_URL && copySchemas.length) {
                 const copy = new pg.Pool({ connectionString: COPY_URL, max: 1 });
@@ -180,8 +194,10 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-14 the facts store identity cannot be cop
 
         // Logical copy into another server: same rows, same UUID, same stamps.
         copySchemas.push(p.f, p.c);
+        // WO-SEC-16: restored with its grants (roles created first), so the copy runs as the runtime role.
+        await prepareRestoreRoles(COPY_URL);
         const dump = spawnSync("bash", ["-o", "pipefail", "-c",
-            `pg_dump --dbname="$SRC" --no-owner --no-acl -n "$F" -n "$C" | psql --dbname="$DST" -q -v ON_ERROR_STOP=1 >/dev/null`],
+            `pg_dump --dbname="$SRC" --no-owner -n "$F" -n "$C" | psql --dbname="$DST" -q -v ON_ERROR_STOP=1 >/dev/null`],
             { env: { PATH: process.env.PATH, SRC: DATABASE_URL, DST: COPY_URL, F: p.f, C: p.c }, encoding: "utf8", timeout: 120_000 });
         expect(dump.status, "pg_dump | psql into the second server").toBe(0);
 
@@ -231,7 +247,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-14 the facts store identity cannot be cop
     it("SEC14-L2 rotation writes a new store id, invalidates every stamp and requires a fresh reconcile", async () => {
         const p = await openPair("l2");
         const oldId = await liveStoreId(pool, p.f);
-        const result = await rotate(OWNER, { connectionString: DATABASE_URL, factsSchema: p.f });
+        const result = await rotate(OWNER, { connectionString: DATABASE_URL, factsSchema: p.f, cmsSchema: p.c });
         const newId = await liveStoreId(pool, p.f);
         expect(newId, "a live store id after the rotation").toBeTruthy();
         expect(newId, "the rotation wrote a new store id").not.toBe(oldId);

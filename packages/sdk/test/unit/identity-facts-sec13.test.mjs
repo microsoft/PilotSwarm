@@ -220,6 +220,7 @@ test("SEC13-U9 PgFactStore.identityReadiness returns the live store id of each c
     reset();
     let live = STORE_A;
     const pool = scriptedPool((sql, params) => {
+        if (/facts_identity_reconcile_and_mark\(/.test(sql)) return { rows: [{ state: "ready" }] };   // WO-SEC-16 (facts 0022)
         if (/facts_identity_readiness_begin\(/.test(sql)) return { rows: [{ state: "pending" }] };
         if (/facts_identity_reconcile\(/.test(sql)) return { rows: [{ reconciled: true }] };
         if (/facts_identity_readiness_mark\(/.test(sql)) return { rows: [{ state: params[1] === true ? "ready" : "failed" }] };

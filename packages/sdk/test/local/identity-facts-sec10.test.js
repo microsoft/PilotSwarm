@@ -23,6 +23,7 @@ import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
 import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
+import { runtimeStoreUrl, closeRuntimePools } from "../helpers/identity-runtime.js";
 import * as identity from "../../dist/identity-sessions.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -65,7 +66,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-10 durable facts identity readiness (fact
         return c;
     };
     const openStore = async (cmsSchema, opts = NO_TIMER) => {
-        const s = await PgFactStore.create(DATABASE_URL, FACTS_SCHEMA, { cmsSchema, ...opts });
+        const s = await PgFactStore.create(await runtimeStoreUrl(DATABASE_URL, FACTS_SCHEMA, [cmsSchema]), FACTS_SCHEMA, { cmsSchema, ...opts });
         pinOnInitialize(s, DATABASE_URL, FACTS_SCHEMA);  // WO-SEC-15: pinned once it exists
         stores.push(s);
         return s;
@@ -162,6 +163,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-10 durable facts identity readiness (fact
             for (const schema of [FACTS_SCHEMA, CMS_X, CMS_Y, CMS_Z, CMS_W]) {
                 await pool?.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => {});
             }
+            await closeRuntimePools().catch(() => {});
             await pool?.end();
             resetRefusal();
         }
@@ -185,14 +187,18 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-10 durable facts identity readiness (fact
         expect(identity.identityFactsRefusal() ?? "").toContain(CODE);
         expect(await identity.identityFactsDurableRefusal?.() ?? "").toContain(CODE);
 
-        // The DB gate does not depend on the identity-sessions flag.
+        K.releaseY = releaseY;
+        // The DB gate does not depend on the identity-sessions flag. WO-SEC-16: the store was
+        // opened for identity use, so with the flag off its reads are refused outright.
         delete process.env[GATE];
         try {
-            await expectBlocked();
+            for (const read of [ownSession, accessible, unrestricted, uncrawled]) {
+                const err = await read().then(() => null, (e) => e);
+                expect(String(err?.message ?? ""), "flag-off read of a held store").toContain("IDENTITY_FACTS_STORE_HELD");
+            }
         } finally {
             process.env[GATE] = "1";
         }
-        K.releaseY = releaseY;
     }, 30_000);
 
     it("SEC10-G2 the crawler queue carries no session row while not ready", async () => {

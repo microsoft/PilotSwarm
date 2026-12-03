@@ -272,6 +272,8 @@ test("SEC11-U5 a failed readiness registration (begin throws) never ends ready, 
     reset();
     const pool = scriptedPool((sql, params) => {
         if (/facts_identity_readiness_begin\(/.test(sql)) throw new Error("permission denied for function facts_identity_readiness_begin");
+        // WO-SEC-16 (facts 0022): registration is the single reconcile-and-mark call.
+        if (/facts_identity_reconcile_and_mark\(/.test(sql)) throw new Error("permission denied for function facts_identity_reconcile_and_mark");
         if (/facts_identity_reconcile\(/.test(sql)) return { rows: [{ reconciled: true }] };
         if (isMark(sql)) return { rows: [{ state: params[1] === true ? "ready" : "failed" }] };
         // Another process left this pair ready: durable state alone would say ready.

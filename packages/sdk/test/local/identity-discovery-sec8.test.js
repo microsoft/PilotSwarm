@@ -15,6 +15,7 @@ import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
 import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
+import { runtimeFactsUrl, dropRuntimeLogin } from "../helpers/identity-runtime.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tidsec8_${Date.now().toString(36)}`;
@@ -42,14 +43,18 @@ describe.skipIf(!DATABASE_URL)("identity sessions SEC-8: no discovery through se
         process.env[GATE] = "1";
         catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
         await catalog.initialize();
-        factStore = await PgFactStore.create(DATABASE_URL, FACTS_SCHEMA, { cmsSchema: SCHEMA });
+        const { default: pg } = await import("pg");
+        pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
+        // WO-SEC-16: the owner migrates the facts schema; the deployment pins it before the store (a runtime
+        // role, never the owner) first reconciles.
+        const runtimeUrl = await runtimeFactsUrl(pool, DATABASE_URL, FACTS_SCHEMA, [SCHEMA]);
+        await pinIdentityStore(pool, FACTS_SCHEMA);
+        factStore = await PgFactStore.create(runtimeUrl, FACTS_SCHEMA, { cmsSchema: SCHEMA });
         await factStore.initialize();
         // WO-SEC-12: identity admission needs the catalog's full pair (client/worker bind it in start()).
         catalog.bindIdentityFactsSchema(FACTS_SCHEMA);
         // WO-SEC-14: the catalog was created here, so it records its store binding (CMS 0108).
         await catalog.establishIdentityStoreBinding();
-        const { default: pg } = await import("pg");
-        pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
         // WO-SEC-15: the deployment pins the facts store once it exists.
         await pinIdentityStore(pool, FACTS_SCHEMA);
 
@@ -76,6 +81,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions SEC-8: no discovery through se
             await factStore?.close?.().catch(() => {});
             await pool?.query(`DROP SCHEMA IF EXISTS "${FACTS_SCHEMA}" CASCADE`);
             await pool?.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
+            await dropRuntimeLogin(pool).catch(() => {});
             await pool?.end();
         } finally {
             await catalog?.close?.();

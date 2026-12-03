@@ -65,6 +65,8 @@ const answer = (value) => ({ rows: [{ facts_identity_reconcile: value, facts_ide
     state: value === true ? "ready" : "pending", own_state: value === true ? "ready" : "pending", pair_ready: value,
     store_id: STORE, own_store_id: STORE, own_rule_epoch: 19 }] });
 
+const RECONCILE = /facts_identity_reconcile_and_mark\(\$1, \$2::jsonb, \$3\)/;
+
 test("SEC9-U1 recordIdentityFactsRefusal makes identitySessionsDisabledReason refuse with IDENTITY_FACTS_NOT_RECONCILED", (t) => {
     t.after(reset);
     reset();
@@ -91,16 +93,17 @@ test("SEC9-U2 facts store initialize: reconcile FALSE or failing records the ref
         ["returns false", () => answer(false)],
         ["returns null", () => answer(null)],
         // WO-SEC-11: a failing readiness registration no longer reconciles; the reconcile itself throws here.
-        ["throws", (sql) => { if (/facts_identity_reconcile\(/.test(sql)) throw new Error("relation does not exist"); return answer(false); }],
+        ["throws", (sql) => { if (/facts_identity_reconcile(_and_mark)?\(/.test(sql)) throw new Error("relation does not exist"); return answer(false); }],
     ]) {
         reset();
         const pool = stubPool(reconcile);
         const store = await storeWith(pool);
         await assert.doesNotReject(() => store.initialize(), `${label}: initialize must not throw`);
-        const call = pool.calls.find((c) => /facts_identity_reconcile\(\$1\)/.test(c.sql));
-        assert.ok(call, `${label}: initialize calls facts_identity_reconcile: ${JSON.stringify(pool.calls.map((c) => c.sql))}`);
-        assert.match(call.sql, /"?fx_sec9"?\.facts_identity_reconcile/);
-        assert.deepEqual(call.params, ["cms_sec9"]);
+        // WO-SEC-16: begin, reconcile and mark run as one server-side call (facts 0022).
+        const call = pool.calls.find((c) => RECONCILE.test(c.sql));
+        assert.ok(call, `${label}: initialize calls facts_identity_reconcile_and_mark: ${JSON.stringify(pool.calls.map((c) => c.sql))}`);
+        assert.match(call.sql, /"?fx_sec9"?\.facts_identity_reconcile_and_mark/);
+        assert.equal(call.params[0], "cms_sec9");
         const reason = identity.identitySessionsDisabledReason(ENV_ON);
         assert.ok(reason && reason.includes(CODE), `${label}: refusal recorded (${reason})`);
     }
@@ -110,7 +113,7 @@ test("SEC9-U2 facts store initialize: reconcile FALSE or failing records the ref
     const ok = stubPool(() => answer(true));
     const store = await storeWith(ok);
     await store.initialize();
-    assert.ok(ok.calls.some((c) => /facts_identity_reconcile\(\$1\)/.test(c.sql)));
+    assert.ok(ok.calls.some((c) => RECONCILE.test(c.sql)));
     assert.equal(identity.identitySessionsDisabledReason(ENV_ON), null);
 });
 

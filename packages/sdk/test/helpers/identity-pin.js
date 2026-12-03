@@ -56,16 +56,22 @@ const pinPools = new Map();
  */
 export function pinOnInitialize(store, url, factsSchema, { add = false } = {}) {
     const init = store.initialize.bind(store);
+    const pin = async () => {
+        let db = pinPools.get(url);
+        if (!db) {
+            const { default: pg } = await import("pg");
+            db = new pg.Pool({ connectionString: url, max: 1, allowExitOnIdle: true });
+            pinPools.set(url, db);
+        }
+        await pinIdentityStore(db, factsSchema, { add });
+    };
     store.initialize = async (...args) => {
+        // WO-SEC-16: the reconcile checks the pin in its own transaction, so a store whose schema
+        // already exists is pinned before it reconciles, and again once it has initialized.
+        await pin().catch(() => {});
         const result = await init(...args);
         try {
-            let db = pinPools.get(url);
-            if (!db) {
-                const { default: pg } = await import("pg");
-                db = new pg.Pool({ connectionString: url, max: 1, allowExitOnIdle: true });
-                pinPools.set(url, db);
-            }
-            await pinIdentityStore(db, factsSchema, { add });
+            await pin();
             // Refresh this store's readiness view now that the pin exists (read live).
             await store.identityReadiness?.();
         } catch {

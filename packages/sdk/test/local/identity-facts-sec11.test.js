@@ -20,6 +20,7 @@ import { describe, it, beforeAll, afterAll, afterEach, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
 import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
+import { runtimeStoreUrl, closeRuntimePools } from "../helpers/identity-runtime.js";
 import * as identity from "../../dist/identity-sessions.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -51,7 +52,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-11 facts identity readiness for the actua
         return c;
     };
     const openStore = async (factsSchema, cmsSchema) => {
-        const s = await PgFactStore.create(DATABASE_URL, factsSchema, { cmsSchema, ...NO_TIMER });
+        const s = await PgFactStore.create(await runtimeStoreUrl(DATABASE_URL, factsSchema, [cmsSchema]), factsSchema, { cmsSchema, ...NO_TIMER });
         pinOnInitialize(s, DATABASE_URL, factsSchema);  // WO-SEC-15: pinned once it exists
         stores.push(s);
         return s;
@@ -119,6 +120,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-11 facts identity readiness for the actua
             for (const c of catalogs) await c?.close?.().catch(() => {});
         } finally {
             for (const schema of schemas) await pool?.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => {});
+            await closeRuntimePools().catch(() => {});
             await pool?.end();
             resetRefusal();
         }
@@ -158,8 +160,9 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-11 facts identity readiness for the actua
 
     it("SEC11-L3 a failed readiness registration never reports ready and leaves session reads blocked", async () => {
         const { f, c, K, reads } = await openPair("l3");
-        // Make facts_identity_readiness_begin fail for every later registration of this schema.
-        await pool.query(`ALTER FUNCTION "${f}".facts_identity_readiness_begin(TEXT) RENAME TO facts_identity_readiness_begin_broken`);
+        // Make every later registration of this schema fail. WO-SEC-16: registration is the trusted
+        // facts_identity_reconcile_and_mark, which calls facts_identity_reconcile.
+        await pool.query(`ALTER FUNCTION "${f}".facts_identity_reconcile(TEXT) RENAME TO facts_identity_reconcile_broken`);
         resetRefusal();
         const next = await openStore(f, c);
         await expect(next.initialize(), "initialize never throws for identity problems").resolves.toBeUndefined();

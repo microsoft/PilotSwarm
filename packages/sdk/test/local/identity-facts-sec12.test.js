@@ -22,6 +22,7 @@ import { describe, it, beforeAll, afterAll, afterEach, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
 import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
+import { runtimeStoreUrl, closeRuntimePools } from "../helpers/identity-runtime.js";
 import * as identity from "../../dist/identity-sessions.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -59,7 +60,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-12 monotonic facts identity readiness and
         return c;
     };
     const openStore = async (factsSchema, cmsSchema) => {
-        const s = await PgFactStore.create(DATABASE_URL, factsSchema, { cmsSchema, ...NO_TIMER });
+        const s = await PgFactStore.create(await runtimeStoreUrl(DATABASE_URL, factsSchema, [cmsSchema]), factsSchema, { cmsSchema, ...NO_TIMER });
         pinOnInitialize(s, DATABASE_URL, factsSchema);  // WO-SEC-15: pinned once it exists
         stores.push(s);
         return s;
@@ -182,6 +183,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-12 monotonic facts identity readiness and
             for (const c of catalogs) await c?.close?.().catch(() => {});
         } finally {
             for (const schema of schemas) await pool?.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => {});
+            await closeRuntimePools().catch(() => {});
             await pool?.end();
             resetRefusal();
         }
@@ -219,19 +221,26 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-12 monotonic facts identity readiness and
         expect(g[0].identity_quarantined_at, "precondition: unquarantined").toBeNull();
 
         await pool.query(`UPDATE "${p.f}".facts_identity_readiness SET state = 'pending' WHERE cms_schema = $1`, [p.c]);
+        // WO-SEC-16: the old mark accepts no caller-supplied success and changes nothing.
         const { rows } = await pool.query(`SELECT "${p.f}".facts_identity_readiness_mark($1, TRUE, NULL, "${p.f}".facts_identity_store_generation()) AS state`, [p.c]);
-        const row = await readiness(p.f, p.c);
         expect(rows[0].state, "mark(ok) with an unmarked session fact left does not answer ready").not.toBe("ready");
-        expect(row?.state, "the row is not opened").not.toBe("ready");
-        expect(row?.state).toBe("failed");
-        expect(row?.last_error ?? "").toMatch(/unmarked session facts remain: 1/);
+        expect(rows[0].state, "the old mark is inert").toBe("refused");
+        expect((await readiness(p.f, p.c))?.state, "the row is not opened").toBe("pending");
         expect(await factsReady(p.f), "facts_identity_ready() stays FALSE").toBe(false);
         await expectBlocked(p.reads(p.store), p.K, "after a refused mark");
 
-        // A ready row with an unmarked fact is closed too (open -> closed is always allowed).
+        // A ready row is not closed by it either (neither open nor close).
         await pool.query(`UPDATE "${p.f}".facts_identity_readiness SET state = 'ready', last_error = NULL WHERE cms_schema = $1`, [p.c]);
-        const { rows: again } = await pool.query(`SELECT "${p.f}".facts_identity_readiness_mark($1, TRUE, NULL, "${p.f}".facts_identity_store_generation()) AS state`, [p.c]);
-        expect(again[0].state, "ready + unmarked fact: closed by mark(ok)").toBe("failed");
+        const { rows: again } = await pool.query(`SELECT "${p.f}".facts_identity_readiness_mark($1, FALSE, 'x', "${p.f}".facts_identity_store_generation()) AS state`, [p.c]);
+        expect(again[0].state, "the old mark is inert").toBe("refused");
+        expect((await readiness(p.f, p.c))?.state, "the row is unchanged").toBe("ready");
+
+        // Only the trusted reconcile+mark opens it, and only once no unmarked session fact is left.
+        await pool.query(`UPDATE "${p.f}".facts_identity_readiness SET state = 'pending' WHERE cms_schema = $1`, [p.c]);
+        await next.initialize();
+        const { rows: u } = await pool.query(`SELECT "${p.f}".facts_identity_unmarked_count()::int AS n`);
+        if ((await readiness(p.f, p.c))?.state === "ready") expect(u[0].n, "ready only with zero unmarked session facts").toBe(0);
+        else expect(await factsReady(p.f)).toBe(false);
     }, 60_000);
 
     it("SEC12-L4 admission needs a ready store for the full (store identity, facts schema, CMS schema) pair", async () => {

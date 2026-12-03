@@ -21,6 +21,7 @@ import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
 import { PgFactStore } from "../../dist/facts-store.js";
 import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
+import { runtimeFactsUrl, dropRuntimeLogin } from "../helpers/identity-runtime.js";
 import * as identity from "../../dist/identity-sessions.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -51,7 +52,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-9 legacy orphan facts (facts migration 00
     const extraStores = [];
 
     const openStore = async (cmsSchema = CMS_SCHEMA) => {
-        const s = await PgFactStore.create(DATABASE_URL, FACTS_SCHEMA, { cmsSchema });
+        const s = await PgFactStore.create(await runtimeFactsUrl(pool, DATABASE_URL, FACTS_SCHEMA, [cmsSchema]), FACTS_SCHEMA, { cmsSchema });
         extraStores.push(s);
         await s.initialize();
         return s;
@@ -91,14 +92,18 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-9 legacy orphan facts (facts migration 00
         resetRefusal();
         catalog = await PgSessionCatalog.create(DATABASE_URL, CMS_SCHEMA);
         await catalog.initialize();
-        store = await PgFactStore.create(DATABASE_URL, FACTS_SCHEMA, { cmsSchema: CMS_SCHEMA });
+        const { default: pg } = await import("pg");
+        pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
+        // WO-SEC-16: the owner migrates the facts schema; the deployment pins it before the store (a runtime
+        // role, never the owner) first reconciles.
+        const runtimeUrl = await runtimeFactsUrl(pool, DATABASE_URL, FACTS_SCHEMA, [CMS_SCHEMA]);
+        await pinIdentityStore(pool, FACTS_SCHEMA);
+        store = await PgFactStore.create(runtimeUrl, FACTS_SCHEMA, { cmsSchema: CMS_SCHEMA });
         await store.initialize();
         // WO-SEC-12: identity admission needs the catalog's full pair (client/worker bind it in start()).
         catalog.bindIdentityFactsSchema(FACTS_SCHEMA);
         // WO-SEC-14: the catalog was created here, so it records its store binding (CMS 0108).
         await catalog.establishIdentityStoreBinding();
-        const { default: pg } = await import("pg");
-        pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
         // WO-SEC-15: the deployment pins the facts store once it exists.
         await pinIdentityStore(pool, FACTS_SCHEMA);
         aliceRoot = sid("alice-root");
@@ -120,6 +125,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-9 legacy orphan facts (facts migration 00
             for (const schema of [FACTS_SCHEMA, CMS_SCHEMA]) {
                 await pool?.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => {});
             }
+            await dropRuntimeLogin(pool).catch(() => {});
             await pool?.end();
         }
     });
@@ -208,7 +214,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-9 legacy orphan facts (facts migration 00
             expect(identity.identitySessionsDisabledReason(process.env, { catalog }), "precondition: identity mode enabled").toBeNull();
 
             // A CMS schema without an identity sessions table: attach (and so reconcile) is FALSE.
-            const broken = await PgFactStore.create(DATABASE_URL, FACTS_SCHEMA, { cmsSchema: MISSING_CMS_SCHEMA });
+            const broken = await PgFactStore.create(await runtimeFactsUrl(pool, DATABASE_URL, FACTS_SCHEMA), FACTS_SCHEMA, { cmsSchema: MISSING_CMS_SCHEMA });
             extraStores.push(broken);
             await expect(broken.initialize()).resolves.toBeUndefined();
 

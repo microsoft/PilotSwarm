@@ -65,12 +65,29 @@ function fakeDb() {
                 calls,
                 stats,
                 get connects() { return connects; },
-                reconcileCalls() { return calls.filter((c) => /facts_identity_reconcile\(/.test(c.sql)); },
+                reconcileCalls() { return calls.filter((c) => /facts_identity_reconcile(_and_mark)?\(/.test(c.sql)); },
                 async connect() { connects++; return client; },
                 async query(sql, params = []) {
                     const text = String(sql);
                     const call = { sql: text, params, at: Date.now() };
                     calls.push(call);
+                    if (/facts_identity_reconcile_and_mark\(/.test(text)) {
+                        // WO-SEC-16 (facts 0022): begin, reconcile and mark in one server-side call; a
+                        // failing reconcile is caught inside it and recorded failed.
+                        const cms = params[0];
+                        if (readiness.get(cms) !== "ready") readiness.set(cms, "pending");
+                        inflight++;
+                        stats.maxInflight = Math.max(stats.maxInflight, inflight);
+                        try {
+                            if (opts.reconcileDelayMs) await sleep(opts.reconcileDelayMs);
+                            const answer = queue.length > 1 ? queue.shift() : queue[0];
+                            const state = answer === true ? "ready" : "failed";
+                            readiness.set(cms, state);
+                            return { rows: [{ state }] };
+                        } finally {
+                            inflight--;
+                        }
+                    }
                     if (/facts_identity_readiness_begin\(/.test(text)) {
                         const cms = params[0];
                         const next = readiness.get(cms) === "ready" ? "ready" : "pending";
