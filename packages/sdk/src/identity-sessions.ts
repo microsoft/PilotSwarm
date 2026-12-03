@@ -30,7 +30,7 @@ export class IdentitySessionError extends Error {
 }
 
 /** True when the PILOTSWARM_IDENTITY_SESSIONS flag itself is on ("1" | "true"); see identitySessionsEnabled. */
-function identityFlagOn(env: Record<string, string | undefined> | null | undefined): boolean {
+export function identityFlagOn(env: Record<string, string | undefined> | null | undefined): boolean {
     const value = String(env?.[IDENTITY_SESSIONS_ENV] ?? "").trim().toLowerCase();
     return value === "1" || value === "true";
 }
@@ -168,6 +168,82 @@ export const IDENTITY_FACTS_STORE_UNBOUND = "IDENTITY_FACTS_STORE_UNBOUND";
 export const IDENTITY_FACTS_CATALOG_UNBOUND = "IDENTITY_FACTS_CATALOG_UNBOUND";
 /** WO-SEC-14: an owner-only identity operation (store rotation) was called without the owner. */
 export const IDENTITY_ADMIN_REQUIRED = "IDENTITY_ADMIN_REQUIRED";
+/** WO-SEC-15: the deployment carries no identity pin for this facts store (PILOTSWARM_IDENTITY_FACTS_STORE_PIN). */
+export const IDENTITY_FACTS_STORE_PIN_MISSING = "IDENTITY_FACTS_STORE_PIN_MISSING";
+/** WO-SEC-15: the live facts store (store id, server identity or address) is not the pinned one. */
+export const IDENTITY_FACTS_STORE_PIN_MISMATCH = "IDENTITY_FACTS_STORE_PIN_MISMATCH";
+/**
+ * WO-SEC-15: the deployment pin of each facts store, kept outside the database so a physical or
+ * point-in-time restore (which carries the store id, the stamps and the system identifier) cannot
+ * satisfy it. A ';'-separated list of entries
+ *   schema=<facts schema>,uuid=<store id>,server=<system identifier>/<database oid>,addr=<host>:<port>
+ * where addr is host(inet_server_addr()):inet_server_port() as the facts store sees itself.
+ */
+export const IDENTITY_FACTS_STORE_PIN_ENV = "PILOTSWARM_IDENTITY_FACTS_STORE_PIN";
+
+/** The live identity of a facts store, as compared with its pin. */
+export interface IdentityFactsStoreLive {
+    uuid: string | null;
+    server: string | null;
+    host: string | null;
+    port: number | string | null;
+}
+
+/** The pin entry for `live` (null when any part is unreadable: nothing can be pinned). */
+export function identityFactsStorePinEntry(factsSchema: string, live: IdentityFactsStoreLive | null | undefined): string | null {
+    const uuid = String(live?.uuid ?? "").trim().toLowerCase();
+    const server = String(live?.server ?? "").trim();
+    const host = String(live?.host ?? "").trim();
+    const port = String(live?.port ?? "").trim();
+    if (!factsSchema || !uuid || !server || !host || !port) return null;
+    return `schema=${factsSchema},uuid=${uuid},server=${server},addr=${host}:${port}`;
+}
+
+function parsePinEntry(entry: string): Record<string, string> {
+    const fields: Record<string, string> = {};
+    for (const part of entry.split(",")) {
+        const eq = part.indexOf("=");
+        if (eq <= 0) continue;
+        fields[part.slice(0, eq).trim().toLowerCase()] = part.slice(eq + 1).trim();
+    }
+    return fields;
+}
+
+/**
+ * WO-SEC-15: compare the live identity of `factsSchema` with the deployment pin, read from `env`
+ * on every call (never cached). Returns null when an entry for the schema matches the live store
+ * id, server identity and address exactly; otherwise the refusal (code + message). An unreadable
+ * live value never matches.
+ */
+export function identityFactsStorePinRefusal(
+    factsSchema: string,
+    live: IdentityFactsStoreLive | null | undefined,
+    env: Record<string, string | undefined> | null | undefined = process.env,
+): { code: string; message: string } | null {
+    const entries = String(env?.[IDENTITY_FACTS_STORE_PIN_ENV] ?? "").split(";").map((e) => e.trim()).filter(Boolean)
+        .map(parsePinEntry).filter((e) => e.schema === factsSchema);
+    if (entries.length === 0) {
+        return {
+            code: IDENTITY_FACTS_STORE_PIN_MISSING,
+            message: `${IDENTITY_FACTS_STORE_PIN_MISSING}: ${IDENTITY_FACTS_STORE_PIN_ENV} has no entry for facts schema `
+                + `${factsSchema}; facts reads are refused until the deployment pins this store`,
+        };
+    }
+    const expected = identityFactsStorePinEntry(factsSchema, live);
+    const want = expected ? parsePinEntry(expected) : null;
+    if (want && entries.some((e) => e.uuid?.toLowerCase() === want.uuid && e.server === want.server && e.addr === want.addr)) {
+        return null;
+    }
+    const differs = want
+        ? (["uuid", "server", "addr"] as const).filter((k) => !entries.some((e) => (k === "uuid" ? e[k]?.toLowerCase() : e[k]) === want[k]))
+        : ["unreadable live identity"];
+    return {
+        code: IDENTITY_FACTS_STORE_PIN_MISMATCH,
+        message: `${IDENTITY_FACTS_STORE_PIN_MISMATCH}: the live identity of facts schema ${factsSchema} does not match `
+            + `${IDENTITY_FACTS_STORE_PIN_ENV} (${differs.length ? differs.join(", ") : "no single entry matches"}); `
+            + `a restored or cloned store must be rotated, reconciled and re-pinned before it serves traffic`,
+    };
+}
 
 /** Recorded refusals by source (one per facts store; "default" for callers without one). Insertion ordered. */
 const identityFactsRefusals = new Map<string, string>();

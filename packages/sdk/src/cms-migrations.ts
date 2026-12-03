@@ -455,6 +455,7 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0106", name: "identity_sessions", sql: identitySessionsMigration(schema) },
         { version: "0107", name: "identity_group_discovery", sql: identityGroupDiscoveryMigration(schema) },
         { version: "0108", name: "identity_facts_binding", sql: identityFactsBindingMigration(schema) },
+        { version: "0109", name: "identity_facts_binding_authority", sql: identityFactsBindingAuthorityMigration(schema) },
     ];
 }
 
@@ -473,6 +474,65 @@ CREATE TABLE IF NOT EXISTS ${s}.identity_facts_binding (
     server_identity TEXT NOT NULL,
     bound_at        TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+`;
+}
+
+/**
+ * WO-SEC-15: the catalog binding is written only by the table owner (or a member of it) or the
+ * pilotswarm_identity_admin role (the same rule as the facts store tables, facts 0021): row and
+ * TRUNCATE triggers refuse every other role with 42501 IDENTITY_ADMIN_REQUIRED, whatever its grants.
+ */
+function identityFactsBindingAuthorityMigration(schema: string): string {
+    const s = `"${schema}"`;
+    const b = `${s}.identity_facts_binding`;
+    const role = "pilotswarm_identity_admin";
+    const guard = `${s}.identity_facts_binding_admin_guard()`;
+    return `
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${role}') THEN
+        CREATE ROLE ${role} NOLOGIN;
+    END IF;
+EXCEPTION WHEN insufficient_privilege OR duplicate_object OR unique_violation THEN
+    NULL;
+END $$;
+
+CREATE OR REPLACE FUNCTION ${guard} RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_ok BOOLEAN := FALSE;
+BEGIN
+    IF pg_catalog.pg_has_role(current_user, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID), 'MEMBER') THEN
+        v_ok := TRUE;
+    ELSIF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${role}') THEN
+        v_ok := pg_catalog.pg_has_role(current_user, '${role}', 'MEMBER');
+    END IF;
+    IF v_ok THEN
+        IF TG_LEVEL = 'STATEMENT' THEN
+            RETURN NULL;
+        ELSIF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+        END IF;
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'IDENTITY_ADMIN_REQUIRED: % is written only by its owner or the ${role} role', TG_TABLE_NAME
+        USING ERRCODE = '42501';
+END;
+$$;
+REVOKE ALL ON FUNCTION ${guard} FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS identity_facts_binding_admin_guard ON ${b};
+CREATE TRIGGER identity_facts_binding_admin_guard BEFORE INSERT OR UPDATE OR DELETE ON ${b} FOR EACH ROW EXECUTE FUNCTION ${guard};
+DROP TRIGGER IF EXISTS identity_facts_binding_admin_guard_truncate ON ${b};
+CREATE TRIGGER identity_facts_binding_admin_guard_truncate BEFORE TRUNCATE ON ${b} FOR EACH STATEMENT EXECUTE FUNCTION ${guard};
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${role}') THEN
+        GRANT USAGE ON SCHEMA ${s} TO ${role};
+        GRANT SELECT, INSERT, UPDATE ON ${b} TO ${role};
+    END IF;
+END $$;
 `;
 }
 

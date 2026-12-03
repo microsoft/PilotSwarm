@@ -114,6 +114,11 @@ export function FACTS_MIGRATIONS(schema: string): MigrationEntry[] {
             name: "identity_facts_server_identity",
             sql: migration_0020_identity_facts_server_identity(schema),
         },
+        {
+            version: "0021",
+            name: "identity_facts_store_generation_and_authority",
+            sql: migration_0021_identity_facts_store_generation_and_authority(schema),
+        },
     ];
 }
 
@@ -123,6 +128,13 @@ export function FACTS_MIGRATIONS(schema: string): MigrationEntry[] {
  * 0019 (rule_epoch NULL) are never trusted until a fresh successful mark stamps them.
  */
 export const IDENTITY_RULE_EPOCH = 19;
+
+/**
+ * WO-SEC-15 (facts 0021, CMS 0109): the database role that holds identity store rotation. Only the
+ * owner of the identity tables (or a member of it) and members of this role may write the store,
+ * readiness and catalog binding tables or execute the rotation.
+ */
+export const IDENTITY_ADMIN_ROLE = "pilotswarm_identity_admin";
 
 // ─── Migration 0019: rule epoch and store-owned identity (WO-SEC-13) ─────────
 //
@@ -592,6 +604,246 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 REVOKE ALL ON FUNCTION ${s}.facts_identity_store_rotate() FROM PUBLIC;
+`;
+}
+
+// ─── Migration 0021: store generation and database-role authority (WO-SEC-15) ─
+//
+// 1. Rotation race. Reconcile and mark are separate statements, so a rotation
+//    between them was overwritten by the mark ('ready' under the new store id
+//    without a reconcile after the rotation). facts_identity_store gains a
+//    generation (bumped by every rotation); facts_identity_store_generation()
+//    reads it. begin records the generation in the row (begin_generation; a
+//    rotation clears it), and the generation-bound
+//    facts_identity_readiness_mark(cms, ok, error, generation) opens a row only
+//    when the generation the caller read before begin, the row's
+//    begin_generation and the live generation are equal. It holds the store
+//    row FOR SHARE, so a concurrent rotation waits for it (and then closes the
+//    row) or commits first (and the mark answers 'stale'). The 0020 3-argument
+//    mark carries no generation: it never opens a row (answers 'stale').
+// 2. Authority from the database role, not from the caller. The role
+//    pilotswarm_identity_admin (NOLOGIN; created when the migrating role may)
+//    holds the rotation: EXECUTE on facts_identity_store_rotate() is granted to
+//    it only (PUBLIC revoked; the function is not SECURITY DEFINER, so it runs
+//    with the caller's rights). Row and TRUNCATE triggers on the store and
+//    readiness tables refuse every write (42501 IDENTITY_ADMIN_REQUIRED) unless
+//    the current role is the table owner (or a member of it) or a member of the
+//    admin role. begin and mark become SECURITY DEFINER (fixed search_path), so
+//    the runtime role writes readiness only through them.
+// 0020 and earlier are unchanged.
+function migration_0021_identity_facts_store_generation_and_authority(schema: string): string {
+    const s = `"${schema}"`;
+    const rd = `${s}.facts_identity_readiness`;
+    const st = `${s}.facts_identity_store`;
+    const epoch = String(IDENTITY_RULE_EPOCH);
+    const storeId = `${s}.facts_identity_store_id()`;
+    const server = `${s}.facts_identity_server_identity()`;
+    const sessionFacts = `EXISTS (SELECT 1 FROM ${s}.facts f WHERE f.session_id > '')`;
+    const role = IDENTITY_ADMIN_ROLE;
+    const guard = `${s}.facts_identity_admin_guard()`;
+    return `
+-- The identity admin role (NOLOGIN). Absent when the migrating role may not create roles:
+-- then only the table owner rotates.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${role}') THEN
+        CREATE ROLE ${role} NOLOGIN;
+    END IF;
+EXCEPTION WHEN insufficient_privilege OR duplicate_object OR unique_violation THEN
+    NULL;
+END $$;
+
+-- Writes to the identity tables: the table owner (or a member of it) or the admin role only.
+CREATE OR REPLACE FUNCTION ${guard} RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_ok BOOLEAN := FALSE;
+BEGIN
+    IF pg_catalog.pg_has_role(current_user, (SELECT c.relowner FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID), 'MEMBER') THEN
+        v_ok := TRUE;
+    ELSIF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${role}') THEN
+        -- Nested: pg_has_role raises for a role that does not exist.
+        v_ok := pg_catalog.pg_has_role(current_user, '${role}', 'MEMBER');
+    END IF;
+    IF v_ok THEN
+        IF TG_LEVEL = 'STATEMENT' THEN
+            RETURN NULL;
+        ELSIF TG_OP = 'DELETE' THEN
+            RETURN OLD;
+        END IF;
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'IDENTITY_ADMIN_REQUIRED: % is written only by its owner or the ${role} role', TG_TABLE_NAME
+        USING ERRCODE = '42501';
+END;
+$$;
+REVOKE ALL ON FUNCTION ${guard} FROM PUBLIC;
+
+DROP TRIGGER IF EXISTS facts_identity_store_admin_guard ON ${st};
+CREATE TRIGGER facts_identity_store_admin_guard BEFORE INSERT OR UPDATE OR DELETE ON ${st} FOR EACH ROW EXECUTE FUNCTION ${guard};
+DROP TRIGGER IF EXISTS facts_identity_store_admin_guard_truncate ON ${st};
+CREATE TRIGGER facts_identity_store_admin_guard_truncate BEFORE TRUNCATE ON ${st} FOR EACH STATEMENT EXECUTE FUNCTION ${guard};
+DROP TRIGGER IF EXISTS facts_identity_readiness_admin_guard ON ${rd};
+CREATE TRIGGER facts_identity_readiness_admin_guard BEFORE INSERT OR UPDATE OR DELETE ON ${rd} FOR EACH ROW EXECUTE FUNCTION ${guard};
+DROP TRIGGER IF EXISTS facts_identity_readiness_admin_guard_truncate ON ${rd};
+CREATE TRIGGER facts_identity_readiness_admin_guard_truncate BEFORE TRUNCATE ON ${rd} FOR EACH STATEMENT EXECUTE FUNCTION ${guard};
+
+ALTER TABLE ${st}
+    ADD COLUMN IF NOT EXISTS generation BIGINT NOT NULL DEFAULT 0;
+
+ALTER TABLE ${rd}
+    ADD COLUMN IF NOT EXISTS begin_generation BIGINT;
+
+-- The live store generation (0 when the store row is absent).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_store_generation() RETURNS BIGINT
+LANGUAGE sql STABLE AS $$
+    SELECT COALESCE((SELECT t.generation FROM ${st} t WHERE t.singleton IS TRUE LIMIT 1), 0);
+$$;
+
+-- 0020's begin; the row also records the generation it began under.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_begin(p_cms_schema TEXT) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_identity BOOLEAN;
+    v_new TEXT;
+    v_state TEXT;
+    v_gen BIGINT;
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN 'absent';
+    END IF;
+    SELECT t.generation INTO v_gen FROM ${st} t WHERE t.singleton IS TRUE FOR SHARE;
+    v_gen := COALESCE(v_gen, 0);
+    v_identity := ${s}.facts_identity_catalog(v_schema);
+    v_new := CASE WHEN v_identity OR ${sessionFacts} THEN 'pending' ELSE 'absent' END;
+    INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, rule_epoch, store_id, server_identity, begin_generation)
+    VALUES (v_schema, v_new, now(),
+            CASE WHEN v_new = 'absent' THEN ${epoch} END,
+            CASE WHEN v_new = 'absent' THEN ${storeId} END,
+            CASE WHEN v_new = 'absent' THEN ${server} END,
+            v_gen)
+    ON CONFLICT (cms_schema) DO UPDATE
+        SET state = CASE WHEN r.state = 'absent' AND v_identity THEN 'pending' ELSE r.state END,
+            attempted_at = now(),
+            begin_generation = v_gen
+    RETURNING r.state INTO v_state;
+    RETURN v_state;
+END;
+$$;
+
+-- 0020's mark, bound to the store generation the caller read before begin.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_mark(p_cms_schema TEXT, p_ok BOOLEAN, p_error TEXT, p_generation BIGINT) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_error TEXT := left(COALESCE(p_error, 'not reconciled'), 500);
+    v_state TEXT;
+    v_begin BIGINT;
+    v_gen BIGINT;
+    v_unmarked BIGINT;
+    v_store UUID;
+    v_server TEXT;
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN 'absent';
+    END IF;
+    IF p_ok IS TRUE THEN
+        -- Held until commit: a concurrent rotation waits for this mark, or committed before it.
+        SELECT t.generation INTO v_gen FROM ${st} t WHERE t.singleton IS TRUE FOR SHARE;
+        v_gen := COALESCE(v_gen, 0);
+        SELECT r.state, r.begin_generation INTO v_state, v_begin FROM ${rd} r WHERE r.cms_schema = v_schema FOR UPDATE;
+        IF v_state IS NULL THEN
+            INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, last_error)
+            VALUES (v_schema, 'failed', now(), 'readiness row missing at mark (registration did not complete)')
+            ON CONFLICT (cms_schema) DO NOTHING;
+            SELECT r.state INTO v_state FROM ${rd} r WHERE r.cms_schema = v_schema;
+            RETURN CASE WHEN v_state = 'ready' THEN 'failed' ELSE COALESCE(v_state, 'failed') END;
+        END IF;
+        IF v_state = 'absent' THEN
+            RETURN 'absent';   -- never ready
+        END IF;
+        IF p_generation IS NULL OR v_begin IS NULL OR p_generation <> v_gen OR v_begin <> v_gen THEN
+            UPDATE ${rd} AS r
+               SET state = CASE WHEN r.state = 'failed' THEN 'failed' ELSE 'pending' END,
+                   rule_epoch = NULL, store_id = NULL, server_identity = NULL,
+                   last_error = 'stale generation: the store was rotated after this reconcile began'
+             WHERE r.cms_schema = v_schema;
+            RETURN 'stale';
+        END IF;
+        v_store := ${storeId};
+        v_server := ${server};
+        IF v_store IS NULL OR v_server IS NULL THEN
+            UPDATE ${rd} AS r
+               SET state = 'failed',
+                   last_error = 'store identity not bound to this server (' || ${s}.facts_identity_store_state() || ')'
+             WHERE r.cms_schema = v_schema;
+            RETURN 'failed';
+        END IF;
+        v_unmarked := ${s}.facts_identity_unmarked_count();
+        IF v_unmarked = 0 THEN
+            UPDATE ${rd} AS r
+               SET state = 'ready', ready_at = now(), last_error = NULL,
+                   rule_epoch = ${epoch}, store_id = v_store, server_identity = v_server
+             WHERE r.cms_schema = v_schema;
+            RETURN 'ready';
+        END IF;
+        UPDATE ${rd} AS r
+           SET state = 'failed', last_error = 'unmarked session facts remain: ' || v_unmarked
+         WHERE r.cms_schema = v_schema;
+        RETURN 'failed';
+    END IF;
+    INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, last_error)
+    VALUES (v_schema, 'failed', now(), v_error)
+    ON CONFLICT (cms_schema) DO UPDATE
+        SET state = 'failed',
+            last_error = EXCLUDED.last_error;
+    RETURN 'failed';
+END;
+$$;
+
+-- The 0020 signature (older workers): carries no generation, so it never opens a row.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_mark(p_cms_schema TEXT, p_ok BOOLEAN, p_error TEXT) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    RETURN ${s}.facts_identity_readiness_mark(p_cms_schema, p_ok, p_error, NULL::BIGINT);
+END;
+$$;
+
+-- 0020's rotation; also advances the generation and clears every begin_generation.
+-- Runs with the caller's rights (not a definer): the guards above decide who may write.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_store_rotate() RETURNS UUID AS $$
+DECLARE
+    v_server TEXT := ${server};
+    v_id UUID := md5(random()::text || clock_timestamp()::text)::uuid;
+BEGIN
+    IF v_server IS NULL THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_STORE_UNVERIFIABLE: the server identity (pg_control_system) cannot be read';
+    END IF;
+    INSERT INTO ${st} AS t (singleton, store_id, server_identity, generation)
+    VALUES (TRUE, v_id, v_server, 1)
+    ON CONFLICT (singleton) DO UPDATE
+        SET store_id = EXCLUDED.store_id, server_identity = EXCLUDED.server_identity, created_at = now(),
+            generation = t.generation + 1;
+    UPDATE ${rd} AS r
+       SET state = 'pending', rule_epoch = NULL, store_id = NULL, server_identity = NULL,
+           begin_generation = NULL, last_error = 'store rotated', attempted_at = now();
+    RETURN v_id;
+END;
+$$ LANGUAGE plpgsql;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_store_rotate() FROM PUBLIC;
+
+-- The admin role rotates: EXECUTE on the rotation and the rights it needs (only when the role exists).
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${role}') THEN
+        GRANT USAGE ON SCHEMA ${s} TO ${role};
+        GRANT SELECT, INSERT, UPDATE ON ${st}, ${rd} TO ${role};
+        GRANT SELECT ON ${s}.facts_identity_cms TO ${role};
+        GRANT EXECUTE ON FUNCTION ${s}.facts_identity_store_generation(), ${server} TO ${role};
+        GRANT EXECUTE ON FUNCTION ${s}.facts_identity_store_rotate() TO ${role};
+    END IF;
+END $$;
 `;
 }
 

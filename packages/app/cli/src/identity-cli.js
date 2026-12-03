@@ -7,8 +7,11 @@
  * pending, and every registered catalog rebound. Run it after every clone or restore of the facts
  * database, before serving traffic (docs/developer/deploy/identity-store-rotation.md).
  *
- * Direct mode only: the operator's own database connection (--store or DATABASE_URL) is the owner
- * credential. There is no Web API path; --api-url / PILOTSWARM_API_URL is refused.
+ * Direct mode only: the operator's own database connection (--store or DATABASE_URL). The database
+ * role decides (WO-SEC-15): only the owner of the identity tables or a member of the
+ * pilotswarm_identity_admin role may rotate; any other role is refused (IDENTITY_ADMIN_REQUIRED).
+ * There is no Web API path; --api-url / PILOTSWARM_API_URL is refused. The new deployment pin
+ * (PILOTSWARM_IDENTITY_FACTS_STORE_PIN entry) is printed: facts reads stay closed until it is set.
  */
 
 import { rotateIdentityFactsStore, IDENTITY_ADMIN_REQUIRED } from "pilotswarm-sdk";
@@ -22,9 +25,11 @@ USAGE
   Writes a new facts store id bound to this server, moves every identity readiness row to
   pending and rebinds the registered session catalogs. Reads and identity admission stay
   closed until each facts store reconciles again. Run it after every clone or restore of the
-  facts database, before serving traffic.
+  facts database, before serving traffic, then set the printed pin entry in
+  PILOTSWARM_IDENTITY_FACTS_STORE_PIN (deployment config) for every worker and portal.
 
-  Direct mode only: --store <postgres-url> or DATABASE_URL. The Web API cannot rotate.
+  Direct mode only: --store <postgres-url> or DATABASE_URL, connecting as the owner of the
+  identity tables or a member of the pilotswarm_identity_admin role. The Web API cannot rotate.
 `.trim();
 
 function parseArgs(argv) {
@@ -71,7 +76,7 @@ export async function runIdentityCommand(argv) {
         console.error(`[pilotswarm] ${IDENTITY_ADMIN_REQUIRED}: rotate-facts-store needs --store <postgres-url> or DATABASE_URL`);
         return 1;
     }
-    // The operator's direct database connection is the owner credential.
+    // The operator's direct database connection; its database role is the authority.
     const result = await rotateIdentityFactsStore({ isAdmin: true }, { connectionString, factsSchema });
     if (flags.json) {
         console.log(JSON.stringify(result));
@@ -79,6 +84,13 @@ export async function runIdentityCommand(argv) {
         console.log(`Rotated facts store "${factsSchema}": new store id ${result.storeId}; `
             + `${result.pending} readiness row(s) pending a fresh reconcile; `
             + `catalogs rebound: ${result.rebound.length ? result.rebound.join(", ") : "none"}.`);
+        if (result.pin) {
+            console.log(`Set this entry in PILOTSWARM_IDENTITY_FACTS_STORE_PIN (replacing the old entry for "${factsSchema}") `
+                + `before serving traffic:\n  ${result.pin}`);
+        } else {
+            console.log("The pin could not be computed over this connection (no server address); compute it over TCP "
+                + "with identityFactsStorePin() and set it in PILOTSWARM_IDENTITY_FACTS_STORE_PIN before serving traffic.");
+        }
     }
     return 0;
 }

@@ -13,8 +13,12 @@ import { DEFAULT_CMS_SCHEMA } from "./storage-config.js";
 import {
     IDENTITY_FACTS_NOT_RECONCILED,
     IDENTITY_FACTS_STORE_COPIED,
+    IDENTITY_FACTS_STORE_PIN_MISMATCH,
+    IDENTITY_FACTS_STORE_PIN_MISSING,
     IDENTITY_FACTS_STORE_UNBOUND,
     IdentitySessionError,
+    identityFactsStorePinRefusal,
+    identityFlagOn,
     clearIdentityFactsRefusal,
     recordIdentityFactsRefusal,
     registerIdentityReadinessSource,
@@ -447,6 +451,7 @@ function sqlForSchema(schema: string) {
             identityStoreState:        `${schema}.facts_identity_store_state`,
             identityServerIdentity:    `${schema}.facts_identity_server_identity`,
             identityStoreRotate:       `${schema}.facts_identity_store_rotate`,
+            identityStoreGeneration:   `${schema}.facts_identity_store_generation`,
         },
         table: {
             identityReadiness:         `${schema}.facts_identity_readiness`,
@@ -796,6 +801,17 @@ export class PgFactStore implements FactStore {
     private async reconcileIdentity(): Promise<void> {
         if (this.closed) return;
         try {
+            // WO-SEC-15 (facts 0021): the store generation read before begin binds the mark to it;
+            // a rotation in between makes the mark answer 'stale' (the row stays closed).
+            let generation: string | null = null;
+            try {
+                const { rows } = await this.pool.query(
+                    `SELECT ${this.sql.fn.identityStoreGeneration}()::text AS generation`);
+                const g = rows?.[0]?.generation;
+                generation = g === null || g === undefined ? null : String(g);
+            } catch {
+                generation = null;   // the mark then never opens the row
+            }
             let begun: unknown;
             let beginError: string | null = null;
             try {
@@ -814,8 +830,8 @@ export class PgFactStore implements FactStore {
                 try {
                     // Best effort: make the failure durable for every process (never 'ready').
                     await this.pool.query(
-                        `SELECT ${this.sql.fn.identityReadinessMark}($1, $2, $3) AS state`,
-                        [this.cmsSchema, false, this.identityDetail]);
+                        `SELECT ${this.sql.fn.identityReadinessMark}($1, $2, $3, $4::bigint) AS state`,
+                        [this.cmsSchema, false, this.identityDetail, generation]);
                 } catch {
                     // The pair stays not ready here regardless; retried by the timer.
                 }
@@ -860,8 +876,8 @@ export class PgFactStore implements FactStore {
             let markedState: unknown;
             try {
                 const { rows } = await this.pool.query(
-                    `SELECT ${this.sql.fn.identityReadinessMark}($1, $2, $3) AS state`,
-                    [this.cmsSchema, ok, ok ? null : detail]);
+                    `SELECT ${this.sql.fn.identityReadinessMark}($1, $2, $3, $4::bigint) AS state`,
+                    [this.cmsSchema, ok, ok ? null : detail, generation]);
                 markedState = rows?.[0]?.state;
                 // WO-SEC-11: ready only when the database recorded 'ready' for this pair's own row.
                 // WO-SEC-12: mark refuses 'ready' while unmarked session facts remain (row failed).
@@ -922,6 +938,9 @@ export class PgFactStore implements FactStore {
                 this.identityState = ownState === "ready" && !ownStamped ? "pending" : ownState ?? "pending";
             }
             ready = pairReady && ownStamped && ownOk !== false && !this.identityRegistrationFailed && this.identityState === "ready";
+            // WO-SEC-15: with the flag on, the external pin must match the live store (read live).
+            const pinRefusal = identityFlagOn(process.env) ? await this.identityPinRefusal() : null;
+            if (pinRefusal !== null) ready = false;
             let other: string | null = null;
             const storeState = typeof row?.store_state === "string" ? row.store_state : null;
             if (!ready && storeState === "copied") {
@@ -930,6 +949,8 @@ export class PgFactStore implements FactStore {
                     + `(clone or restore); run the identity store rotation before serving traffic`;
             } else if (!ready && storeState === "unbound") {
                 other = `${IDENTITY_FACTS_STORE_UNBOUND}: this facts store has no server identity; run the identity store rotation`;
+            } else if (pinRefusal !== null) {
+                other = pinRefusal.message;
             } else if (!ready && !this.identityRegistrationFailed) {
                 if (storeId === null) {
                     other = "the facts store identity (facts_identity_store) is missing or unreadable";
@@ -952,9 +973,41 @@ export class PgFactStore implements FactStore {
         return { ready, reason, storeId };
     }
 
+    /**
+     * WO-SEC-15: the external pin (PILOTSWARM_IDENTITY_FACTS_STORE_PIN, deployment config, never in
+     * the database) against the live store id, server identity and server address of this facts
+     * schema, read now. A missing entry or any difference (an unreadable live value included)
+     * is a refusal; a physical / PITR restore to another server therefore stays closed until the
+     * rotation, a reconcile and a pin update.
+     */
+    private async identityPinRefusal(): Promise<{ code: string; message: string } | null> {
+        let live: { uuid: unknown; server: unknown; host: unknown; port: unknown } | null = null;
+        try {
+            const { rows } = await this.pool.query(
+                `SELECT (SELECT t.store_id::text FROM ${this.sql.table.identityStore} t LIMIT 1) AS uuid, `
+                + `${this.sql.fn.identityServerIdentity}() AS server, `
+                + `host(inet_server_addr()) AS host, inet_server_port() AS port`);
+            live = rows?.[0] ?? null;
+        } catch {
+            live = null;
+        }
+        const str = (v: unknown) => (v === null || v === undefined ? null : String(v));
+        return identityFactsStorePinRefusal(this.sql.schema, {
+            uuid: str(live?.uuid), server: str(live?.server), host: str(live?.host), port: str(live?.port),
+        } as any);
+    }
+
+    /** WO-SEC-15: with the identity flag on, every facts read requires the external pin to match. */
+    private async assertIdentityPin(): Promise<void> {
+        if (!identityFlagOn(process.env)) return;
+        const refusal = await this.identityPinRefusal();
+        if (refusal !== null) throw new IdentitySessionError(refusal.message, refusal.code, 503);
+    }
+
     private identityReason(other: string | null): string {
         const pair = `facts schema ${this.sql.schema}, CMS schema ${this.cmsSchema}`;
-        if (other !== null && (other.startsWith(IDENTITY_FACTS_STORE_COPIED) || other.startsWith(IDENTITY_FACTS_STORE_UNBOUND))) {
+        if (other !== null && (other.startsWith(IDENTITY_FACTS_STORE_COPIED) || other.startsWith(IDENTITY_FACTS_STORE_UNBOUND)
+            || other.startsWith(IDENTITY_FACTS_STORE_PIN_MISSING) || other.startsWith(IDENTITY_FACTS_STORE_PIN_MISMATCH))) {
             return `facts identity readiness is not positive (${pair}): ${other}`;
         }
         if (this.identityState === "absent") return `${pair}: ${this.identityDetail || "the session catalog has no identity sessions table"}`;
@@ -1063,6 +1116,7 @@ export class PgFactStore implements FactStore {
         query: ReadFactsQuery,
         access?: AccessContext,
     ): Promise<{ count: number; facts: FactRecord[] }> {
+        await this.assertIdentityPin();
         const readerSessionId = access?.readerSessionId ?? null;
         const grantedSessionIds = access?.grantedSessionIds ?? [];
         const unrestricted = access?.unrestricted === true;
@@ -1141,6 +1195,7 @@ export class PgFactStore implements FactStore {
     }
 
     async getSessionFactsStats(sessionId: string): Promise<FactsStatsRow[]> {
+        await this.assertIdentityPin();
         const { rows } = await this.pool.query(
             `SELECT * FROM ${this.sql.fn.getSessionFactsStats}($1)`,
             [sessionId],
@@ -1149,6 +1204,7 @@ export class PgFactStore implements FactStore {
     }
 
     async getFactsStatsForSessions(sessionIds: string[]): Promise<FactsStatsRow[]> {
+        await this.assertIdentityPin();
         if (!sessionIds || sessionIds.length === 0) return [];
         const { rows } = await this.pool.query(
             `SELECT * FROM ${this.sql.fn.getFactsStatsForSessions}($1)`,
@@ -1158,6 +1214,7 @@ export class PgFactStore implements FactStore {
     }
 
     async getSharedFactsStats(): Promise<FactsStatsRow[]> {
+        await this.assertIdentityPin();
         const { rows } = await this.pool.query(
             `SELECT * FROM ${this.sql.fn.getSharedFactsStats}()`,
         );
@@ -1167,6 +1224,7 @@ export class PgFactStore implements FactStore {
     async readUncrawledFacts(
         opts: { keyPrefix?: string; namespace?: string; limit?: number } = {},
     ): Promise<{ count: number; facts: FactRecord[] }> {
+        await this.assertIdentityPin();
         // Literal key prefix (NOT a LIKE pattern) — the proc escapes %/_/\ so any
         // metacharacters match literally. `namespace` is a deprecated alias for
         // `keyPrefix`. An empty prefix means "all scopes" (NULL to the proc).
@@ -1207,6 +1265,7 @@ export class PgFactStore implements FactStore {
     }
 
     async getFactsTombstoneStats(ttlSeconds = 21_600): Promise<FactsTombstoneStats> {
+        await this.assertIdentityPin();
         const { rows } = await this.pool.query(
             `SELECT * FROM ${this.sql.fn.factsTombstoneStats}($1)`,
             [Math.max(0, Math.floor(ttlSeconds))],
