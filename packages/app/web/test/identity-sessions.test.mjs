@@ -169,14 +169,14 @@ test("P06 listSessions / listSessionsPage hide identity rows from everyone but t
     }
 });
 
-test("P07 readFacts (unscoped) / searchFacts / similarFacts drop other people's identity facts", async () => {
+test("P07 readFacts (unscoped) / searchFacts / similarFacts drop identity facts (WO-DEV-18: the owner's too)", async () => {
     const { runtime } = fixture();
     const adminFacts = factSessions(await runtime.call("readFacts", {}, admin));
     assert.deepEqual(adminFacts.filter((s) => s === "ida" || s === "ida-child" || s === "idb"), []);
     assert.ok(adminFacts.includes("m1") && adminFacts.includes(null), "non-identity facts kept");
 
     const aliceFacts = factSessions(await runtime.call("readFacts", {}, alice));
-    assert.ok(aliceFacts.includes("ida") && !aliceFacts.includes("idb"), `alice sees own only: ${aliceFacts}`);
+    assert.ok(!aliceFacts.includes("ida") && !aliceFacts.includes("idb"), `alice sees no identity facts: ${aliceFacts}`);
 
     for (const [method, params] of [["searchFacts", { query: "f" }], ["similarFacts", { scopeKey: "shared:fs" }]]) {
         const seen = factSessions(await runtime.call(method, params, admin));
@@ -420,7 +420,7 @@ test("P18 IDS-SEC-07: facts reads hand the authenticated principal to the store 
 
     await runtime.call("readFacts", { principal: { provider: "dev", subject: "alice" } }, bob);
     await runtime.call("readFacts", {}, admin);
-    await runtime.call("readFacts", { sessionId: "ida" }, alice);
+    await runtime.call("readFacts", { sessionId: "m1" }, alice);
     assert.deepEqual(subjects("readFacts"), ["dev/bob", "dev/carol", "dev/alice"]);
     assert.deepEqual(Object.keys(principalOf(called("readFacts")[0])).sort(), ["provider", "subject"]);
 

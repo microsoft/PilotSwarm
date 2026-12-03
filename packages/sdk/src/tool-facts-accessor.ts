@@ -37,6 +37,7 @@ export interface ToolFactsAccessor {
 }
 
 /** Keys under this prefix belong to tools; no agent can read, write, delete or search them. */
+import { identityFactsDisabledError } from "./identity-sessions.js";
 export { TOOL_PRIVATE_FACT_PREFIX } from "./facts-tools.js";
 
 function normalizeKey(key: unknown): string {
@@ -51,8 +52,11 @@ export function createToolFactsAccessor(opts: {
     rootSessionId?: string | null;
     /** Recorded as the writing agent on stored facts (provenance only). */
     agentId?: string | null;
+    /** WO-DEV-18: identity session tree. Every call refuses with IDENTITY_FACTS_DISABLED. */
+    factsDisabled?: boolean;
 }): ToolFactsAccessor {
     const { factStore } = opts;
+    const factsDisabled = opts.factsDisabled === true;
     const durableSessionId = String(opts.durableSessionId || "").trim();
     if (!durableSessionId) throw new Error("facts accessor: durableSessionId is required");
     const rootSessionId = String(opts.rootSessionId || "").trim() || durableSessionId;
@@ -71,6 +75,7 @@ export function createToolFactsAccessor(opts: {
         durableSessionId,
         rootSessionId,
         async read(key, scopeOpts) {
+            if (factsDisabled) throw identityFactsDisabledError();
             const k = normalizeKey(key);
             const { shared, sessionId } = resolve(scopeOpts);
             const result = await factStore.readFacts(
@@ -85,11 +90,13 @@ export function createToolFactsAccessor(opts: {
             return fact ? (fact.value ?? null) : null;
         },
         async store(key, value, scopeOpts) {
+            if (factsDisabled) throw identityFactsDisabledError();
             const k = normalizeKey(key);
             const { shared, sessionId } = resolve(scopeOpts);
             await factStore.storeFact({ key: k, value, shared, sessionId, agentId });
         },
         async delete(key, scopeOpts) {
+            if (factsDisabled) throw identityFactsDisabledError();
             const k = normalizeKey(key);
             const { shared, sessionId } = resolve(scopeOpts);
             const result = await factStore.deleteFact({ key: k, shared, sessionId, pattern: false });

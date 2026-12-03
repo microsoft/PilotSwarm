@@ -5,7 +5,7 @@ import type { EnhancedFactStore, FactStore } from "./facts-store.js";
 import type { ArtifactStore } from "./session-store.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
-import { assertIdentityTreeAccess, IDENTITY_SESSION_DENIED, type SessionIdentity, type SessionIdentityCatalog } from "./identity-sessions.js";
+import { assertIdentityTreeAccess, disableFactsToolHandlers, IDENTITY_SESSION_DENIED, type SessionIdentity, type SessionIdentityCatalog } from "./identity-sessions.js";
 
 // ─── Knowledge Pipeline Namespace Access Control ────────────────────────────
 const FACTS_MANAGER_AGENT_ID = "facts-manager";
@@ -317,6 +317,8 @@ function checkNamespaceDeletePattern(keyPattern: string, agentIdentity?: string,
 
 export function createFactTools(opts: {
     factStore: FactStore;
+    /** WO-DEV-18: identity session tree. Every tool is built but refuses with IDENTITY_FACTS_DISABLED. */
+    factsDisabled?: boolean;
     getDescendantSessionIds?: (sessionId: string) => Promise<string[]>;
     getLineageSessionIds?: (sessionId: string) => Promise<string[]>;
     agentIdentity?: string;
@@ -1404,7 +1406,8 @@ export function createFactTools(opts: {
 
     // bulkStoreTool sits AFTER the original trio: callers (tests included)
     // destructure this array positionally as [store, read, delete, ...].
-    return [storeTool, readTool, deleteTool, bulkStoreTool, ...managerTools, ...enhancedTools];
+    const tools = [storeTool, readTool, deleteTool, bulkStoreTool, ...managerTools, ...enhancedTools];
+    return opts.factsDisabled === true ? disableFactsToolHandlers(tools) : tools;
 }
 
 function safeParse(s: string): any {

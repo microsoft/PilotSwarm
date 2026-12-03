@@ -1,5 +1,5 @@
 import { NodeSdkTransport } from "pilotswarm/host";
-import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE } from "pilotswarm-sdk";
+import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED } from "pilotswarm-sdk";
 import { adminCanAccessResource, adminCapabilities, ADMIN_SCOPE_POLICY_VERSION, getOperation, isOwnerOnlyArtifact, normalizeCanvasSlot, CANVAS_SLOT_ERROR } from "pilotswarm-sdk/api";
 import { projectFleetAccounting, projectUserAccounting, projectAgentWorkerState, projectWorker } from "pilotswarm-sdk/api";
 import {
@@ -597,6 +597,17 @@ export class PortalRuntime {
      * null when the transport cannot report identities (legacy: no identity
      * column to filter on). A lookup that throws propagates (fail closed).
      */
+    async _refuseIdentityFacts(sessionId, owner) {
+        // WO-DEV-18: the fact store is off in identity sessions. Reachability first (another principal,
+        // admins included, gets NOT_FOUND), then the owner gets IDENTITY_FACTS_DISABLED. No transport call.
+        if (sessionId == null || String(sessionId).trim() === "") return;
+        const snapshot = await this._assertIdentityReachable(sessionId, owner);
+        if (snapshot?.identityMode === "user") {
+            throw new IdentitySessionError(
+                `${IDENTITY_FACTS_DISABLED}: the fact store is off in identity sessions.`, IDENTITY_FACTS_DISABLED, 403);
+        }
+    }
+
     async _sessionIdentities(ids) {
         const unique = [...new Set((ids || []).filter((id) => typeof id === "string" && id).map(String))];
         const transport = this.transport;
@@ -668,7 +679,7 @@ export class PortalRuntime {
         };
     }
 
-    /** Identity sessions (S1): drop facts of identity sessions the caller does not own (admins included). */
+    /** Identity sessions (WO-DEV-18): drop every identity-session fact, for every caller (the store is off for them). */
     async _filterIdentityFacts(result, owner) {
         const facts = Array.isArray(result?.facts) ? result.facts : null;
         if (!facts || facts.length === 0) return result;
@@ -677,7 +688,7 @@ export class PortalRuntime {
         const kept = facts.filter((f) => {
             const sid = sessionOf(f);
             const identity = sid ? identities.get(sid) : null;
-            return identity?.mode !== "user" || identityOwnedBy(identity, owner);
+            return identity?.mode !== "user";
         });
         if (kept.length === facts.length) return result;
         const removed = facts.length - kept.length;
@@ -736,13 +747,11 @@ export class PortalRuntime {
     async _authorizeFactsWrite(method, safeParams, authContext, { owner, isAdmin }) {
         const resourceAdmin = this._resourceAdmin(isAdmin);
         const inputs = Array.isArray(safeParams.input) ? safeParams.input : [safeParams.input];
-        if (resourceAdmin) {
-            // Identity sessions (S1): admins pass, except into another identity's session.
-            for (const input of inputs) {
-                await this._assertIdentityReachable(factSessionId(input), owner);
-            }
-            return;
+        // WO-DEV-18: no fact write or delete names an identity session, for anyone.
+        for (const input of inputs) {
+            await this._refuseIdentityFacts(factSessionId(input), owner);
         }
+        if (resourceAdmin) return;
         for (const input of inputs) {
             const sessionId = typeof input?.sessionId === "string" && input.sessionId.trim() ? input.sessionId.trim() : null;
             const scopeKey = typeof input?.scopeKey === "string" ? input.scopeKey : "";
@@ -1339,6 +1348,9 @@ export class PortalRuntime {
                 // IDS-SEC-07: the store also gets the authenticated principal (never params) and
                 // returns identity-session facts only to their owner; the post-filter stays.
                 const principal = owner ? { provider: owner.provider, subject: owner.subject } : null;
+                if (typeof safeParams.sessionId === "string" && safeParams.sessionId.trim()) {
+                    await this._refuseIdentityFacts(safeParams.sessionId, owner);
+                }
                 if (!resourceAdmin && typeof safeParams.sessionId === "string" && safeParams.sessionId.trim()) {
                     const sessionId = safeParams.sessionId.trim();
                     await this._gateSession(method, "session:read", sessionId, authContext, { owner, isAdmin });
@@ -1357,7 +1369,7 @@ export class PortalRuntime {
                 return this._filterIdentityFacts(await this.transport.searchFacts(safeParams.query, safeParams.opts, { admin: resourceAdmin, principal: owner ? { provider: owner.provider, subject: owner.subject } : null }), owner);
             case "similarFacts": {
                 const anchorSessionId = factSessionId({ scopeKey: safeParams.scopeKey });
-                if (anchorSessionId) await this._assertIdentityReachable(anchorSessionId, owner);
+                if (anchorSessionId) await this._refuseIdentityFacts(anchorSessionId, owner);
                 return this._filterIdentityFacts(await this.transport.similarFacts(safeParams.scopeKey, safeParams.opts, { admin: resourceAdmin, principal: owner ? { provider: owner.provider, subject: owner.subject } : null }), owner);
             }
             case "getEmbedderStatus":

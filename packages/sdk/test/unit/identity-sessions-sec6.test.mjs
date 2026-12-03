@@ -98,7 +98,10 @@ const declared = (config) => (config.tools ?? []).map((tool) => tool.name);
 
 // Tools that run with the stamp's credentials or reach outside the session's tree.
 const FORBIDDEN = ["bash", "view", "edit", "create", "glob", "grep", "web_fetch", "write_artifact", "read_artifact",
-    "send_session_message", "list_sessions", "search_skills", "facts_search", "use_package", "set_session_workspace", "task"];
+    "send_session_message", "list_sessions", "use_package", "set_session_workspace", "task"];
+// WO-DEV-18: the fact, graph and skill-search tools may be offered to an identity session, but only as refusals.
+const offeredAsRefusal = (name) => identitySessions.isIdentityFactsDisabledTool(name)
+    && !identitySessions.IDENTITY_SESSION_CREDENTIAL_TOOLS.includes(name);
 
 test("SEC6-01 (04a): an identity session is offered only its own session-tree tools", async (t) => {
     withFlag(t, "1");
@@ -112,6 +115,9 @@ test("SEC6-01 (04a): an identity session is offered only its own session-tree to
     }
     assert.ok(config.availableTools.includes("store_fact") && config.availableTools.includes("spawn_agent"));
     for (const name of declared(config)) assert.ok(config.availableTools.includes(name), `${name} is declared only if allowed`);
+    for (const name of config.availableTools) {
+        assert.ok(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name) || offeredAsRefusal(name), `${name} is allowlisted or refuses`);
+    }
 });
 
 test("SEC6-02 (04a): an identity session has no MCP server, custom agent or file hook, and refuses other permissions", async (t) => {
@@ -260,7 +266,7 @@ test("SEC6-09 (hard rule): the full tool set of an identity root and child has n
         const names = new Set([...declared(config), ...(config.availableTools ?? [])]);
         assert.ok(Array.isArray(config.availableTools), `${id} has a closed available tool list`);
         for (const name of names) {
-            assert.ok(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name), `${id}: ${name} is allowlisted`);
+            assert.ok(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name) || offeredAsRefusal(name), `${id}: ${name} is allowlisted or refuses`);
             assert.equal(credential.includes(name), false, `${id}: ${name} is not a stamp-credential tool`);
         }
         assert.deepEqual(Object.keys(config.mcpServers ?? {}), [], `${id} has no MCP server`);
@@ -280,6 +286,7 @@ test("SEC6-10 (hard rule): a stamp-credential tool handler refuses at execution 
     for (const tool of guarded.filter((tool) => tool.name !== "store_fact")) {
         await assert.rejects(tool.handler({}, { sessionId: "ida-root" }), (err) => err?.code === "IDENTITY_SESSION_DENIED");
     }
-    assert.deepEqual(ran, [], "no stamp-credential handler ran");
-    assert.equal(await guarded.find((tool) => tool.name === "store_fact").handler({}), "ok");
+    // WO-DEV-18: store_fact is no longer allowed in an identity session; it refuses with its own code.
+    await assert.rejects(guarded.find((tool) => tool.name === "store_fact").handler({}), (err) => err?.code === "IDENTITY_FACTS_DISABLED");
+    assert.deepEqual(ran, [], "no stamp-credential or fact handler ran");
 });

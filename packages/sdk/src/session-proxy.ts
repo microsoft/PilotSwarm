@@ -7669,6 +7669,23 @@ export function registerActivities(
         ): Promise<{ skills: Array<{ key: string; name: string; description: string }>; asks: Array<{ key: string; summary: string }> }> => {
             activityCtx.traceInfo("[loadKnowledgeIndex] loading curated skills and open asks");
             const cap = input.cap ?? 50;
+            // WO-DEV-18: the fact store is off in identity sessions. Read nothing for one; an unknown caller or a failed
+            // identity lookup reads nothing too (fail closed).
+            if (catalog) {
+                const caller = sessionIdOfInstance(activityCtx?.instanceId);
+                let mode: string | null | undefined = "user";
+                try {
+                    mode = caller && typeof catalog.getSessionIdentity === "function"
+                        ? (await catalog.getSessionIdentity(caller))?.mode ?? null
+                        : "user";
+                } catch {
+                    mode = "user";
+                }
+                if (mode === "user") {
+                    activityCtx.traceInfo("[loadKnowledgeIndex] identity session: the fact store is off");
+                    return { skills: [], asks: [] };
+                }
+            }
             const { skills, asks } = await loadKnowledgeIndexFromFactStore(factStore, cap);
 
             activityCtx.traceInfo(`[loadKnowledgeIndex] ${skills.length} skills, ${asks.length} asks`);

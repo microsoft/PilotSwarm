@@ -15,6 +15,8 @@
 export const IDENTITY_SESSION_DENIED = "IDENTITY_SESSION_DENIED";
 export const IDENTITY_SESSIONS_DISABLED = "IDENTITY_SESSIONS_DISABLED";
 export const IDENTITY_SESSIONS_ENV = "PILOTSWARM_IDENTITY_SESSIONS";
+/** WO-DEV-18: the fact store (facts, graph, curated-skill search) is off in identity sessions for the MVP. */
+export const IDENTITY_FACTS_DISABLED = "IDENTITY_FACTS_DISABLED";
 
 export type SessionIdentityMode = "managed" | "user";
 
@@ -682,14 +684,63 @@ export const IDENTITY_TRANSPORT_INCOMPATIBLE = "IDENTITY_TRANSPORT_INCOMPATIBLE"
  * shared/curated knowledge, packages, workspaces and every other tool.
  */
 export const IDENTITY_SESSION_TOOL_ALLOWLIST: readonly string[] = Object.freeze([
-    "wait", "wait_on_worker", "cron", "cron_at", "ask_user", "report_cycle",
-    "store_fact", "read_facts", "delete_fact",
+    "wait", "wait_on_worker", "cron", "cron_at", "ask_user", "report_cycle", "load_skill",
     "spawn_agent", "message_agent", "check_agents", "wait_for_agents",
     "complete_agent", "cancel_agent", "delete_agent", "stop_agent_turn", "read_agent_events",
 ]);
 
 export function isIdentitySessionToolAllowed(toolName: string | null | undefined): boolean {
     return typeof toolName === "string" && IDENTITY_SESSION_TOOL_ALLOWLIST.includes(toolName);
+}
+
+/**
+ * WO-DEV-18: tools that read or write the fact store, the knowledge graph or curated skills. In an identity
+ * session tree every one refuses with IDENTITY_FACTS_DISABLED and never reaches a store (deferred to P6).
+ */
+export const IDENTITY_FACTS_DISABLED_TOOLS: readonly string[] = Object.freeze([
+    "store_fact", "read_facts", "delete_fact", "bulk_store_facts", "facts_search", "facts_similar", "search_skills",
+    "manage_embedder", "facts_tombstone_stats", "facts_purge_tombstones", "facts_force_purge",
+    "facts_read_uncrawled", "facts_set_crawled",
+]);
+
+export function isIdentityFactsDisabledTool(toolName: string | null | undefined): boolean {
+    if (typeof toolName !== "string" || !toolName) return false;
+    return IDENTITY_FACTS_DISABLED_TOOLS.includes(toolName) || toolName.startsWith("graph_") || toolName.startsWith("facts_");
+}
+
+export function identityFactsDisabledError(toolName?: string | null): IdentitySessionError {
+    const what = toolName ? `Tool ${String(toolName)} is` : "The fact store is";
+    return new IdentitySessionError(
+        `${IDENTITY_FACTS_DISABLED}: ${what} not available in an identity session: facts, graph and skill search are off.`,
+        IDENTITY_FACTS_DISABLED,
+    );
+}
+
+/** The tool result a facts-off tool returns in an identity session (no store is touched). */
+export function identityFactsDisabledResult(toolName?: string | null): { error: string; code: string } {
+    return { error: identityFactsDisabledError(toolName).message, code: IDENTITY_FACTS_DISABLED };
+}
+
+/** Keep each tool's name and schema, but make its handler return the IDENTITY_FACTS_DISABLED result. */
+export function disableFactsToolHandlers<T extends { name: string; handler?: (...args: any[]) => any }>(tools: readonly T[]): T[] {
+    return tools.map(tool => ({ ...tool, handler: async () => identityFactsDisabledResult(tool?.name) }));
+}
+
+/**
+ * load_skill in an identity session: a static or published skill loads by name. A capability reference is
+ * refused: a curated skill lives in the fact store (IDENTITY_FACTS_DISABLED); any other reference needs the
+ * capability services, which identity sessions do not have (IDENTITY_SESSION_DENIED). Null means allowed.
+ */
+export function identityLoadSkillRefusal(name: unknown): IdentitySessionError | null {
+    if (typeof name !== "string" || !name.startsWith("cap1.")) return null;
+    let source = "";
+    try {
+        const parsed = JSON.parse(Buffer.from(name.slice(5), "base64url").toString());
+        source = typeof parsed?.s === "string" ? parsed.s : "";
+    } catch { /* an unreadable reference is refused below */ }
+    if (source.startsWith("curated:")) return identityFactsDisabledError("load_skill");
+    return new IdentitySessionError(
+        `${IDENTITY_SESSION_DENIED}: load_skill in an identity session loads static and published skills by name only.`, IDENTITY_SESSION_DENIED);
 }
 
 /**
@@ -722,6 +773,9 @@ export const IDENTITY_SESSION_CREDENTIAL_TOOLS: readonly string[] = Object.freez
 export function guardIdentitySessionToolHandlers<T extends { name: string; handler?: (...args: any[]) => any }>(tools: readonly T[]): T[] {
     return tools.map(tool => {
         if (isIdentitySessionToolAllowed(tool?.name)) return tool;
+        if (isIdentityFactsDisabledTool(tool?.name)) {
+            return { ...tool, handler: async () => { throw identityFactsDisabledError(tool?.name); } };
+        }
         return {
             ...tool,
             handler: async () => {

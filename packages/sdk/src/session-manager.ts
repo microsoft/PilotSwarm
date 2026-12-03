@@ -82,7 +82,12 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
-import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identityCatalogPair, identityFactsDurableRefusal, identitySessionsDisabledReason, isIdentitySessionToolAllowed } from "./identity-sessions.js";
+import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identityCatalogPair, identityFactsDurableRefusal, identitySessionsDisabledReason, isIdentityFactsDisabledTool, isIdentitySessionToolAllowed, IDENTITY_SESSION_CREDENTIAL_TOOLS } from "./identity-sessions.js";
+
+/** WO-DEV-18: a facts-off tool an identity session is offered only so that a call refuses with IDENTITY_FACTS_DISABLED. */
+function offeredAsFactsRefusal(name: unknown): boolean {
+    return typeof name === "string" && isIdentityFactsDisabledTool(name) && !IDENTITY_SESSION_CREDENTIAL_TOOLS.includes(name);
+}
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -3266,9 +3271,12 @@ export class SessionManager {
             // Workflows are always on (owner 2026-11-08T08:03Z): every other session is declared the workflow tools. Script nodes
             // are refused at save and Start where this worker runs no scripts.
             .filter((tool: any) => !isTunerSession || readOnlyTunerSubAgentToolNames.has(tool.name));
+        // WO-DEV-18: in an identity session tree the fact and graph tools are declared, but each one refuses with
+        // IDENTITY_FACTS_DISABLED and never reaches a store (the fact store is off for identity sessions in the MVP).
         const factTools = this._createSessionFactTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
+            factsDisabled: identityRestricted,
         }).filter((tool: any) => !isTunerSession || tool.name === "read_facts" || tool.name === "facts_search" || tool.name === "facts_similar" || tool.name === "search_skills");
         // Graph tools (07 P4) — registered ONLY when a graph store is configured.
         // Reader tools AND graph write/delete go to every session (so any agent
@@ -3278,6 +3286,7 @@ export class SessionManager {
         const graphTools = this._createSessionGraphTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
+            factsDisabled: identityRestricted,
         });
         const inspectTools = this.sessionCatalog
             ? createInspectTools({
@@ -3710,7 +3719,10 @@ export class SessionManager {
         const agentToolAllowlist = identityRestricted
             ? (workflowToolAllowlist
                 ? workflowToolAllowlist.filter(name => isIdentitySessionToolAllowed(name))
-                : [...IDENTITY_SESSION_TOOL_ALLOWLIST])
+                // WO-DEV-18: the declared facts-off tools are offered so a call gets IDENTITY_FACTS_DISABLED
+                // (a stamp-credential tool, such as bulk_store_facts, is never offered).
+                : [...IDENTITY_SESSION_TOOL_ALLOWLIST,
+                    ...allTools.map((tool: any) => tool?.name).filter((name: any) => offeredAsFactsRefusal(name))])
             : workflowToolAllowlist;
         const nativeLimit = nativeWorkflowToolLimit(config.workflowToolLimit);
         const bindingFingerprint = bindingFingerprintDigest(buildBindingFingerprintInput({
@@ -3926,7 +3938,8 @@ export class SessionManager {
             const identityInner = typeof sessionConfig.onPermissionRequest === "function"
                 ? sessionConfig.onPermissionRequest : approvePermissionForSession;
             sessionConfig.onPermissionRequest = async (request: any, invocation: any) => {
-                if (request?.kind === "custom-tool" && isIdentitySessionToolAllowed(request.toolName)) {
+                if (request?.kind === "custom-tool"
+                    && (isIdentitySessionToolAllowed(request.toolName) || offeredAsFactsRefusal(request.toolName))) {
                     return identityInner(request, invocation);
                 }
                 return { kind: "reject", feedback: "Identity sessions can only use their own session-tree tools." };
@@ -4145,6 +4158,7 @@ export class SessionManager {
             durableSessionId: sessionId,
             rootSessionId: catalogRow?.rootSessionId ?? null,
             agentId: effectiveSerializableConfig.agentIdentity ?? null,
+            factsDisabled: identityRestricted,
         }));
         this._setWarmSession(sessionId, managed, client);
         if (bindingRecord) this.workflowBindingRecords.set(sessionId, bindingRecord);
@@ -4432,6 +4446,9 @@ export class SessionManager {
                                     durableSessionId: sessionId,
                                     rootSessionId: (resumedRow as any)?.rootSessionId ?? null,
                                     agentId: config.agentIdentity ?? null,
+                                    // WO-DEV-18: fail closed when the identity mode cannot be read.
+                                    factsDisabled: await this._identityModeOf(sessionId)
+                                        .then(mode => mode === "user", () => true),
                                 }));
                             }
                             this._setWarmSession(sessionId, managed, client);
@@ -5984,11 +6001,12 @@ export class SessionManager {
     }
 
     /** The fact tools a session gets. */
-    private _createSessionFactTools(opts: { agentIdentity?: string; isCrawler: boolean }): Tool<any>[] {
+    private _createSessionFactTools(opts: { agentIdentity?: string; isCrawler: boolean; factsDisabled?: boolean }): Tool<any>[] {
         const factStore = this.factStore;
         if (!factStore) return [];
         return createFactTools({
             factStore,
+            factsDisabled: opts.factsDisabled === true,
             reservedFactPrefixes: this.workerDefaults?.reservedFactPrefixes ?? null,
             getLineageSessionIds: this._getLineageSessionIds ?? undefined,
             agentIdentity: opts.agentIdentity,
@@ -6045,12 +6063,13 @@ export class SessionManager {
     }
 
     /** The graph tools a session gets, or none without a graph store. Shared like the fact tools. */
-    private _createSessionGraphTools(opts: { agentIdentity?: string; isCrawler: boolean }): Tool<any>[] {
+    private _createSessionGraphTools(opts: { agentIdentity?: string; isCrawler: boolean; factsDisabled?: boolean }): Tool<any>[] {
         const factStore = this.factStore;
         if (!this.graphStore || !factStore) return [];
         return createGraphTools({
             graphStore: this.graphStore,
             factStore,
+            factsDisabled: opts.factsDisabled === true,
             reservedFactPrefixes: this.workerDefaults?.reservedFactPrefixes ?? null,
             agentIdentity: opts.agentIdentity,
             isCrawler: opts.isCrawler,
@@ -6232,8 +6251,11 @@ export class SessionManager {
         return content;
     }
 
-    private _buildKnowledgeToolInstructionsSection(sessionId: string, agentIdentity?: string): SectionOverride | undefined {
+    private _buildKnowledgeToolInstructionsSection(sessionId: string, agentIdentity?: string,
+        config?: { identityRestricted?: boolean }): SectionOverride | undefined {
         if (!this.factStore || agentIdentity === "facts-manager") return undefined;
+        // WO-DEV-18: the fact store is off in identity sessions, so their prompt names no knowledge tool.
+        if (config?.identityRestricted === true) return undefined;
 
         // Capability-aware knowledge block (enhancedfactstore 07 §1.5/§1.6). Three
         // independent axes drive the content: enhanced-search facts, whether an
@@ -6713,7 +6735,7 @@ export class SessionManager {
         const frameworkBase = [base, workflowText].filter(Boolean).join("\n\n");
         const boundAgentName = config.boundAgentName;
         const layerKind = config.promptLayering?.kind ?? (boundAgentName ? "app-agent" : undefined);
-        const knowledgeToolInstructions = this._buildKnowledgeToolInstructionsSection(sessionId, config.agentIdentity);
+        const knowledgeToolInstructions = this._buildKnowledgeToolInstructionsSection(sessionId, config.agentIdentity, config);
         const lastInstructions = this._buildLastInstructionsSection(sessionId, config, boundAgentCopy);
         const additionalSections = knowledgeToolInstructions
             ? { tool_instructions: knowledgeToolInstructions, last_instructions: lastInstructions }
