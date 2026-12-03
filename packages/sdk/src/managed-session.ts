@@ -923,8 +923,11 @@ export class ManagedSession {
     readonly sessionId: string;
     private copilotSession: CopilotSession;
     private config: ManagedSessionConfig;
-    /** Skills the `load_skill` tool may return, by reference from the worker. */
-    private skillCatalog: Array<{ name: string; description: string; prompt: string }> = [];
+    /**
+     * Skills the `load_skill` tool may return, by reference from the worker. `listed: false` marks a skill served
+     * only by its exact name: it is not named on a miss (Base V2 session scope, issue #442).
+     */
+    private skillCatalog: Array<{ name: string; description: string; prompt: string; listed?: false }> = [];
     // `invocation.facts` for worker-registered tools; set by SessionManager
     // right after construction (it owns the fact store). Null on a worker
     // without one — tools must check.
@@ -933,7 +936,7 @@ export class ManagedSession {
         this.factsAccessor = accessor;
     }
 
-    setSkillCatalog(list: Array<{ name: string; description: string; prompt: string }>): void {
+    setSkillCatalog(list: Array<{ name: string; description: string; prompt: string; listed?: false }>): void {
         this.skillCatalog = Array.isArray(list) ? list : [];
     }
 
@@ -2847,12 +2850,15 @@ export class ManagedSession {
                 }
                 if (!name) return "Error: name is required.";
                 // Skills loaded by path come first (section 4.12).
-                const catalog = [...this.loadedSkillCatalog, ...this.skillCatalog];
+                const catalog: Array<{ name: string; description: string; prompt: string; listed?: false }> = [...this.loadedSkillCatalog, ...this.skillCatalog];
                 const skill = catalog.find((s) => s.name === name)
                     ?? catalog.find((s) => s.name.toLowerCase() === name.toLowerCase());
                 if (!skill) {
-                    const names = catalog.map((s) => s.name).sort().join(", ");
-                    return `Error: no skill named ${JSON.stringify(name)}. Available: ${names || "(none)"}.`;
+                    const names = catalog.filter((s) => s.listed !== false).map((s) => s.name).sort().join(", ");
+                    return `Error: no skill named ${JSON.stringify(name)}. Available: ${names || "(none)"}.`
+                        + (this.config.capabilityServices && this.config.baseAgentPolicy?.version === "v2"
+                            ? " Skills from other packages are not offered by name in this session: find one with search_capabilities and load it with the exact ref it returns."
+                            : "");
                 }
                 return `[SKILL: ${skill.name}]\n${skill.description ? `${skill.description}\n\n` : ""}${skill.prompt}`;
             },

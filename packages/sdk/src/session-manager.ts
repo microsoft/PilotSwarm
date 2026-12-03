@@ -1,4 +1,4 @@
-import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
+import { CapabilityCatalog, capabilityHash, ownedAndStaticCapabilityInventory, sessionCapabilityScope, liveSkillDirectoryScope, withWorkflowsOn, capabilityOwnership, visibleCapabilitySource, parseCapabilityRef, resolveCapabilitySource, workspaceCapabilityHits, type CapabilityScope, type CapabilitySource, type CapabilityState } from "./capability-catalog.js";
 import { systemSender } from "./message-sender.js";
 import { bindCapabilities, nextCapabilityState, validatePackageRequest } from "./capability-runtime.js";
 import { mcpAllowlistAdmits, type McpAllowlistAgent } from "./mcp-loader.js";
@@ -21,7 +21,7 @@ import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRunt
 import { runtimeMetrics } from "./runtime-metrics.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
 import { killListedShells, type ListedShell } from "./process-tree.js";
-import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
+import { isPinnedAgentPackageId, parsePinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
 import { readWorkflowPackagePins, refuseLostWorkflowTool, retryWorkflowPackageCheck, withoutWorkflowPackageCheck, workflowUnavailableToolMessages, WorkflowPackageCheckError, type WorkflowCapabilitySnapshot, type WorkflowToolLabels } from "./workflow/package-pins.js";
 import type { SessionStateStore } from "./session-store.js";
 import { callChangesWorkingFolder, sameFolder, sameWorkingFolder, workingFolderOf } from "./workspace-check.js";
@@ -256,6 +256,8 @@ export interface AgentCopyEntry {
     kind: "app-agent" | "app-system-agent" | "pilotswarm-system-agent";
     descriptor?: import("./prompt-layers.js").PromptLayerDescriptor;
     namespace?: string | null;
+    /** The capability source (package or plugin directory) that defines this copy; scopes a Base V2 session (issue #442). */
+    capabilitySourceId?: string;
     packageId?: string;
     packageScope?: "shared" | "user";
     packageOwner?: { provider: string; subject: string } | null;
@@ -372,6 +374,8 @@ export interface WorkerDefaults {
      */
     ensurePinnedAgentPackageRevision?: (packageId: string) => Promise<boolean>;
     getCapabilitySources?: () => CapabilitySource[];
+    /** The installed source of a pinned package revision (R18, `packageId@sha256`), for a bound agent's own skills. */
+    getPinnedCapabilitySource?: (id: string) => CapabilitySource | undefined;
     getWorkflowCapabilitySnapshot?: (binding: WorkflowToolBinding, labels?: WorkflowToolLabels, load?: boolean,
         checked?: WorkflowCapabilitySnapshot) => Promise<WorkflowCapabilitySnapshot>;
     getAgentPackagesEpoch?: () => number;
@@ -397,8 +401,11 @@ export interface WorkerDefaults {
     appDefaultDescriptor?: import("./prompt-layers.js").PromptLayerDescriptor;
     /** Skill directories to pass to the Copilot SDK. */
     skillDirectories?: string[];
-    /** V2 only: SDK-visible skill dirs after filtering by the session owner's verified package provenance. */
-    getBaseV2SkillDirectories?: (owner: FeatureOwner | null) => string[];
+    /**
+     * V2 only: SDK-visible skill dirs after filtering by the session owner's verified package provenance, or, when a
+     * session capability scope is given, by the source ids in that scope.
+     */
+    getBaseV2SkillDirectories?: (owner: FeatureOwner | null, scope?: ReadonlySet<string>) => string[];
     /** Custom agents to pass to the Copilot SDK. */
     customAgents?: Array<{ name: string; description?: string; prompt: string; tools?: string[] | null; skills?: string[]; mcpServers?: Record<string, any> }>;
     /**
@@ -458,6 +465,38 @@ export interface WorkerDefaults {
      * worker resolves its own default, DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS).
      */
     copilotClientIdleStopMs?: number;
+}
+
+/**
+ * The Base V2 capability scope of one session (issue #442). A session bound to a named agent gets the platform
+ * sources and the source of its bound copy; an unbound session gets every static source and one copy of each owner
+ * package. A bound agent whose copy is no longer resolvable gets the platform sources only. A copy pinned to an
+ * earlier package revision (R18, `packageId@sha256`) matches only that package at that revision.
+ */
+export function baseV2SessionScope(sources: CapabilitySource[], owner: FeatureOwner | null,
+    boundAgentName: string | null | undefined, boundCopy: AgentCopyEntry | null | undefined): CapabilityScope {
+    if (!boundAgentName) return sessionCapabilityScope(sources, owner);
+    const sourceId = boundCopy?.capabilitySourceId ?? null;
+    const pinned = parsePinnedAgentPackageId(sourceId);
+    return sessionCapabilityScope(sources, owner, pinned && !sources.some(source => source.id === sourceId)
+        ? { sourceId: pinned.packageId, revision: pinned.sha256 } : { sourceId });
+}
+
+/**
+ * A bound copy pinned to an earlier package revision (R18) whose revision is not among the session's sources (a
+ * skill-only package the Workflow snapshot did not admit): the worker's installed pinned source, reduced to its
+ * skills and agent workflows. The Base V2 index, load_skill and search_capabilities use it; it exports no tools or
+ * MCP servers, so nothing can be bound from it.
+ */
+function boundPinnedSkillSource(sources: CapabilitySource[], boundCopy: AgentCopyEntry | null | undefined,
+    pinnedSource: ((id: string) => CapabilitySource | undefined) | undefined): CapabilitySource | undefined {
+    const id = boundCopy?.capabilitySourceId;
+    const pinned = parsePinnedAgentPackageId(id);
+    if (!id || !pinned || !pinnedSource) return undefined;
+    if (sources.some(source => source.id === id || (source.id === pinned.packageId && source.revision === pinned.sha256))) return undefined;
+    const installed = pinnedSource(id);
+    return installed ? { ...installed, tools: new Map(), mcpServers: {},
+        artifacts: installed.artifacts.filter(artifact => artifact.kind === "skill" || artifact.kind === "agent") } : undefined;
 }
 
 /** Resolve every part of a bound agent using the same authorized package copy. */
@@ -3331,7 +3370,15 @@ export class SessionManager {
         const workflowSelections = (binding: WorkflowToolBinding) => binding.capabilities.selections.map(selection =>
             getSources().find(source => source.id === selection.sourceId)?.source === "static"
                 ? { ...selection, sourceRef: undefined } : selection);
-        const capabilityCatalog = new CapabilityCatalog(getSources, this.factStore, this.workerDefaults.reservedFactPrefixes ?? []);
+        // Discovery (search and exact-reference loads) also sees a pinned bound package's skills and workflows (#442).
+        // Another revision of that package keeps its tools and MCP servers but not its skills and workflows.
+        const pinnedOwnSource = config.baseAgentPolicy?.version === "v2" && effectiveSerializableConfig.boundAgentName
+            ? boundPinnedSkillSource(getSources(), boundAgentCopy, this.workerDefaults.getPinnedCapabilitySource) : undefined;
+        const pinnedPackageId = pinnedOwnSource ? parsePinnedAgentPackageId(boundAgentCopy?.capabilitySourceId)?.packageId : undefined;
+        const discoverySources = () => pinnedOwnSource ? [...getSources().map(source => source.id !== pinnedPackageId ? source
+            : { ...source, artifacts: source.artifacts.filter(artifact => artifact.kind !== "skill" && artifact.kind !== "agent") }),
+        pinnedOwnSource] : getSources();
+        const capabilityCatalog = new CapabilityCatalog(discoverySources, this.factStore, this.workerDefaults.reservedFactPrefixes ?? []);
         const capabilityAgent: McpAllowlistAgent | null = boundAgentCopy?.descriptor ? {
             name: boundAgentCopy.descriptor.name,
             namespace: boundAgentCopy.namespace,
@@ -3563,9 +3610,15 @@ export class SessionManager {
             && nativeOwner?.subject === SYSTEM_USER_PRINCIPAL.subject) ? null : nativeOwner;
         // The Workflow skills are listed only where Workflows are on in the session (the coordinator's on-demand rule); load_skill
         // and search_capabilities find them either way.
-        const v2Inventory = config.baseAgentPolicy?.version === "v2"
-            ? ownedAndStaticCapabilityInventory(getSources(), v2Owner, { includeUnlisted: workflowContext === "on" }) : undefined;
-        config.baseV2CapabilityIndex = v2Inventory ? this._baseV2CapabilityIndexSection(v2Inventory) : undefined;
+        // Issue #442: a session bound to a named agent lists and loads only the platform packages and its own package.
+        const v2Sources = config.baseAgentPolicy?.version === "v2" ? discoverySources() : undefined;
+        const v2Scope = v2Sources ? baseV2SessionScope(v2Sources, v2Owner, config.boundAgentName, boundAgentCopy) : undefined;
+        const v2Inventory = v2Sources && v2Scope
+            ? ownedAndStaticCapabilityInventory(v2Sources, v2Owner, { includeUnlisted: workflowContext === "on", scope: v2Scope }) : undefined;
+        config.baseV2CapabilityIndex = v2Inventory && v2Sources && v2Scope
+            ? this._baseV2CapabilityIndexSection(v2Inventory, v2Scope, v2Sources) : undefined;
+        // The load_skill catalog uses the same turn snapshot as the index.
+        const v2Turn = v2Sources && v2Scope ? { sources: v2Sources, scope: v2Scope, includeUnlisted: workflowContext === "on" } : undefined;
 
         // Build system message: worker base + client override. Section 4.11:
         // a session with folders is told they are durable; the person's own
@@ -3590,7 +3643,8 @@ export class SessionManager {
         // principal; use the same filtered owner as the V2 index and catalog.
         // The Workflow skill directories only where Workflows are on in the session (cliSkillDirectories).
         const sdkSkillDirectories = cliSkillDirectories(config.baseAgentPolicy?.version === "v2"
-            ? this.workerDefaults.getBaseV2SkillDirectories?.(v2Owner) ?? []
+            ? this.workerDefaults.getBaseV2SkillDirectories?.(v2Owner, v2Scope && v2Sources
+                ? liveSkillDirectoryScope(v2Scope, v2Sources, this.workerDefaults.getCapabilitySources?.() ?? []) : undefined) ?? []
             : this.workerDefaults.skillDirectories ?? [], workflowContext);
         const workflowSkillDirectories = sdkSkillDirectories.filter(isWorkflowSkillDirectory);
         // Session workspaces (section 4.6): the repo agents and skills the
@@ -3926,7 +3980,7 @@ export class SessionManager {
                 existing.setWorkflowUnavailableTools(workflowUnavailableToolMessages(workflowSnapshot));
                 existing.setLoadedSkillCatalog(resolvedLoads.skillCatalog);
                 if (config.baseAgentPolicy?.version === "v2") {
-                    existing.setSkillCatalog(await this._skillCatalogForSession(sessionId, v2Owner));
+                    existing.setSkillCatalog(await this._skillCatalogForSession(sessionId, v2Owner, v2Turn));
                 }
                 return existing;
             }
@@ -4048,7 +4102,7 @@ export class SessionManager {
         // The `load_skill` catalog (progressive discovery) — held on the
         // managed session, NEVER in the CLI's session config. Shared skills
         // plus this session owner's own private ones.
-        managed.setSkillCatalog(await this._skillCatalogForSession(sessionId, v2Owner));
+        managed.setSkillCatalog(await this._skillCatalogForSession(sessionId, v2Owner, v2Turn));
         managed.setLoadedSkillCatalog(resolvedLoads.skillCatalog);
         // The facts accessor a worker-registered tool sees as
         // `invocation.facts`. Built HERE, next to the fact tools, because the
@@ -4335,10 +4389,7 @@ export class SessionManager {
                             });
                             const managed = new ManagedSession(sessionId, copilotSession, config);
                             this._bindRuntimeWatch(managed, client);
-        // The `load_skill` catalog (progressive discovery) — held on the
-        // managed session, NEVER in the CLI's session config. Shared skills
-        // plus this session owner's own private ones.
-        managed.setSkillCatalog(await this._skillCatalogForSession(sessionId));
+                            // Recreated only to retry destroy(): it runs no turn, so it needs no load_skill catalog.
                             if (this.factStore) {
                                 const resumedRow = await this.sessionCatalog?.getSession(sessionId).catch(() => null);
                                 managed.setFactsAccessor(createToolFactsAccessor({
@@ -6536,16 +6587,26 @@ export class SessionManager {
         }
     }
 
-    /** V2 sees every static and owner-authored skill/workflow without loading its body. */
-    private _baseV2CapabilityIndexSection(entries: ReturnType<typeof ownedAndStaticCapabilityInventory>): string | undefined {
+    /** V2 sees the skills and workflows of its capability scope (issue #442) without loading their bodies. */
+    private _baseV2CapabilityIndexSection(entries: ReturnType<typeof ownedAndStaticCapabilityInventory>, scope: CapabilityScope,
+        sources: CapabilitySource[]): string | undefined {
         if (!entries.length) return undefined;
         const lines = entries.map(item => `- ${item.ownership} ${item.kind} ${JSON.stringify(item.name)} in ${JSON.stringify(item.package)}`
             + (item.description ? ` — ${item.description}` : ""));
-        return `## Available workflows and skills (metadata only)\n\nThis complete index includes deployment/static packages and packages published by this session's owner, whether private or shared. Find the current exact reference with \`search_capabilities\`, then load a relevant skill or agent workflow on demand. Other users' shared packages are excluded here; search can disclose their existence, but use one only when the session owner explicitly asks.\n\n${lines.join("\n")}`;
+        const own = scope.ownSourceId ? sources.find(source => source.id === scope.ownSourceId) : undefined;
+        const intro = scope.agentScoped
+            ? `This session runs a named agent, so this index lists only the PilotSwarm platform packages${own ? ` and the agent's own package ${JSON.stringify(own.name)}` : ""}. `
+                + "Other deployment packages and packages published by this session's owner are not listed. When the task needs one, find its exact reference with `search_capabilities`, then load it on demand. "
+                + "The agent's own package is available even when it is marked `other_shared`. Use any other user's shared package only when the session owner explicitly asks."
+            : "This index includes deployment/static packages and packages published by this session's owner, one copy per package (the private copy when the owner also shares it). "
+                + "Find the current exact reference with `search_capabilities`, then load a relevant skill or agent workflow on demand. "
+                + "Other users' shared packages are excluded here; search can disclose their existence, but use one only when the session owner explicitly asks.";
+        return `## Available workflows and skills (metadata only)\n\n${intro}\n\n${lines.join("\n")}`;
     }
 
     /**
-     * The `load_skill` catalog for ONE session: every shared/deployment skill,
+     * The `load_skill` catalog for ONE session. Base V2 follows the session's
+     * capability scope (issue #442, `sessionCapabilityScope`). Base V1: every shared/deployment skill,
      * plus the private skills from user-scope packages this session's OWNER
      * published. A person's own package reaches their own sessions and nobody
      * else's — the same rule agent copies already follow
@@ -6553,28 +6614,55 @@ export class SessionManager {
      * session is ownerless, system-owned, or the owner cannot be read: a
      * failure to identify somebody must never hand out their private skills.
      */
-    private async _skillCatalogForSession(sessionId: string, turnOwner?: { provider: string; subject: string } | null): Promise<Array<{ name: string; description: string; prompt: string; dir?: string }>> {
-        if (this.sessionConfigs.get(sessionId)?.baseAgentPolicy?.version === "v2") {
-            const getSources = this.workerDefaults.getCapabilitySources;
-            if (!getSources) return []; // Unknown provenance must not become an automatic V2 skill.
-            const owner = turnOwner === undefined ? await this._baseV2CapabilityOwner(sessionId) : turnOwner;
+    private async _skillCatalogForSession(sessionId: string, turnOwner?: { provider: string; subject: string } | null,
+        turn?: { sources: CapabilitySource[]; scope: CapabilityScope; includeUnlisted: boolean },
+    ): Promise<Array<{ name: string; description: string; prompt: string; dir?: string; listed?: false }>> {
+        const sessionConfig = this.sessionConfigs.get(sessionId);
+        if (sessionConfig?.baseAgentPolicy?.version === "v2") {
             let sources: CapabilitySource[];
-            try { sources = getSources(); } catch { return []; }
-            const candidates = sources.filter(source => {
-                const relation = capabilityOwnership(source, owner);
-                return relation === "static" || relation === "owned";
-            }).sort((a, b) => {
-                // An owner's private copy outranks their shared copy, then deployment.
-                const rank = (source: CapabilitySource) => source.source === "static" ? 2 : source.scope === "user" ? 0 : 1;
-                return rank(a) - rank(b) || a.id.localeCompare(b.id);
-            });
-            const catalog: Array<{ name: string; description: string; prompt: string }> = [];
-            const names = new Set<string>();
-            for (const source of candidates) for (const artifact of source.artifacts) {
-                if (artifact.kind !== "skill" || typeof artifact.body !== "string" || names.has(artifact.name)) continue;
-                names.add(artifact.name);
-                catalog.push({ name: artifact.name, description: artifact.description, prompt: artifact.body });
+            let scope: CapabilityScope;
+            let includeUnlisted: boolean;
+            const owner = turnOwner === undefined ? await this._baseV2CapabilityOwner(sessionId) : turnOwner;
+            if (turn) {
+                // Issue #442: the turn's own snapshot and scope, shared with the capability index and the skill directories.
+                ({ sources, scope, includeUnlisted } = turn);
+            } else {
+                const getSources = this.workerDefaults.getCapabilitySources;
+                if (!getSources) return []; // Unknown provenance must not become an automatic V2 skill.
+                try { sources = getSources(); } catch { return []; }
+                scope = baseV2SessionScope(sources, owner, sessionConfig.boundAgentName, this.sessionAgentCopies.get(sessionId));
+                includeUnlisted = (sessionConfig.workflowContext ?? "on") === "on";
             }
+            // On a name clash: the bound agent's own package when the owner published it, the owner's private copy, their
+            // shared copy, deployment (listed, then by exact name only), and last the bound package of another publisher:
+            // it never replaces a deployment skill.
+            const foreignOwn = (source: CapabilitySource) => source.id === scope.ownSourceId && capabilityOwnership(source, owner) !== "owned"
+                && source.source !== "static";
+            const rank = (source: CapabilitySource) => source.source === "static" ? 2
+                : source.id === scope.ownSourceId ? -1
+                : source.scope === "user" ? 0 : 1;
+            const candidates = sources.filter(source => scope.sourceIds.has(source.id) && !foreignOwn(source))
+                .sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+            const catalog: Array<{ name: string; description: string; prompt: string; listed?: false }> = [];
+            const names = new Set<string>();
+            const add = (source: CapabilitySource, listed: boolean) => {
+                for (const artifact of source.artifacts) {
+                    // Case-insensitive: load_skill also matches a name case-insensitively, so precedence must too.
+                    if (artifact.kind !== "skill" || typeof artifact.body !== "string" || names.has(artifact.name.toLowerCase())) continue;
+                    names.add(artifact.name.toLowerCase());
+                    catalog.push({ name: artifact.name, description: artifact.description, prompt: artifact.body, ...(listed ? {} : { listed: false as const }) });
+                }
+            };
+            // A source the index leaves out while Workflows are off (the Workflow skills) still loads by name, unlisted.
+            for (const source of candidates) add(source, source.unlisted !== true || includeUnlisted);
+            // A deployment skill outside an agent's scope is not listed, but an exact-name load still finds it: app
+            // base instructions name deployment skills for every agent. Owner packages outside the scope are never
+            // served by name, so an unrelated private skill cannot shadow a deployment skill.
+            if (scope.agentScoped) {
+                for (const source of sources.filter(source => source.source === "static" && !scope.sourceIds.has(source.id))
+                    .sort((a, b) => a.id.localeCompare(b.id))) add(source, false);
+            }
+            for (const source of sources.filter(source => scope.sourceIds.has(source.id) && foreignOwn(source))) add(source, true);
             return catalog;
         }
         const shared = this.workerDefaults.skills ?? [];

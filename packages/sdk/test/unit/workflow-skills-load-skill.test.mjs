@@ -56,6 +56,19 @@ test("a Base V2 session on a default worker can load every Workflow skill", asyn
     assert.match(authoring.prompt, /workflow/i);
 });
 
+test("issue #442: an agent-bound session loads the Workflow skills, and names them on a miss only where Workflows are on", async (t) => {
+    const manager = defaultWorker(t, false).sessionManager;
+    for (const [sessionId, workflowContext, listed] of [["s-off", "off", false], ["s-on", "on", true]]) {
+        manager.sessionConfigs.set(sessionId, { baseAgentPolicy: { version: "v2" }, workflowContext, boundAgentName: "unknown-agent" });
+        const catalog = await manager._skillCatalogForSession(sessionId, null);
+        const authoring = catalog.find((skill) => skill.name === "workflow-authoring");
+        assert.ok(authoring, `${sessionId}: load_skill serves workflow-authoring by name`);
+        assert.equal(authoring.listed !== false, listed, `${sessionId}: listed=${listed}`);
+        const canvas = catalog.find((skill) => skill.name === "canvas-apps");
+        assert.ok(canvas && canvas.listed !== false, `${sessionId}: platform skills stay listed`);
+    }
+});
+
 // Workflows on demand (owner 2026-11-08T16:55Z): the skills index does not list them (the Workflow guidance names them where
 // Workflows are on); search_capabilities and load_skill still find them.
 test("the skills indexes leave them out; search_capabilities finds them as static deployment skills", async (t) => {

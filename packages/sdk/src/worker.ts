@@ -370,6 +370,8 @@ export class PilotSwarmWorker {
     private _capabilitySources: CapabilitySource[] = [];
     /** SDK skill directories whose skills are loadable but not indexed (the Workflow skills). */
     private _unlistedSkillDirs: string[] = [];
+    /** Resolved skill directory → the capability source that loaded it (Base V2 session scope, issue #442). */
+    private _skillDirSourceIds = new Map<string, string>();
     private _packageDirOwners = new Map<string, PackageDirProvenance>();
     /**
      * The workflow interfaces (agent schemaVersion 5; design 04 "Package-agent
@@ -490,7 +492,8 @@ export class PilotSwarmWorker {
                 frameworkBaseDescriptor: this._frameworkBaseDescriptor ?? undefined,
                 appDefaultDescriptor: this._appDefaultDescriptor ?? undefined,
                 skillDirectories: this._loadedSkillDirs,
-                getBaseV2SkillDirectories: owner => this._getBaseV2SkillDirectories(owner),
+                getBaseV2SkillDirectories: (owner, scope) => this._getBaseV2SkillDirectories(owner, scope),
+                getPinnedCapabilitySource: id => this._pinnedCapabilitySources.get(id),
                 customAgents: this._loadedAgents,
                 nativeSubagents: resolveNativeSubagents(options.nativeSubagents),
                 // The `load_skill` catalog, BY REFERENCE (cleared and refilled
@@ -1589,9 +1592,16 @@ export class PilotSwarmWorker {
         return sources;
     }
 
-    /** The SDK can discover skill dirs itself, so V2 must filter this path too. */
-    private _getBaseV2SkillDirectories(owner: { provider: string; subject: string } | null): string[] {
+    /**
+     * The SDK can discover skill dirs itself, so V2 must filter this path too. With a session capability scope
+     * (sessionCapabilityScope), only the directories of the sources in that scope are returned.
+     */
+    private _getBaseV2SkillDirectories(owner: { provider: string; subject: string } | null, scope?: ReadonlySet<string>): string[] {
         return this._loadedSkillDirs.filter(dir => {
+            if (scope) {
+                const sourceId = this._skillDirSourceIds.get(path.resolve(dir));
+                return sourceId !== undefined && scope.has(sourceId);
+            }
             const provenance = this._packageDirOwners.get(path.resolve(path.dirname(dir)));
             if (!provenance) return true; // Deployment or direct configuration.
             return Boolean(owner && provenance.owner?.provider === owner.provider && provenance.owner.subject === owner.subject);
@@ -1603,6 +1613,7 @@ export class PilotSwarmWorker {
         this._pinnedCapabilitySources.clear();
         this._agentPackageMcpServersByPackage.clear();
         this._loadedSkillDirs.length = 0;
+        this._skillDirSourceIds.clear();
         this._loadedSkills.clear();
         this._loadedSkillsAll.length = 0;
         this._rawLoadedAgents.length = 0;
@@ -2076,6 +2087,7 @@ export class PilotSwarmWorker {
         if (this.config.skillDirectories?.length) {
             for (const skillsDir of this.config.skillDirectories) {
                 this._loadedSkillDirs.push(skillsDir);
+                this._skillDirSourceIds.set(path.resolve(skillsDir), source.id);
                 for (const skill of loadSkillsSync(skillsDir)) {
                     source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames });
                 this._loadedSkills.set(skill.name, skill);
@@ -2092,7 +2104,7 @@ export class PilotSwarmWorker {
                 source.artifacts.push({ kind: "agent", name: agent.name, description: agent.description ?? "", body: agent.prompt,
                     tools: agent.tools ?? undefined, skills: (agent as any).skills });
                 const descriptor = this._buildLayerDescriptor(agent as any, "app", "inline");
-                this._rawLoadedAgents.push({ ...agent, promptLayerKind: "app-agent", layerDescriptor: descriptor } as any);
+                this._rawLoadedAgents.push({ ...agent, promptLayerKind: "app-agent", layerDescriptor: descriptor, capabilitySourceId: source.id } as any);
                 this._agentPromptLookup[agent.name] = {
                     prompt: agent.prompt,
                     kind: "app-agent",
@@ -2498,6 +2510,7 @@ export class PilotSwarmWorker {
                 kind: agent.promptLayerKind ?? "app-agent",
                 descriptor: agent.layerDescriptor,
                 namespace: agent.namespace ?? null,
+                ...(agent.capabilitySourceId ? { capabilitySourceId: agent.capabilitySourceId } : {}),
                 ...(agent.packageId ? {
                     packageId: agent.packageId,
                     packageScope: agent.packageScope ?? "shared",
@@ -2588,8 +2601,10 @@ export class PilotSwarmWorker {
                 kind: "app-agent",
                 descriptor,
             };
+            const sourceId = `static:bundled:${agent.name}`;
+            (agent as any).capabilitySourceId = sourceId;
             this._rawLoadedAgents.push(agent);
-            this._capabilitySources.push({ id: `static:bundled:${agent.name}`, name: "PilotSwarm bundled workflows", source: "static", scope: "shared",
+            this._capabilitySources.push({ id: sourceId, name: "PilotSwarm bundled workflows", source: "static", scope: "shared", platform: true,
                 revision: capabilityHash(agent), tools: new Map(), mcpServers: {}, artifacts: [{ kind: "agent", name: agent.name,
                     description: agent.description ?? "", body: agent.prompt, tools: agent.tools ?? undefined, skills: agent.skills,
                     mcpServers: agent.mcpServers, initialPrompt: agent.initialPrompt }] });
@@ -2609,7 +2624,8 @@ export class PilotSwarmWorker {
         // SDK skill directory is one too, like a plugin directory's skills.
         // Not listed in the skills index: the Workflow guidance names them where Workflows are on in a session.
         const source: CapabilitySource = { id: `static:${capabilityHash(skillsDir).slice(0, 20)}`, name: sourceName,
-            source: "static", scope: "shared", revision: "", artifacts: [], tools: new Map(), mcpServers: {}, unlisted: true };
+            source: "static", scope: "shared", revision: "", artifacts: [], tools: new Map(), mcpServers: {}, unlisted: true, platform: true };
+        this._skillDirSourceIds.set(path.resolve(skillsDir), source.id);
         for (const skill of loadSkillsSync(skillsDir)) {
             source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames });
             this._loadedSkills.set(skill.name, skill);
@@ -2640,11 +2656,15 @@ export class PilotSwarmWorker {
         const source: CapabilitySource = { id: provenance?.packageId ?? `static:${capabilityHash(absDir).slice(0, 20)}`,
             name: namespace, source: provenance ? "published" : "static", revision: provenance?.revision ?? "",
             scope: provenance?.scope ?? "shared", owner: provenance?.owner, packageId: provenance?.packageId,
-            artifacts: [], tools: new Map(), mcpServers: {} };
+            artifacts: [], tools: new Map(), mcpServers: {},
+            ...(!provenance && (layer === "system" || layer === "management") ? { platform: true } : {}) };
         // Skills
         const skillsDir = path.join(absDir, "skills");
         if (fs.existsSync(skillsDir)) {
-            if (!pinnedRevision) this._loadedSkillDirs.push(skillsDir);
+            if (!pinnedRevision) {
+                this._loadedSkillDirs.push(skillsDir);
+                this._skillDirSourceIds.set(path.resolve(skillsDir), source.id);
+            }
             for (const skill of loadSkillsSync(skillsDir)) {
                 source.artifacts.push({ kind: "skill", name: skill.name, description: skill.description, body: skill.prompt, tools: skill.toolNames });
                 if (!pinnedRevision) this._loadedSkills.set(skill.name, skill);
@@ -2661,6 +2681,7 @@ export class PilotSwarmWorker {
             for (const agent of agents) {
                 if (pinnedRevision && (agent.name === "default" || agent.system)) continue;
                 agent.namespace = namespace;
+                (agent as any).capabilitySourceId = source.id;
                 if (agent.name !== "default" && !agent.system) source.artifacts.push({ kind: "agent", name: agent.name,
                     description: agent.description ?? "", body: agent.prompt, skills: agent.skills, tools: agent.tools ?? undefined,
                     mcpServers: agent.mcpServers, initialPrompt: agent.initialPrompt });

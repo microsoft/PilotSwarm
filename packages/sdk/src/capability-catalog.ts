@@ -17,6 +17,11 @@ export interface CapabilitySource {
     mcpServers: Record<string, any>;
     /** Listed in a session's V2 skills index only where Workflows are on in it; search and load find it either way. */
     unlisted?: boolean;
+    /**
+     * Shipped with PilotSwarm itself (system and management plugins, SDK skill directories, bundled default agents).
+     * A Base V2 session bound to a named agent lists and loads these with its own package (issue #442).
+     */
+    platform?: boolean;
 }
 export interface CapabilitySelection { sourceId: string; sourceRef?: string; tools: string[]; mcpServers: string[] }
 export interface CapabilityState {
@@ -209,14 +214,69 @@ export function workspaceCapabilityHits(workspace: WorkspaceCapabilities | undef
     return hits.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name)).slice(0, limit);
 }
 
-/** Complete, body-free inventory trusted for automatic Base V2 discovery. */
-export function ownedAndStaticCapabilityInventory(sources: CapabilitySource[], owner: FeatureOwner | null, options: { includeUnlisted?: boolean } = {}) {
-    const entries: Array<{ kind: "skill" | "agent"; name: string; description: string; package: string;
-        ownership: "static" | "owned"; scope: "shared" | "user"; ref: string }> = [];
+/**
+ * The capability sources one Base V2 session lists and loads automatically (issue #442).
+ *
+ * - Bound to a named agent: the PilotSwarm platform sources plus the agent's own package source.
+ * - Not bound: every static source plus the owner's packages, one copy per package name
+ *   (the private copy before the shared copy).
+ *
+ * Other sources stay reachable on demand through search_capabilities.
+ */
+export interface CapabilityScope {
+    agentScoped: boolean;
+    sourceIds: ReadonlySet<string>;
+    /** The bound agent's own package source, when it is still visible to the session. */
+    ownSourceId?: string;
+}
+function ownedCopyRank(source: CapabilitySource): number {
+    return source.scope === "user" ? 0 : 1;
+}
+export function sessionCapabilityScope(sources: CapabilitySource[], owner: FeatureOwner | null,
+    agent?: { sourceId?: string | null; revision?: string }): CapabilityScope {
+    const ids = new Set<string>();
+    if (agent) {
+        for (const source of sources) if (source.platform === true && source.source === "static") ids.add(source.id);
+        const own = agent.sourceId ? sources.find(source => source.id === agent.sourceId
+            && (agent.revision === undefined || source.revision === agent.revision) && visibleCapabilitySource(source, owner)) : undefined;
+        if (own) ids.add(own.id);
+        return { agentScoped: true, sourceIds: ids, ...(own ? { ownSourceId: own.id } : {}) };
+    }
+    const ownedByName = new Map<string, CapabilitySource>();
     for (const source of sources) {
-        if ((source.unlisted === true && options.includeUnlisted !== true) || !visibleCapabilitySource(source, owner)) continue;
         const ownership = capabilityOwnership(source, owner);
-        if (ownership === "other_shared") continue;
+        if (ownership === "static") { ids.add(source.id); continue; }
+        if (ownership !== "owned") continue;
+        const kept = ownedByName.get(source.name);
+        const better = !kept || ownedCopyRank(source) < ownedCopyRank(kept)
+            || (ownedCopyRank(source) === ownedCopyRank(kept) && source.id.localeCompare(kept.id) < 0);
+        if (better) ownedByName.set(source.name, source);
+    }
+    for (const source of ownedByName.values()) ids.add(source.id);
+    return { agentScoped: false, sourceIds: ids };
+}
+
+/**
+ * The scope's source ids whose skill directories the worker may hand to the SDK: a source the worker has loaded at the
+ * same revision as the session's sources. A Workflow child pinned to an earlier revision never gets the live one.
+ */
+export function liveSkillDirectoryScope(scope: CapabilityScope, sources: CapabilitySource[], live: CapabilitySource[]): Set<string> {
+    const revisions = new Map(sources.map(source => [source.id, source.revision]));
+    return new Set([...scope.sourceIds].filter(id => live.some(source => source.id === id && source.revision === revisions.get(id))));
+}
+
+/** Body-free inventory for automatic Base V2 discovery, limited to the session's capability scope when one is given. */
+export function ownedAndStaticCapabilityInventory(sources: CapabilitySource[], owner: FeatureOwner | null,
+    options: { includeUnlisted?: boolean; scope?: CapabilityScope } = {}) {
+    const scope = options.scope ?? sessionCapabilityScope(sources, owner);
+    const entries: Array<{ kind: "skill" | "agent"; name: string; description: string; package: string;
+        ownership: CapabilityOwnership; scope: "shared" | "user"; ref: string }> = [];
+    for (const source of sources) {
+        if ((source.unlisted === true && options.includeUnlisted !== true) || !visibleCapabilitySource(source, owner)
+            || !scope.sourceIds.has(source.id)) continue;
+        const ownership = capabilityOwnership(source, owner);
+        // Another user's shared package is listed only as the bound agent's own package.
+        if (ownership === "other_shared" && source.id !== scope.ownSourceId) continue;
         for (const [index, artifact] of source.artifacts.entries()) {
             if (artifact.kind !== "skill" && artifact.kind !== "agent") continue;
             entries.push({ kind: artifact.kind, name: artifact.name,

@@ -255,13 +255,27 @@ Two consequences worth designing around:
   enabled package copy shadows the shared copy with the same name. Explicit
   `skills:` preloads still work and carry their whole body on every turn.
 
-With Base Agent V2, the prompt indexes deployment and session-owner-authored
-skills and workflows by metadata. The runtime skill catalog and SDK skill
-directories likewise include those sources only. A named agent may still
-preload deployment skills and skills from its own package; a shared skill from
-another publisher cannot enter that prompt through a declared name collision.
-Other users' shared packages remain searchable and can be used when the
-session owner explicitly requests them. Base V1 retains the previous catalog.
+With Base Agent V2, the prompt indexes skills and workflows by metadata. The
+runtime skill catalog (`load_skill`) and the SDK skill directories use the same
+scope as the index:
+
+| Session | Listed and loaded by name |
+|---|---|
+| Bound to a named agent | The PilotSwarm platform packages (system, management, SDK skill directories, bundled default agents) and the agent's own package. |
+| Not bound to an agent | Every deployment package and the session owner's packages. When the owner has a private and a shared copy of one package, only the private copy is listed. |
+
+A session bound to an agent does not list other deployment packages or the
+owner's other packages. Find them with `search_capabilities` and load them by
+the returned reference. `load_skill` still serves a deployment skill outside
+the scope by its exact name, because app base instructions name deployment
+skills for every agent. It never serves an owner skill outside the scope by
+name, so an unrelated private skill cannot shadow a deployment skill.
+
+A named agent may still preload deployment skills and skills from its own
+package; a shared skill from another publisher cannot enter that prompt
+through a declared name collision. Other users' shared packages remain
+searchable and can be used when the session owner explicitly requests them.
+Base V1 retains the previous catalog.
 
 ### Directory Structure
 

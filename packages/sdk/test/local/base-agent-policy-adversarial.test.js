@@ -48,7 +48,7 @@ function effectivePolicy(cache, principal = owner) {
 }
 
 async function sessionFixture(policy, { named = false, isSystem = false, workerNative = true, sources = [], skills = [],
-    skillDirectories = [], baseV2SkillDirectories = [], sessionOwner = owner } = {}) {
+    skillDirectories = [], baseV2SkillDirectories = [], sessionOwner = owner, agentPromptLookup, binding } = {}) {
     const home = mkdtempSync(join(tmpdir(), "ps-base-policy-review-"));
     const calls = [];
     const row = { sessionId: "policy-session", owner: sessionOwner, isSystem };
@@ -60,7 +60,7 @@ async function sessionFixture(policy, { named = false, isSystem = false, workerN
         skillDirectories,
         getBaseV2SkillDirectories: () => baseV2SkillDirectories,
         skills,
-        agentPromptLookup: { analyst: { prompt: "NAMED SECURITY: read-only investigation; do not execute mutations.",
+        agentPromptLookup: agentPromptLookup ?? { analyst: { prompt: "NAMED SECURITY: read-only investigation; do not execute mutations.",
             toolNames: [], kind: "app-agent" } },
     };
     const manager = new SessionManager(undefined, null, defaults, home);
@@ -83,7 +83,7 @@ async function sessionFixture(policy, { named = false, isSystem = false, workerN
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         rmSync(home, { recursive: true, force: true });
     });
-    const config = { model: "gpt-5.6-terra", ...(named ? { boundAgentName: "analyst", boundAgentSource: "deployment" } : {}) };
+    const config = { model: "gpt-5.6-terra", ...(named ? { boundAgentName: "analyst", boundAgentSource: "deployment" } : {}), ...binding };
     return { manager, calls, config, row, async turn(index) {
         return manager.getOrCreate(row.sessionId, config, { turnIndex: index });
     } };
@@ -129,6 +129,107 @@ describe("Base V2 adversarial policy boundaries", () => {
         expect(still.config.baseAgentPolicy.version).toBe("v2");
         expect(still.skillCatalog.map(s => s.name).sort()).toEqual(["my-private", "my-shared", "static-method"]);
         expect(h.calls.at(-1).config.skillDirectories).toEqual(["/static/skills"]);
+    });
+
+    describe("issue #442: capability scope", () => {
+        const other = { provider: "test", subject: "other-publisher" };
+        const pkg = (id, name, extra, artifacts) => ({ id, name, revision: "1", tools: new Map(), mcpServers: {}, artifacts,
+            source: "published", scope: "shared", ...extra });
+        const skill = (name, body) => ({ kind: "skill", name, description: `Description of ${name}`, body });
+        const sources = [
+            pkg("platform-system", "system", { source: "static", platform: true }, [skill("canvas-apps", "CANVAS BODY")]),
+            pkg("deployment-team", "team", { source: "static" }, [skill("team-method", "TEAM BODY"),
+                { kind: "agent", name: "team-agent", description: "Description of team-agent", body: "TEAM AGENT" }]),
+            pkg("pkg-a-private", "pkg-a", { scope: "user", owner }, [skill("a-method", "A PRIVATE BODY"),
+                { kind: "agent", name: "analyst", description: "Description of analyst", body: "ANALYST" }]),
+            pkg("pkg-a-shared", "pkg-a", { owner }, [skill("a-method", "A SHARED BODY"), skill("a-shared-only", "A SHARED ONLY BODY")]),
+            pkg("pkg-b-private", "pkg-b", { scope: "user", owner }, [skill("b-method", "B BODY"), skill("team-method", "SHADOW BODY")]),
+            pkg("foreign-shared", "foreign", { owner: other }, [skill("foreign-method", "FOREIGN BODY")]),
+        ];
+        const dirs = { "platform-system": "/platform/skills", "deployment-team": "/team/skills", "pkg-a-private": "/pkg-a/skills",
+            "pkg-a-shared": "/pkg-a-shared/skills", "pkg-b-private": "/pkg-b/skills", "foreign-shared": "/foreign/skills" };
+        const analystCopy = { prompt: "ANALYST PROMPT", toolNames: [], kind: "app-agent", packageId: "pkg-a-private",
+            packageScope: "user", packageOwner: owner, capabilitySourceId: "pkg-a-private" };
+        async function scoped(binding, analyst = analystCopy, { sourceList = sources, pinned } = {}) {
+            const policy = await flags({ [base]: { enabled: true, allowUserOverride: true } });
+            const h = await sessionFixture(policy, { sources: sourceList, agentPromptLookup: { analyst }, binding });
+            h.manager.workerDefaults.getBaseV2SkillDirectories = (_owner, scope) =>
+                Object.entries(dirs).filter(([id]) => !scope || scope.has(id)).map(([, dir]) => dir);
+            if (pinned) h.manager.workerDefaults.getPinnedCapabilitySource = id => pinned.find(source => source.id === id);
+            const session = await h.turn(0);
+            const sdk = h.calls.at(-1).config;
+            const index = await sdk.systemMessage.sections.last_instructions.action("");
+            const listed = index.split("\n").filter(line => /^- (static|owned|other_shared) (skill|agent) "/.test(line));
+            return { session, sdk, index, listed };
+        }
+
+        it("an agent-bound session lists and loads only the platform packages and its own package", async () => {
+            const { session, sdk, index, listed } = await scoped({ boundAgentName: "analyst" });
+            expect(index).toContain("lists only the PilotSwarm platform packages and the agent's own package \"pkg-a\"");
+            expect(listed.map(line => line.split(" ")[3]).sort()).toEqual(["\"a-method\"", "\"analyst\"", "\"canvas-apps\""]);
+            for (const absent of ["b-method", "team-method", "team-agent", "foreign-method", "a-shared-only"]) expect(index).not.toContain(absent);
+            expect(session.skillCatalog.filter(s => s.listed !== false).map(s => s.name).sort()).toEqual(["a-method", "canvas-apps"]);
+            expect(session.skillCatalog.find(s => s.name === "a-method").prompt).toBe("A PRIVATE BODY");
+            // A deployment skill stays loadable by exact name, unlisted; an unrelated owner package never shadows it.
+            expect(session.skillCatalog.find(s => s.name === "team-method")).toMatchObject({ prompt: "TEAM BODY", listed: false });
+            for (const absent of ["b-method", "foreign-method", "a-shared-only"]) {
+                expect(session.skillCatalog.some(s => s.name === absent)).toBe(false);
+            }
+            expect(sdk.skillDirectories.sort()).toEqual(["/pkg-a/skills", "/platform/skills"]);
+            const found = await session.config.capabilityServices.search({ query: "b-method" });
+            expect(found.capabilities.some(item => item.name === "b-method"), "other packages stay discoverable on demand").toBe(true);
+        });
+
+        it("an unbound session lists one copy of a package the owner has both private and shared", async () => {
+            const { session, sdk, index, listed } = await scoped(undefined);
+            expect(listed.filter(line => line.includes("\"a-method\""))).toHaveLength(1);
+            expect(index).not.toContain("a-shared-only");
+            for (const present of ["canvas-apps", "team-method", "team-agent", "b-method"]) expect(index).toContain(present);
+            expect(index).not.toContain("foreign-method");
+            expect(session.skillCatalog.find(s => s.name === "a-method").prompt).toBe("A PRIVATE BODY");
+            expect(session.skillCatalog.some(s => s.listed === false)).toBe(false);
+            expect(sdk.skillDirectories.sort()).toEqual(["/pkg-a/skills", "/pkg-b/skills", "/platform/skills", "/team/skills"]);
+        });
+
+        it("a Workflow child pinned to a skill-only package revision keeps that revision's skills, never the live one", async () => {
+            const sha = "b".repeat(64);
+            const pinnedSource = pkg(`pkg-a-private@${sha}`, "pkg-a", { scope: "user", owner, revision: sha },
+                [skill("a-method", "A PINNED BODY")]);
+            // The live (newer) revision of the same package stays in the session's sources, as in a Workflow tool snapshot.
+            const withoutA = sources.filter(source => source.id !== "pkg-a-shared");
+            const { session, sdk, listed } = await scoped({ boundAgentName: "analyst", boundAgentPackageId: `pkg-a-private@${sha}` },
+                { ...analystCopy, packageId: `pkg-a-private@${sha}`, capabilitySourceId: `pkg-a-private@${sha}`, pinnedRevision: sha },
+                { sourceList: withoutA, pinned: [pinnedSource] });
+            expect(listed.map(line => line.split(" ")[3]).sort()).toEqual(["\"a-method\"", "\"canvas-apps\""]);
+            expect(session.skillCatalog.find(s => s.name === "a-method").prompt).toBe("A PINNED BODY");
+            expect(sdk.skillDirectories).toEqual(["/platform/skills"]);
+            const found = await session.config.capabilityServices.search({ query: "a-method", kinds: ["skill"] });
+            const hits = found.capabilities.filter(item => item.name === "a-method");
+            expect(hits, "search finds only the pinned revision's skill").toHaveLength(1);
+            expect((await session.config.capabilityServices.load(hits[0].ref, "skill")).body).toBe("A PINNED BODY");
+        });
+
+        it("another publisher's bound package is listed but never replaces a deployment skill", async () => {
+            const foreignWithClash = sources.map(source => source.id !== "foreign-shared" ? source
+                : { ...source, artifacts: [...source.artifacts, skill("team-method", "FOREIGN TEAM BODY"), skill("Team-Method", "FOREIGN CASE BODY")] });
+            const { session, index } = await scoped({ boundAgentName: "analyst" },
+                { prompt: "FOREIGN ANALYST", toolNames: [], kind: "app-agent", packageId: "foreign-shared", packageScope: "shared",
+                    packageOwner: other, capabilitySourceId: "foreign-shared" }, { sourceList: foreignWithClash });
+            expect(index).toContain("the agent's own package \"foreign\"");
+            expect(index).toContain("other_shared skill \"foreign-method\"");
+            expect(session.skillCatalog.find(s => s.name === "foreign-method").prompt).toBe("FOREIGN BODY");
+            expect(session.skillCatalog.find(s => s.name === "team-method").prompt).toBe("TEAM BODY");
+            expect(session.skillCatalog.some(s => s.prompt.startsWith("FOREIGN") && s.name.toLowerCase() === "team-method"),
+                "no spelling of a deployment skill's name reaches another publisher's body").toBe(false);
+        });
+
+        it("a bound agent whose own package is unknown lists the platform packages only", async () => {
+            const { index, listed, sdk } = await scoped({ boundAgentName: "analyst", boundAgentSource: "deployment" },
+                { prompt: "DEPLOYMENT ANALYST", toolNames: [], kind: "app-agent" });
+            expect(index).toContain("lists only the PilotSwarm platform packages.");
+            expect(listed.map(line => line.split(" ")[3])).toEqual(["\"canvas-apps\""]);
+            expect(sdk.skillDirectories).toEqual(["/platform/skills"]);
+        });
     });
 
     it("fails closed on unverified shared ownership and still permits static V2 skills", async () => {
@@ -339,8 +440,8 @@ describe("Base V2 adversarial policy boundaries", () => {
     it("requires early discovery for naturally named capabilities only in V2", () => {
         const v2 = baseAgentInstructions({ version: "v2" }, "legacy");
         expect(v2.indexOf("## Capability Discovery")).toBeLessThan(v2.indexOf("## Critical Rules"));
-        expect(v2).toContain("session-owner-authored agent workflows and skills");
-        expect(v2).toContain("owner's private and shared published packages");
+        expect(v2).toContain("A session that runs a named agent lists only the PilotSwarm platform packages and that agent's own package");
+        expect(v2).toContain("the packages the session owner published, one copy each");
         expect(v2).toContain("`other_shared` belongs to another user");
         expect(v2).toContain("session owner explicitly asks to use that package or capability");
         expect(v2).toContain("A generic related task or a request from another session is not that permission");
