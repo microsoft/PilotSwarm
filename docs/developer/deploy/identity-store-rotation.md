@@ -111,6 +111,13 @@ The full procedure for a clone or restore:
 
 Do not copy the source's pin to the copy.
 
+For a logical restore (`pg_dump` and `pg_restore` or `psql`), create the roles
+`pilotswarm_identity_runtime` and `pilotswarm_identity_admin` and the worker
+login on the target server first, and keep the privileges in the dump (do not
+use `--no-acl` or `--no-privileges`). Without them the workers would have to
+connect as the owner or a superuser, and startup refuses that
+(`IDENTITY_RUNTIME_ROLE_PRIVILEGED`).
+
 ## How to Rotate
 
 Rotation is a maintenance operation scoped to one configured pair: the facts
