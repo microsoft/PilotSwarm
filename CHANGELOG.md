@@ -6,11 +6,15 @@
 
 When a Copilot runtime exits, for example after an out-of-memory kill, the
 worker now kills its sessions' tool shells, sync or background, and the
-daemons left in those shells' session or process group (#385). Before, they
-kept running beside the retry, because no runtime was left to cancel them.
-The worker lists each session's shells while the runtime runs, and kills the
-ones still running at the last listing. Not covered: a shell started just
-before the exit, and a daemon whose shell had already ended. POSIX only.
+daemons left in a shell's own process session or group, when that session or
+group could be bound (#385). Before, they kept running beside the retry,
+because no runtime was left to cancel them. The worker lists each session's
+shells while the runtime runs, and kills the ones still running at the last
+listing. A kill counts as done only when every process it had to check was
+signalled or proven gone; otherwise the session's next teardown tries again,
+or the worker logs a warning when it no longer holds the session. Not covered:
+a shell started just before the exit, and a daemon whose shell had already
+ended. POSIX only.
 
 ## 0.8.22 — 2026-12-01
 

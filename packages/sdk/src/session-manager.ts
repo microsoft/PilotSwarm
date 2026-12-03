@@ -234,13 +234,28 @@ function isMissingDehydrateSnapshotError(error: unknown): boolean {
     return /Session state directory not ready during dehydrate/i.test(message);
 }
 
-/** Issue 385: what a runtime exit did to a session's listed shells, for its trace. */
-function describeLostRuntimeShells(shells: LostRuntimeShells): string {
+/**
+ * Issue 385: what a runtime exit did to a session's listed shells, for its trace. `retained`: the manager still holds
+ * the handle, so a shell whose kill was not confirmed is tried again at its next teardown; otherwise it is not.
+ */
+function describeLostRuntimeShells(shells: LostRuntimeShells, retained: boolean): string {
+    const left = retained ? "kept for the next teardown" : "not retried";
+    if (shells.error !== undefined) {
+        return `background shells not ended: ${normalizeError(shells.error).message}; ${shells.tracked} listed shell(s) ${left}`;
+    }
+    if (shells.tracked === 0 && !shells.stale) {
+        return shells.listed ? "no background shell was running at its last shell listing" : "no shell listing finished while it ran";
+    }
     let text = `ended ${shells.ended} of ${shells.tracked} listed background shell(s)`;
     if (shells.unbound > 0) text += `, ${shells.unbound} unbound`;
-    if (shells.unconfirmed > 0) text += `, ${shells.unconfirmed} unconfirmed (kept for the next teardown)`;
+    if (shells.unconfirmed > 0) text += `, ${shells.unconfirmed} unconfirmed (${left})`;
     if (shells.stale) text += "; the last shell list had failed or not finished";
     return text;
+}
+
+/** Issue 385: a shell the exit may have left running, or one it may have missed, is a warning. */
+function lostRuntimeShellsLevel(shells: LostRuntimeShells): "info" | "warn" {
+    return shells.unconfirmed > 0 || shells.stale || shells.error !== undefined ? "warn" : "info";
 }
 
 /**
@@ -2069,9 +2084,13 @@ export class SessionManager {
     private _bindRuntimeWatch(managed: ManagedSession, client: CopilotClient): void {
         const sessionId = managed.sessionId;
         managed.bindRuntimeWatch(this.runtimeMonitor.watch(client), (shells, exit) => {
-            if (shells.tracked === 0 && !shells.stale) return;
-            emitSessionManagerTrace(sessionId, `Copilot runtime ${exit.requested ? "stopped" : "exited"}: ${describeLostRuntimeShells(shells)}`,
-                { level: shells.unconfirmed > 0 || shells.stale ? "warn" : "info" });
+            // A requested stop of a runtime that never listed a shell has nothing to report.
+            if (shells.tracked === 0 && !shells.stale && shells.error === undefined && !shells.listed && exit.requested) return;
+            // Review V-3: only a handle the manager still holds has a next teardown to retry its shells.
+            const retained = this.sessions.get(sessionId) === managed;
+            emitSessionManagerTrace(sessionId,
+                `Copilot runtime ${exit.requested ? "stopped" : "exited"}: ${describeLostRuntimeShells(shells, retained)}`,
+                { level: lostRuntimeShellsLevel(shells) });
         });
         this.runtimeClients.set(managed, client);
     }
@@ -4205,16 +4224,20 @@ export class SessionManager {
      */
     private _killShellsOfLostRuntime(sessionId: string, managed: ManagedSession): number {
         if (typeof managed.killShellsOfLostRuntime !== "function") return 0;
+        // The teardown drops the handle, so a shell this kill does not confirm is not tried again (review V-3).
         try {
             const shells = managed.killShellsOfLostRuntime();
             if (!shells) return 0;
             if (shells.tracked > 0) {
-                emitSessionManagerTrace(sessionId, `after its Copilot runtime exited: ${describeLostRuntimeShells(shells)}`,
-                    { level: shells.unconfirmed > 0 ? "warn" : "info" });
+                emitSessionManagerTrace(sessionId, `after its Copilot runtime exited: ${describeLostRuntimeShells(shells, false)}`,
+                    { level: lostRuntimeShellsLevel(shells) });
             }
             return shells.ended;
         } catch (error: unknown) {
-            emitSessionManagerTrace(sessionId, `background shells not ended after its Copilot runtime exited: ${normalizeError(error).message}`, { level: "warn" });
+            const listed = typeof managed.listedShells === "function" ? managed.listedShells().length : 0;
+            emitSessionManagerTrace(sessionId, `after its Copilot runtime exited: ${describeLostRuntimeShells({
+                tracked: listed, ended: 0, unbound: 0, unconfirmed: listed, stale: false, listed: true, error,
+            }, false)}`, { level: "warn" });
             return 0;
         }
     }

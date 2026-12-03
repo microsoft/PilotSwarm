@@ -27,9 +27,9 @@ const T = 1_700_000_000_000;
  * the shell the task reports with a child, and a daemon the shell started
  * that left its tree (re-parented to PID 1) and leads a group of its own.
  */
-function cliLayout({ selfPid = 1000, platform = "linux", now } = {}) {
+function cliLayout({ selfPid = 1000, platform = "linux", now, ...modes } = {}) {
     return fakeProcessHost({
-        platform, selfPid, now,
+        platform, selfPid, now, ...modes,
         processes: [
             { pid: selfPid, ppid: selfPid === 1 ? 0 : 1, pgid: selfPid, sid: selfPid, start: T - 60_000 },
             { pid: 100, ppid: selfPid, pgid: selfPid, sid: selfPid, start: T - 30_000 },
@@ -112,6 +112,120 @@ test("a listed shell's kill is confirmed only when every read and signal it need
     const lateBound = bindShellProcess(201, T, { host: late });
     assert.deepEqual(killListedShellsEach([{ pid: 201, ...lateBound }], { host: late, deadline: 5 }), [{ killed: false, confirmed: false }]);
     assert.deepEqual([...unreadable.kills, ...late.kills], []);
+});
+
+test("#385 (review V-2): a process signalled once is not signalled again while its exit completes, and the kill is confirmed", () => {
+    const host = cliLayout({ lingerOnKill: true });
+    const { identity, scope } = bindShellProcess(201, T, { host });
+    assert.ok(scope);
+    assert.deepEqual(killListedShellsEach([{ pid: 201, identity, scope }], { host }), [{ killed: true, confirmed: true }]);
+    for (const pid of [200, 201, 210, 202]) {
+        assert.equal(host.kills.filter((target) => target === pid).length, 1, `${pid} is signalled by itself once`);
+    }
+    host.reap();
+    assert.deepEqual(pids(host), [100, 1000]);
+});
+
+test("#385 (review V-2): a kill is not confirmed when a process it had to check could not be read or signalled", () => {
+    // A child whose row cannot be read now: it may still run.
+    const unread = cliLayout({ unknownReads: [210] });
+    const bound = bindShellProcess(201, T, { host: unread });
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...bound }], { host: unread }), [{ killed: true, confirmed: false }]);
+    assert.ok(unread.kills.includes(201));
+
+    // A shell whose start can no longer be read is not signalled, and its kill is not confirmed.
+    const undated = cliLayout();
+    const { identity } = bindShellProcess(201, T, { host: undated });
+    undated.table.get(201).start = Number.NaN;
+    assert.deepEqual(killListedShellsEach([{ pid: 201, identity }], { host: undated }), [{ killed: false, confirmed: false }]);
+    assert.deepEqual(undated.kills, []);
+
+    // A signal that fails (EPERM) leaves the process; the other targets are still killed.
+    const denied = cliLayout({ killError: [[210, "EPERM"]] });
+    const deniedBound = bindShellProcess(201, T, { host: denied });
+    assert.deepEqual(killListedShellsEach([{ pid: 201, identity: deniedBound.identity }], { host: denied }), [{ killed: true, confirmed: false }]);
+    assert.deepEqual(denied.kills, [201]);
+    assert.equal(denied.table.has(210), true);
+
+    // A scope leader that cannot be read: nothing in the scope is signalled.
+    const leader = cliLayout({ unknownReads: [200] });
+    const leaderBound = bindShellProcess(201, T, { host: leader });
+    assert.ok(leaderBound.scope);
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...leaderBound }], { host: leader }), [{ killed: true, confirmed: false }]);
+    assert.deepEqual(leader.kills, [201, 210], "the tree is killed by identity; the scope is left");
+    assert.equal(leader.table.has(202), true);
+});
+
+test("#385 (review V-2): a partial process table still binds and kills, but does not confirm; a hidden process is not found", () => {
+    // An unrelated process whose row cannot be read.
+    const partial = cliLayout({ unknown: [555] });
+    partial.add({ pid: 555, ppid: 1, start: T });
+    const bound = bindShellProcess(201, T, { host: partial });
+    assert.ok(bound.identity && bound.scope, "the shell is bound from the rows that could be read");
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...bound }], { host: partial }), [{ killed: true, confirmed: false }]);
+    assert.deepEqual(pids(partial), [100, 555, 1000], "every readable target was killed");
+
+    // An unrelated process this one may not read (a /proc that hides it).
+    const hidden = cliLayout({ hidden: [555] });
+    hidden.add({ pid: 555, ppid: 1, start: T });
+    const hiddenBound = bindShellProcess(201, T, { host: hidden });
+    assert.ok(hiddenBound.identity && hiddenBound.scope);
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...hiddenBound }], { host: hidden }), [{ killed: true, confirmed: true }]);
+    assert.deepEqual(pids(hidden), [100, 555, 1000]);
+});
+
+test("#385 (review V-2): a group signal proves nothing about one member: the fresh sweep reaches every member, or the kill is not confirmed", () => {
+    // A member of the group whose signal fails: the group signal still succeeds for the others.
+    const spared = cliLayout({ killError: [[203, "EPERM"]] });
+    spared.add({ pid: 203, ppid: 200, pgid: 200, sid: 200, start: T + 10 });
+    const sparedBound = bindShellProcess(201, T, { host: spared });
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...sparedBound }], { host: spared }), [{ killed: true, confirmed: false }]);
+    assert.ok(spared.kills.includes(-200));
+    assert.equal(spared.table.has(203), true);
+
+    // A member that moves to another group of the session between the table read and the group signal.
+    const moved = cliLayout();
+    moved.add({ pid: 203, ppid: 200, pgid: 200, sid: 200, start: T + 10 });
+    const movedBound = bindShellProcess(201, T, { host: moved });
+    const kill = moved.kill;
+    moved.kill = (target, signal) => {
+        if (target === -200) moved.table.get(203).pgid = 203;
+        return kill(target, signal);
+    };
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...movedBound }], { host: moved }), [{ killed: true, confirmed: true }]);
+    assert.ok(moved.kills.includes(203), "the sweep after the group signal found it");
+    assert.deepEqual(pids(moved), [100, 1000]);
+
+    // Without session ids (macOS), a group scope is swept member by member too.
+    const group = cliLayout({
+        platform: "darwin", freshReads: false,
+        onKill: (target, h) => { if (target === -200) h.add({ pid: 204, ppid: 1, pgid: 200, start: T + 20 }); },
+    });
+    const groupBound = bindShellProcess(201, T, { host: group });
+    assert.equal(groupBound.scope?.kind, "group");
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...groupBound }], { host: group }), [{ killed: true, confirmed: true }]);
+    assert.ok(group.kills.includes(204), "a member that joined the group as it was signalled");
+    assert.equal(group.table.has(204), false);
+});
+
+test("#385 (review V-2): a scope kill is not confirmed when members keep appearing or a later table read fails", () => {
+    // Every member signalled starts another in the session, in a group of its own.
+    let next = 300;
+    const forking = cliLayout({
+        onKill: (target, h) => { if (target > 0) { h.add({ pid: next, ppid: 1, pgid: next, sid: 200, start: T + next }); next++; } },
+    });
+    const forkingBound = bindShellProcess(201, T, { host: forking });
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...forkingBound }], { host: forking }), [{ killed: true, confirmed: false }]);
+
+    const failing = cliLayout();
+    const failingBound = bindShellProcess(201, T, { host: failing });
+    const snapshot = failing.snapshot;
+    let reads = 0;
+    // The kill's own reads: the trees, the scopes, then the sweep after the group signal.
+    failing.snapshot = () => (++reads <= 2 ? snapshot() : undefined);
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...failingBound }], { host: failing }), [{ killed: true, confirmed: false }]);
+    assert.equal(reads, 3);
+    assert.equal(failing.table.has(202), true, "the daemon the sweep would have reached");
 });
 
 test("a cancel that answers only after the deadline leaves the loop without a signal (review 377 SF-2)", async () => {

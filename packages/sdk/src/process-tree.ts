@@ -25,7 +25,10 @@
  * signal a numeric pid only while it still runs the process that was bound:
  * the same pid and the same start time, exactly as recorded, checked
  * synchronously right before the signal together with the caller's deadline.
- * When the start time cannot be read, nothing is signalled. A killed process
+ * When the start time cannot be read, nothing is signalled. A process this
+ * process may not read (a /proc mounted to hide other users' processes) is
+ * not found. A kill is confirmed only when every process it had to check was
+ * signalled or proven gone. A killed process
  * is reaped by its parent, or by the init process once it is re-parented; in
  * a container whose PID 1 does not reap, it stays a zombie that holds only
  * its pid. On Windows these helpers signal nothing.
@@ -80,7 +83,12 @@ export interface ProcessIdentity {
     start: number;
 }
 
-export type ProcessSnapshot = ReadonlyMap<number, ProcessInfo>;
+/**
+ * The host's process table. `partial` is set when a listed process could not be read, so a kill that used the table
+ * cannot tell that it reached every process; a process hidden from this process is left out without it.
+ */
+export type ProcessTable = Map<number, ProcessInfo> & { partial?: boolean };
+export type ProcessSnapshot = ReadonlyMap<number, ProcessInfo> & { readonly partial?: boolean };
 
 /** The host's process table and signals. Injectable for tests; defaultProcessHost() is the real one. */
 export interface ProcessHost {
@@ -89,8 +97,9 @@ export interface ProcessHost {
     /** True when read() is cheap and current (/proc): each signal re-reads its target first. Otherwise the pass's snapshot stands for it. */
     freshReads: boolean;
     /** Every process, or undefined when the host cannot list them (always on Windows). */
-    snapshot(): Map<number, ProcessInfo> | undefined;
-    read(pid: number): ProcessInfo | undefined;
+    snapshot(): ProcessTable | undefined;
+    /** The process now: its row, undefined when it is gone, null when it cannot be read (it may still run). */
+    read(pid: number): ProcessInfo | undefined | null;
     exists(pid: number): boolean;
     /** A start (ProcessInfo.start) in epoch milliseconds, or undefined when the host cannot tell. */
     startEpochMs(info: ProcessInfo): number | undefined;
@@ -129,12 +138,23 @@ function parseLinuxStat(pid: number, stat: string): ProcessInfo | undefined {
     return { pid, ppid, pgid, sid, zombie: fields[0] === "Z" || fields[0] === "X", start: Number.isFinite(start) ? start : Number.NaN };
 }
 
-function readLinuxProcess(pid: number): ProcessInfo | undefined {
+/** A /proc read: the row, or "gone" (no such process), "hidden" (this process may not read it) or "unknown". */
+function readLinuxStat(pid: number): ProcessInfo | "gone" | "hidden" | "unknown" {
+    let stat: string;
     try {
-        return parseLinuxStat(pid, fs.readFileSync(`/proc/${pid}/stat`, "utf8"));
-    } catch {
-        return undefined;
+        stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    } catch (error: any) {
+        const code = error?.code;
+        if (code === "ENOENT" || code === "ESRCH") return "gone";
+        return code === "EACCES" || code === "EPERM" ? "hidden" : "unknown";
     }
+    return parseLinuxStat(pid, stat) ?? "unknown";
+}
+
+function readLinuxProcess(pid: number): ProcessInfo | undefined | null {
+    const read = readLinuxStat(pid);
+    if (read === "gone") return undefined;
+    return typeof read === "string" ? null : read;
 }
 
 const PS_FIELDS = "pid=,ppid=,pgid=,stat=,lstart=";
@@ -149,11 +169,12 @@ function parsePsLine(line: string): ProcessInfo | undefined {
     return { pid, ppid, pgid, zombie: parts[3].startsWith("Z"), start: Number.isFinite(start) ? start : Number.NaN };
 }
 
+/** `ps` output; "" when ps exits 1 having listed nothing (for `-p`: no such process); undefined when ps failed. */
 function runPs(args: string[]): string | undefined {
     try {
         return execFileSync("ps", args, { encoding: "utf8", timeout: 5_000, env: { ...process.env, LC_ALL: "C" } });
-    } catch {
-        return undefined;
+    } catch (error: any) {
+        return error?.status === 1 && !String(error?.stdout ?? "").trim() ? "" : undefined;
     }
 }
 
@@ -170,11 +191,12 @@ const linuxHost: ProcessHost = {
         } catch {
             return undefined;
         }
-        const table = new Map<number, ProcessInfo>();
+        const table: ProcessTable = new Map();
         for (const entry of entries) {
             if (!/^\d+$/.test(entry)) continue;
-            const info = readLinuxProcess(Number(entry));
-            if (info) table.set(info.pid, info);
+            const info = readLinuxStat(Number(entry));
+            if (info === "unknown") table.partial = true;
+            else if (typeof info !== "string") table.set(info.pid, info);
         }
         return table;
     },
@@ -195,17 +217,20 @@ const psHost: ProcessHost = {
     freshReads: false,
     snapshot() {
         const out = runPs(["-A", "-o", PS_FIELDS]);
-        if (out === undefined) return undefined;
-        const table = new Map<number, ProcessInfo>();
+        if (!out?.trim()) return undefined;
+        const table: ProcessTable = new Map();
         for (const line of out.split("\n")) {
+            if (!line.trim()) continue;
             const info = parsePsLine(line);
             if (info) table.set(info.pid, info);
+            else table.partial = true;
         }
         return table;
     },
     read(pid) {
         const out = runPs(["-o", PS_FIELDS, "-p", String(pid)]);
-        return out === undefined ? undefined : parsePsLine(out);
+        if (out === undefined) return null;
+        return out.trim() ? parsePsLine(out) ?? null : undefined;
     },
     exists: processAlive,
     startEpochMs: (info) => (Number.isFinite(info.start) ? info.start : undefined),
@@ -218,7 +243,7 @@ const windowsHost: ProcessHost = {
     get selfPid() { return process.pid; },
     freshReads: false,
     snapshot: () => undefined,
-    read: () => undefined,
+    read: () => null,
     exists: processAlive,
     startEpochMs: () => undefined,
     kill: signalOf,
@@ -234,7 +259,7 @@ export function defaultProcessHost(): ProcessHost {
 /** One process as the host lists it now, or undefined when it is gone or the host cannot tell (always on Windows). */
 export function readProcess(pid: number, host: ProcessHost = defaultProcessHost()): ProcessInfo | undefined {
     if (!Number.isInteger(pid) || pid <= 0) return undefined;
-    return host.read(pid);
+    return host.read(pid) ?? undefined;
 }
 
 /**
@@ -301,30 +326,49 @@ function startedByTask(host: ProcessHost, info: ProcessInfo, startedAt: unknown)
 }
 
 /**
+ * What signalProcess did. "skipped": nothing to signal, as the process is gone, ended, now another process, outside
+ * the caller's scope, or already signalled by this kill. "failed": the process may still run, because its start or its
+ * row could not be read, the deadline passed, or the signal failed.
+ */
+type SignalResult = "signalled" | "skipped" | "failed";
+
+/**
  * SIGKILL `pid` only if it still runs the process recorded as `start` (and `belongs` to the caller's scope), and only
  * before `deadline`. Everything between the check and the signal is synchronous, so a caller that gave up (its deadline
  * passed) never signals, and a pid cannot change hands between the check and the kill except by an exit in that instant.
+ * `signalled` holds the processes (pid:start) this kill signalled one by one; they are not signalled again.
  */
 function signalProcess(
     host: ProcessHost, pid: number, start: number, deadline: number, snapshot: ProcessSnapshot | undefined,
-    belongs?: (info: ProcessInfo) => boolean,
-): boolean {
-    if (!signallable(host, pid) || !Number.isFinite(start)) return false;
+    belongs?: (info: ProcessInfo) => boolean, signalled?: Set<string>,
+): SignalResult {
+    if (!signallable(host, pid)) return "skipped";
+    if (!Number.isFinite(start)) return "failed";
+    const key = `${pid}:${start}`;
+    if (signalled?.has(key)) return "skipped";
     const info = host.freshReads ? host.read(pid) : snapshot?.get(pid);
-    if (!info || info.zombie || info.start !== start || (belongs && !belongs(info))) return false;
-    if (!(host.now() < deadline)) return false;
+    if (info === null || (info && !Number.isFinite(info.start))) return "failed";
+    if (!info || info.zombie || info.start !== start || (belongs && !belongs(info))) return "skipped";
+    if (!(host.now() < deadline)) return "failed";
     try {
         host.kill(pid, "SIGKILL");
-        return true;
-    } catch {
-        return false;
+    } catch (error: any) {
+        return error?.code === "ESRCH" ? "skipped" : "failed";
     }
+    signalled?.add(key);
+    return "signalled";
 }
 
 export interface KillOptions {
     /** Absolute time (ms, host.now()) after which nothing is signalled. */
     deadline?: number;
     host?: ProcessHost;
+}
+
+/** Whether a kill signalled anything, and whether every process it had to check was signalled or proven gone. */
+interface KillResult {
+    killed: boolean;
+    complete: boolean;
 }
 
 /**
@@ -338,12 +382,22 @@ export interface KillOptions {
  * reaped). Signals nothing on Windows.
  */
 export function killProcessTree(pid: unknown, opts: KillOptions & { identity?: ProcessIdentity; snapshot?: ProcessSnapshot } = {}): boolean {
+    return killTree(pid, opts).killed;
+}
+
+/** killProcessTree, also telling whether the kill is complete: not when the table was partial or a target failed. */
+function killTree(
+    pid: unknown, opts: KillOptions & { identity?: ProcessIdentity; snapshot?: ProcessSnapshot; signalled?: Set<string> },
+): KillResult {
     const host = opts.host ?? defaultProcessHost();
-    if (!signallable(host, pid)) return false;
+    if (!signallable(host, pid)) return { killed: false, complete: true };
     const snapshot = opts.snapshot ?? host.snapshot();
-    const root = snapshot?.get(pid);
-    if (!snapshot || !root || root.zombie) return false;
-    if (opts.identity && (opts.identity.pid !== pid || opts.identity.start !== root.start)) return false;
+    if (!snapshot) return { killed: false, complete: false };
+    const root = snapshot.get(pid);
+    let complete = !snapshot.partial;
+    if (!root || root.zombie) return { killed: false, complete };
+    if (!Number.isFinite(root.start)) complete = false;
+    if (opts.identity && (opts.identity.pid !== pid || opts.identity.start !== root.start)) return { killed: false, complete };
     const children = new Map<number, ProcessInfo[]>();
     for (const info of snapshot.values()) {
         const list = children.get(info.ppid);
@@ -362,9 +416,11 @@ export function killProcessTree(pid: unknown, opts: KillOptions & { identity?: P
     const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
     let killed = false;
     for (const target of tree) {
-        if (signalProcess(host, target.pid, target.start, deadline, snapshot)) killed = true;
+        const result = signalProcess(host, target.pid, target.start, deadline, snapshot, undefined, opts.signalled);
+        if (result === "signalled") killed = true;
+        else if (result === "failed") complete = false;
     }
-    return killed;
+    return { killed, complete };
 }
 
 /** The session (Linux) or process group (elsewhere) a background shell runs in; see shellProcessScope. */
@@ -424,85 +480,100 @@ export function bindShellProcess(pid: unknown, startedAt: unknown, opts: { host?
 }
 
 /**
- * SIGKILL what is left of each shell's scope (shellProcessScope): its process group, then on Linux every other
- * process of its session, which reaches descendants that moved to a group of their own. An id stays taken while any
- * process of its group or session lives, so a remaining member belongs to the scope that was taken. The one reuse to
- * rule out is a scope that emptied and a new leader that took its id; then nothing is killed, as for a scope without
- * a recorded leader. One process-table read per pass serves every scope. Returns, per scope, whether any process
- * was signalled.
+ * SIGKILL what is left of each shell's scope (shellProcessScope): its process group, then every other process of the
+ * scope one by one (on Linux, every process of its session, which reaches descendants that moved to a group of their
+ * own). An id stays taken while any process of its group or session lives, so a remaining member belongs to the scope
+ * that was taken. The one reuse to rule out is a scope that emptied and a new leader that took its id; then nothing is
+ * killed, as for a scope without a recorded leader. One process-table read per pass serves every scope. Returns, per
+ * scope, whether any process was signalled.
  */
 export function killShellProcessScopes(scopes: ReadonlyArray<ShellProcessScope | undefined>, opts: KillOptions = {}): boolean[] {
     return killScopes(scopes, opts).signalled;
 }
 
 /**
- * killShellProcessScopes, also telling whether every pass it needed ran: `complete` is false when a process-table read
- * failed, the deadline cut the kills short, or members were still being signalled after the last pass.
+ * killShellProcessScopes, also telling per scope whether the kill is complete. Every scope is incomplete when a
+ * process-table read failed or was partial, or the deadline passed. A scope is incomplete when its leader could not be
+ * read, its group signal failed, one of its members could not be signalled, or the last pass still found a new member.
+ * A group signal proves nothing about any one member (it succeeds when any member got it), so each member is then
+ * signalled by itself from a new table read; `signalled` holds the processes this kill already signalled one by one.
  */
-function killScopes(scopes: ReadonlyArray<ShellProcessScope | undefined>, opts: KillOptions): { signalled: boolean[]; complete: boolean } {
+function killScopes(
+    scopes: ReadonlyArray<ShellProcessScope | undefined>, opts: KillOptions & { signalled?: Set<string> },
+): { signalled: boolean[]; complete: boolean[] } {
     const host = opts.host ?? defaultProcessHost();
     const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
     const results = scopes.map(() => false);
-    if (host.platform === "win32") return { signalled: results, complete: true };
+    const complete = scopes.map(() => true);
+    if (host.platform === "win32") return { signalled: results, complete };
+    const incomplete = () => ({ signalled: results, complete: scopes.map(() => false) });
+    const done = opts.signalled ?? new Set<string>();
     const valid = (scope: ShellProcessScope | undefined): scope is ShellProcessScope & { leader: ProcessIdentity } => !!scope
         && signallable(host, scope.id) && !!scope.leader && scope.leader.pid === scope.id && Number.isFinite(scope.leader.start);
-    // The leader now: the recorded one (same start), or gone. A pid that is listed under another start, or that
-    // exists but cannot be read, is another process: skip.
-    const leaderHolds = (scope: ShellProcessScope & { leader: ProcessIdentity }, table: ProcessSnapshot | undefined) => {
-        const leader = host.freshReads ? host.read(scope.id) : table?.get(scope.id);
-        if (leader) return leader.start === scope.leader.start;
-        return !host.exists(scope.id);
+    const keyOf = (kind: ShellProcessScope["kind"], id: number) => `${kind}:${id}`;
+    const member = (scope: ShellProcessScope, info: ProcessInfo) => (scope.kind === "session" ? info.sid === scope.id : info.pgid === scope.id);
+    // The leader now: the recorded one (same start) or gone, so the scope holds. A pid listed under another start is
+    // another process: skip. When that cannot be told (an unreadable row or start, or a pid that exists but is not
+    // listed), skip too and leave the scope incomplete.
+    const holds = (scope: ShellProcessScope & { leader: ProcessIdentity }, i: number, table: ProcessSnapshot) => {
+        const leader = host.freshReads ? host.read(scope.id) : table.get(scope.id);
+        if (leader === null || (leader && !Number.isFinite(leader.start)) || (!leader && host.exists(scope.id))) {
+            complete[i] = false;
+            return false;
+        }
+        return !leader || leader.start === scope.leader.start;
     };
-    // One read serves the group kills and the first session pass. A group is signalled only while it has a live
-    // member, so a scope whose processes all ended (or wait as zombies) counts as not signalled.
+    // A group is signalled only while it has a live member, so a scope whose processes all ended (or wait as zombies)
+    // counts as not signalled.
     let table = host.snapshot();
-    if (!table) return { signalled: results, complete: false };
-    let complete = true;
+    if (!table) return incomplete();
+    let whole = !table.partial;
     const liveGroups = new Set<number>();
     for (const info of table.values()) if (!info.zombie) liveGroups.add(info.pgid);
+    let grouped = false;
     for (let i = 0; i < scopes.length; i++) {
         const scope = scopes[i];
-        if (!valid(scope) || !liveGroups.has(scope.id) || !leaderHolds(scope, table)) continue;
-        if (!(host.now() < deadline)) {
-            complete = false;
-            break;
-        }
+        if (!valid(scope) || !liveGroups.has(scope.id) || !holds(scope, i, table)) continue;
+        if (!(host.now() < deadline)) return incomplete();
         try {
             host.kill(-scope.id, "SIGKILL");
             results[i] = true;
-        } catch { /* no such group */ }
+            grouped = true;
+        } catch (error: any) {
+            if (error?.code !== "ESRCH") complete[i] = false;
+        }
     }
-    const sessions = scopes.flatMap((scope, i) => (valid(scope) && scope.kind === "session" ? [{ scope, i }] : []));
-    // A member may fork while it is listed; its child joins the session, so list again.
-    for (let pass = 0; pass < 3 && sessions.length > 0; pass++) {
-        // Without fresh reads, a member a group kill just ended would still be listed as running.
-        if (pass > 0 || (!host.freshReads && results.some(Boolean))) table = host.snapshot();
-        if (!table) {
-            complete = false;
-            break;
-        }
-        const bySession = new Map<number, ProcessInfo[]>();
-        for (const info of table.values()) {
-            if (info.sid === undefined || info.zombie || !signallable(host, info.pid)) continue;
-            const list = bySession.get(info.sid);
-            if (list) list.push(info);
-            else bySession.set(info.sid, [info]);
-        }
-        let signalled = false;
-        for (const { scope, i } of sessions) {
-            const members = bySession.get(scope.id);
-            if (!members || !leaderHolds(scope, table)) continue;
-            for (const member of members) {
-                if (signalProcess(host, member.pid, member.start, deadline, table, (info) => info.sid === scope.id)) {
-                    results[i] = true;
-                    signalled = true;
-                }
+    const swept = scopes.flatMap((scope, i) => (valid(scope) ? [{ scope, i }] : []));
+    // A member may fork while it is listed, and its child joins the scope, so list again until a pass finds no new one.
+    // After a group signal, list again first: a member that moved to another group of the session was not reached.
+    for (let pass = 0; pass < 3 && swept.length > 0; pass++) {
+        if (pass > 0 || grouped) table = host.snapshot();
+        if (!table) return incomplete();
+        if (table.partial) whole = false;
+        const current = table;
+        const members = new Map<string, ProcessInfo[]>();
+        for (const info of current.values()) {
+            if (info.zombie || !signallable(host, info.pid)) continue;
+            for (const key of info.sid === undefined ? [keyOf("group", info.pgid)] : [keyOf("group", info.pgid), keyOf("session", info.sid)]) {
+                const list = members.get(key);
+                if (list) list.push(info);
+                else members.set(key, [info]);
             }
         }
-        if (!signalled) break;
-        if (pass === 2) complete = false;
+        const found = scopes.map(() => false);
+        for (const { scope, i } of swept) {
+            const list = members.get(keyOf(scope.kind, scope.id));
+            if (!list || !holds(scope, i, current)) continue;
+            for (const info of list) {
+                const result = signalProcess(host, info.pid, info.start, deadline, current, (now) => member(scope, now), done);
+                if (result === "signalled") results[i] = found[i] = true;
+                else if (result === "failed") complete[i] = false;
+            }
+        }
+        if (!found.some(Boolean)) break;
+        if (pass === 2) found.forEach((more, i) => { if (more) complete[i] = false; });
     }
-    if (!(host.now() < deadline)) complete = false;
+    if (!whole || !(host.now() < deadline)) return incomplete();
     return { signalled: results, complete };
 }
 
@@ -524,7 +595,11 @@ export interface ListedShell {
 /** What killListedShellsEach did for one shell: whether a process was left to kill, and whether every check it needed ran. */
 export interface ListedShellKill {
     killed: boolean;
-    /** False when a process-table read failed or the deadline cut the kill short: the shell may still run. */
+    /**
+     * True only when every process the kill had to check was signalled or proven gone. False when a process-table
+     * read failed or was partial, a process could not be read or signalled, members kept appearing, or the deadline
+     * cut the kill short: the shell may still run.
+     */
     confirmed: boolean;
 }
 
@@ -537,24 +612,25 @@ export function killListedShells(shells: ReadonlyArray<ListedShell>, opts: KillO
     return killListedShellsEach(shells, opts).filter((result) => result.killed).length;
 }
 
-/** killListedShells, per shell. */
+/** killListedShells, per shell. A process is signalled one by one at most once per call. */
 export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: KillOptions = {}): ListedShellKill[] {
     const host = opts.host ?? defaultProcessHost();
     if (host.platform === "win32" || shells.length === 0) return shells.map(() => ({ killed: false, confirmed: true }));
     const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
+    const signalled = new Set<string>();
     const shared = shells.some((shell) => shell.identity) ? host.snapshot() : undefined;
-    const trees = shells.map((shell) => {
-        if (!shell.identity) return { killed: false, read: true };
+    const trees = shells.map((shell): KillResult => {
+        if (!shell.identity) return { killed: false, complete: true };
         const snapshot = shared ?? host.snapshot();
-        if (!snapshot) return { killed: false, read: false };
-        return { killed: killProcessTree(shell.pid, { identity: shell.identity, deadline, host, snapshot }), read: true };
+        if (!snapshot) return { killed: false, complete: false };
+        return killTree(shell.pid, { identity: shell.identity, deadline, host, snapshot, signalled });
     });
     const scopes = shells.some((shell) => shell.scope)
-        ? killScopes(shells.map((shell) => shell.scope), { deadline, host })
-        : { signalled: shells.map(() => false), complete: true };
+        ? killScopes(shells.map((shell) => shell.scope), { deadline, host, signalled })
+        : { signalled: shells.map(() => false), complete: shells.map(() => true) };
     const inTime = host.now() < deadline;
     return shells.map((shell, i) => ({
         killed: trees[i].killed || scopes.signalled[i],
-        confirmed: inTime && trees[i].read && (!shell.scope || scopes.complete),
+        confirmed: inTime && trees[i].complete && (!shell.scope || scopes.complete[i]),
     }));
 }

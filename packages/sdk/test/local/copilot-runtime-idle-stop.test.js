@@ -229,8 +229,11 @@ describe("issue 331: idle Copilot runtimes stop and teardown ends tool shells", 
                                 { name: "bash", args: { command: withDaemon(files[2], files[3]), description: "sync", mode: "sync", initial_wait: 120 } },
                             ] };
                         }
-                        // The retry's first model request: every writer has stopped by now.
-                        attempts.push({ stopped: await Promise.all(files.map(stoppedWriting)) });
+                        // The retry's first model request: every writer has stopped by now. Its arrival is recorded
+                        // before the check, which takes a moment.
+                        const attempt = { stopped: null };
+                        attempts.push(attempt);
+                        attempt.stopped = await Promise.all(files.map(stoppedWriting));
                         return { content: "retried" };
                     },
                 }, async ({ client, worker, qualifiedModel }) => {
@@ -245,6 +248,7 @@ describe("issue 331: idle Copilot runtimes stop and teardown ends tool shells", 
                         expect(await waitFor(() => files.every((file) => fs.existsSync(file)), 60_000, 100)).toBe(true);
                         // Both are listed in the middle of the turn, the sync shell too.
                         expect(await waitFor(() => managed.listedShells().length === 2, 30_000, 100)).toBe(true);
+                        expect(await Promise.all(files.map(stoppedWriting)), "every writer still runs before the kill").toEqual([false, false, false, false]);
                         const [oldClient] = pooledClients(manager);
                         process.kill(manager.runtimeMonitor.pid(oldClient), "SIGKILL");
                         // They end within seconds of the kill, at the exit or at the failed turn's teardown, well before the retry (15 s later).

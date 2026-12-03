@@ -498,15 +498,21 @@ last committed snapshot stays authoritative.
 
 At the exit, the worker kills the tool shells (sync or background) of every
 session on that runtime that were still running at the session's last
-listing, with the daemons left in their session or process group (#385).
+listing (#385). It also kills the daemons left in a shell's own process
+session or group, when that session or group could be bound at a listing.
 Shells run in their own session, so they outlive the runtime, and no runtime
 is left to cancel them. The worker lists each session's shells while the
 runtime runs (on `session.background_tasks_changed`), because only then can a
 shell's session be told apart from the runtime's. A list answered after the
-exit binds nothing, and a kill that cannot be checked is retried at the
-session's next teardown. Not covered: a shell started just before the exit,
-and a daemon whose shell had already ended. Ending the whole process tree on
-an exit belongs in the SDK. POSIX only.
+exit, including a teardown's or a shutdown's, binds and cancels nothing. A
+kill counts as done only when every process it had to check was signalled or
+proven gone; otherwise the shell stays listed and is killed again at the
+session's next teardown. A process the worker cannot read (a `/proc` that
+hides it) is not found. Shells on a handle the manager no longer holds
+(invalidated or destroyed before the exit kill ran, or the worker is shutting
+down) are logged as a warning and not retried. Not covered: a shell started
+just before the exit, and a daemon whose shell had already ended. Ending the
+whole process tree on an exit belongs in the SDK. POSIX only.
 
 With a versioned session store, the retry starts a fresh runtime and its
 preamble resumes from the last committed snapshot on whichever worker takes

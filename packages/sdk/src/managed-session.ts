@@ -803,8 +803,10 @@ const SCOPE_REBIND_TRIES = 2;
 /**
  * Issue 385: what happened to a session's listed shells when its runtime exited. `tracked` were listed; `ended` had a
  * process left to kill; `unbound` had neither identity nor scope, so nothing could be signalled; `unconfirmed` could
- * not be checked (a process-table read failed) and are kept for the next teardown; `stale` means the last listing
- * failed or had not finished, so a shell started since may be missing.
+ * not be confirmed ended (a process it had to check could not be read or signalled) and stay listed for the next
+ * teardown; `stale` means the last listing failed or had not finished, so a shell started since may be missing;
+ * `listed` means a listing finished while the runtime ran, so a session with no `tracked` shell had none running at
+ * its last listing. `error` is set when the kill itself threw: what it ended is unknown and every shell stays listed.
  */
 export interface LostRuntimeShells {
     tracked: number;
@@ -812,6 +814,8 @@ export interface LostRuntimeShells {
     unbound: number;
     unconfirmed: number;
     stale: boolean;
+    listed: boolean;
+    error?: unknown;
 }
 
 // The inactivity settle is phrased to match isCopilotConnectionClosedError()
@@ -1147,6 +1151,8 @@ export class ManagedSession {
     private shellListAgain = false;
     /** The last listing failed, so knownShells may miss a shell started since. */
     private shellListFailed = false;
+    /** A listing finished while the runtime ran, so an empty knownShells means no shell was running then. */
+    private shellsListed = false;
     private stopListingShells: (() => void) | null = null;
     private stopWatchingShellsExit: (() => void) | null = null;
     private onLostRuntimeShells: ((shells: LostRuntimeShells, exit: CopilotRuntimeExit) => void) | undefined;
@@ -1971,6 +1977,7 @@ export class ManagedSession {
                     if (!this.listingShells()) return;
                     this.knownShells = shells;
                     this.shellListFailed = false;
+                    this.shellsListed = true;
                 } while (this.shellListAgain);
             } catch {
                 // never rejects
@@ -1983,7 +1990,7 @@ export class ManagedSession {
     /**
      * Issue 385: once this session's runtime has exited, SIGKILL the shells it last listed while the runtime ran, and
      * what is left of their scopes (killListedShellsEach). The CLI that would cancel them is gone. A shell whose kill
-     * could not be checked stays listed for the next teardown. Null while the runtime runs.
+     * could not be confirmed stays listed for the next teardown. Null while the runtime runs.
      */
     killShellsOfLostRuntime(): LostRuntimeShells | null {
         if (!this.runtimeLost) return null;
@@ -1997,17 +2004,27 @@ export class ManagedSession {
             unbound: shells.filter((shell) => !shell.identity && !shell.scope).length,
             unconfirmed: this.knownShells.length,
             stale,
+            listed: this.shellsListed,
         };
     }
 
-    /** Issue 385: the runtime exited (requested or not): end its shells and report once. */
+    /** Issue 385: the runtime exited (requested or not): end its shells and report once, also when the kill threw. */
     private endShellsOfLostRuntime(exit: CopilotRuntimeExit): void {
         this.stopWatchingShellsExit = null;
         let shells: LostRuntimeShells | null;
         try {
             shells = this.killShellsOfLostRuntime();
-        } catch {
-            return;
+        } catch (error) {
+            const kept = this.knownShells;
+            shells = {
+                tracked: kept.length,
+                ended: 0,
+                unbound: kept.filter((shell) => !shell.identity && !shell.scope).length,
+                unconfirmed: kept.length,
+                stale: this.shellListFailed || this.shellListing,
+                listed: this.shellsListed,
+                error,
+            };
         }
         if (!shells) return;
         try { this.onLostRuntimeShells?.(shells, exit); } catch {}
@@ -5628,7 +5645,11 @@ export class ManagedSession {
                 while (!settled && left() > 0) await wait(listing, left());
                 if (!settled) throw new Error("background task cancel passed its deadline");
             }
-            return ((await listing).tasks ?? []).filter(active);
+            const answer = await listing;
+            // Issue 385 (review V-1): a list answered after the runtime exited may name a pid the host gave to another
+            // process; nothing is bound or killed from it. The caller ends the shells listed while the runtime ran.
+            if (this.runtimeLost) throw new Error("the Copilot runtime exited while its tasks were listed");
+            return (answer.tasks ?? []).filter(active);
         };
         // Bound once per task, while its shell runs; a later round reuses the binding.
         const bindings = new Map<string, { pid: number; identity?: ProcessIdentity; scope?: ShellProcessScope }>();
@@ -5717,7 +5738,9 @@ export class ManagedSession {
                 const bound = bindShellProcess(pid, task.startedAt, { host, snapshot });
                 return { pid, startedAt: task.startedAt, identity: bound.identity, scope: bound.scope };
             }
-            if (!rescope(shell) || !snapshot) return shell;
+            if (!rescope(shell)) return shell;
+            // Review V-4: a try counts also when the table could not be read, so the tries stay bounded.
+            if (!snapshot) return { ...shell, scopeTries: (shell.scopeTries ?? 0) + 1 };
             // Only while the pid still runs the process bound first.
             const info = snapshot.get(pid);
             const scope = info && !info.zombie && info.start === shell.identity!.start
