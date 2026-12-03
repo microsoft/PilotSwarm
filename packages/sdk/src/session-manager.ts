@@ -252,15 +252,15 @@ function describeLostRuntimeShells(shells: LostRuntimeShells, retry: LostShellRe
         return shells.listed ? "no background shell was running at its last shell listing" : "no shell listing finished while it ran";
     }
     let text = `ended ${shells.ended} of ${shells.tracked} listed background shell(s)`;
-    if (shells.unbound > 0) text += `, ${shells.unbound} unbound`;
+    if (shells.unbound > 0) text += `, ${shells.unbound} unbound (not signalled)`;
     if (shells.unconfirmed > 0) text += `, ${shells.unconfirmed} unconfirmed (${left})`;
     if (shells.stale) text += "; the last shell list had failed or not finished";
     return text;
 }
 
-/** Issue 385: a shell the exit may have left running, or one it may have missed, is a warning. */
+/** Issue 385: a shell the exit may have left running, or one it may have missed or could not signal, is a warning. */
 function lostRuntimeShellsLevel(shells: LostRuntimeShells): "info" | "warn" {
-    return shells.unconfirmed > 0 || shells.stale || shells.error !== undefined ? "warn" : "info";
+    return shells.unconfirmed > 0 || shells.unbound > 0 || shells.stale || shells.error !== undefined ? "warn" : "info";
 }
 
 /**

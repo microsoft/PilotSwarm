@@ -5686,7 +5686,7 @@ export class ManagedSession {
             await wait(Promise.all(answers), Math.min(cancelWaitMs, left()));
             const answered = [...confirmed];
             const bound = tasks.map((task) => (task.type === "shell" ? bindings.get(String(task.id)) : undefined));
-            const trees = bound.some((binding, i) => !answered[i] && binding?.identity) ? host.snapshot() : undefined;
+            const trees = left() > 0 && bound.some((binding, i) => !answered[i] && binding?.identity) ? host.snapshot(deadline) : undefined;
             const scopes = new Map<number, ShellProcessScope>();
             for (let i = 0; i < tasks.length; i++) {
                 const binding = bound[i];

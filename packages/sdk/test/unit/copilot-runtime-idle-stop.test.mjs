@@ -1124,13 +1124,13 @@ test("#385 (review V-2): a process table with an unreadable row still binds a ne
     assert.deepEqual(s.managed.listedShells(), [], "the teardown confirmed it");
 });
 
-test("#385 (review V-5, V-10): the exit report counts unbound shells, marks a failed listing stale, and tells an empty listing from none", async (t) => {
+test("#385 (review V-5, V-10, F-4): the exit report warns of unbound shells, marks a failed listing stale, and tells an empty listing from none", async (t) => {
     const info = t.mock.method(console, "info", () => {});
     const warn = t.mock.method(console, "warn", () => {});
     const exitTraces = (mock, id) => mock.mock.calls.map((call) => String(call.arguments[0]))
         .filter((line) => line.includes(`session=${id} `) && /Copilot runtime (exited|stopped)/.test(line));
 
-    // One shell ends; another is listed with no start time, so nothing could be bound to it.
+    // One shell ends; another is listed with no start time, so nothing could be bound to it, and it keeps running.
     const clean = await listedShellFixture(t, { id: "clean" });
     clean.host.add({ pid: 540, ppid: 900, start: clean.startedAt - 100 });
     clean.handle.tasks.set("shell-2", { id: "shell-2", type: "shell", status: "running", pid: 540 });
@@ -1138,9 +1138,10 @@ test("#385 (review V-5, V-10): the exit report counts unbound shells, marks a fa
     clean.die();
     clean.fire();
     assert.deepEqual(clean.host.kills.sort(), clean.shellAndDaemon);
-    assert.equal(exitTraces(warn, clean.id).length, 0);
-    assert.equal(exitTraces(info, clean.id).length, 1);
-    assert.match(exitTraces(info, clean.id)[0], /Copilot runtime exited: ended 1 of 2 listed background shell\(s\), 1 unbound$/);
+    assert.equal(clean.host.table.has(540), true);
+    assert.equal(exitTraces(info, clean.id).length, 0);
+    assert.equal(exitTraces(warn, clean.id).length, 1);
+    assert.match(exitTraces(warn, clean.id)[0], /Copilot runtime exited: ended 1 of 2 listed background shell\(s\), 1 unbound \(not signalled\)$/);
 
     // The last listing failed: a shell started since may be missing.
     const stale = await listedShellFixture(t, { id: "stale" });

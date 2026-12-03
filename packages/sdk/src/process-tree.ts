@@ -99,10 +99,13 @@ export interface ProcessHost {
      * whether taskProcessAlive reads a process it has no start time to compare with.
      */
     freshReads: boolean;
-    /** Every process, or undefined when the host cannot list them (always on Windows). */
-    snapshot(): ProcessTable | undefined;
-    /** The process now: its row, undefined when it is gone, null when it cannot be read (it may still run). */
-    read(pid: number): ProcessInfo | undefined | null;
+    /**
+     * Every process, or undefined when the host cannot list them (always on Windows). A host that runs a command to
+     * read (`ps`) gives up at `deadline` (host.now() ms), as when the read fails.
+     */
+    snapshot(deadline?: number): ProcessTable | undefined;
+    /** The process now: its row, undefined when it is gone, null when it cannot be read (it may still run). `deadline` as for snapshot. */
+    read(pid: number, deadline?: number): ProcessInfo | undefined | null;
     exists(pid: number): boolean;
     /** A start (ProcessInfo.start) in epoch milliseconds, or undefined when the host cannot tell. */
     startEpochMs(info: ProcessInfo): number | undefined;
@@ -172,10 +175,18 @@ function parsePsLine(line: string): ProcessInfo | undefined {
     return { pid, ppid, pgid, zombie: parts[3].startsWith("Z"), start: Number.isFinite(start) ? start : Number.NaN };
 }
 
-/** `ps` output; "" when ps exits 1 having listed nothing (for `-p`: no such process); undefined when ps failed. */
-function runPs(args: string[]): string | undefined {
+const PS_TIMEOUT_MS = 5_000;
+
+/**
+ * `ps` output; "" when ps exits 1 having listed nothing (for `-p`: no such process); undefined when ps failed, or when
+ * `deadline` (Date.now() ms) passed before or while it ran.
+ */
+function runPs(args: string[], deadline = Number.POSITIVE_INFINITY): string | undefined {
+    const left = deadline - Date.now();
+    if (!(left > 0)) return undefined;
+    const timeout = Math.min(PS_TIMEOUT_MS, Math.ceil(left));
     try {
-        return execFileSync("ps", args, { encoding: "utf8", timeout: 5_000, env: { ...process.env, LC_ALL: "C" } });
+        return execFileSync("ps", args, { encoding: "utf8", timeout, env: { ...process.env, LC_ALL: "C" } });
     } catch (error: any) {
         return error?.status === 1 && !String(error?.stdout ?? "").trim() ? "" : undefined;
     }
@@ -218,8 +229,8 @@ const psHost: ProcessHost = {
     platform: process.platform,
     get selfPid() { return process.pid; },
     freshReads: false,
-    snapshot() {
-        const out = runPs(["-A", "-o", PS_FIELDS]);
+    snapshot(deadline) {
+        const out = runPs(["-A", "-o", PS_FIELDS], deadline);
         if (!out?.trim()) return undefined;
         const table: ProcessTable = new Map();
         for (const line of out.split("\n")) {
@@ -230,8 +241,8 @@ const psHost: ProcessHost = {
         }
         return table;
     },
-    read(pid) {
-        const out = runPs(["-o", PS_FIELDS, "-p", String(pid)]);
+    read(pid, deadline) {
+        const out = runPs(["-o", PS_FIELDS, "-p", String(pid)], deadline);
         if (out === undefined) return null;
         return out.trim() ? parsePsLine(out) ?? null : undefined;
     },
@@ -338,9 +349,10 @@ type SignalResult = "signalled" | "skipped" | "failed";
 /**
  * SIGKILL `pid` only if it still runs the process recorded as `start` (and `belongs` to the caller's scope), and only
  * before `deadline`. The process is read again first (/proc, or `ps -p`), not taken from an earlier table, so a pid
- * that changed hands since is skipped. Everything between that read and the signal is synchronous, so a caller that
- * gave up (its deadline passed, also while the read ran) never signals, and a pid cannot change hands between the read
- * and the kill except by an exit in that instant.
+ * that changed hands since is skipped. No read starts once the deadline has passed, and a `ps` read gives up at it.
+ * Everything between that read and the signal is synchronous, so a caller that gave up (its deadline passed, also
+ * while the read ran) never signals, and a pid cannot change hands between the read and the kill except by an exit in
+ * that instant.
  * `signalled` holds the processes (pid:start) this kill signalled one by one; they are not signalled again.
  */
 function signalProcess(
@@ -351,7 +363,8 @@ function signalProcess(
     if (!Number.isFinite(start)) return "failed";
     const key = `${pid}:${start}`;
     if (signalled?.has(key)) return "skipped";
-    const info = host.read(pid);
+    if (!(host.now() < deadline)) return "failed";
+    const info = host.read(pid, deadline);
     if (info === null || (info && !Number.isFinite(info.start))) return "failed";
     if (!info || info.zombie || info.start !== start || (belongs && !belongs(info))) return "skipped";
     if (!(host.now() < deadline)) return "failed";
@@ -396,7 +409,9 @@ function killTree(
 ): KillResult {
     const host = opts.host ?? defaultProcessHost();
     if (!signallable(host, pid)) return { killed: false, complete: true };
-    const snapshot = opts.snapshot ?? host.snapshot();
+    const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
+    if (!opts.snapshot && !(host.now() < deadline)) return { killed: false, complete: false };
+    const snapshot = opts.snapshot ?? host.snapshot(deadline);
     if (!snapshot) return { killed: false, complete: false };
     const root = snapshot.get(pid);
     let complete = !snapshot.partial;
@@ -418,7 +433,6 @@ function killTree(
         for (const child of children.get(current.pid) ?? []) walk(child);
     };
     walk(root);
-    const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
     let killed = false;
     for (const target of tree) {
         const result = signalProcess(host, target.pid, target.start, deadline, undefined, opts.signalled);
@@ -518,10 +532,10 @@ function killScopes(
     const keyOf = (kind: ShellProcessScope["kind"], id: number) => `${kind}:${id}`;
     const member = (scope: ShellProcessScope, info: ProcessInfo) => (scope.kind === "session" ? info.sid === scope.id : info.pgid === scope.id);
     // The leader now, read again (not from the table): the recorded one (same start) or gone, so the scope holds. A pid
-    // under another start is another process: skip. When that cannot be told (an unreadable row or start, or a pid
-    // that exists but cannot be found), skip too and leave the scope incomplete.
+    // under another start is another process: skip. When that cannot be told (an unreadable row or start, a pid that
+    // exists but cannot be found, or a deadline that passed before the read), skip too and leave the scope incomplete.
     const holds = (scope: ShellProcessScope & { leader: ProcessIdentity }, i: number) => {
-        const leader = host.read(scope.id);
+        const leader = host.now() < deadline ? host.read(scope.id, deadline) : null;
         if (leader === null || (leader && !Number.isFinite(leader.start)) || (!leader && host.exists(scope.id))) {
             complete[i] = false;
             return false;
@@ -529,8 +543,8 @@ function killScopes(
         return !leader || leader.start === scope.leader.start;
     };
     // A group is signalled only while it has a live member, so a scope whose processes all ended (or wait as zombies)
-    // counts as not signalled.
-    let table = host.snapshot();
+    // counts as not signalled. No table read starts once the deadline has passed.
+    let table = host.now() < deadline ? host.snapshot(deadline) : undefined;
     if (!table) return incomplete();
     let whole = !table.partial;
     const liveGroups = new Set<number>();
@@ -552,7 +566,7 @@ function killScopes(
     // A member may fork while it is listed, and its child joins the scope, so list again until a pass finds no new one.
     // After a group signal, list again first: a member that moved to another group of the session was not reached.
     for (let pass = 0; pass < 3 && swept.length > 0; pass++) {
-        if (pass > 0 || grouped) table = host.snapshot();
+        if (pass > 0 || grouped) table = host.now() < deadline ? host.snapshot(deadline) : undefined;
         if (!table) return incomplete();
         if (table.partial) whole = false;
         const current = table;
@@ -623,10 +637,11 @@ export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: K
     if (host.platform === "win32" || shells.length === 0) return shells.map(() => ({ killed: false, confirmed: true }));
     const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
     const signalled = new Set<string>();
-    const shared = shells.some((shell) => shell.identity) ? host.snapshot() : undefined;
+    const readTable = () => (host.now() < deadline ? host.snapshot(deadline) : undefined);
+    const shared = shells.some((shell) => shell.identity) ? readTable() : undefined;
     const trees = shells.map((shell): KillResult => {
         if (!shell.identity) return { killed: false, complete: true };
-        const snapshot = shared ?? host.snapshot();
+        const snapshot = shared ?? readTable();
         if (!snapshot) return { killed: false, complete: false };
         return killTree(shell.pid, { identity: shell.identity, deadline, host, snapshot, signalled });
     });

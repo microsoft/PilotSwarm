@@ -83,10 +83,10 @@ test("a raw-pid kill signals only the process bound, by its exact start, and eac
 
 test("nothing is signalled once the caller's deadline has passed, even part way through a kill (review 377 SF-2)", () => {
     let clock = 0;
-    // Each deadline check moves the clock on by 1 ms.
+    // Each deadline check moves the clock on by 1 ms: the table read, then the shell's read and signal take 0-2.
     const host = cliLayout({ now: () => clock++ });
     const { identity, scope } = bindShellProcess(201, T, { host });
-    assert.equal(killProcessTree(201, { identity, host, deadline: 1 }), true);
+    assert.equal(killProcessTree(201, { identity, host, deadline: 3 }), true);
     assert.deepEqual(host.kills, [201], "the child's check came after the deadline");
     assert.equal(host.table.has(210), true);
 
@@ -251,6 +251,39 @@ test("#385 (review F-1): on a host without /proc, each signal and leader check r
     };
     assert.deepEqual(killShellProcessScopes([reusedBound.scope], { host: reused }), [false]);
     assert.deepEqual(reused.kills, [], "neither the new group nor its members are signalled");
+});
+
+test("#385 (review F-1 deadline): once a read takes the rest of the budget, no process or table read starts", () => {
+    // A shell's tree kill whose first read runs past the deadline.
+    const tree = cliLayout({ platform: "darwin", freshReads: false });
+    const bound = bindShellProcess(201, T, { host: tree });
+    const reads = [];
+    const read = tree.read;
+    tree.read = (pid) => { reads.push(pid); tree.setClock(2_000); return read(pid); };
+    const snapshots = tree.snapshots;
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...bound }], { host: tree, deadline: 1_000 }), [{ killed: false, confirmed: false }]);
+    assert.deepEqual(reads, [201], "neither the child nor the scope's leader is read");
+    assert.equal(tree.snapshots, snapshots + 1, "the scope kill reads no table");
+    assert.deepEqual(tree.kills, []);
+
+    // A scope sweep whose member read runs past the deadline: the next scope's leader and member are not read.
+    const group = cliLayout({
+        platform: "darwin", freshReads: false,
+        onKill: (target, h) => {
+            if (target === -200) h.add({ pid: 205, ppid: 1, pgid: 200, start: T + 30 });
+            if (target === -300) h.add({ pid: 305, ppid: 1, pgid: 300, start: T + 30 });
+        },
+    });
+    group.add({ pid: 300, ppid: 100, pgid: 300, start: T - 3 });
+    group.add({ pid: 301, ppid: 300, pgid: 300, start: T - 2 });
+    const scopes = [bindShellProcess(201, T, { host: group }).scope, bindShellProcess(301, T, { host: group }).scope];
+    assert.deepEqual(scopes.map((scope) => scope?.id), [200, 300]);
+    const groupReads = [];
+    const groupRead = group.read;
+    group.read = (pid) => { groupReads.push(pid); if (pid === 205) group.setClock(2_000); return groupRead(pid); };
+    assert.deepEqual(killShellProcessScopes(scopes, { host: group, deadline: 1_000 }), [true, true]);
+    assert.deepEqual(groupReads, [200, 300, 200, 205]);
+    assert.deepEqual(group.kills, [-200, -300], "no member is signalled past the deadline");
 });
 
 test("#385 (review V-2): a scope kill is not confirmed when members keep appearing or a later table read fails", () => {
