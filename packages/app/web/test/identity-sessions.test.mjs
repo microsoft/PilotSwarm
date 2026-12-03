@@ -520,3 +520,51 @@ test("P20 SEC-8: paging past hidden identity rows still reaches every visible ro
     assert.equal(page.hasMore, true);
     assert.deepEqual(page.nextCursor, { updatedAt: rows[7].updatedAt, sessionId: "m4-07" });
 });
+
+// ── WO-DEV-18: the fact store is OFF in identity sessions (MVP) ──
+test("P21 WO-DEV-18: facts REST naming an identity session refuses IDENTITY_FACTS_DISABLED (owner included); others get NOT_FOUND; no store call", async () => {
+    const { runtime, calls } = fixture();
+    runtime.transport.storeFact = async (...a) => { calls.push(["storeFact", ...a]); return { stored: true }; };
+    runtime.transport.deleteFactRecord = async (...a) => { calls.push(["deleteFact", ...a]); return { deleted: true }; };
+    const factsOff = (err) => {
+        assert.equal(err.code, "IDENTITY_FACTS_DISABLED", `expected IDENTITY_FACTS_DISABLED, got ${err.code}: ${err.message}`);
+        assert.equal(err.status, 403);
+        return true;
+    };
+    const ops = (sid) => [
+        ["readFacts", { sessionId: sid }],
+        ["similarFacts", { scopeKey: `session:${sid}:fa` }],
+        ["storeFact", { input: { key: "k", value: 1, sessionId: sid } }],
+        ["storeFact", { input: { key: "k", value: 1, scopeKey: `session:${sid}:k` } }],
+        ["deleteFact", { input: { key: "k", sessionId: sid } }],
+    ];
+    for (const sid of ["ida", "ida-child"]) {
+        for (const [method, params] of ops(sid)) {
+            await assert.rejects(runtime.call(method, params, alice), factsOff, `alice ${method} ${sid}`);
+            await assert.rejects(runtime.call(method, params, bob), notFound, `bob ${method} ${sid}`);
+            await assert.rejects(runtime.call(method, params, admin), notFound, `admin ${method} ${sid}`);
+        }
+    }
+    const touched = calls.filter(([n]) => ["readFacts", "similarFacts", "storeFact", "deleteFact"].includes(n));
+    assert.deepEqual(touched, [], "no identity-scoped facts call reached the store");
+});
+
+test("P22 WO-DEV-18: unscoped facts reads never return an identity session's facts, its owner included", async () => {
+    const { runtime } = fixture();
+    for (const [method, params] of [["readFacts", {}], ["searchFacts", { query: "f" }], ["similarFacts", { scopeKey: "shared:fs" }]]) {
+        for (const caller of [alice, bob, admin]) {
+            const seen = factSessions(await runtime.call(method, params, caller));
+            assert.deepEqual(seen.filter((s) => s === "ida" || s === "ida-child" || s === "idb"), [], `${method}`);
+            assert.ok(seen.includes("m1"), `${method}: managed facts are unchanged`);
+        }
+    }
+});
+
+test("P23 WO-DEV-18: managed-session facts REST is unchanged", async () => {
+    const { runtime, called } = fixture();
+    runtime.transport.storeFact = async () => ({ stored: true });
+    const res = await runtime.call("readFacts", { sessionId: "m1" }, bob);
+    assert.ok(factSessions(res).includes("m1"));
+    assert.deepEqual(await runtime.call("storeFact", { input: { key: "k", value: 1, sessionId: "m1" } }, bob), { stored: true });
+    assert.equal(called("readFacts").length, 1);
+});
