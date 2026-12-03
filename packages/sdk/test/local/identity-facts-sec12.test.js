@@ -39,8 +39,10 @@ const resetRefusal = () => {
     if (typeof identity.__resetIdentityFactsRefusalForTests === "function") identity.__resetIdentityFactsRefusalForTests();
 };
 /** WO-SEC-12: bind a catalog to its facts schema (no-op where the method does not exist yet). */
-const bind = (catalog, factsSchema) => {
+const bind = async (catalog, factsSchema) => {
     if (typeof catalog?.bindIdentityFactsSchema === "function") catalog.bindIdentityFactsSchema(factsSchema);
+    // WO-SEC-14: a catalog created by this process records its store binding (CMS 0108).
+    if (typeof catalog?.establishIdentityStoreBinding === "function") await catalog.establishIdentityStoreBinding();
 };
 
 describe.skipIf(!DATABASE_URL)("WO-SEC-12 monotonic facts identity readiness and full-pair admission (facts migration 0018)", () => {
@@ -81,7 +83,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-12 monotonic facts identity readiness and
         const catalog = await openCatalog(c);
         const store = await openStore(f, c);
         await store.initialize();
-        bind(catalog, f);
+        await bind(catalog, f);
         expect((await readiness(f, c))?.state, "precondition: the pair is ready").toBe("ready");
         const managed = sid(`${tag}-managed`);
         await catalog.createSession(managed, { model: "m", owner: ALICE });

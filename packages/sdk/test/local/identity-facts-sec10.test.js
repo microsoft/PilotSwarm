@@ -136,6 +136,8 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-10 durable facts identity readiness (fact
         await storeB.initialize();
         // WO-SEC-12: identity admission needs catalog X's full pair (client/worker bind it in start()).
         catalogX.bindIdentityFactsSchema(FACTS_SCHEMA);
+        // WO-SEC-14: the catalog was created here, so it records its store binding (CMS 0108).
+        await catalogX.establishIdentityStoreBinding();
         managed = sid("managed");
         await catalogX.createSession(managed, { model: "m", owner: ALICE });
         K.s1 = `${NS}/s1`;

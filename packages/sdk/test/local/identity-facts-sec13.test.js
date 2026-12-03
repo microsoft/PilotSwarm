@@ -41,8 +41,10 @@ const keysOf = (result) => (result?.facts ?? []).map((f) => f.key).sort();
 const resetRefusal = () => {
     if (typeof identity.__resetIdentityFactsRefusalForTests === "function") identity.__resetIdentityFactsRefusalForTests();
 };
-const bind = (catalog, factsSchema) => {
+const bind = async (catalog, factsSchema) => {
     if (typeof catalog?.bindIdentityFactsSchema === "function") catalog.bindIdentityFactsSchema(factsSchema);
+    // WO-SEC-14: a catalog created by this process records its store binding (CMS 0108).
+    if (typeof catalog?.establishIdentityStoreBinding === "function") await catalog.establishIdentityStoreBinding();
 };
 
 describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness and store-owned identity (facts migration 0019)", () => {
@@ -110,7 +112,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness a
         const catalog = await openCatalog(c);
         const store = await openStore(f, c);
         await store.initialize();
-        bind(catalog, f);
+        await bind(catalog, f);
         expect((await readiness(f, c))?.state, "precondition: the pair is ready").toBe("ready");
         const managed = sid(`${tag}-managed`);
         await catalog.createSession(managed, { model: "m", owner: ALICE });
@@ -286,7 +288,7 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness a
         await expectBlocked(p.reads(p.store), p.K, "after a retry");
     }, 60_000);
 
-    it("SEC13-L4 a swapped store id refuses at once; only a fresh catalog after a re-stamping reconcile is admitted", async () => {
+    it("SEC13-L4 a swapped store id refuses at once and stays refused until an owner rotation and a fresh reconcile", async () => {
         const p = await openPair("l4");
         const before = await identity.identityCatalogPair(p.catalog);
         expect(typeof before.storeId, "the catalog's pair carries the store id").toBe("string");
@@ -306,21 +308,30 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-13 epoch-gated facts identity readiness a
             "the old store id no longer admits").toContain(CODE);
         expect(await pairReady(p.f, p.c), "the row's store id differs from the live one").toBe(false);
 
-        // A fresh catalog bound after the swap: refused until a reconcile stamps the new id.
+        // WO-SEC-14: a catalog never adopts a swapped store id (no trust-on-first-use): a fresh
+        // catalog handle and a re-stamping reconcile are both still refused.
         const fresh = await openCatalog(p.c);
-        bind(fresh, p.f);
-        expect((await identity.identityCatalogPair(fresh)).storeId).toBe(newId);
-        expect(await admission(fresh) ?? "", "fresh catalog refused before the re-stamp").toContain(CODE);
+        await bind(fresh, p.f);
+        expect((await identity.identityCatalogPair(fresh)).storeId, "fresh catalog: binding differs from the live id").toBeNull();
+        expect(await admission(fresh) ?? "", "fresh catalog refused").toContain(CODE);
 
         const next = await openStore(p.f, p.c);
         await next.initialize();
         expect((await readiness(p.f, p.c))?.store_id, "the reconcile stamped the new id").toBe(newId);
-        expect(await admission(fresh), "fresh catalog admitted after the re-stamp").toBeNull();
-        expect(await createIdentity(fresh, "l4-fresh"), "identity create on the fresh catalog").toBeNull();
-
-        // The old catalog object stays refused (bind-once): it never re-admits a swapped store.
+        expect(await admission(fresh) ?? "", "fresh catalog still refused after the re-stamp").toContain(CODE);
+        expect(String((await createIdentity(fresh, "l4-fresh"))?.message), "identity create on the fresh catalog").toContain(CODE);
         expect((await identity.identityCatalogPair(p.catalog)).storeId).toBeNull();
         expect(await admission(p.catalog) ?? "").toContain(CODE);
         expect(String((await createIdentity(p.catalog, "l4-old"))?.message), "old catalog refused").toContain(CODE);
+
+        // Only the owner's rotation re-binds the catalog, and a fresh reconcile must stamp its new id.
+        const { rotateIdentityFactsStore } = await import("../../dist/identity-store-rotation.js");
+        const rotated = await rotateIdentityFactsStore({ isAdmin: true }, { pool, factsSchema: p.f });
+        expect(rotated.storeId).not.toBe(newId);
+        expect(await admission(fresh) ?? "", "refused after the rotation until a reconcile").toContain(CODE);
+        await next.initialize();
+        expect((await readiness(p.f, p.c))?.store_id, "the reconcile stamped the rotated id").toBe(rotated.storeId);
+        expect(await admission(fresh), "admitted after rotation + reconcile").toBeNull();
+        expect(await createIdentity(fresh, "l4-rotated"), "identity create after rotation + reconcile").toBeNull();
     }, 60_000);
 });

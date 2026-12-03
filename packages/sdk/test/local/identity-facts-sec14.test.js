@@ -213,7 +213,12 @@ describe.skipIf(!DATABASE_URL)("WO-SEC-14 the facts store identity cannot be cop
             expect(await admission(catalog) ?? "").toContain(COPIED);
             await expectBlocked(p.reads(store), p.K, "copy after a retry");
 
-            // The source is untouched.
+            // The source is untouched. While the copy's store is registered in this process every
+            // identity admission refuses (WO-SEC-11, process-wide fail closed), so close it first.
+            await store.close();
+            resetRefusal();
+            expect((await readiness(pool, p.f, p.c))?.state, "the source stamp is still ready").toBe("ready");
+            expect(await pairReady(pool, p.f, p.c), "the source pair_ready").toBe(true);
             expect(await admission(p.catalog), "the source pair is still admitted").toBeNull();
         } finally {
             await copy.end();

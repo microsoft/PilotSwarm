@@ -128,12 +128,18 @@ function offlineCatalog(query, { initialized = true, bindFacts = true } = {}) {
     return { catalog, calls };
 }
 
-test("SEC13-U6 PgSessionCatalog.identityPairKey reads the store id live each call and binds once", async () => {
+test("SEC13-U6 PgSessionCatalog.identityPairKey reads the store id live each call and compares it with the persisted binding", async () => {
     assert.equal(typeof PgSessionCatalog.prototype.identityPairKey, "function", "identityPairKey exists");
+    // WO-SEC-14: the binding is the catalog's persisted row (CMS 0108), read with the live values.
+    const SRV = "7300000000000000001/16384";
+    const row = (storeId, state = "ok") => ({
+        store_id: storeId, server_identity: SRV, store_state: storeId ? state : "missing",
+        bound_facts_schema: X, bound_store_id: STORE_A, bound_server_identity: SRV,
+    });
 
-    // X then Y: the second (different) live value is refused.
+    // A then B: the second (different) live value is refused.
     const seq = [STORE_A, STORE_B, STORE_A];
-    const swapped = offlineCatalog((sql, _params, n) => ({ rows: [{ store_id: seq[n - 1] ?? null }] }));
+    const swapped = offlineCatalog((sql, _params, n) => ({ rows: [row(seq[n - 1] ?? null)] }));
     const first = await swapped.catalog.identityPairKey();
     assert.equal(first.storeId, STORE_A, "the first live store id");
     assert.equal(first.factsSchema, X);
@@ -141,7 +147,7 @@ test("SEC13-U6 PgSessionCatalog.identityPairKey reads the store id live each cal
     assert.ok(swapped.calls.length >= 1 && swapped.calls.every((sql) => sql.includes(`"${X}".facts_identity_store_id()`)),
         "read over the catalog's own pool from the bound facts schema (quoted)");
     const second = await swapped.catalog.identityPairKey();
-    assert.equal(second.storeId, null, "a different live store id is refused (bind-once)");
+    assert.equal(second.storeId, null, "a live store id different from the binding is refused");
     const third = await swapped.catalog.identityPairKey();
     assert.equal(third.storeId, STORE_A, "the bound value again is admitted (read live)");
     assert.equal(swapped.calls.length, 3, "one live read per call (no cache)");
@@ -149,20 +155,20 @@ test("SEC13-U6 PgSessionCatalog.identityPairKey reads the store id live each cal
     // A failed live read never falls back to the bound value.
     const failing = offlineCatalog((_sql, _params, n) => {
         if (n === 2) throw new Error("connection lost");
-        return { rows: [{ store_id: STORE_A }] };
+        return { rows: [row(STORE_A)] };
     });
     assert.equal((await failing.catalog.identityPairKey()).storeId, STORE_A);
     assert.equal((await failing.catalog.identityPairKey()).storeId, null, "a failed read gives null (no cached value reused)");
     assert.equal(failing.calls.length, 2, "the second call did read");
 
     // A NULL live value (table missing / empty) is null too.
-    const nulls = offlineCatalog(() => ({ rows: [{ store_id: null }] }));
+    const nulls = offlineCatalog(() => ({ rows: [row(null)] }));
     assert.equal((await nulls.catalog.identityPairKey()).storeId, null);
 
     // Not initialized / no facts schema bound: null without a read.
-    const cold = offlineCatalog(() => ({ rows: [{ store_id: STORE_A }] }), { initialized: false });
+    const cold = offlineCatalog(() => ({ rows: [row(STORE_A)] }), { initialized: false });
     assert.equal((await cold.catalog.identityPairKey()).storeId, null);
-    const unbound = offlineCatalog(() => ({ rows: [{ store_id: STORE_A }] }), { bindFacts: false });
+    const unbound = offlineCatalog(() => ({ rows: [row(STORE_A)] }), { bindFacts: false });
     const ub = await unbound.catalog.identityPairKey();
     assert.equal(ub.storeId, null);
     assert.equal(ub.factsSchema, null);
@@ -228,7 +234,8 @@ test("SEC13-U9 PgFactStore.identityReadiness returns the live store id of each c
     assert.ok(!("databaseId" in pair), "identityPair() has no databaseId");
     assert.deepEqual(pair, { factsSchema: X, cmsSchema: N });
     assert.ok(pool.calls.some((c) => /facts_identity_store_id\(\)/.test(c.sql)), "the readiness query reads facts_identity_store_id()");
-    assert.ok(pool.calls.some((c) => /INSERT INTO .*facts_identity_store\b/.test(c.sql)), "initialize ensures the store row");
+    // WO-SEC-14: no trust-on-first-use; only migration 0020 / the owner's rotation writes the store row.
+    assert.ok(!pool.calls.some((c) => /INSERT INTO .*facts_identity_store\b/.test(c.sql)), "initialize never writes the store row");
 
     const a = await store.identityReadiness();
     assert.equal(a.ready, true);
@@ -255,7 +262,7 @@ const PINNED = {
     "0018:identity_facts_monotonic_readiness": "04ce9fd1bff1d9e55ac14700e31f8b379478cdbe4feda9bb934d85ca2dcb5027",
 };
 
-test("SEC13-U7 facts migration 0019 is last; 0015, 0016, 0017 and 0018 are unchanged", () => {
+test("SEC13-U7 facts migration 0019 follows 0018 (0020 follows it); 0015, 0016, 0017 and 0018 are unchanged", () => {
     const list = factsMigrations.FACTS_MIGRATIONS(X);
     for (const [id, sha] of Object.entries(PINNED)) {
         const [version, name] = id.split(":");
@@ -264,9 +271,11 @@ test("SEC13-U7 facts migration 0019 is last; 0015, 0016, 0017 and 0018 are uncha
         assert.equal(m.name, name);
         assert.equal(createHash("sha256").update(m.sql).digest("hex"), sha, `${version} SQL unchanged`);
     }
-    assert.equal(list.at(-1).version, "0019", "the last facts migration is 0019");
-    assert.equal(list.at(-1).name, "identity_facts_store_epoch");
-    assert.equal(list.at(-2).version, "0018", "0019 follows 0018");
+    const i19 = list.findIndex((x) => x.version === "0019");
+    assert.equal(list[i19].name, "identity_facts_store_epoch");
+    assert.equal(list[i19 - 1].version, "0018", "0019 follows 0018");
+    // WO-SEC-14: 0020 (server identity) is the last migration.
+    assert.equal(list.at(-1).version, "0020", "the last facts migration is 0020");
     assert.equal(factsMigrations.IDENTITY_RULE_EPOCH, 19, "IDENTITY_RULE_EPOCH is exported and is 19");
 });
 

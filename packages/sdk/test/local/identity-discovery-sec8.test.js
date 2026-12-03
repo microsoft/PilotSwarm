@@ -45,6 +45,8 @@ describe.skipIf(!DATABASE_URL)("identity sessions SEC-8: no discovery through se
         await factStore.initialize();
         // WO-SEC-12: identity admission needs the catalog's full pair (client/worker bind it in start()).
         catalog.bindIdentityFactsSchema(FACTS_SCHEMA);
+        // WO-SEC-14: the catalog was created here, so it records its store binding (CMS 0108).
+        await catalog.establishIdentityStoreBinding();
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
 
