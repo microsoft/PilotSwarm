@@ -12,6 +12,7 @@ import { SessionManager, packageAgentKey } from "../../dist/session-manager.js";
 import { projectSerializableSessionConfig } from "../../dist/client.js";
 import { workflowToolGrant, readWorkflowToolBinding } from "../../dist/workflow/tool-policy.js";
 import { handleSubAgentAction } from "../../dist/orchestration/agents.js";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const read = name => readFileSync(new URL(`../../src/${name}`, import.meta.url), "utf8");
 const spawn = options => ManagedSession.subAgentToolDefs(options).find(tool => tool.name === "spawn_agent").parameters.properties;
@@ -276,8 +277,8 @@ test("an opened ordinary child executes its pinned foreign handler after republi
         mkdirSync(join(home, config.sessionId), { recursive: true });
         return { disconnect: async () => {} };
     };
-    manager.ensureClient = async () => ({ createSession: async config => open(config),
-        resumeSession: async (_id, config) => open(config), deleteSession: async () => {} });
+    manager.ensureClient = async () => ({ createSession: async config => open(flatSessionOptions(config)),
+        resumeSession: async (id, config) => open(flatSessionOptions(config, id)), deleteSession: async () => {} });
     t.after(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         rmSync(home, { recursive: true, force: true });

@@ -12,6 +12,7 @@ import {
 } from "../../dist/workflow/tools.js";
 import { RESPOND_SESSION_REQUEST_TOOL, RESPOND_SESSION_REQUEST_TOOL_SPEC } from "../../dist/workflow/request-service.js";
 import { COMPLETE_WORKFLOW_NODE_TOOL, COMPLETE_WORKFLOW_NODE_TOOL_SPEC } from "../../dist/workflow/agent-node-service.js";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 // Workflow test mode is hidden unless PILOTSWARM_WORKFLOW_TEST_MODE=on (Workflow Simplified, spec 16). These tests describe
 // the 1.0.83 tools with it on; workflow-test-mode-switch.test.mjs covers it off. Read when a declaration or command is made.
@@ -130,8 +131,8 @@ function managerFixture(t) {
         };
     };
     manager.ensureClient = async () => ({
-        createSession: async config => open("create", config),
-        resumeSession: async (_id, config) => open("resume", config),
+        createSession: async config => open("create", flatSessionOptions(config)),
+        resumeSession: async (id, config) => open("resume", flatSessionOptions(config, id)),
         deleteSession: async () => {},
     });
     t.after(async () => {

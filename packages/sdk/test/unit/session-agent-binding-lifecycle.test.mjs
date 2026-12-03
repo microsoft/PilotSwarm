@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { SessionManager, agentOwnerKey, packageAgentKey } from "../../dist/session-manager.js";
 import { resolveTopLevelAgentConfig } from "../../dist/orchestration/runtime.js";
 import { PilotSwarmClient } from "../../dist/client.js";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const ALICE = { provider: "test", subject: "alice" };
 const BOB = { provider: "test", subject: "bob" };
@@ -57,8 +58,8 @@ function fixture(t, { owner = ALICE, hydrate = false } = {}) {
         return handle;
     };
     manager.ensureClient = async () => ({
-        createSession: async config => open("create", config),
-        resumeSession: async (id, config) => open("resume", config),
+        createSession: async config => open("create", flatSessionOptions(config)),
+        resumeSession: async (id, config) => open("resume", flatSessionOptions(config, id)),
         deleteSession: async () => {},
     });
     function publish({ shared = copy("shared-package", "SHARED INSTRUCTIONS"),

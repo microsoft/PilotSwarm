@@ -22,6 +22,7 @@ import { capabilityRef } from "../../src/capability-catalog.ts";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { FIXTURE_PROVIDER, withScriptedModel } from "../helpers/scripted-workers.js";
 import { turnWorkflowsOn } from "../helpers/workflows-on.js";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const owner = { provider: "test", subject: "parent-context-owner", email: null, displayName: null };
 const CODE = "WORKFLOW_PARENT_CONTEXT_UNAVAILABLE";
@@ -70,8 +71,8 @@ function fixture() {
         opened.push({ config, handle });
         return handle;
     };
-    manager.ensureClient = async () => ({ createSession: async config => open(config),
-        resumeSession: async (_id, config) => open(config), deleteSession: async () => {} });
+    manager.ensureClient = async () => ({ createSession: async config => open(flatSessionOptions(config)),
+        resumeSession: async (id, config) => open(flatSessionOptions(config, id)), deleteSession: async () => {} });
     cleanup.push(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         rmSync(dir, { recursive: true, force: true });

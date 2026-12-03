@@ -1,5 +1,5 @@
-import { defineTool } from "@github/copilot-sdk";
-import type { Tool } from "@github/copilot-sdk";
+import { defineTool } from "@microsoft/copilot-sdk";
+import type { Tool } from "@microsoft/copilot-sdk";
 import type { AccessContext, FactStore } from "./facts-store.js";
 import { isToolOnlyFactKey, normalizeToolOnlyPrefixes } from "./facts-tools.js";
 import type { GraphStore } from "./graph-store.js";

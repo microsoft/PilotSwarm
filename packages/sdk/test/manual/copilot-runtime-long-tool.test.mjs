@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { CopilotClient, RuntimeConnection } from "@github/copilot-sdk";
+import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 
 const hostToolDurationMs = 30 * 60 * 1_000 + 5_000;
 const home = await mkdtemp(join(tmpdir(), "pilotswarm-long-tool-"));
@@ -27,30 +27,35 @@ const server = createServer(async (request, response) => {
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 const client = new CopilotClient({
-    useLoggedInUser: false,
-    env: { ...process.env, COPILOT_HOME: home },
-    logLevel: "error",
-    connection: RuntimeConnection.forStdio(),
+    mode: "coding-agent",
+    github: { useLoggedInUser: false },
+    observability: { logLevel: "error" },
+    runtime: RuntimeConnection.forSpawnedStdio({ env: { ...process.env, COPILOT_HOME: home } }),
 });
 const startedAt = Date.now();
 try {
     const provider = { type: "openai", wireApi: "completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "synthetic-key" };
     const session = await client.createSession({
         model: "fixture-model",
-        provider,
-        onPermissionRequest: () => ({ kind: "approved" }),
-        tools: [{
+        inference: {
+            providers: [{ ...provider, name: "pilotswarm" }],
+            models: [{ provider: "pilotswarm", id: "fixture-model", wireModel: "fixture-model" }],
+            defaultProvider: "pilotswarm",
+        },
+        github: { capi: { enabled: false } },
+        permissions: { onRequest: () => ({ kind: "approved" }) },
+        tools: { definitions: [{
             name: "long_host_tool",
             description: "Wait past the former 30-minute host-tool deadline.",
             parameters: { type: "object", properties: {} },
             handler: async () => { await delay(hostToolDurationMs); return "completed"; },
-        }],
+        }] },
     });
     const result = await session.sendAndWait({ prompt: "Call long_host_tool, then report when it completes." }, hostToolDurationMs + 120_000);
     assert.match(result.data.content, /completed/i);
     assert.ok(Date.now() - startedAt >= hostToolDurationMs);
-    assert.equal((await client.getStatus()).version, "1.0.112");
-    console.log(JSON.stringify({ status: "PASS", runtime: "1.0.112", hostToolDurationMs, elapsedMs: Date.now() - startedAt }));
+    assert.equal((await client.getStatus()).version, "1.0.116");
+    console.log(JSON.stringify({ status: "PASS", runtime: "1.0.116", hostToolDurationMs, elapsedMs: Date.now() - startedAt }));
 } finally {
     await client.stop().catch(() => undefined);
     server.closeAllConnections();

@@ -19,6 +19,7 @@ import { SessionManager } from "../../dist/session-manager.js";
 import { PilotSwarmManagementClient } from "../../dist/management-client.js";
 import { PilotSwarmClient } from "../../dist/client.js";
 import { workflowCapabilities } from "../../dist/workflow/human-commands.js";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const SRC = new URL("../../src/", import.meta.url);
 const read = name => fs.readFileSync(new URL(name, SRC), "utf8");
@@ -43,8 +44,8 @@ function managerFixture(t, { scripts = true } = {}) {
         return { disconnect: async () => {}, rpc: { tasks: { list: async () => ({ tasks: [] }), cancel: async () => ({ cancelled: true }) } } };
     };
     manager.ensureClient = async () => ({
-        createSession: async config => open("create", config),
-        resumeSession: async (_id, config) => open("resume", config),
+        createSession: async config => open("create", flatSessionOptions(config)),
+        resumeSession: async (id, config) => open("resume", flatSessionOptions(config, id)),
         deleteSession: async () => {},
     });
     t.after(async () => {

@@ -12,10 +12,10 @@
  * @internal
  */
 
-import { defineTool } from "@github/copilot-sdk";
+import { defineTool } from "@microsoft/copilot-sdk";
 import type { SessionCatalog } from "./cms.js";
 import type { FactStore } from "./facts-store.js";
-import type { Tool } from "@github/copilot-sdk";
+import type { Tool } from "@microsoft/copilot-sdk";
 import { WORKFLOW_TEST_BENCH_KIND } from "./workflow/test-bench.js";
 import { SWEEPER_ENDED_SESSION_STATES } from "./workflow/store.js";
 

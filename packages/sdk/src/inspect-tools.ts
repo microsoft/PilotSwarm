@@ -37,9 +37,9 @@
  * @internal
  */
 
-import { defineTool } from "@github/copilot-sdk";
+import { defineTool } from "@microsoft/copilot-sdk";
 import { isWorkflowTestBench } from "./workflow/test-bench.js";
-import type { Tool } from "@github/copilot-sdk";
+import type { Tool } from "@microsoft/copilot-sdk";
 import type { SessionCatalog, SessionEvent, SessionRow } from "./cms.js";
 import { computeSessionFootprint, FootprintCache } from "./footprint.js";
 import { isEnhancedFactStore } from "./facts-store.js";

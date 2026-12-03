@@ -118,7 +118,7 @@ interface SessionConfig {
 The `ManagedSession` wraps a `CopilotSession` and provides the interface that the orchestration calls into (via `SessionProxy`).
 
 ```typescript
-import { CopilotClient, CopilotSession, type SessionEvent } from "@github/copilot-sdk";
+import { CopilotClient, CopilotSession, type SessionEvent } from "@microsoft/copilot-sdk";
 import { Pool } from "pg";
 
 interface TurnResult {

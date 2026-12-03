@@ -245,6 +245,16 @@ describe("resolveRepoAdoption", () => {
         assert.ok(result.customAgents.every((a) => a.tools === undefined || a.tools.length > 0), "never []");
     });
 
+    it("accepts a catalog model declaration when the runtime selection id is encoded", () => {
+        const result = resolveRepoAdoption(base({
+            sessionModel: "m_Z3B0LTUuNA",
+            declaredSessionModel: "gpt-5.4",
+            scan: scanOf({ ".github/agents/a.agent.md": "---\nname: a\nmodel: gpt-5.4\n---\nPinned.\n" }),
+        }));
+        assert.deepEqual(result.report.skipped, []);
+        assert.equal(result.customAgents[0].model, "m_Z3B0LTUuNA");
+    });
+
     it("names the repo by its clone folder, even from a subfolder; outside a clone there is no name", () => {
         const inside = resolveRepoAdoption(base({ scan: scanOf({ ".github/agents/a.agent.md": agentFile("a") }) }));
         assert.equal(inside.report.repo, "repo", "attach /ws/a/repo/lib, clone root .. -> repo");

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
+import { byokSessionOptions } from "../../src/copilot-client.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +16,7 @@ import { createNativeCopilotProvider } from "../helpers/native-copilot-provider.
 async function withArtifactScript(artifact, check) {
     const directory = await mkdtemp(join(tmpdir(), "workflow-large-output-"));
     const provider = await createNativeCopilotProvider(() => { throw new Error("Unexpected inference"); });
-    const client = new CopilotClient({ env: { ...process.env, COPILOT_HOME: join(directory, "home") }, logLevel: "error" });
+    const client = new CopilotClient({ mode: "coding-agent", observability: { logLevel: "error" }, runtime: RuntimeConnection.forSpawnedStdio({ env: { ...process.env, COPILOT_HOME: join(directory, "home") } }) });
     const owner = { provider: "test", subject: "large-output-owner" };
     const parentId = randomUUID(), workflowId = randomUUID();
     const config = { model: "fixture:gpt-test", workingDirectory: directory, toolNames: ["read_artifact"] };
@@ -46,7 +47,7 @@ async function withArtifactScript(artifact, check) {
         const written = JSON.parse(await write.handler(artifact, { durableSessionId: workflowId }));
         expect(written.success, JSON.stringify(written)).toBe(true);
         discovery = await client.createSession({
-            model: "gpt-test", provider: { type: "openai", baseUrl: provider.baseUrl, apiKey: "fixture" }, tools: [read],
+            ...byokSessionOptions({ type: "openai", baseUrl: provider.baseUrl, apiKey: "fixture" }, "gpt-test"), tools: { definitions: [read] },
         });
         await discovery.rpc.tools.initializeAndValidate();
         binding = { policy: "node-parent-tools-v1", parentSessionId: parentId, owner, config,

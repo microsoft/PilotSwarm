@@ -1,4 +1,4 @@
-import type { Tool } from "@github/copilot-sdk";
+import type { Tool } from "@microsoft/copilot-sdk";
 
 export const NATIVE_TASK_NAMES = ["swarm-explore", "swarm-task"] as const;
 export type NativeTaskName = typeof NATIVE_TASK_NAMES[number];

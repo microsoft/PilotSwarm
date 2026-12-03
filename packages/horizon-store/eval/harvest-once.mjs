@@ -119,9 +119,8 @@ async function runAgent({ sdk, systemMessage, tools, toolNames, firstPrompt, con
     const session = await sdk.createSession({
         model: MODEL,
         systemMessage: { mode: "replace", content: systemMessage },
-        tools,
-        availableTools: toolNames,
-        onPermissionRequest: () => ({ kind: "approve-for-session", approval: { kind: "custom-tool" } }),
+        tools: { definitions: tools, availableTools: toolNames },
+        permissions: { onRequest: () => ({ kind: "approve-for-session", approval: { kind: "custom-tool" } }) },
     });
 
     let assistantText = "";
@@ -390,8 +389,8 @@ async function main() {
     const { setDbRetryHooks } = await import("../dist/src/index.js");
     setDbRetryHooks({ onRetry: (info) => retries.push(info) });
 
-    const { CopilotClient } = await import("@github/copilot-sdk");
-    const sdk = new CopilotClient({ gitHubToken: GH_TOKEN });
+    const { CopilotClient, RuntimeConnection } = await import("@microsoft/copilot-sdk");
+    const sdk = new CopilotClient({ mode: "coding-agent", github: { token: GH_TOKEN }, runtime: RuntimeConnection.forSpawnedStdio() });
     await sdk.start();
 
     try {

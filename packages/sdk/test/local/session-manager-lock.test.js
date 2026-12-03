@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { SessionLockAcquireTimeoutError, SESSION_LOCK_ACQUIRE_TIMEOUT_CODE, SessionManager } from "../../src/session-manager.ts";
 import { createTempSessionLayout } from "../helpers/temp-session-layout.js";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 class FakeCopilotSession {}
 
@@ -13,12 +14,12 @@ class FakeCopilotClient {
     session = new FakeCopilotSession();
 
     async createSession(config) {
-        this.createCalls.push(config);
+        this.createCalls.push(flatSessionOptions(config));
         return this.session;
     }
 
     async resumeSession(sessionId, config) {
-        this.resumeCalls.push({ sessionId, config });
+        this.resumeCalls.push({ sessionId, config: flatSessionOptions(config, sessionId) });
         if (this.resumeGate) await this.resumeGate;
         return this.session;
     }

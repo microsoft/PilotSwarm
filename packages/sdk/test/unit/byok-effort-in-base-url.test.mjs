@@ -1,7 +1,7 @@
 /**
  * A reasoning effort rides on the provider baseUrl — for `openai-proxy` only.
  *
- * PilotSwarm passes a per-session reasoning effort to `@github/copilot-sdk` as
+ * PilotSwarm passes a per-session reasoning effort to `@microsoft/copilot-sdk` as
  * `config.reasoningEffort`. The SDK spawns the `@github/copilot` binary and
  * THAT child process builds the HTTP request; it only emits `reasoning_effort`
  * for provider `type: github`. For a BYOK provider the field is dropped and the
@@ -94,7 +94,7 @@ test("the model name is never touched", () => {
 // ─── openai-proxy is an OpenAI endpoint on the wire ──────────────
 
 test("the SDK never sees the openai-proxy value", () => {
-    // @github/copilot-sdk's provider union is openai | azure | anthropic. A new
+    // @microsoft/copilot-sdk's provider union is openai | azure | anthropic. A new
     // value leaking into sdkProvider.type would be rejected by the SDK.
     const resolved = registryFor({ type: "openai-proxy", name: "kimi-k3" }).resolve("p:kimi-k3");
     assert.equal(resolved.type, "openai-proxy");        // the declaration survives here

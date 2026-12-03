@@ -286,7 +286,7 @@ export interface ResolvedProvider {
     usesWorkloadIdentity?: boolean;
     toolCatalog?: ToolCatalogCapability;
     /**
-     * Copilot SDK ProviderConfig — passed to SessionConfig.provider.
+     * Copilot SDK provider connection — named and routed by byokSessionOptions.
      * Undefined for type=github (uses githubToken instead).
      *
      * The type here is the SDK's own union, which knows nothing about
@@ -799,7 +799,7 @@ export class ModelProviderRegistry {
  * The path segment that carries a reasoning effort to a stripping proxy.
  *
  * Why the URL, of all places. PilotSwarm takes a per-session reasoning effort
- * and hands it to `@github/copilot-sdk` as `config.reasoningEffort`. The SDK
+ * and hands it to `@microsoft/copilot-sdk` as `config.reasoningEffort`. The SDK
  * spawns the `@github/copilot` binary, and THAT child process builds the HTTP
  * request. It only emits `reasoning_effort` for the Copilot API (provider
  * `type: github`); for every BYOK provider the field is dropped before the

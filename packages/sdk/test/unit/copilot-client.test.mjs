@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ByokRequestCompatibility, createCopilotClient, needsByokRequestCompatibility, textOnlyCopilotSessionOptions } from "../../dist/copilot-client.js";
+import { BYOK_PROVIDER_NAME, ByokRequestCompatibility, byokModelId, byokSessionOptions, capiSessionOptions, catalogModelName, createCopilotClient, needsByokRequestCompatibility, textOnlyCopilotSessionOptions } from "../../dist/copilot-client.js";
 import { ModelProviderRegistry } from "../../dist/model-providers.js";
 import { assertUniqueRuntimeTools, replaceRuntimeToolDeclarations, resolveCopilotContextTier, resolveCopilotReasoningEffort, SessionManager, validateCopilotRuntimeSessionInput } from "../../dist/session-manager.js";
 import { createCopilotProviderServer } from "../helpers/copilot-provider-server.mjs";
@@ -20,13 +20,13 @@ test("the checked-in catalog demonstrates an explicit opt-in without enabling na
 test("auxiliary Copilot sessions are created without runtime tools", () => {
     const first = textOnlyCopilotSessionOptions();
     const second = textOnlyCopilotSessionOptions();
-    assert.deepEqual(first, { availableTools: [] });
-    assert.notEqual(first.availableTools, second.availableTools, "callers get independent option arrays");
+    assert.deepEqual(first, { tools: { availableTools: [] } });
+    assert.notEqual(first.tools.availableTools, second.tools.availableTools, "callers get independent option arrays");
 });
 
 test("explicit overflow opt-in is rejected on incompatible native provider paths", () => {
     for (const provider of [{ type: "github" }, { type: "anthropic" }, { type: "openai", wireApi: "responses" }]) {
-        assert.throws(() => createCopilotClient({ useLoggedInUser: false }, provider, TOOL_CATALOG), /requires an OpenAI-compatible Chat Completions/);
+        assert.throws(() => createCopilotClient({ github: { useLoggedInUser: false } }, provider, TOOL_CATALOG), /requires an OpenAI-compatible Chat Completions/);
     }
 });
 
@@ -55,10 +55,38 @@ test("tool catalog opt-in is validated and stays outside native SDK provider con
     }
 });
 
-test("published dependencies pin the tested SDK and CLI, not just the workspace lock", () => {
+test("published dependencies pin the tested SDK, whose platform packages carry the runtime", () => {
     const { dependencies } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
-    assert.equal(dependencies["@github/copilot-sdk"], "1.0.34");
-    assert.equal(dependencies["@github/copilot"], "1.0.112");
+    assert.equal(dependencies["@microsoft/copilot-sdk"], "2.0.3");
+    assert.equal(dependencies["@github/copilot-sdk"], undefined);
+    assert.equal(dependencies["@github/copilot"], undefined, "SDK 2 never runs the separate CLI package");
+});
+
+test("the runtime always runs in a spawned child process with the caller environment", () => {
+    const env = { PATH: process.env.PATH ?? "", COPILOT_HOME: "/state/home" };
+    const client = createCopilotClient({ github: { useLoggedInUser: false }, runtimeProcess: { env } });
+    assert.equal(client.connectionConfig.kind, "spawned-stdio");
+    assert.equal(client.connectionConfig.env, env);
+    assert.equal(client.options.mode, "coding-agent");
+});
+
+test("a BYOK session routes its model through one registered provider connection with Copilot models off", () => {
+    const provider = { type: "openai", baseUrl: "https://example.invalid/v1", apiKey: "synthetic-key" };
+    const capabilities = { limits: { max_prompt_tokens: 1000 } };
+    const options = byokSessionOptions(provider, "org/model", capabilities);
+    const id = byokModelId("org/model");
+    assert.equal(options.model, id);
+    assert.deepEqual(options.inference.providers, [{ ...provider, name: BYOK_PROVIDER_NAME }]);
+    assert.deepEqual(options.inference.models, [{ provider: BYOK_PROVIDER_NAME, id, wireModel: "org/model", modelId: "org/model", capabilities }]);
+    assert.equal(options.inference.defaultProvider, BYOK_PROVIDER_NAME);
+    assert.deepEqual(options.github, { capi: { enabled: false } });
+    assert.equal(provider.name, undefined, "the caller provider is not mutated");
+    assert.equal(catalogModelName(`${BYOK_PROVIDER_NAME}/${id}`), "org/model", "reported ids map back to the catalog name");
+    byokSessionOptions(provider, "org_model");
+    assert.notEqual(byokModelId("org_model"), id, "models that normalize to the same old id stay distinct");
+    assert.equal(catalogModelName(`${BYOK_PROVIDER_NAME}/${byokModelId("org_model")}`), "org_model");
+    assert.equal(catalogModelName("gpt-5.6-sol"), "gpt-5.6-sol");
+    assert.deepEqual(capiSessionOptions(), { inference: { defaultProvider: null }, github: { capi: { enabled: true } } });
 });
 
 test("runtime tool declarations fail on duplicate names instead of silently discarding one", () => {
@@ -146,18 +174,18 @@ test("strict runtime inputs are rejected before session create", () => {
 test("only opted-in OpenAI/Azure completions clients get catalog adaptation; native transports are untouched", () => {
     for (const provider of [undefined, null, { type: "github" }, { type: "anthropic" }, { type: "openai", wireApi: "responses" }, { type: "azure", wireApi: "responses" }]) {
         assert.equal(needsByokRequestCompatibility(provider), false);
-        const client = createCopilotClient({ useLoggedInUser: false }, provider);
+        const client = createCopilotClient({ github: { useLoggedInUser: false } }, provider);
         assert.equal(client.requestHandler, null);
-        assert.equal(client.connectionConfig.kind, "stdio");
-        assert.throws(() => createCopilotClient({ useLoggedInUser: false }, provider, TOOL_CATALOG), /requires an OpenAI-compatible Chat Completions/);
+        assert.equal(client.connectionConfig.kind, "spawned-stdio");
+        assert.throws(() => createCopilotClient({ github: { useLoggedInUser: false } }, provider, TOOL_CATALOG), /requires an OpenAI-compatible Chat Completions/);
     }
     for (const provider of [{}, { type: "openai" }, { type: "azure" }, { type: "openai", wireApi: "completions" }]) {
         assert.equal(needsByokRequestCompatibility(provider), true);
-        const client = createCopilotClient({ useLoggedInUser: false }, provider);
+        const client = createCopilotClient({ github: { useLoggedInUser: false } }, provider);
         assert.equal(client.requestHandler, null);
-        const adapted = createCopilotClient({ useLoggedInUser: false }, provider, TOOL_CATALOG);
+        const adapted = createCopilotClient({ github: { useLoggedInUser: false } }, provider, TOOL_CATALOG);
         assert.ok(adapted.requestHandler instanceof ByokRequestCompatibility);
-        assert.equal(adapted.connectionConfig.kind, "stdio");
+        assert.equal(adapted.connectionConfig.kind, "spawned-stdio");
     }
 });
 

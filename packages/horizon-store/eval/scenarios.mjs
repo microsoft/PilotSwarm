@@ -129,13 +129,12 @@ async function runAgent({ sdk, systemMessage, tools, toolNames, firstPrompt, con
         systemMessage: { mode: "replace", content: systemMessage },
         // Tools must be passed at creation (registerTools is @internal) and the
         // allowlist restricts the session to ONLY them — built-ins disappear.
-        tools,
-        availableTools: toolNames,
-        onPermissionRequest: (req) => {
+        tools: { definitions: tools, availableTools: toolNames },
+        permissions: { onRequest: (req) => {
             const res = approveAny(req);
             if (VERBOSE) console.log(`  [${label}] permission ${req?.kind ?? "?"} ${req?.toolName ?? ""} → ${res.kind}`);
             return res;
-        },
+        } },
     });
 
     let assistantText = "";
@@ -584,8 +583,8 @@ async function main() {
     console.log(`scenarios run=${runId} model=${MODEL} embed=${HAS_EMBED ? "real" : "none (lexical only)"} target=${what}`);
 
     await loadModel();
-    const { CopilotClient } = await import("@github/copilot-sdk");
-    const sdk = new CopilotClient({ gitHubToken: GH_TOKEN });
+    const { CopilotClient, RuntimeConnection } = await import("@microsoft/copilot-sdk");
+    const sdk = new CopilotClient({ mode: "coding-agent", github: { token: GH_TOKEN }, runtime: RuntimeConnection.forSpawnedStdio() });
     await sdk.start();
     try {
         if (what === "all" || what === "sc1a") await scenarioSC1a(sdk);

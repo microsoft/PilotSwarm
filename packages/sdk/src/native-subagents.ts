@@ -1,5 +1,5 @@
 import type { NativeTaskAccess } from "./native-task-policy.js";
-import type { CopilotSession, CustomAgentConfig, SessionHooks, Tool } from "@github/copilot-sdk";
+import type { CopilotSession, CustomAgentConfig, SessionHooks, Tool } from "@microsoft/copilot-sdk";
 
 /** "off" remains in the type for per-session state (system sessions, a session without native access). */
 export type NativeSubagentMode = "off" | "sync";
@@ -209,7 +209,7 @@ export interface NativeRepoAgents {
 
 /** Native execution remains in the CLI. Compose policy around the native tool. */
 export function nativeSubagentHooks(model: string, hooks?: SessionHooks, canAdmit: () => boolean = () => true, access?: NativeTaskAccess, repoAgents?: NativeRepoAgents,
-    limit?: NativeWorkflowToolLimit): SessionHooks {
+    limit?: NativeWorkflowToolLimit, catalogModel: string = model): SessionHooks {
     return {
         ...hooks,
         onPreMcpToolCall: async (input, invocation) => {
@@ -255,7 +255,9 @@ export function nativeSubagentHooks(model: string, hooks?: SessionHooks, canAdmi
                     : "Use the native swarm-explore or swarm-task agent.");
             }
             if (task.mode !== undefined && task.mode !== "sync") return deny("Use task(mode=sync). Background native tasks are unavailable on this worker.");
-            if (task.model !== undefined && task.model !== model) return deny("Native workers must use the parent session model; omit the model override.");
+            if (task.model !== undefined && task.model !== model && task.model !== catalogModel) {
+                return deny("Native workers must use the parent session model; omit the model override.");
+            }
             if (task.reasoning_effort !== undefined || task.context_tier !== undefined) {
                 return deny("Native reasoning/context settings are managed by the worker; omit overrides.");
             }

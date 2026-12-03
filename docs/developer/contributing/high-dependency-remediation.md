@@ -30,9 +30,9 @@ Refresh both before implementing: advisories and available fixed versions change
 Prefer compatible parent/dependency updates and lockfile regeneration over
 permanent root overrides. Check parent ranges and peer requirements first.
 Update the related OpenTelemetry packages as a compatible family; do not force
-one protobuf major across both dependency paths. Preserve the aligned
-`@github/copilot-sdk` and `@github/copilot` pins: these alerts do not justify an
-unrelated Copilot upgrade.
+one protobuf major across both dependency paths. Preserve the exact
+`@microsoft/copilot-sdk` pin and its matching platform runtime packages: these
+alerts do not justify an unrelated Copilot upgrade.
 
 A root override alone is insufficient for published packages: consumers do not
 inherit this workspace's lockfile or its root overrides. For direct runtime

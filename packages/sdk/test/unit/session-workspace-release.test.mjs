@@ -17,6 +17,7 @@ import { SessionManager } from "../../dist/session-manager.js";
 import { writeTurnSentinel } from "../../dist/snapshot-protocol.js";
 import { checkWorkspaceForSpawn, workspaceReleaseReason } from "../../dist/workspace.js";
 import { createFakeWorkspaceProvider } from "../helpers/fake-workspace-provider.mjs";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const WORKSPACE = { schema: 1, root: "a", folder: "repo-x" };
 const ATTACH = { root: "a", rootPath: "/ws/a", path: "/ws/a/repo-x", realPath: "/ws/a/repo-x", revision: 3, rootSessionId: "root-1", turnIndex: 7 };
@@ -75,8 +76,8 @@ function fixture(t, { tasks = [], stubborn = false, release, cancelAnswer, liveS
             return handle;
     };
     manager.ensureClient = async () => ({
-        createSession: openHandle,
-        resumeSession: async (_id, config) => openHandle(config),
+        createSession: async config => openHandle(flatSessionOptions(config)),
+        resumeSession: async (id, config) => openHandle(flatSessionOptions(config, id)),
         deleteSession: async () => {},
     });
     t.after(async () => {

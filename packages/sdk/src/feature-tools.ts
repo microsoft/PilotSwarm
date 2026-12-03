@@ -1,4 +1,4 @@
-import { defineTool } from "@github/copilot-sdk";
+import { defineTool } from "@microsoft/copilot-sdk";
 import type { FeatureMutation, FeatureStore, FeatureViewer } from "./feature-store.js";
 
 export const FEATURE_OPERATION_SPECS = [

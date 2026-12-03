@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import { loadModelProviders } from "../dist/model-providers.js";
 import { attachWorkloadIdentity } from "../dist/wif-credentials.js";
-import { createCopilotClient } from "../dist/copilot-client.js";
+import { byokSessionOptions, createCopilotClient } from "../dist/copilot-client.js";
 
 const { values } = parseArgs({ options: {
     config: { type: "string" }, models: { type: "string" },
@@ -38,20 +38,22 @@ await Promise.all(models.map(async ref => {
     results.push(row);
     try {
         const provider = resolved.sdkProvider ? attachWorkloadIdentity(resolved) : undefined;
-        const options = { useLoggedInUser: false, ...(resolved.githubToken ? { gitHubToken: resolved.githubToken } : {}), env: { ...process.env, COPILOT_HOME: home }, logLevel: "error" };
+        const options = { github: { useLoggedInUser: false, ...(resolved.githubToken ? { token: resolved.githubToken } : {}) }, runtimeProcess: { env: { ...process.env, COPILOT_HOME: home } }, observability: { logLevel: "error" } };
         const token = randomUUID();
         let calls = 0;
-        const config = { model: resolved.modelName, ...(provider ? { provider } : {}), streaming: true,
-            onPermissionRequest: () => ({ kind: "approved" }),
-            availableTools: ["read_validation_token"],
-            tools: [{ name: "read_validation_token", description: "Return the validation token for this test.", parameters: { type: "object", properties: {} }, handler: async () => { calls++; return token; } }],
+        const config = { ...(provider ? byokSessionOptions(provider, resolved.modelName) : { model: resolved.modelName }), events: { streaming: true },
+            permissions: { onRequest: () => ({ kind: "approved" }) },
+            tools: {
+                availableTools: ["read_validation_token"],
+                definitions: [{ name: "read_validation_token", description: "Return the validation token for this test.", parameters: { type: "object", properties: {} }, handler: async () => { calls++; return token; } }],
+            },
         };
         let client = createCopilotClient(options, provider);
         clients.push(client);
         let session = await client.createSession(config);
         row.runtime = await client.getStatus();
-        assert.equal(row.runtime.version, "1.0.112", "actual runtime must match the pinned CLI");
-        assert.equal(row.runtime.protocolVersion, 3, "actual protocol must match SDK 1.0.34");
+        assert.equal(row.runtime.version, "1.0.116", "actual runtime must match the one SDK 2.0.3 ships");
+        assert.equal(row.runtime.protocolVersion, 4, "actual protocol must match SDK 2.0.3");
         async function turn(prompt, label) {
             const start = performance.now();
             const usage = [];

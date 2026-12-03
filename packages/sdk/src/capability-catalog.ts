@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Tool } from "@github/copilot-sdk";
+import type { Tool } from "@microsoft/copilot-sdk";
 import type { FeatureOwner } from "./feature-flags.js";
 import type { FactStore, EnhancedFactStore, FactRecord } from "./facts-store.js";
 

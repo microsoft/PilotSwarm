@@ -1,4 +1,4 @@
-import type { Tool, SessionConfig } from "@github/copilot-sdk";
+import type { Tool, SessionHooks } from "@microsoft/copilot-sdk";
 import type { SessionStateStore } from "./session-store.js";
 import type { ReasoningEffort, ContextTier } from "./model-providers.js";
 import type { EmbeddingEndpointConfig } from "./facts-store.js";
@@ -1033,7 +1033,7 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
      */
     workspaceAdoption?: WorkspaceAdoptionReport;
     tools?: Tool<any>[];
-    hooks?: SessionConfig["hooks"];
+    hooks?: SessionHooks;
     /**
     * Wall-clock cap on a single turn, in milliseconds. 0 = no cap;
     * undefined = the worker deployment setting or 20-minute SDK default.

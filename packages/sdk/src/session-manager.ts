@@ -15,8 +15,8 @@ import { MotdError, MOTD_IMAGE_MAX_BYTES, type MotdImageInput, type MotdViewer }
 import { FeatureFlagError, isAlwaysOn, type FeatureOwner } from "./feature-flags.js";
 import { createDecideTool, createDecisionCatalogReader, DECIDE_TOOL_NAME, type DecideToolHost, type DecisionCatalogSnapshot } from "./decision-tools.js";
 import type { FeatureViewer } from "./feature-store.js";
-import { CopilotClient, type CopilotSession, type SectionOverride, type SessionConfig, type SystemMessageConfig, type Tool } from "@github/copilot-sdk";
-import { BYOK_CLIENT_PREFIX, createCopilotClient, needsByokRequestCompatibility, stopCopilotClient } from "./copilot-client.js";
+import { CopilotClient, type CopilotSession, type CreateSessionOptions, type PermissionHandler, type ResumeSessionOptions, type SectionOverride, type SessionHooks, type SessionInferenceOptions, type SessionOptionsBase, type SystemMessageConfig, type Tool } from "@microsoft/copilot-sdk";
+import { BYOK_CLIENT_PREFIX, byokModelId, byokSessionOptions, capiSessionOptions, createCopilotClient, needsByokRequestCompatibility, stopCopilotClient } from "./copilot-client.js";
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
@@ -194,7 +194,7 @@ export function validateCopilotRuntimeSessionInput(
     }
 }
 
-function hasInMemoryPermission(config: ManagedSessionConfig | undefined): config is ManagedSessionConfig & Pick<SessionConfig, "onPermissionRequest"> {
+function hasInMemoryPermission(config: ManagedSessionConfig | undefined): config is ManagedSessionConfig & { onPermissionRequest?: PermissionHandler } {
     return Boolean(config && "onPermissionRequest" in config && typeof config.onPermissionRequest === "function");
 }
 
@@ -609,7 +609,7 @@ export function cliSkillDirectories(dirs: readonly string[], workflowContext: Wo
  * pre-tool hook runs before the CLI checks the arguments, so such a call is given its name as `skill`. A call that has
  * `skill`, any other tool's call, and a call an earlier hook denies are unchanged.
  */
-export function withSkillNameArgument(hooks: SessionConfig["hooks"]): SessionConfig["hooks"] {
+export function withSkillNameArgument(hooks: SessionHooks | undefined): SessionHooks | undefined {
     return {
         ...hooks,
         onPreToolUse: async (input: any, invocation: any) => {
@@ -730,9 +730,9 @@ export function withPersonalInstructions(
  * the model asked.
  */
 export function withWorkspaceChangeDeny(
-    hooks: SessionConfig["hooks"],
+    hooks: SessionHooks | undefined,
     change: { state: () => "none" | "requested" | "accepted"; noteRequested: () => void } | null,
-): SessionConfig["hooks"] {
+): SessionHooks | undefined {
     if (!change) return hooks;
     return {
         ...hooks,
@@ -775,7 +775,7 @@ export const WORKFLOW_VISIT_DECIDED_DENIAL = "The result of this workflow step i
  * Workflow agent step (`decided` null otherwise). A call made in the same model message as the report is not refused: the
  * CLI runs the pre-tool hooks of a message's calls before any handler.
  */
-export function withWorkflowVisitDeny(hooks: SessionConfig["hooks"], decided: (() => boolean) | null): SessionConfig["hooks"] {
+export function withWorkflowVisitDeny(hooks: SessionHooks | undefined, decided: (() => boolean) | null): SessionHooks | undefined {
     if (!decided) return hooks;
     return {
         ...hooks,
@@ -1901,11 +1901,11 @@ export class SessionManager {
         if (existing) this._evictClient(existing);
 
         const created = createCopilotClient({
-            ...(token ? { gitHubToken: token } : {}),
-            logLevel: "error",
+            ...(token ? { github: { token } } : {}),
+            observability: { logLevel: "error" },
             // The Copilot CLI honors COPILOT_HOME (and only COPILOT_HOME) to decide
-            // where to write per-session state. Passing `configDir` on SessionConfig
-            // is inert for state placement (verified empirically against
+            // where to write per-session state. Passing `configDir` on the session
+            // options is inert for state placement (verified empirically against
             // @github/copilot 1.0.36). We export COPILOT_HOME here so the CLI's
             // ~/.copilot resolves to <sessionStateDir>/.., which keeps test isolation
             // honest and lets production deployments place session state on the
@@ -1916,9 +1916,14 @@ export class SessionManager {
             // moment (sessionClientKeys maps session_id -> token), and the
             // SessionManager destroys the warm handle on a token-change before
             // the new client touches the same session id.
-            env: {
-                ...process.env,
-                COPILOT_HOME: path.dirname(this.sessionStateDir),
+            //
+            // The spawned runtime's environment replaces the inherited one, so
+            // it starts from the worker's own (PATH, SystemRoot, credentials).
+            runtimeProcess: {
+                env: {
+                    ...process.env,
+                    COPILOT_HOME: path.dirname(this.sessionStateDir),
+                },
             },
         }, byokOpenAi ? { type: "openai" } : undefined, byokOpenAi ? (request, context, model) => {
             const config = context.sessionId ? this.sessionConfigs.get(context.sessionId) : undefined;
@@ -2062,7 +2067,7 @@ export class SessionManager {
     }
 
     /** `client.createSession`, after the client's shared start. */
-    private _createCopilotSession(client: CopilotClient, config: SessionConfig): Promise<CopilotSession> {
+    private _createCopilotSession(client: CopilotClient, config: CreateSessionOptions): Promise<CopilotSession> {
         const starting = this._startClient(client);
         return starting ? starting.then(() => client.createSession(config)) : client.createSession(config);
     }
@@ -2071,7 +2076,7 @@ export class SessionManager {
     private _resumeCopilotSession(
         client: CopilotClient,
         sessionId: string,
-        config: Parameters<CopilotClient["resumeSession"]>[1],
+        config: ResumeSessionOptions,
     ): Promise<CopilotSession> {
         const starting = this._startClient(client);
         return starting
@@ -3067,6 +3072,11 @@ export class SessionManager {
         config.providerFingerprint = createHash("sha256")
             .update(JSON.stringify(baseProviderConfig.provider ?? {}))
             .digest("hex");
+        // The model id the runtime selects. A BYOK model is registered under
+        // the session's provider connection (byokSessionOptions), whose id
+        // cannot contain `/`; native workers and adopted agents must name the
+        // same id as the session.
+        const runtimeModel = resolvedProviderConfig.provider ? byokModelId(sdkModelName) : sdkModelName;
 
         // The tier and effort were normalized above before validation so stale
         // persisted values cannot reach runtime 1.0.112. Tier-less entries stay
@@ -3618,7 +3628,8 @@ export class SessionManager {
         const repoAdoption = workspaceAttach ? resolveWorkspaceAdoption({
             sources: adoptionSources,
             nativeTasks: nativeEnabled,
-            sessionModel: sdkModelName,
+            sessionModel: runtimeModel,
+            declaredSessionModel: sdkModelName,
             pilotswarmToolNames,
             reservedAgentNames: new Set<string>([
                 ...NATIVE_TASK_NAMES,
@@ -3664,42 +3675,64 @@ export class SessionManager {
         const bindingChanged = this.sessionBindingFingerprints.has(sessionId)
             && this.sessionBindingFingerprints.get(sessionId) !== bindingFingerprint;
 
-        const sessionConfig: any = {
-            sessionId,
-            // Sole chokepoint where tool DECLARATIONS reach the CLI (create and
-            // resume share this object; ManagedSession.registerTools only
-            // refreshes the client-side handler map). Pinned so tool search
-            // cannot defer PilotSwarm tools out of the prompt — see
-            // tool-pinning.ts for the why and the phase-2 opt-out path.
-            // FU-17: under an agent state's limit, only the PilotSwarm tools it names (availableTools does not cut them).
-            tools: pinToolsNeverDefer(nativeEnabled
-                ? guardNativeExternalTools(workflowLimitedSdkTools(allTools, agentToolAllowlist), sessionId, nativeTaskAccess)
-                : workflowLimitedSdkTools(allTools, agentToolAllowlist)),
-            model: sdkModelName,
-            // Tell the runtime what a BYOK model can do.
-            //
-            // A model outside the Copilot catalog has no capabilities, so the
-            // runtime falls back to defaults — including a 128000 token limit
-            // that makes a 1M-window model compact roughly 8x too early.
-            // Declaring limits.max_prompt_tokens here fixes that; the reported
-            // tokenLimit becomes the real window. Measured, see
-            // buildByokModelCapabilities.
-            //
-            // It does NOT fix reasoning effort. Declaring
-            // supports.reasoningEffort = true still does not put
-            // `reasoning_effort` on the outgoing request for a BYOK provider —
-            // verified on the multi-provider `providers`/`models` surface, with
-            // enableConfigDiscovery on, and via the runtime's own
-            // `model:defaultReasoningEffort=high` option. That is why
-            // applyReasoningEffortToProviderConfig still exists.
-            //
-            // Only for non-github providers: Copilot models have real catalog
-            // data and must not be overridden by our guesses.
-            ...(resolvedProviderConfig.provider && byokModelCapabilities
-                ? { modelCapabilities: byokModelCapabilities }
-                : {}),
-            ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
-            ...(config.contextTier ? { contextTier: config.contextTier } : {}),
+        const workflowTools = options?.workflowTools;
+        // Repository hooks and instruction files: see the instructions and
+        // hooks options below.
+        const enableRepositoryHooks = workflowTools || workspaceAttach || config.workspaceCleared ? false : undefined;
+        const skipCustomInstructions = workflowTools ? true
+            : workspaceAttach ? workspaceAttach.adopt?.instructions !== true : undefined;
+        // Tell the runtime what a BYOK model can do.
+        //
+        // A model outside the Copilot catalog has no capabilities, so the
+        // runtime falls back to defaults — including a 128000 token limit
+        // that makes a 1M-window model compact roughly 8x too early.
+        // Declaring limits.max_prompt_tokens on the registered model fixes
+        // that; the reported tokenLimit becomes the real window. Measured, see
+        // buildByokModelCapabilities.
+        //
+        // It does NOT fix reasoning effort. Declaring
+        // supports.reasoningEffort = true still does not put
+        // `reasoning_effort` on the outgoing request for a BYOK provider —
+        // verified on the multi-provider `providers`/`models` surface, with
+        // enableConfigDiscovery on, and via the runtime's own
+        // `model:defaultReasoningEffort=high` option. That is why
+        // applyReasoningEffortToProviderConfig still exists.
+        //
+        // Only for non-github providers: Copilot models have real catalog
+        // data and must not be overridden by our guesses.
+        const modelRouting = resolvedProviderConfig.provider
+            ? byokSessionOptions(resolvedProviderConfig.provider, sdkModelName, byokModelCapabilities)
+            : { model: runtimeModel, ...capiSessionOptions() };
+
+        const sessionConfig: SessionOptionsBase = {
+            model: modelRouting.model,
+            inference: {
+                ...modelRouting.inference,
+                ...(config.reasoningEffort ? { reasoningEffort: config.reasoningEffort } : {}),
+                ...(config.contextTier ? { contextTier: config.contextTier as SessionInferenceOptions["contextTier"] } : {}),
+            },
+            github: modelRouting.github,
+            tools: {
+                // Sole chokepoint where tool DECLARATIONS reach the CLI (create and
+                // resume share this object; ManagedSession.registerTools only
+                // refreshes the client-side handler map). Pinned so tool search
+                // cannot defer PilotSwarm tools out of the prompt — see
+                // tool-pinning.ts for the why and the phase-2 opt-out path.
+                // FU-17: under an agent state's limit, only the PilotSwarm tools it names (availableTools does not cut them).
+                definitions: pinToolsNeverDefer(nativeEnabled
+                    ? guardNativeExternalTools(workflowLimitedSdkTools(allTools, agentToolAllowlist), sessionId, nativeTaskAccess)
+                    : workflowLimitedSdkTools(allTools, agentToolAllowlist)),
+                // Native workers are explicitly scoped: built-ins inherit external
+                // tools, and loaded PilotSwarm agents expect durable child contracts.
+                ...(workflowTools ? {
+                    availableTools: workflowTools.tools.map(tool => tool.namespacedName ?? tool.name),
+                    excludedTools: [...new Set([...excludedTools, ...workflowTools.excludedTools, "task", "wait"])],
+                    largeOutput: { enabled: false },
+                } : {
+                    excludedTools,
+                    ...(agentToolAllowlist ? { availableTools: agentToolAllowlist } : {}),
+                }),
+            },
             systemMessage: systemMessage
                 ? (typeof systemMessage === "string" ? { content: systemMessage } : systemMessage)
                 : undefined,
@@ -3716,34 +3749,36 @@ export class SessionManager {
             // only until a cold resume, so they are passed every time. Not in
             // the fingerprint: a new handle would stop running shells.
             ...(workspaceAttach?.extras?.length
-                ? { additionalDirectories: workspaceAttach.extras.map((extra) => extra.path) }
+                ? { filesystem: { additionalDirectories: workspaceAttach.extras.map((extra) => extra.path) } }
                 : {}),
             // Session workspaces: repo hooks never run, and the repo's
             // instruction files load only when the provider adopts them. A
-            // cleared session keeps hooks off.
-            ...(workspaceAttach ? {
-                enableFileHooks: false,
-                skipCustomInstructions: workspaceAttach.adopt?.instructions !== true,
-            } : config.workspaceCleared ? { enableFileHooks: false } : {}),
+            // cleared session keeps hooks off. A Workflow tool session turns
+            // both off.
+            ...(skipCustomInstructions !== undefined ? { instructions: { skipCustomInstructions } } : {}),
             // The CLI's `skill` tool called with `name` is given it as `skill` (withSkillNameArgument).
-            hooks: withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
-                nativeEnabled ? nativeSubagentHooks(sdkModelName, config.hooks,
-                    () => this.sessions.get(sessionId)?.canAdmitNativeTask() ?? false, nativeTaskAccess, repoAgentAccess, nativeLimit) : config.hooks,
-                workspaceTools ? {
-                    state: () => this.sessions.get(sessionId)?.workspaceChangeState() ?? "none",
-                    noteRequested: () => this.sessions.get(sessionId)?.noteWorkspaceChangeRequested(),
-                } : null,
-            ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null)),
+            hooks: {
+                ...(enableRepositoryHooks !== undefined ? { enableRepositoryHooks } : {}),
+                handlers: withSkillNameArgument(withWorkflowVisitDeny(withWorkspaceChangeDeny(
+                    nativeEnabled ? nativeSubagentHooks(runtimeModel, config.hooks,
+                        () => this.sessions.get(sessionId)?.canAdmitNativeTask() ?? false, nativeTaskAccess, repoAgentAccess, nativeLimit, sdkModelName) : config.hooks,
+                    workspaceTools ? {
+                        state: () => this.sessions.get(sessionId)?.workspaceChangeState() ?? "none",
+                        noteRequested: () => this.sessions.get(sessionId)?.noteWorkspaceChangeRequested(),
+                    } : null,
+                ), config.workflowAgentChild === true ? () => this.sessions.get(sessionId)?.workflowVisitIsDecided() === true : null)),
+            },
             // Workflow real-agent test runs: a session whose turn ran
             // under such a test refuses MCP tools, which cannot be intercepted; its other requests go to its handler unchanged.
             // Every other session gets its handler as it is.
             // A session inside a Workflow is refused any MCP tool named as a definition tool, however it was offered (review SF-2).
-            onPermissionRequest: (() => {
+            // A Workflow tool session uses the Workflow tool permission instead.
+            permissions: { onRequest: workflowTools ? workflowToolPermission : (() => {
                 const handler = (config as any).onPermissionRequest ?? approvePermissionForSession;
                 const base = config.workflowInsideWorkflow === true ? workflowDefinitionMcpPermission(handler) : handler;
                 const permissionBinding = agentBinding;
                 const pinned = permissionBinding ? async (request: Parameters<typeof approvePermissionForSession>[0],
-                    invocation: Parameters<NonNullable<SessionConfig["onPermissionRequest"]>>[1]) => {
+                    invocation: Parameters<PermissionHandler>[1]) => {
                     if (request?.kind !== "mcp" || typeof request.serverName !== "string") return base(request, invocation);
                     const tools = permissionBinding.tools.filter(tool => tool.mcpServerName === request.serverName);
                     const declaredSource = permissionBinding.mcpSources?.[request.serverName];
@@ -3798,53 +3833,42 @@ export class SessionManager {
                 return config.workflowMilestoneTurn === true
                     ? workflowTestPermission(pinned, () => this.sessions.get(sessionId)?.workflowTestSessionActive() === true)
                     : pinned;
-            })(),
-            infiniteSessions: { enabled: true },
-            // Enable token-level streaming so the catch-all event handler in
-            // ManagedSession sees `assistant.message_delta` /
-            // `assistant.streaming_delta` arrivals and can emit a coarse
-            // `assistant.streaming_progress` heartbeat for the activity pane.
-            // The deltas themselves stay ephemeral (see EPHEMERAL_TYPES in
-            // session-proxy.ts) so they never reach CMS.
-            streaming: true,
-            // Suppress sub-agent streaming events — we never want the parent
-            // session's event log polluted with grandchild deltas.
-            includeSubAgentStreamingEvents: false,
-            // Native workers are explicitly scoped: built-ins inherit external
-            // tools, and loaded PilotSwarm agents expect durable child contracts.
-            excludedTools,
-            ...(agentToolAllowlist ? { availableTools: agentToolAllowlist } : {}),
-            ...(nativeEnabled ? {
-                // S2RT-F1: inside a Workflow agent state that limits its tools, every native worker (the swarm workers and the
-                // adopted repository agents) is cut to that limit, in its declaration and in the child hook above.
-                customAgents: repoAdoption?.customAgents.length
-                    ? [...nativeSubagentDefinitions(sdkModelName, nativeTaskAccess, nativeLimit), ...limitNativeAgents(repoAdoption.customAgents, nativeLimit)]
-                    : nativeSubagentDefinitions(sdkModelName, nativeTaskAccess, nativeLimit),
-                customAgentsLocalOnly: true,
-                excludedBuiltinAgents: NATIVE_BUILTIN_AGENTS,
-            } : {}),
-            // Custom LLM provider — resolve from registry or legacy single provider
-            ...resolvedProviderConfig,
-            // Pass loaded skills from worker defaults; MCP servers
-            // are the bound agent's own resolved map (see above).
-            ...(sessionSkillDirectories.length && { skillDirectories: sessionSkillDirectories }),
+            })() },
+            state: { infiniteSessions: { enabled: !workflowTools } },
+            events: {
+                // Enable token-level streaming so the catch-all event handler in
+                // ManagedSession sees `assistant.message_delta` /
+                // `assistant.streaming_delta` arrivals and can emit a coarse
+                // `assistant.streaming_progress` heartbeat for the activity pane.
+                // The deltas themselves stay ephemeral (see EPHEMERAL_TYPES in
+                // session-proxy.ts) so they never reach CMS.
+                streaming: true,
+                // Suppress sub-agent streaming events — we never want the parent
+                // session's event log polluted with grandchild deltas.
+                includeSubAgentStreamingEvents: false,
+            },
             // A session without native tasks gets no custom agents. `task` is excluded for it (excludedTools
             // above), so the runtime never uses the list, and PilotSwarm starts its agents with its own tools.
             // The worker's list must not be passed: it holds every copy of a name (a deployment agent, a shared
             // package, each user's private package), and the runtime refuses a list that repeats a name.
-            ...(!nativeEnabled && { customAgents: [] }),
-            ...(Object.keys(effectiveMcpServers).length > 0 && { mcpServers: effectiveMcpServers }),
-            ...(options?.workflowTools ? {
-                availableTools: options.workflowTools.tools.map(tool => tool.namespacedName ?? tool.name),
-                excludedTools: [...new Set([...excludedTools, ...options.workflowTools.excludedTools, "task", "wait"])],
-                largeOutput: { enabled: false },
-                skillDirectories: [],
-                customAgents: [],
-                enableFileHooks: false,
-                skipCustomInstructions: true,
-                infiniteSessions: { enabled: false },
-                onPermissionRequest: workflowToolPermission,
-            } : {}),
+            // A Workflow tool session gets none either.
+            agents: nativeEnabled && !workflowTools ? {
+                // S2RT-F1: inside a Workflow agent state that limits its tools, every native worker (the swarm workers and the
+                // adopted repository agents) is cut to that limit, in its declaration and in the child hook above.
+                definitions: repoAdoption?.customAgents.length
+                    ? [...nativeSubagentDefinitions(runtimeModel, nativeTaskAccess, nativeLimit), ...limitNativeAgents(repoAdoption.customAgents, nativeLimit)]
+                    : nativeSubagentDefinitions(runtimeModel, nativeTaskAccess, nativeLimit),
+                localDiscoveryOnly: true,
+                excludedBuiltinAgents: NATIVE_BUILTIN_AGENTS,
+            } : {
+                definitions: [],
+                ...(nativeEnabled ? { localDiscoveryOnly: true, excludedBuiltinAgents: NATIVE_BUILTIN_AGENTS } : {}),
+            },
+            // Pass loaded skills from worker defaults; MCP servers
+            // are the bound agent's own resolved map (see above).
+            ...(workflowTools ? { skills: { directories: [] } }
+                : sessionSkillDirectories.length ? { skills: { directories: sessionSkillDirectories } } : {}),
+            ...(Object.keys(effectiveMcpServers).length > 0 && { mcp: { servers: effectiveMcpServers } }),
         };
         // What a workflow this session starts inherits (captureWorkflowToolBinding). Recorded here for the warm path and
         // again once a new ManagedSession is stored below: the turn-0 reset, the epoch start and a rebind (a model or
@@ -3962,7 +3986,7 @@ export class SessionManager {
                 this.sessionClientKeys.set(sessionId, desiredClientKey);
             }
 
-            copilotSession = await this._createCopilotSession(client, sessionConfig);
+            copilotSession = await this._createCopilotSession(client, { sessionId, ...sessionConfig });
         } else if (epochStart) {
             // Session regeneration: first turn of a fresh epoch whose chain is
             // empty (the caller verified via the lifecycle preamble). Epoch-
@@ -3975,7 +3999,7 @@ export class SessionManager {
             );
             await this._resetSessionStateForEpoch(sessionId, transcriptEpoch);
             this.sessionClientKeys.set(sessionId, desiredClientKey);
-            copilotSession = await this._createCopilotSession(client, sessionConfig);
+            copilotSession = await this._createCopilotSession(client, { sessionId, ...sessionConfig });
             // Birth marker: the preamble's epoch invariant refuses to trust a
             // markerless dir under epoch >= 1, so stamp the incarnation the
             // moment it exists (version 0 = no commit yet).
@@ -4028,13 +4052,13 @@ export class SessionManager {
                     if (fs.existsSync(sessionDir)) {
                         copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig);
                     } else {
-                        copilotSession = await this._createCopilotSession(client, sessionConfig);
+                        copilotSession = await this._createCopilotSession(client, { sessionId, ...sessionConfig });
                     }
                 } catch {
-                    copilotSession = await this._createCopilotSession(client, sessionConfig);
+                    copilotSession = await this._createCopilotSession(client, { sessionId, ...sessionConfig });
                 }
             } else {
-                copilotSession = await this._createCopilotSession(client, sessionConfig);
+                copilotSession = await this._createCopilotSession(client, { sessionId, ...sessionConfig });
             }
         }
 
@@ -4330,8 +4354,8 @@ export class SessionManager {
                             const client = leased.client;
                             const config = this.sessionConfigs.get(sessionId) ?? {};
                             const copilotSession = await this._resumeCopilotSession(client, sessionId, {
-                                tools: [...ManagedSession.systemToolDefs(), ...ManagedSession.subAgentToolDefs()],
-                                onPermissionRequest: approvePermissionForSession,
+                                tools: { definitions: [...ManagedSession.systemToolDefs(), ...ManagedSession.subAgentToolDefs()] },
+                                permissions: { onRequest: approvePermissionForSession },
                             });
                             const managed = new ManagedSession(sessionId, copilotSession, config);
                             this._bindRuntimeWatch(managed, client);
@@ -5305,7 +5329,7 @@ export class SessionManager {
     }
 
     private inheritedPolicyReference(memory: NonNullable<WorkflowToolBinding["inMemory"]>):
-        Pick<ManagedSessionConfig, "hooks"> & Pick<SessionConfig, "onPermissionRequest"> {
+        Pick<ManagedSessionConfig, "hooks"> & { onPermissionRequest?: PermissionHandler } {
         const ancestor = memory.ancestorSessionId;
         const unavailable = () => new WorkflowToolAuthorityError(
             `Inherited in-memory policy from session '${ancestor}' is unavailable on this worker.`);

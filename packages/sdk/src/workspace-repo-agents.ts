@@ -18,7 +18,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { CustomAgentConfig } from "@github/copilot-sdk";
+import type { CustomAgentConfig } from "@microsoft/copilot-sdk";
 import type { RepoScan } from "./workspace-check.js";
 import type { WorkspaceAdopt, WorkspaceAdoptionReport } from "./types.js";
 
@@ -136,6 +136,8 @@ export interface RepoAdoptionInput {
     nativeTasks: boolean;
     /** Every adopted agent runs on the session's model; the child guard pins it anyway. */
     sessionModel: string;
+    /** User/catalog name accepted from an agent declaration when the runtime id is encoded. */
+    declaredSessionModel?: string;
     /** PilotSwarm's own tool names. A native child cannot call them, so repo agents never list them. */
     pilotswarmToolNames: ReadonlySet<string>;
     /** Names that win a collision: the native profiles, the CLI's built-in agents, the worker's loaded agents. */
@@ -196,7 +198,10 @@ export function resolveRepoAdoption(input: RepoAdoptionInput): RepoAdoption {
                 }
             }
             if (agent.hasMcpServers) dropped.push("its MCP servers");
-            if (agent.model && agent.model !== input.sessionModel) dropped.push(`model ${agent.model} (runs on the session model)`);
+            if (agent.model && agent.model !== input.sessionModel
+                && agent.model !== input.declaredSessionModel) {
+                dropped.push(`model ${agent.model} (runs on the session model)`);
+            }
             if (dropped.length > 0) skipped.push({ kind: "agent", file, name: agent.name, reason: `adopted without: ${dropped.join(", ")}` });
             seen.add(agent.name);
             agentNames.push(agent.name);

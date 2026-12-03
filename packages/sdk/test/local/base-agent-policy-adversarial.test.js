@@ -9,6 +9,7 @@ import { resolveBaseAgentPolicy, baseAgentInstructions } from "../../src/base-ag
 import { SessionManager } from "../../src/session-manager.ts";
 import { NativeTaskAccess } from "../../src/native-task-policy.ts";
 import { nativeSubagentGuidance } from "../../src/native-subagents.ts";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const owner = { provider: "test", subject: "base-policy-owner" };
 const base = "agents.base_v2", native = "copilot.native_tasks";
@@ -77,8 +78,8 @@ async function sessionFixture(policy, { named = false, isSystem = false, workerN
         calls.push({ config, handle });
         return handle;
     };
-    manager.ensureClient = async () => ({ createSession: async config => open(config),
-        resumeSession: async (_id, config) => open(config), deleteSession: async () => {} });
+    manager.ensureClient = async () => ({ createSession: async config => open(flatSessionOptions(config)),
+        resumeSession: async (id, config) => open(flatSessionOptions(config, id)), deleteSession: async () => {} });
     cleanup.push(async () => {
         for (const id of [...manager.sessions.keys()]) await manager.dropWarmSession(id);
         rmSync(home, { recursive: true, force: true });

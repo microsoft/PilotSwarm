@@ -1,7 +1,8 @@
 /**
  * Watches the Copilot runtime child process behind each pooled CopilotClient.
  *
- * @github/copilot-sdk (1.0.13 through 1.0.34) spawns the runtime inside
+ * The Copilot SDK (`@github/copilot-sdk` 1.0.13 through 1.0.34 and, with an
+ * explicit spawned-stdio connection, `@microsoft/copilot-sdk` 2.x) spawns the runtime inside
  * `client.start()` and keeps the process, its exit and its connection state
  * internal: there is no public disconnect hook or state getter. When the
  * runtime dies (an OOM kill, for example), the SDK marks the connection and

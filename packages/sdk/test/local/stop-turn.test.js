@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { CopilotSession } from "@github/copilot-sdk";
+import { CopilotSession } from "@microsoft/copilot-sdk";
 import { ManagedSession } from "../../src/managed-session.js";
 import { SessionManager } from "../../src/session-manager.js";
 import { stopTurnQueueName } from "../../src/types.js";

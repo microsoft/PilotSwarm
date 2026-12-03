@@ -7,6 +7,7 @@ import { MOTD_OPERATION_SPECS, motdToolParameters, runMotdStoreOperation, create
 import { reservedPlatformToolNames } from "../../src/reserved-tool-names.ts";
 import { SessionManager } from "../../src/session-manager.ts";
 import { FEATURE_OPERATION_SPECS } from "../../src/feature-tools.ts";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const viewer = { principal: { provider: "test", subject: "alice" }, isAdmin: true };
 const names = MOTD_OPERATION_SPECS.map(spec => spec.name);
@@ -72,7 +73,7 @@ async function sessionFixture(run) {
         configs.push(config); mkdirSync(join(home, "session-state", id), { recursive: true });
         return { sessionId: id, disconnect: vi.fn(async () => {}), registerTools: vi.fn() };
     };
-    manager.client = { createSession: async config => create(config), resumeSession: async (_id, config) => create(config), stop: async () => {} };
+    manager.client = { createSession: async config => create(flatSessionOptions(config)), resumeSession: async (id, config) => create(flatSessionOptions(config, id)), stop: async () => {} };
     try { await run({ manager, id, configs, catalog, setRole: value => { role = value; }, setRow: value => { row = value; } }); }
     finally { await manager.shutdown(); rmSync(home, { recursive: true, force: true }); }
 }

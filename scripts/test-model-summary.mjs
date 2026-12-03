@@ -22,9 +22,9 @@ class ModelPreflightError extends Error {
     }
 }
 
-async function nativeClient(options) {
-    const { CopilotClient } = await import("@github/copilot-sdk");
-    return new CopilotClient(options);
+async function nativeClient({ runtimeProcess, ...options }) {
+    const { CopilotClient, RuntimeConnection } = await import("@microsoft/copilot-sdk");
+    return new CopilotClient({ ...options, runtime: RuntimeConnection.forSpawnedStdio(runtimeProcess) });
 }
 
 async function offeredModels(providerId, gitHubToken, createClient) {
@@ -33,11 +33,10 @@ async function offeredModels(providerId, gitHubToken, createClient) {
     let stage = "authentication";
     try {
         client = await createClient({
-            gitHubToken,
-            useLoggedInUser: false,
-            workingDirectory: directory,
-            baseDirectory: directory,
-            logLevel: "error",
+            mode: "coding-agent",
+            github: { token: gitHubToken, useLoggedInUser: false },
+            runtimeProcess: { workingDirectory: directory, baseDirectory: directory },
+            observability: { logLevel: "error" },
         });
         await client.start();
         if (!(await client.getAuthStatus()).isAuthenticated) {

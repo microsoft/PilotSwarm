@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient } from "@microsoft/copilot-sdk";
 import { SessionManager } from "../../dist/session-manager.js";
 import { createCopilotClient, sendCopilotPrompt, stopCopilotClient } from "../../dist/copilot-client.js";
 import { registerActivities, SUMMARIZE_SESSION_TIMEOUT_MS } from "../../dist/session-proxy.js";
@@ -148,8 +148,9 @@ function mockRuntimes(t) {
         return open(this, "create", config, home);
     });
     t.mock.method(CopilotClient.prototype, "resumeSession", async function (_id, config) {
-        if (hooks.resumeSession) return hooks.resumeSession(config, () => open(this, "resume", config, home));
-        return open(this, "resume", config, home);
+        const sessionConfig = { sessionId: _id, ...config };
+        if (hooks.resumeSession) return hooks.resumeSession(sessionConfig, () => open(this, "resume", sessionConfig, home));
+        return open(this, "resume", sessionConfig, home);
     });
     t.mock.method(CopilotClient.prototype, "deleteSession", async function (id) {
         const entry = info(this);

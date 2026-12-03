@@ -19,6 +19,7 @@ import {
 } from "../../dist/session-manager.js";
 import { ManagedSession } from "../../dist/managed-session.js";
 import { orchestrationSupportsWorkspaces } from "../../dist/workspace.js";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const WORKSPACE = { schema: 1, root: "a", folder: "repo-x" };
 const attach = (folder = "repo-x", adopt) => ({
@@ -67,8 +68,8 @@ function fixture(t) {
     manager.ensureClient = async (...args) => {
         clientArgs.push(args);
         return {
-            createSession: async (config) => open("create", config),
-            resumeSession: async (_id, config) => open("resume", config),
+            createSession: async (config) => open("create", flatSessionOptions(config)),
+            resumeSession: async (id, config) => open("resume", flatSessionOptions(config, id)),
             deleteSession: async () => {},
         };
     };

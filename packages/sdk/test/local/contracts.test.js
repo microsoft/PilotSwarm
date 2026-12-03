@@ -23,6 +23,7 @@ import { SessionManager } from "../../src/session-manager.ts";
 import { assert, assertEqual, assertIncludes, assertGreaterOrEqual, assertNotNull } from "../helpers/assertions.js";
 import { validateSessionAfterTurn } from "../helpers/cms-helpers.js";
 import { createAddTool, createMultiplyTool, ONEWORD_CONFIG, TOOL_CONFIG, TEST_GPT_MODEL } from "../helpers/fixtures.js";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const TIMEOUT = 180_000;
 const getEnv = useSuiteEnv(import.meta.url);
@@ -238,12 +239,12 @@ class FakeCopilotClient {
     session = new FakeCopilotSession();
 
     async createSession(config) {
-        this.createdSessionConfigs.push(config);
+        this.createdSessionConfigs.push(flatSessionOptions(config));
         return this.session;
     }
 
-    async resumeSession(_sessionId, config) {
-        this.createdSessionConfigs.push(config);
+    async resumeSession(sessionId, config) {
+        this.createdSessionConfigs.push(flatSessionOptions(config, sessionId));
         return this.session;
     }
 

@@ -1,4 +1,4 @@
-import { defineTool } from "@github/copilot-sdk";
+import { defineTool } from "@microsoft/copilot-sdk";
 import { resolveAgentDefinitionForCaller } from "./session-proxy.js";
 import { readWorkflowInterfaceExport } from "./workflow/package-interface.js";
 import type { JsonValue } from "./workflow/json.js";

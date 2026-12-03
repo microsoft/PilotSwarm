@@ -20,6 +20,7 @@ import { withScriptedModel } from "../helpers/scripted-workers.js";
 import { createManagementClient } from "../helpers/local-workers.js";
 import { waitForSessionState } from "../helpers/cms-helpers.js";
 import { createWorkflow } from "../../src/workflow/service.ts";
+import { flatSessionOptions } from "../helpers/sdk-session-options.mjs";
 
 const getEnv = useSuiteEnv(import.meta.url);
 const TOOL = "fb020_fixture_lookup";
@@ -144,8 +145,8 @@ describe("FB-020: new Workflow agent steps receive captured parent selections", 
             return handle;
         };
         manager.ensureClient = async () => ({
-            createSession: async config => open(config),
-            resumeSession: async (_id, config) => open(config),
+            createSession: async config => open(flatSessionOptions(config)),
+            resumeSession: async (id, config) => open(flatSessionOptions(config, id)),
             deleteSession: async () => {},
         });
         let executor;

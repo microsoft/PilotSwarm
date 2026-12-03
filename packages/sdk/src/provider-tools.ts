@@ -29,8 +29,8 @@
  * @module
  * @internal
  */
-import { defineTool } from "@github/copilot-sdk";
-import type { Tool } from "@github/copilot-sdk";
+import { defineTool } from "@microsoft/copilot-sdk";
+import type { Tool } from "@microsoft/copilot-sdk";
 import type { SessionCatalog } from "./cms.js";
 import type { ProviderStore, ChargeClass } from "./provider-store.js";
 import { ProviderError } from "./provider-store.js";

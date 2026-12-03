@@ -1,4 +1,4 @@
-import type { Tool } from "@github/copilot-sdk";
+import type { Tool } from "@microsoft/copilot-sdk";
 
 /**
  * Pin tool declarations so the Copilot runtime never defers them behind

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { CopilotSession, PermissionRequestResult } from "@github/copilot-sdk";
+import type { CopilotSession, PermissionRequestResult } from "@microsoft/copilot-sdk";
 import type { CapabilityState } from "../capability-catalog.js";
 import type { SerializableSessionConfig, SessionOwnerInfo } from "../types.js";
 import { sessionApprovalForPermissionRequest } from "../permissions.js";

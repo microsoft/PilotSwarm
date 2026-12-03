@@ -21,7 +21,7 @@
  */
 
 import fs from "node:fs";
-import { createCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import { byokSessionOptions, createCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
 import type { ToolCatalogCapability } from "./model-providers.js";
 import { TEXT_ARTIFACT_MAX_BYTES } from "./session-store.js";
 import { selectTranscript } from "./transcript-selection.js";
@@ -657,17 +657,23 @@ export async function runRegenDistill(
     try {
         responseText = await withDeadline(DISTILL_TIMEOUT_MS, async () => {
             sdk = createCopilotClient({
-                ...(resolved!.gitHubToken ? { gitHubToken: resolved!.gitHubToken } : {}),
-                logLevel: "error",
-                env: { ...process.env, COPILOT_HOME: tempHome },
+                ...(resolved!.gitHubToken ? { github: { token: resolved!.gitHubToken } } : {}),
+                observability: { logLevel: "error" },
+                runtimeProcess: { env: { ...process.env, COPILOT_HOME: tempHome } },
             }, resolved!.provider, resolved!.toolCatalog);
             await sdk.start();
-            const session: any = await sdk.createSession({
-                ...textOnlyCopilotSessionOptions(),
-                ...(resolved!.model ? { model: resolved!.model } : {}),
-                ...(resolved!.provider ? { provider: resolved!.provider } : {}),
-                onPermissionRequest: approvePermissionForSession,
-            });
+            const textOnly = textOnlyCopilotSessionOptions();
+            const session: any = await sdk.createSession(resolved!.provider && resolved!.model
+                ? {
+                    ...byokSessionOptions(resolved!.provider as Record<string, unknown>, resolved!.model),
+                    ...textOnly,
+                    permissions: { onRequest: approvePermissionForSession },
+                }
+                : {
+                    ...textOnly,
+                    ...(resolved!.model ? { model: resolved!.model } : {}),
+                    permissions: { onRequest: approvePermissionForSession },
+                });
             ephemeralSessionId = session.id ?? null;
             return await new Promise<string>((resolve, reject) => {
                 let latest = "";
