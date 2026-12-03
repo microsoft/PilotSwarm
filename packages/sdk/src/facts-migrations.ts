@@ -119,6 +119,11 @@ export function FACTS_MIGRATIONS(schema: string): MigrationEntry[] {
             name: "identity_facts_store_generation_and_authority",
             sql: migration_0021_identity_facts_store_generation_and_authority(schema),
         },
+        {
+            version: "0022",
+            name: "identity_facts_pin_gate_and_runtime_role",
+            sql: migration_0022_identity_facts_pin_gate_and_runtime_role(schema),
+        },
     ];
 }
 
@@ -135,6 +140,13 @@ export const IDENTITY_RULE_EPOCH = 19;
  * readiness and catalog binding tables or execute the rotation.
  */
 export const IDENTITY_ADMIN_ROLE = "pilotswarm_identity_admin";
+
+/**
+ * WO-SEC-16 (facts 0022): the role identity facts stores run as (through a LOGIN member). It has
+ * the facts rights and EXECUTE on facts_identity_reconcile_and_mark, but no write on the identity
+ * control tables and no rotation. PgFactStore refuses a privileged role at startup.
+ */
+export const IDENTITY_RUNTIME_ROLE = "pilotswarm_identity_runtime";
 
 // ─── Migration 0019: rule epoch and store-owned identity (WO-SEC-13) ─────────
 //
@@ -842,6 +854,324 @@ BEGIN
         GRANT SELECT ON ${s}.facts_identity_cms TO ${role};
         GRANT EXECUTE ON FUNCTION ${s}.facts_identity_store_generation(), ${server} TO ${role};
         GRANT EXECUTE ON FUNCTION ${s}.facts_identity_store_rotate() TO ${role};
+    END IF;
+END $$;
+`;
+}
+
+// ─── Migration 0022: in-statement pin gate, held marker, trusted reconcile+mark, runtime role (WO-SEC-16) ──
+//
+// 1. The deployment pin (PILOTSWARM_IDENTITY_FACTS_STORE_PIN, outside the database) is checked
+//    inside every facts statement: facts_identity_gate(pin, flag, read) is part of the same SQL as
+//    the read, write, delete, purge or crawl mark (PgFactStore), so no separate precheck can race
+//    a restore. facts_identity_reconcile_and_mark gates itself the same way.
+// 2. The held marker: facts_identity_marker gets its one row the first time a live (not
+//    quarantined) identity-protected fact is written or a readiness row is opened with the identity
+//    flag on, and is never removed. A store that has held
+//    identity data refuses reads with the identity flag off (IDENTITY_FACTS_STORE_HELD) and needs
+//    the pin for writes; a store that never held identity data keeps flag-off managed use.
+// 3. facts_identity_reconcile_and_mark(cms, pin, flag): begin, reconcile and mark in one trusted
+//    transaction (SECURITY DEFINER). It computes the reconcile result itself; no caller supplies
+//    success. The store generation is held FOR SHARE for the whole transaction, so a rotation
+//    either waits for it or commits first (and the row is then rewritten pending by the rotation).
+// 4. The 0016–0021 begin and marks no longer change readiness at all: they answer 'refused'.
+//    Workers older than 0022 are excluded from the identity cutover (they cannot open or close a row).
+// 5. PUBLIC loses EXECUTE on begin, the marks, reconcile and attach. The role
+//    pilotswarm_identity_runtime (NOLOGIN; created when the migrating role may) gets the facts
+//    rights a store needs and EXECUTE on reconcile_and_mark, but no write on the identity control
+//    tables (store, readiness, marker, catalog registry) and no rotation.
+function migration_0022_identity_facts_pin_gate_and_runtime_role(schema: string): string {
+    const s = `"${schema}"`;
+    const rd = `${s}.facts_identity_readiness`;
+    const st = `${s}.facts_identity_store`;
+    const mk = `${s}.facts_identity_marker`;
+    const cms = `${s}.facts_identity_cms`;
+    const epoch = String(IDENTITY_RULE_EPOCH);
+    const storeId = `${s}.facts_identity_store_id()`;
+    const server = `${s}.facts_identity_server_identity()`;
+    const sessionFacts = `EXISTS (SELECT 1 FROM ${s}.facts f WHERE f.session_id > '')`;
+    const admin = IDENTITY_ADMIN_ROLE;
+    const runtime = IDENTITY_RUNTIME_ROLE;
+    const unheldGuc = "pilotswarm.identity_unheld_open";
+    return `
+-- The runtime role (NOLOGIN). Absent when the migrating role may not create roles.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${runtime}') THEN
+        CREATE ROLE ${runtime} NOLOGIN;
+    END IF;
+EXCEPTION WHEN insufficient_privilege OR duplicate_object OR unique_violation THEN
+    NULL;
+END $$;
+
+-- The held marker: one row, inserted once, never updated or removed.
+CREATE TABLE IF NOT EXISTS ${mk} (
+    singleton  BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+    held_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_marker_guard() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    RAISE EXCEPTION 'IDENTITY_FACTS_STORE_HELD: facts_identity_marker is never changed or removed'
+        USING ERRCODE = '42501';
+END;
+$$;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_marker_guard() FROM PUBLIC;
+DROP TRIGGER IF EXISTS facts_identity_marker_guard ON ${mk};
+CREATE TRIGGER facts_identity_marker_guard BEFORE UPDATE OR DELETE ON ${mk} FOR EACH ROW EXECUTE FUNCTION ${s}.facts_identity_marker_guard();
+DROP TRIGGER IF EXISTS facts_identity_marker_guard_truncate ON ${mk};
+CREATE TRIGGER facts_identity_marker_guard_truncate BEFORE TRUNCATE ON ${mk} FOR EACH STATEMENT EXECUTE FUNCTION ${s}.facts_identity_marker_guard();
+
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_mark_held() RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF NEW.identity_protected IS TRUE AND NEW.identity_quarantined_at IS NULL THEN
+        INSERT INTO ${mk} (singleton) VALUES (TRUE) ON CONFLICT (singleton) DO NOTHING;
+    END IF;
+    RETURN NULL;
+END;
+$$;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_mark_held() FROM PUBLIC;
+DROP TRIGGER IF EXISTS facts_identity_mark_held ON ${s}.facts;
+CREATE TRIGGER facts_identity_mark_held AFTER INSERT OR UPDATE ON ${s}.facts FOR EACH ROW EXECUTE FUNCTION ${s}.facts_identity_mark_held();
+
+-- Existing stores: held when a live identity fact exists or a readiness row was ever opened.
+INSERT INTO ${mk} (singleton)
+SELECT TRUE
+ WHERE EXISTS (SELECT 1 FROM ${s}.facts f WHERE f.identity_protected IS TRUE AND f.identity_quarantined_at IS NULL)
+    OR EXISTS (SELECT 1 FROM ${rd} r WHERE r.ready_at IS NOT NULL)
+ON CONFLICT (singleton) DO NOTHING;
+
+-- The live store against the deployment pin: 'ok', 'missing' (no entry) or 'mismatch'.
+-- An unreadable live value (an unbound or copied store, no server identity, a Unix socket) never matches.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_pin_state(p_pin JSONB) RETURNS TEXT
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_uuid TEXT;
+    v_server TEXT;
+    v_addr TEXT;
+BEGIN
+    IF p_pin IS NULL OR jsonb_typeof(p_pin) <> 'array' OR jsonb_array_length(p_pin) = 0 THEN
+        RETURN 'missing';
+    END IF;
+    v_uuid := lower(${storeId}::text);
+    v_server := ${server};
+    v_addr := host(inet_server_addr()) || ':' || inet_server_port()::text;
+    IF v_uuid IS NULL OR v_server IS NULL OR v_addr IS NULL THEN
+        RETURN 'mismatch';
+    END IF;
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_pin) e
+                WHERE jsonb_typeof(e) = 'object'
+                  AND lower(e ->> 'uuid') = v_uuid AND e ->> 'server' = v_server AND e ->> 'addr' = v_addr) THEN
+        RETURN 'ok';
+    END IF;
+    RETURN 'mismatch';
+END;
+$$;
+
+-- The gate every facts statement carries. TRUE or an exception (the statement then does nothing).
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_gate(p_pin JSONB, p_flag BOOLEAN, p_read BOOLEAN) RETURNS BOOLEAN
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_held BOOLEAN := EXISTS (SELECT 1 FROM ${mk});
+    v_pin TEXT;
+BEGIN
+    PERFORM set_config('${unheldGuc}', '', true);
+    IF p_flag IS NOT TRUE THEN
+        IF NOT v_held THEN
+            PERFORM set_config('${unheldGuc}', '${schema.replace(/'/g, "''")}', true);
+            RETURN TRUE;   -- never held identity data: managed use without a pin
+        END IF;
+        IF p_read IS NOT FALSE THEN
+            RAISE EXCEPTION 'IDENTITY_FACTS_STORE_HELD: facts schema ${schema.replace(/'/g, "''")} has held identity data; its facts are not read with the identity flag off'
+                USING ERRCODE = '42501';
+        END IF;
+    END IF;
+    v_pin := ${s}.facts_identity_pin_state(p_pin);
+    IF v_pin = 'missing' THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_STORE_PIN_MISSING: PILOTSWARM_IDENTITY_FACTS_STORE_PIN has no entry for facts schema ${schema.replace(/'/g, "''")}'
+            USING ERRCODE = '42501';
+    END IF;
+    IF v_pin <> 'ok' THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_STORE_PIN_MISMATCH: the live facts store (store id, server identity or address) is not the pinned one'
+            USING ERRCODE = '42501';
+    END IF;
+    -- TODO(restore-generation): when the owner chooses an external restore-generation counter, compare it here (p_pin entries may carry it); until then an operator rule applies.
+    RETURN TRUE;
+END;
+$$;
+
+-- Begin, reconcile and mark in one trusted transaction. The result is computed here; no caller supplies it.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_reconcile_and_mark(p_cms_schema TEXT, p_pin JSONB, p_flag BOOLEAN) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_schema TEXT := NULLIF(btrim(p_cms_schema), '');
+    v_identity BOOLEAN;
+    v_new TEXT;
+    v_state TEXT;
+    v_gen BIGINT;
+    v_ok BOOLEAN := FALSE;
+    v_error TEXT;
+    v_unmarked BIGINT;
+    v_store UUID;
+    v_server TEXT;
+BEGIN
+    IF v_schema IS NULL THEN
+        RETURN 'absent';
+    END IF;
+    BEGIN
+        PERFORM ${s}.facts_identity_gate(p_pin, p_flag, FALSE);
+    EXCEPTION WHEN OTHERS THEN
+        RETURN 'refused';
+    END;
+    -- Held until commit: a rotation waits for this transaction or committed before it.
+    SELECT t.generation INTO v_gen FROM ${st} t WHERE t.singleton IS TRUE FOR SHARE;
+    v_gen := COALESCE(v_gen, 0);
+    v_identity := ${s}.facts_identity_catalog(v_schema);
+    v_new := CASE WHEN v_identity OR ${sessionFacts} THEN 'pending' ELSE 'absent' END;
+    INSERT INTO ${rd} AS r (cms_schema, state, attempted_at, rule_epoch, store_id, server_identity, begin_generation)
+    VALUES (v_schema, v_new, now(),
+            CASE WHEN v_new = 'absent' THEN ${epoch} END,
+            CASE WHEN v_new = 'absent' THEN ${storeId} END,
+            CASE WHEN v_new = 'absent' THEN ${server} END,
+            v_gen)
+    ON CONFLICT (cms_schema) DO UPDATE
+        SET state = CASE WHEN r.state = 'absent' AND v_identity THEN 'pending' ELSE r.state END,
+            attempted_at = now(),
+            begin_generation = v_gen
+    RETURNING r.state INTO v_state;
+    IF v_state = 'absent' THEN
+        -- Register the catalog (attach) so its session rows keep other pairs from quarantining its facts.
+        BEGIN
+            PERFORM ${s}.facts_identity_reconcile(v_schema);
+        EXCEPTION WHEN OTHERS THEN
+            NULL;
+        END;
+        RETURN 'absent';
+    END IF;
+    BEGIN
+        v_ok := ${s}.facts_identity_reconcile(v_schema) IS TRUE;
+        IF NOT v_ok THEN
+            v_error := 'facts_identity_reconcile returned false';
+        END IF;
+    EXCEPTION WHEN OTHERS THEN
+        v_ok := FALSE;
+        v_error := 'facts_identity_reconcile failed: ' || SQLERRM;
+    END;
+    IF NOT v_ok THEN
+        UPDATE ${rd} AS r SET state = 'failed', last_error = left(v_error, 500) WHERE r.cms_schema = v_schema;
+        RETURN 'failed';
+    END IF;
+    v_store := ${storeId};
+    v_server := ${server};
+    IF v_store IS NULL OR v_server IS NULL THEN
+        UPDATE ${rd} AS r
+           SET state = 'failed',
+               last_error = 'store identity not bound to this server (' || ${s}.facts_identity_store_state() || ')'
+         WHERE r.cms_schema = v_schema;
+        RETURN 'failed';
+    END IF;
+    v_unmarked := ${s}.facts_identity_unmarked_count();
+    IF v_unmarked = 0 THEN
+        UPDATE ${rd} AS r
+           SET state = 'ready', ready_at = now(), last_error = NULL,
+               rule_epoch = ${epoch}, store_id = v_store, server_identity = v_server
+         WHERE r.cms_schema = v_schema;
+        IF p_flag IS TRUE THEN
+            -- Opened for identity use: the store is held from now on (as the backfill counts ready_at).
+            INSERT INTO ${mk} (singleton) VALUES (TRUE) ON CONFLICT (singleton) DO NOTHING;
+        END IF;
+        RETURN 'ready';
+    END IF;
+    UPDATE ${rd} AS r
+       SET state = 'failed', last_error = 'unmarked session facts remain: ' || v_unmarked
+     WHERE r.cms_schema = v_schema;
+    RETURN 'failed';
+END;
+$$;
+
+-- The old begin and marks (workers before 0022) change no readiness row: excluded from the cutover.
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_begin(p_cms_schema TEXT) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    RETURN 'refused';
+END;
+$$;
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_mark(p_cms_schema TEXT, p_ok BOOLEAN, p_error TEXT, p_generation BIGINT) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    RETURN 'refused';
+END;
+$$;
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_readiness_mark(p_cms_schema TEXT, p_ok BOOLEAN, p_error TEXT) RETURNS TEXT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    RETURN 'refused';
+END;
+$$;
+
+-- Flag-off managed reads on a store that never held identity data: the gate (flag off, no marker)
+-- sets ${unheldGuc} to this schema for the transaction; facts_identity_ready() then opens only
+-- while the marker is still empty. A held store (marker row) is never opened by it.
+DO $$
+BEGIN
+    IF to_regprocedure('${s.replace(/'/g, "''")}.facts_identity_ready_strict()') IS NULL THEN
+        ALTER FUNCTION ${s}.facts_identity_ready() RENAME TO facts_identity_ready_strict;
+    END IF;
+END $$;
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_ready() RETURNS BOOLEAN
+LANGUAGE sql STABLE AS $$
+    SELECT (COALESCE(current_setting('${unheldGuc}', true), '') = '${schema.replace(/'/g, "''")}'
+            AND NOT EXISTS (SELECT 1 FROM ${mk}))
+        OR ${s}.facts_identity_ready_strict();
+$$;
+
+REVOKE ALL ON FUNCTION ${s}.facts_identity_readiness_begin(TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_readiness_mark(TEXT, BOOLEAN, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_readiness_mark(TEXT, BOOLEAN, TEXT, BIGINT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_reconcile(TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_attach(TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_reconcile_and_mark(TEXT, JSONB, BOOLEAN) FROM PUBLIC;
+
+-- The runtime role: facts rights, read-only identity control tables, the trusted reconcile+mark.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${runtime}') THEN
+        GRANT USAGE ON SCHEMA ${s} TO ${runtime};
+        GRANT SELECT, INSERT, UPDATE, DELETE ON ${s}.facts TO ${runtime};
+        GRANT SELECT, INSERT, UPDATE, DELETE ON ${s}.facts_identity_tombstones TO ${runtime};
+        GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ${s} TO ${runtime};
+        GRANT SELECT ON ${st}, ${rd}, ${mk}, ${cms}, ${s}.schema_migrations TO ${runtime};
+        GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${s} TO ${runtime};
+        REVOKE EXECUTE ON FUNCTION ${s}.facts_identity_readiness_begin(TEXT) FROM ${runtime};
+        REVOKE EXECUTE ON FUNCTION ${s}.facts_identity_readiness_mark(TEXT, BOOLEAN, TEXT) FROM ${runtime};
+        REVOKE EXECUTE ON FUNCTION ${s}.facts_identity_readiness_mark(TEXT, BOOLEAN, TEXT, BIGINT) FROM ${runtime};
+        REVOKE EXECUTE ON FUNCTION ${s}.facts_identity_reconcile(TEXT) FROM ${runtime};
+        REVOKE EXECUTE ON FUNCTION ${s}.facts_identity_attach(TEXT) FROM ${runtime};
+        REVOKE EXECUTE ON FUNCTION ${s}.facts_identity_store_rotate() FROM ${runtime};
+        REVOKE EXECUTE ON FUNCTION ${s}.facts_identity_admin_guard() FROM ${runtime};
+        REVOKE EXECUTE ON FUNCTION ${s}.facts_identity_marker_guard() FROM ${runtime};
+        REVOKE EXECUTE ON FUNCTION ${s}.facts_identity_mark_held() FROM ${runtime};
+    END IF;
+END $$;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${st} FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${rd} FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${mk} FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${cms} FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${runtime}') THEN
+        REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${st} FROM ${runtime};
+        REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${rd} FROM ${runtime};
+        REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${mk} FROM ${runtime};
+        REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${cms} FROM ${runtime};
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${admin}') THEN
+        GRANT SELECT ON ${mk} TO ${admin};
+        -- The maintenance operation registers its configured catalog on an unbound store.
+        GRANT INSERT ON ${cms} TO ${admin};
+        GRANT EXECUTE ON FUNCTION ${s}.facts_identity_pin_state(JSONB) TO ${admin};
     END IF;
 END $$;
 `;

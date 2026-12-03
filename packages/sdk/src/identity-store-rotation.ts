@@ -13,9 +13,12 @@
  *    store generation (facts 0021); every readiness row moves to 'pending' with its stamp cleared.
  *    Reads and identity admission stay closed until each store reconciles again (its timer or its
  *    next initialize); a reconcile that began before the rotation can no longer open a row.
- * 2. Every session catalog registered with this facts store (facts_identity_cms) whose binding
- *    (CMS 0108) is absent or names this facts schema is bound to the new store id and server
- *    identity. A binding for another facts schema is left alone (that catalog stays refused).
+ * 2. WO-SEC-16: the rotation is a maintenance operation scoped to ONE configured pair: the facts
+ *    schema and the session catalog (`cmsSchema`) the deployment serves. The catalog must already
+ *    be registered with this facts store (facts_identity_cms), else nothing changes. Only that
+ *    catalog's binding (CMS 0108), when absent or naming this facts schema, is bound to the new
+ *    store id and server identity. Every other catalog keeps its old binding and stays refused
+ *    until its own maintenance rotation.
  * 3. The new pin entry of the store is returned (`pin`): the deployment must set it before reads open.
  *
  * Authority comes from the database role (WO-SEC-15), not from the caller: only the owner of the
@@ -34,6 +37,8 @@ export interface IdentityStoreRotationOptions {
     connectionString?: string;
     /** The facts schema whose store identity is rotated. */
     factsSchema: string;
+    /** WO-SEC-16: the configured session catalog (CMS schema) rebound to the new store identity. */
+    cmsSchema?: string;
 }
 
 export interface IdentityStoreRotationResult {
@@ -73,6 +78,10 @@ export async function rotateIdentityFactsStore(
     if (!SCHEMA_NAME.test(factsSchema)) {
         throw new Error("rotateIdentityFactsStore: factsSchema must be a plain schema name");
     }
+    const cmsSchema = typeof opts?.cmsSchema === "string" ? opts.cmsSchema.trim() : "";
+    if (!SCHEMA_NAME.test(cmsSchema)) {
+        throw new Error("rotateIdentityFactsStore: cmsSchema must be a plain schema name (the configured session catalog)");
+    }
     const { pool, ownPool } = await openPool(opts, "rotateIdentityFactsStore");
     const f = quote(factsSchema);
     try {
@@ -80,6 +89,33 @@ export async function rotateIdentityFactsStore(
         try {
             await client.query("BEGIN");
             await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [ROTATION_LOCK + factsSchema]);
+            const { rows: registered } = await client.query(
+                `SELECT EXISTS (SELECT 1 FROM ${f}.facts_identity_cms c WHERE c.cms_schema = $1) AS known`, [cmsSchema]);
+            if (registered?.[0]?.known !== true) {
+                // WO-SEC-16: a flag-on store that was never bound (bootstrap without pg_control_system)
+                // cannot register its catalog: the trusted reconcile refuses without a pin, and no pin
+                // exists before the first rotation. The maintenance operation registers the configured
+                // catalog itself, only while the store is unbound (no server identity) and only when it
+                // is a session catalog whose binding is absent or already names this facts schema. The next trusted reconcile attaches it.
+                const c = quote(cmsSchema);
+                const { rows: shape } = await client.query(
+                    `SELECT to_regclass(format('%I.identity_facts_binding', $1::text)) IS NOT NULL AS binding, `
+                    + `EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass(format('%I.sessions', $1::text)) `
+                    + `AND a.attname = 'identity_mode' AND NOT a.attisdropped) AS sessions`, [cmsSchema]);
+                const { rows: unbound } = await client.query(
+                    `SELECT NOT EXISTS (SELECT 1 FROM ${f}.facts_identity_store WHERE server_identity IS NOT NULL) AS unbound`);
+                let claims = false;
+                if (unbound?.[0]?.unbound === true && shape?.[0]?.binding === true && shape?.[0]?.sessions === true) {
+                    const { rows: b } = await client.query(`SELECT facts_schema FROM ${c}.identity_facts_binding`);
+                    claims = (b?.length ?? 0) === 0 || b.every((r: { facts_schema?: unknown }) => r.facts_schema === factsSchema);
+                }
+                if (!claims) {
+                    throw new Error(`rotateIdentityFactsStore: session catalog ${cmsSchema} is not registered with facts schema `
+                        + `${factsSchema}; nothing was rotated`);
+                }
+                await client.query(
+                    `INSERT INTO ${f}.facts_identity_cms (cms_schema) VALUES ($1) ON CONFLICT (cms_schema) DO NOTHING`, [cmsSchema]);
+            }
             const { rows: idRows } = await client.query(`SELECT ${f}.facts_identity_store_rotate()::text AS store_id`);
             const storeId = idRows?.[0]?.store_id;
             const { rows: srvRows } = await client.query(`SELECT ${f}.facts_identity_server_identity() AS server_identity`);
@@ -88,9 +124,9 @@ export async function rotateIdentityFactsStore(
                 throw new Error("rotateIdentityFactsStore: the rotation returned no store identity");
             }
             const { rows: catalogs } = await client.query(
-                `SELECT DISTINCT c.cms_schema FROM ${f}.facts_identity_cms c `
-                + `WHERE c.cms_schema IS NOT NULL AND to_regclass(format('%I.identity_facts_binding', c.cms_schema)) IS NOT NULL `
-                + `ORDER BY c.cms_schema`);
+                `SELECT c.cms_schema FROM ${f}.facts_identity_cms c `
+                + `WHERE c.cms_schema = $1 AND to_regclass(format('%I.identity_facts_binding', c.cms_schema)) IS NOT NULL`,
+                [cmsSchema]);
             const rebound: string[] = [];
             for (const row of catalogs ?? []) {
                 const cms = String(row.cms_schema);

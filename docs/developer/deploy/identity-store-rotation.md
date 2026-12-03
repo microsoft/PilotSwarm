@@ -25,8 +25,39 @@ it and updates the pin.
 When `PILOTSWARM_IDENTITY_SESSIONS` is on, every worker and portal process
 must have `PILOTSWARM_IDENTITY_FACTS_STORE_PIN` set in its deployment config
 (not in the database). A missing pin, or a pin with no entry for the facts
-schema, refuses every facts read and identity admission with
-`IDENTITY_FACTS_STORE_PIN_MISSING`. With the flag off the pin is not read.
+schema, refuses every facts operation and identity admission with
+`IDENTITY_FACTS_STORE_PIN_MISSING`.
+
+The pin is checked inside the same SQL statement as each facts operation:
+reads, writes, deletes, purges, crawl marks, and the trusted reconcile (which
+also attaches the catalog). There is no separate precheck query, so a restore
+cannot slip in between a check and the operation it guards.
+
+### Stores That Have Held Identity Data
+
+A facts store records, once and for good, the first time it holds a live
+identity-protected fact (`facts_identity_marker`, one row that cannot be
+updated or removed). Facts migration 0022 backfills the marker for a store that
+already holds such facts or that ever opened identity readiness. On a held
+store the pin applies even with `PILOTSWARM_IDENTITY_SESSIONS` off:
+
+- reads refuse with `IDENTITY_FACTS_STORE_HELD`;
+- writes, deletes, purges and crawl marks need a matching pin.
+
+Only a store that has never held identity data keeps flag-off managed use
+without a pin. HorizonDB facts stores are excluded from enablement: with the
+flag on they refuse at startup with `IDENTITY_FACTS_NOT_RECONCILED` and a
+message naming the Horizon provider.
+
+### Restore Generation (Pending Decision)
+
+A physical restore to the same address is not caught by the pin. The owner is
+choosing between an external restore-generation counter and an operator rule.
+Until then the operator rule applies: never serve a restored facts store at
+its original address before rotating it. The gate
+(`facts_identity_gate`) carries a `TODO(restore-generation)` where the
+counter will be compared; pin entries may carry it later without changing the
+interface.
 
 The value is a `;`-separated list of entries. Each entry is:
 
@@ -82,6 +113,20 @@ Do not copy the source's pin to the copy.
 
 ## How to Rotate
 
+Rotation is a maintenance operation scoped to one configured pair: the facts
+schema and the session catalog (CMS schema) that the deployment serves. The
+catalog must be registered with that facts store. There is one exception: a
+store that was never bound (for example, it bootstrapped while the migration
+role could not read `pg_control_system()`) cannot register its catalog,
+because the trusted reconcile refuses without a pin and no pin exists before
+the first rotation. In that case the rotation registers the configured catalog
+itself, but only when that schema is a session catalog whose binding is
+absent or already names this facts schema. In every other case the rotation
+refuses and changes nothing. Only that catalog is rebound. Every other
+catalog keeps its old binding and stays refused
+(`IDENTITY_FACTS_CATALOG_UNBOUND` or `IDENTITY_FACTS_STORE_COPIED`) until its
+own rotation.
+
 Rotation is owner-only. The database role decides, not the caller: only the
 owner of the identity tables (or a member of that owner role) or a member of
 the `pilotswarm_identity_admin` role can execute the rotation and write the
@@ -93,24 +138,43 @@ triggers. Grant it to the operator only:
 GRANT pilotswarm_identity_admin TO <operator role>;
 ```
 
-The runtime role of workers and portals must **not** own the identity tables
-and must not be a member of `pilotswarm_identity_admin` or of the owner role.
-Run migrations as a separate migration (owner) role. A runtime role that owns
-the tables passes the guard.
+### The Runtime Role
+
+Run migrations as a separate migration (owner) role. Workers and portals run as
+a login that is a member of `pilotswarm_identity_runtime` (`NOLOGIN`, created
+by facts migration 0022 when the migrating role may create roles):
+
+```sql
+GRANT pilotswarm_identity_runtime TO <worker login>;
+```
+
+That role gets the facts rights a store needs and `EXECUTE` on
+`facts_identity_reconcile_and_mark`. It cannot write the store, readiness,
+marker or catalog registry tables, and cannot execute the rotation, begin,
+mark, reconcile or attach functions.
+
+At startup, with the flag on or on a held store, a worker refuses to run with
+`IDENTITY_RUNTIME_ROLE_PRIVILEGED` when its role:
+
+- is a superuser;
+- owns the identity control tables, or is a member of their owner role;
+- is a member of `pilotswarm_identity_admin`.
 
 It needs the operator's own direct database connection; the Web API cannot
 rotate. Any other role is refused with `IDENTITY_ADMIN_REQUIRED` (SQLSTATE
 `42501` in the database).
 
 ```bash
-pilotswarm identity rotate-facts-store --facts-schema pilotswarm_facts --store "$DATABASE_URL"
+pilotswarm identity rotate-facts-store --facts-schema pilotswarm_facts --cms-schema copilot_sessions --store "$DATABASE_URL"
 ```
 
 From code:
 
 ```ts
 import { rotateIdentityFactsStore } from "pilotswarm-sdk";
-await rotateIdentityFactsStore({ isAdmin: true }, { connectionString, factsSchema: "pilotswarm_facts" });
+await rotateIdentityFactsStore({ isAdmin: true }, {
+    connectionString, factsSchema: "pilotswarm_facts", cmsSchema: "copilot_sessions",
+});
 ```
 
 In one transaction the rotation:
@@ -118,7 +182,7 @@ In one transaction the rotation:
 - writes a new store id bound to the live server identity;
 - moves every identity readiness row to `pending` and clears its stamp;
 - increments the store generation;
-- rebinds every session catalog registered with that facts store;
+- rebinds the given session catalog only;
 - returns the new pin entry.
 
 Identity reads and identity admission stay closed until each facts store
@@ -126,11 +190,22 @@ reconciles again. A restarted worker reconciles at startup; a running one
 reconciles on its readiness timer. Rotating is safe to repeat. The SQL
 function `facts_identity_store_rotate()` is not executable by `PUBLIC`.
 
-A reconcile reads the store generation when it starts and passes it to the
-mark that opens its readiness row. The mark compares it with the live
-generation under a lock. If a rotation ran between them, the mark returns
-`stale`, leaves the row `pending` and the reconcile must run again. A
-reconcile that began before a rotation can never open a row after it.
+A reconcile is one trusted server-side transaction,
+`facts_identity_reconcile_and_mark(cms, pin, flag)` (`SECURITY DEFINER`, facts
+migration 0022). It checks the pin, begins, reconciles, attaches the catalog
+and marks the readiness row, and it computes the result itself: no caller
+supplies success. It holds the store generation for the whole transaction, so
+a rotation either waits for it or commits first; a reconcile that began before
+a rotation can never open a row after it.
+
+### Old Workers Are Excluded From Cutover
+
+From facts migration 0022 on, the older begin and mark functions (the 3-argument
+and 4-argument `facts_identity_readiness_mark`, and
+`facts_identity_readiness_begin`) no longer change readiness at all. They
+answer `refused` and neither open nor close a row. Workers older than 0022
+therefore cannot take part in an identity cutover: upgrade every worker and
+portal before turning `PILOTSWARM_IDENTITY_SESSIONS` on.
 
 ## Bootstrap With the Flag Off
 
@@ -149,7 +224,9 @@ store stays unbound.
 |---|---|---|
 | `IDENTITY_FACTS_STORE_COPIED` | The store was bound on another server or database. | Rotate on this copy. |
 | `IDENTITY_FACTS_STORE_UNBOUND` | The store has no server identity. | Rotate. |
-| `IDENTITY_FACTS_CATALOG_UNBOUND` | The session catalog was not bound to this store when it was created. | Rotate (it rebinds registered catalogs). |
+| `IDENTITY_FACTS_CATALOG_UNBOUND` | The session catalog was not bound to this store when it was created. | Rotate with `--cms-schema` for that catalog. |
+| `IDENTITY_FACTS_STORE_HELD` | The flag is off, and this store has held identity data. | Turn the flag on with a pin, or keep the store out of use. |
+| `IDENTITY_RUNTIME_ROLE_PRIVILEGED` | The runtime role is a superuser, owns the identity control tables, or is in the owner or admin role. | Run workers as a member of `pilotswarm_identity_runtime` only. |
 | `IDENTITY_FACTS_STORE_PIN_MISSING` | The flag is on and `PILOTSWARM_IDENTITY_FACTS_STORE_PIN` has no entry for this facts schema. | Set the pin in deployment config. |
 | `IDENTITY_FACTS_STORE_PIN_MISMATCH` | The live store id, server identity or address differs from the pin. | If this is a restore or clone: rotate, reconcile, update the pin. After a verified failover: update the pin. |
 | `IDENTITY_ADMIN_REQUIRED` | The database role is not the owner or `pilotswarm_identity_admin`, or the caller used the Web API. | Run it directly with an authorized role. |

@@ -180,6 +180,32 @@ export const IDENTITY_FACTS_STORE_PIN_MISMATCH = "IDENTITY_FACTS_STORE_PIN_MISMA
  * where addr is host(inet_server_addr()):inet_server_port() as the facts store sees itself.
  */
 export const IDENTITY_FACTS_STORE_PIN_ENV = "PILOTSWARM_IDENTITY_FACTS_STORE_PIN";
+/**
+ * WO-SEC-16: the facts store has held identity data (facts migration 0022's marker), so with the
+ * identity flag off its reads stay closed; writes need the deployment pin.
+ */
+export const IDENTITY_FACTS_STORE_HELD = "IDENTITY_FACTS_STORE_HELD";
+/**
+ * WO-SEC-16: the role a facts store runs as is privileged on the identity control plane (a
+ * superuser, the owner of the identity control tables, or a member of the owner or of
+ * pilotswarm_identity_admin). Identity stores run as a member of pilotswarm_identity_runtime only.
+ */
+export const IDENTITY_RUNTIME_ROLE_PRIVILEGED = "IDENTITY_RUNTIME_ROLE_PRIVILEGED";
+
+/**
+ * WO-SEC-16: the pin entries of `factsSchema` as the JSON array the facts statements check inside
+ * the database (facts_identity_gate): [{uuid, server, addr}]. Read from `env` on every call.
+ * "[]" when the deployment has no entry for the schema (the gate then refuses: PIN_MISSING).
+ */
+export function identityFactsStorePinJson(
+    factsSchema: string,
+    env: Record<string, string | undefined> | null | undefined = process.env,
+): string {
+    const entries = String(env?.[IDENTITY_FACTS_STORE_PIN_ENV] ?? "").split(";").map((e) => e.trim()).filter(Boolean)
+        .map(parsePinEntry).filter((e) => e.schema === factsSchema)
+        .map((e) => ({ uuid: String(e.uuid ?? "").toLowerCase(), server: String(e.server ?? ""), addr: String(e.addr ?? "") }));
+    return JSON.stringify(entries);
+}
 
 /** The live identity of a facts store, as compared with its pin. */
 export interface IdentityFactsStoreLive {

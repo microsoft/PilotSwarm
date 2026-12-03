@@ -8,7 +8,7 @@
  */
 
 import { runFactsMigrations } from "./facts-migrator.js";
-import { IDENTITY_RULE_EPOCH } from "./facts-migrations.js";
+import { IDENTITY_ADMIN_ROLE, IDENTITY_RULE_EPOCH } from "./facts-migrations.js";
 import { DEFAULT_CMS_SCHEMA } from "./storage-config.js";
 import {
     IDENTITY_FACTS_NOT_RECONCILED,
@@ -16,8 +16,11 @@ import {
     IDENTITY_FACTS_STORE_PIN_MISMATCH,
     IDENTITY_FACTS_STORE_PIN_MISSING,
     IDENTITY_FACTS_STORE_UNBOUND,
+    IDENTITY_FACTS_STORE_HELD,
+    IDENTITY_PLATFORM_HORIZON_FACTS_REASON,
+    IDENTITY_RUNTIME_ROLE_PRIVILEGED,
     IdentitySessionError,
-    identityFactsStorePinRefusal,
+    identityFactsStorePinJson,
     identityFlagOn,
     clearIdentityFactsRefusal,
     recordIdentityFactsRefusal,
@@ -452,10 +455,14 @@ function sqlForSchema(schema: string) {
             identityServerIdentity:    `${schema}.facts_identity_server_identity`,
             identityStoreRotate:       `${schema}.facts_identity_store_rotate`,
             identityStoreGeneration:   `${schema}.facts_identity_store_generation`,
+            identityGate:              `${schema}.facts_identity_gate`,
+            identityPinState:          `${schema}.facts_identity_pin_state`,
+            identityReconcileAndMark:  `${schema}.facts_identity_reconcile_and_mark`,
         },
         table: {
             identityReadiness:         `${schema}.facts_identity_readiness`,
             identityStore:             `${schema}.facts_identity_store`,
+            identityMarker:            `${schema}.facts_identity_marker`,
         },
     };
 }
@@ -509,6 +516,14 @@ export async function createFactStoreForUrl(
     }
 
     if (opts.provider === "horizon") {
+        // WO-SEC-16: identity sessions exclude Horizon; refuse before the provider is loaded.
+        if (identityFlagOn(process.env)) {
+            throw new IdentitySessionError(
+                `${IDENTITY_FACTS_NOT_RECONCILED}: identity sessions cannot be enabled: ${IDENTITY_PLATFORM_HORIZON_FACTS_REASON}`,
+                IDENTITY_FACTS_NOT_RECONCILED,
+                503,
+            );
+        }
         // Guarded dynamic import: the SDK builds/runs without the provider
         // package. A missing package is a clear, actionable error ONLY when the
         // horizon provider is explicitly selected.
@@ -645,6 +660,7 @@ export interface FactStoreIdentityTimingOptions {
 type IdentityPairState = "unknown" | "pending" | "ready" | "failed" | "absent";
 
 const IDENTITY_STATES: ReadonlySet<string> = new Set(["pending", "ready", "failed", "absent"]);
+const RECONCILE_STATES: ReadonlySet<string> = new Set(["pending", "ready", "failed", "absent", "stale", "refused"]);
 
 function positiveMs(value: unknown, fallback: number): number {
     const n = Number(value);
@@ -756,6 +772,7 @@ export class PgFactStore implements FactStore {
         // WO-SEC-14: no store identity row is created here (no trust-on-first-use). The store is
         // bound to this server when the migrator creates the facts schema, or by the owner-only
         // rotation (rotateIdentityFactsStore); otherwise facts_identity_store_id() is NULL and refused.
+        await this.assertRuntimeRole();
         registerIdentityReadinessSource(this);
         if (this.identityState !== "ready") {
             await this.runIdentity(() => this.reconcileIdentity());
@@ -801,100 +818,111 @@ export class PgFactStore implements FactStore {
     private async reconcileIdentity(): Promise<void> {
         if (this.closed) return;
         try {
-            // WO-SEC-15 (facts 0021): the store generation read before begin binds the mark to it;
-            // a rotation in between makes the mark answer 'stale' (the row stays closed).
-            let generation: string | null = null;
+            // WO-SEC-16 (facts 0022): begin, reconcile and mark run in one trusted server-side
+            // transaction that computes the result itself (no caller-supplied success). It is gated by
+            // the deployment pin like every facts statement, and bound to the store generation.
+            let state: unknown;
+            let error: string | null = null;
             try {
                 const { rows } = await this.pool.query(
-                    `SELECT ${this.sql.fn.identityStoreGeneration}()::text AS generation`);
-                const g = rows?.[0]?.generation;
-                generation = g === null || g === undefined ? null : String(g);
-            } catch {
-                generation = null;   // the mark then never opens the row
-            }
-            let begun: unknown;
-            let beginError: string | null = null;
-            try {
-                const { rows } = await this.pool.query(
-                    `SELECT ${this.sql.fn.identityReadinessBegin}($1) AS state`, [this.cmsSchema]);
-                begun = rows?.[0]?.state;
+                    `SELECT ${this.sql.fn.identityReconcileAndMark}($1, $2::jsonb, $3) AS state`,
+                    [this.cmsSchema, identityFactsStorePinJson(this.sql.schema, process.env), identityFlagOn(process.env)]);
+                state = rows?.[0]?.state;
             } catch (err) {
-                beginError = shortError(err);
+                error = shortError(err);
             }
-            // WO-SEC-12 (facts 0018): begin never opens a row; it answers the row's state (a failed row stays failed).
-            if (beginError !== null || (begun !== "pending" && begun !== "ready" && begun !== "failed" && begun !== "absent")) {
-                const why = beginError ?? `facts_identity_readiness_begin returned ${String(begun)}`;
+            if (error !== null || typeof state !== "string" || !RECONCILE_STATES.has(state)) {
+                // Not registered: never ready; recorded failed for this process and retried by the timer.
                 this.identityRegistrationFailed = true;
                 this.identityState = "failed";
-                this.identityDetail = `readiness registration failed: ${why}`;
-                try {
-                    // Best effort: make the failure durable for every process (never 'ready').
-                    await this.pool.query(
-                        `SELECT ${this.sql.fn.identityReadinessMark}($1, $2, $3, $4::bigint) AS state`,
-                        [this.cmsSchema, false, this.identityDetail, generation]);
-                } catch {
-                    // The pair stays not ready here regardless; retried by the timer.
-                }
+                this.identityDetail = `readiness registration failed: ${error ?? `facts_identity_reconcile_and_mark returned ${String(state)}`}`;
                 this.setIdentityView(false, this.identityReason(null));
                 return;
             }
             this.identityRegistrationFailed = false;
-            if (begun === "absent") {
-                // The database recorded 'absent' for this row (facts 0018: only a brand-new row of a
-                // catalog without identity sessions while no session fact existed; never a downgrade).
-                // Nothing to reconcile, nothing to retry (the poll re-runs begin, which closes the row
-                // once the catalog has identity sessions). Identity mode stays refused for this
-                // process. Still register the catalog once (reconcile → attach): its session rows keep
-                // other pairs' reconciles from quarantining its facts as orphans.
-                if (!this.identityRegistered) {
-                    try {
-                        await this.pool.query(
-                            `SELECT ${this.sql.fn.identityReconcile}($1) AS reconciled`, [this.cmsSchema]);
-                        this.identityRegistered = true;
-                    } catch {
-                        // Retried by the next initialize / poll.
-                    }
-                }
+            if (state === "absent") {
+                // The catalog has no identity sessions table (registered by the same call). Identity
+                // mode stays refused for this process; the poll re-runs the call.
+                this.identityRegistered = true;
                 this.identityState = "absent";
                 this.identityDetail = "the session catalog has no identity sessions table";
                 this.setIdentityView(false, this.identityReason(null));
                 return;
             }
-
-            let ok = false;
-            let detail: string;
-            try {
-                const { rows } = await this.pool.query(
-                    `SELECT ${this.sql.fn.identityReconcile}($1) AS reconciled`, [this.cmsSchema]);
-                const reconciled = rows?.[0]?.reconciled;
-                ok = reconciled === true;
-                detail = ok ? "" : `facts_identity_reconcile returned ${String(reconciled)}`;
-            } catch (err) {
-                detail = `facts_identity_reconcile failed: ${shortError(err)}`;
-            }
-            let marked = false;
-            let markedState: unknown;
-            try {
-                const { rows } = await this.pool.query(
-                    `SELECT ${this.sql.fn.identityReadinessMark}($1, $2, $3, $4::bigint) AS state`,
-                    [this.cmsSchema, ok, ok ? null : detail, generation]);
-                markedState = rows?.[0]?.state;
-                // WO-SEC-11: ready only when the database recorded 'ready' for this pair's own row.
-                // WO-SEC-12: mark refuses 'ready' while unmarked session facts remain (row failed).
-                marked = !ok || markedState === "ready";
-                if (ok && !marked) detail = `facts_identity_readiness_mark returned ${String(markedState)}`;
-            } catch (err) {
-                // The row stays pending: still not ready (fail closed); retried.
-                if (ok) detail = `facts_identity_readiness_mark failed: ${shortError(err)}`;
-            }
+            const ok = state === "ready";
             if (ok) this.identityRegistered = true;
-            this.identityState = ok && marked ? "ready" : ok && markedState !== "failed" ? "pending" : "failed";
-            this.identityDetail = detail;
-            ok = ok && marked;
+            this.identityState = ok ? "ready" : state === "pending" || state === "stale" ? "pending" : "failed";
+            this.identityDetail = ok ? ""
+                : state === "refused" ? "facts_identity_reconcile_and_mark refused (the deployment pin does not admit this store)"
+                : `facts_identity_reconcile_and_mark returned ${state}`;
             if (ok) this.identityRetryDelayMs = this.identityRetryBaseMs;
             await this.checkIdentityReadiness(ok);
         } finally {
             this.scheduleIdentityTimer();
+        }
+    }
+
+    /**
+     * WO-SEC-16: refuse to run as a role that owns the identity control tables, is a superuser or
+     * is a member of the maintenance (admin) role. Checked with the identity flag on, and on a store
+     * that has held identity data whatever the flag.
+     */
+    private async assertRuntimeRole(): Promise<void> {
+        const flag = identityFlagOn(process.env);
+        let row: { privileged?: unknown; problem?: unknown; held?: unknown } | undefined;
+        try {
+            const { rows } = await this.pool.query(
+                `SELECT x.superuser OR x.owner OR x.admin AS privileged, `
+                + `CASE WHEN x.superuser THEN 'is a superuser' `
+                + `WHEN x.owner THEN 'owns (or is a member of the owner of) the identity control tables' `
+                + `WHEN x.admin THEN 'is a member of the ' || $2 || ' maintenance role' END AS problem, x.held `
+                + `FROM (SELECT COALESCE((SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user), false) AS superuser, `
+                // The facts schema owner and the owner of every identity control table that exists
+                // (a dropped table can neither hide nor fake the answer).
+                + `(COALESCE(pg_catalog.pg_has_role(current_user, (SELECT n.nspowner FROM pg_catalog.pg_namespace n WHERE n.nspname = $3), 'MEMBER'), false) `
+                + `OR EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid IN (to_regclass($1), to_regclass($4), to_regclass($5), to_regclass($6)) `
+                + `AND pg_catalog.pg_has_role(current_user, c.relowner, 'MEMBER'))) AS owner, `
+                + `CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $2) `
+                + `THEN pg_catalog.pg_has_role(current_user, $2, 'MEMBER') ELSE false END AS admin, `
+                + `EXISTS (SELECT 1 FROM ${this.sql.table.identityMarker}) AS held) x`,
+                [`${this.sql.table.identityStore}`, IDENTITY_ADMIN_ROLE, this.sql.schema,
+                    `${this.sql.table.identityReadiness}`, `${this.sql.table.identityMarker}`, `${this.sql.schema}.facts_identity_cms`]);
+            row = rows?.[0];
+        } catch (err) {
+            throw new IdentitySessionError(
+                `${IDENTITY_RUNTIME_ROLE_PRIVILEGED}: the facts store role could not be checked (facts schema ${this.sql.schema}): ${shortError(err)}`,
+                IDENTITY_RUNTIME_ROLE_PRIVILEGED, 503);
+        }
+        if (!flag && row?.held !== true) return;
+        if (row?.privileged === false) return;
+        const problem = typeof row?.problem === "string" && row.problem ? row.problem : "could not be shown to be unprivileged";
+        throw new IdentitySessionError(
+            `${IDENTITY_RUNTIME_ROLE_PRIVILEGED}: the facts store role ${problem} (facts schema ${this.sql.schema}); `
+            + `run identity facts stores as a LOGIN member of pilotswarm_identity_runtime only`,
+            IDENTITY_RUNTIME_ROLE_PRIVILEGED, 503);
+    }
+
+    /**
+     * WO-SEC-16: run one facts function behind the in-statement pin gate (facts 0022
+     * facts_identity_gate): the deployment pin, the flag and read/write ride as the last three
+     * parameters of the SAME statement, so no separate precheck can race a restore. A refusal
+     * raises inside the statement (nothing is read or written) and maps to IdentitySessionError.
+     */
+    private async gated(call: string, params: unknown[], opts: { read: boolean; alias?: string }): Promise<{ rows: any[] }> {
+        const n = params.length;
+        const gate = `${this.sql.fn.identityGate}($${n + 1}::jsonb, $${n + 2}, $${n + 3}) g(ok)`;
+        const text = opts.alias
+            ? `SELECT ${call} AS ${opts.alias} FROM ${gate} WHERE g.ok`
+            // The correlated, non-flattened subquery runs only after the gate row exists.
+            : `SELECT r.* FROM ${gate} CROSS JOIN LATERAL (SELECT * FROM ${call} c WHERE g.ok OFFSET 0) r`;
+        try {
+            return await this.pool.query(text,
+                [...params, identityFactsStorePinJson(this.sql.schema, process.env), identityFlagOn(process.env), opts.read]);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            const m = /\b(IDENTITY_FACTS_STORE_(?:PIN_MISSING|PIN_MISMATCH|HELD|COPIED|UNBOUND))\b/.exec(msg);
+            if (m) throw new IdentitySessionError(msg, m[1], 503);
+            throw err;
         }
     }
 
@@ -917,7 +945,9 @@ export class PgFactStore implements FactStore {
                 + `${this.sql.fn.identityStoreId}()::text AS store_id, `
                 + `${this.sql.fn.identityStoreState}() AS store_state, `
                 + `${this.sql.fn.identityPairReady}($1) AS pair_ready, `
-                + `${this.sql.fn.identityReady}() AS ready`, [this.cmsSchema]);
+                + `${this.sql.fn.identityReady}() AS ready, `
+                + `${this.sql.fn.identityPinState}($2::jsonb) AS pin_state`,
+                [this.cmsSchema, identityFactsStorePinJson(this.sql.schema, process.env)]);
             const row = rows?.[0];
             const own = row?.own_state;
             const ownState = typeof own === "string" && IDENTITY_STATES.has(own) ? own as IdentityPairState : null;
@@ -938,8 +968,12 @@ export class PgFactStore implements FactStore {
                 this.identityState = ownState === "ready" && !ownStamped ? "pending" : ownState ?? "pending";
             }
             ready = pairReady && ownStamped && ownOk !== false && !this.identityRegistrationFailed && this.identityState === "ready";
-            // WO-SEC-15: with the flag on, the external pin must match the live store (read live).
-            const pinRefusal = identityFlagOn(process.env) ? await this.identityPinRefusal() : null;
+            // WO-SEC-15/16: with the flag on, the external pin must match the live store (read by this query).
+            const pinState = row?.pin_state;
+            const pinRefusal = !identityFlagOn(process.env) || pinState === "ok" ? null
+                : pinState === "missing"
+                    ? { message: `${IDENTITY_FACTS_STORE_PIN_MISSING}: PILOTSWARM_IDENTITY_FACTS_STORE_PIN has no entry for facts schema ${this.sql.schema}` }
+                    : { message: `${IDENTITY_FACTS_STORE_PIN_MISMATCH}: the live facts store (store id, server identity or address) is not the pinned one` };
             if (pinRefusal !== null) ready = false;
             let other: string | null = null;
             const storeState = typeof row?.store_state === "string" ? row.store_state : null;
@@ -971,37 +1005,6 @@ export class PgFactStore implements FactStore {
         }
         this.setIdentityView(ready, reason);
         return { ready, reason, storeId };
-    }
-
-    /**
-     * WO-SEC-15: the external pin (PILOTSWARM_IDENTITY_FACTS_STORE_PIN, deployment config, never in
-     * the database) against the live store id, server identity and server address of this facts
-     * schema, read now. A missing entry or any difference (an unreadable live value included)
-     * is a refusal; a physical / PITR restore to another server therefore stays closed until the
-     * rotation, a reconcile and a pin update.
-     */
-    private async identityPinRefusal(): Promise<{ code: string; message: string } | null> {
-        let live: { uuid: unknown; server: unknown; host: unknown; port: unknown } | null = null;
-        try {
-            const { rows } = await this.pool.query(
-                `SELECT (SELECT t.store_id::text FROM ${this.sql.table.identityStore} t LIMIT 1) AS uuid, `
-                + `${this.sql.fn.identityServerIdentity}() AS server, `
-                + `host(inet_server_addr()) AS host, inet_server_port() AS port`);
-            live = rows?.[0] ?? null;
-        } catch {
-            live = null;
-        }
-        const str = (v: unknown) => (v === null || v === undefined ? null : String(v));
-        return identityFactsStorePinRefusal(this.sql.schema, {
-            uuid: str(live?.uuid), server: str(live?.server), host: str(live?.host), port: str(live?.port),
-        } as any);
-    }
-
-    /** WO-SEC-15: with the identity flag on, every facts read requires the external pin to match. */
-    private async assertIdentityPin(): Promise<void> {
-        if (!identityFlagOn(process.env)) return;
-        const refusal = await this.identityPinRefusal();
-        if (refusal !== null) throw new IdentitySessionError(refusal.message, refusal.code, 503);
     }
 
     private identityReason(other: string | null): string {
@@ -1095,10 +1098,8 @@ export class PgFactStore implements FactStore {
                 tags: input.tags ?? [],
             };
         });
-        const { rows } = await this.pool.query(
-            `SELECT ${this.sql.fn.storeFact}($1::jsonb) AS committed`,
-            [JSON.stringify(facts)],
-        );
+        const { rows } = await this.gated(`${this.sql.fn.storeFact}($1::jsonb)`, [JSON.stringify(facts)],
+            { read: false, alias: "committed" });
         const storedFacts: StoredFactResult[] = facts.map((fact) => ({ key: fact.key, shared: fact.shared, stored: true }));
         const result = {
             // The database's RETURNING count, not the input length. The upsert
@@ -1116,7 +1117,6 @@ export class PgFactStore implements FactStore {
         query: ReadFactsQuery,
         access?: AccessContext,
     ): Promise<{ count: number; facts: FactRecord[] }> {
-        await this.assertIdentityPin();
         const readerSessionId = access?.readerSessionId ?? null;
         const grantedSessionIds = access?.grantedSessionIds ?? [];
         const unrestricted = access?.unrestricted === true;
@@ -1133,8 +1133,8 @@ export class PgFactStore implements FactStore {
         const principalSubject = typeof access?.principal?.subject === "string" ? access.principal.subject.trim() : "";
         const hasPrincipal = principalProvider !== "" && principalSubject !== "";
 
-        const { rows } = await this.pool.query(
-            `SELECT * FROM ${this.sql.fn.readFacts}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        const { rows } = await this.gated(
+            `${this.sql.fn.readFacts}($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
             [
                 scope,
                 readerSessionId,
@@ -1150,6 +1150,7 @@ export class PgFactStore implements FactStore {
                 hasPrincipal ? principalProvider : null,
                 hasPrincipal ? principalSubject : null,
             ],
+            { read: true },
         );
 
         return {
@@ -1167,17 +1168,19 @@ export class PgFactStore implements FactStore {
             if (!keyPattern) throw new Error("deleteFact pattern mode requires key");
             const scope = input.scope ?? (input.shared === true ? "shared" : "session");
             // IDS-SEC-08: shared/all pattern deletes skip identity facts (row-level, in the proc).
-            const { rows } = await this.pool.query(
-                `SELECT ${this.sql.fn.deleteFact}($1, $2, $3, $4, $5, $6) AS deleted_count`,
+            const { rows } = await this.gated(
+                `${this.sql.fn.deleteFact}($1, $2, $3, $4, $5, $6)`,
                 [keyPattern, true, scope, input.sessionId ?? null, input.unrestricted === true, this.cmsSchema],
+                { read: false, alias: "deleted_count" },
             );
             return { keyPattern, scope, deleted: Number(rows[0]?.deleted_count) || 0 };
         }
         const shared = input.shared === true;
         const scopeKey = computeScopeKey(input.key, shared, input.sessionId);
-        const { rows } = await this.pool.query(
-            `SELECT ${this.sql.fn.deleteFact}($1, $2, $3, $4, $5, $6) AS deleted_count`,
+        const { rows } = await this.gated(
+            `${this.sql.fn.deleteFact}($1, $2, $3, $4, $5, $6)`,
             [scopeKey, false, null, null, false, this.cmsSchema],
+            { read: false, alias: "deleted_count" },
         );
         return {
             key: input.key,
@@ -1187,54 +1190,37 @@ export class PgFactStore implements FactStore {
     }
 
     async deleteSessionFactsForSession(sessionId: string): Promise<number> {
-        const { rows } = await this.pool.query(
-            `SELECT ${this.sql.fn.deleteSessionFacts}($1) AS deleted_count`,
-            [sessionId],
-        );
+        const { rows } = await this.gated(`${this.sql.fn.deleteSessionFacts}($1)`, [sessionId],
+            { read: false, alias: "deleted_count" });
         return Number(rows[0]?.deleted_count) || 0;
     }
 
     async getSessionFactsStats(sessionId: string): Promise<FactsStatsRow[]> {
-        await this.assertIdentityPin();
-        const { rows } = await this.pool.query(
-            `SELECT * FROM ${this.sql.fn.getSessionFactsStats}($1)`,
-            [sessionId],
-        );
+        const { rows } = await this.gated(`${this.sql.fn.getSessionFactsStats}($1)`, [sessionId], { read: true });
         return rows.map(rowToFactsStatsRow);
     }
 
     async getFactsStatsForSessions(sessionIds: string[]): Promise<FactsStatsRow[]> {
-        await this.assertIdentityPin();
         if (!sessionIds || sessionIds.length === 0) return [];
-        const { rows } = await this.pool.query(
-            `SELECT * FROM ${this.sql.fn.getFactsStatsForSessions}($1)`,
-            [sessionIds],
-        );
+        const { rows } = await this.gated(`${this.sql.fn.getFactsStatsForSessions}($1)`, [sessionIds], { read: true });
         return rows.map(rowToFactsStatsRow);
     }
 
     async getSharedFactsStats(): Promise<FactsStatsRow[]> {
-        await this.assertIdentityPin();
-        const { rows } = await this.pool.query(
-            `SELECT * FROM ${this.sql.fn.getSharedFactsStats}()`,
-        );
+        const { rows } = await this.gated(`${this.sql.fn.getSharedFactsStats}()`, [], { read: true });
         return rows.map(rowToFactsStatsRow);
     }
 
     async readUncrawledFacts(
         opts: { keyPrefix?: string; namespace?: string; limit?: number } = {},
     ): Promise<{ count: number; facts: FactRecord[] }> {
-        await this.assertIdentityPin();
         // Literal key prefix (NOT a LIKE pattern) — the proc escapes %/_/\ so any
         // metacharacters match literally. `namespace` is a deprecated alias for
         // `keyPrefix`. An empty prefix means "all scopes" (NULL to the proc).
         const raw = opts.keyPrefix ?? opts.namespace ?? null;
         const keyPrefix = typeof raw === "string" && raw !== "" ? raw : null;
         const limit = Math.min(opts.limit ?? 20, 500);
-        const { rows } = await this.pool.query(
-            `SELECT * FROM ${this.sql.fn.readUncrawledFacts}($1, $2)`,
-            [keyPrefix, limit],
-        );
+        const { rows } = await this.gated(`${this.sql.fn.readUncrawledFacts}($1, $2)`, [keyPrefix, limit], { read: true });
         return {
             count: rows.length,
             facts: rows.map(mapFactRow),
@@ -1245,11 +1231,11 @@ export class PgFactStore implements FactStore {
         input: SetFactsCrawledInput,
     ): Promise<{ affected: number; skipped: number }> {
         const norm = normalizeSetFactsCrawled(input);
-        const sql = norm.mode === "prefix"
-            ? `SELECT * FROM ${this.sql.fn.setCrawledByPrefix}($1, $2)`
-            : `SELECT * FROM ${this.sql.fn.setCrawledByKeys}($1::jsonb, $2)`;
+        const call = norm.mode === "prefix"
+            ? `${this.sql.fn.setCrawledByPrefix}($1, $2)`
+            : `${this.sql.fn.setCrawledByKeys}($1::jsonb, $2)`;
         const arg = norm.mode === "prefix" ? norm.prefix : JSON.stringify(norm.keys);
-        const { rows } = await this.pool.query(sql, [arg, norm.crawled]);
+        const { rows } = await this.gated(call, [arg, norm.crawled], { read: false });
         return {
             affected: Number(rows[0]?.affected) || 0,
             skipped: Number(rows[0]?.skipped) || 0,
@@ -1257,19 +1243,14 @@ export class PgFactStore implements FactStore {
     }
 
     async purgeExpiredFacts(ttlSeconds: number, limit = 1000): Promise<number> {
-        const { rows } = await this.pool.query(
-            `SELECT ${this.sql.fn.purgeExpiredFacts}($1, $2) AS purged`,
-            [Math.max(0, Math.floor(ttlSeconds)), Math.max(1, Math.floor(limit))],
-        );
+        const { rows } = await this.gated(`${this.sql.fn.purgeExpiredFacts}($1, $2)`,
+            [Math.max(0, Math.floor(ttlSeconds)), Math.max(1, Math.floor(limit))], { read: false, alias: "purged" });
         return Number(rows[0]?.purged) || 0;
     }
 
     async getFactsTombstoneStats(ttlSeconds = 21_600): Promise<FactsTombstoneStats> {
-        await this.assertIdentityPin();
-        const { rows } = await this.pool.query(
-            `SELECT * FROM ${this.sql.fn.factsTombstoneStats}($1)`,
-            [Math.max(0, Math.floor(ttlSeconds))],
-        );
+        const { rows } = await this.gated(`${this.sql.fn.factsTombstoneStats}($1)`,
+            [Math.max(0, Math.floor(ttlSeconds))], { read: true });
         if (!rows?.length) {
             // WO-SEC-11: the aggregate is gated (facts 0017) while facts identity readiness is not
             // positive. Fail closed with an explicit error instead of fabricated zero counts.
@@ -1283,14 +1264,15 @@ export class PgFactStore implements FactStore {
 
     async forcePurgeFacts(input: ForcePurgeFactsInput): Promise<number> {
         const cutoff = input.cutoff instanceof Date ? input.cutoff : new Date(input.cutoff);
-        const { rows } = await this.pool.query(
-            `SELECT ${this.sql.fn.forcePurgeFacts}($1, $2, $3, $4) AS purged`,
+        const { rows } = await this.gated(
+            `${this.sql.fn.forcePurgeFacts}($1, $2, $3, $4)`,
             [
                 cutoff,
                 input.onlyUnreconciled === true,
                 input.keyPrefix ?? null,
                 Math.max(1, Math.floor(input.limit ?? 1000)),
             ],
+            { read: false, alias: "purged" },
         );
         return Number(rows[0]?.purged) || 0;
     }

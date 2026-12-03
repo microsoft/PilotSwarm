@@ -1,10 +1,11 @@
 /**
  * `pilotswarm identity …` — owner-only identity-session admin operations (WO-SEC-14).
  *
- *   pilotswarm identity rotate-facts-store --facts-schema <schema> [--store <postgres-url>] [--json]
+ *   pilotswarm identity rotate-facts-store --facts-schema <schema> --cms-schema <schema> [--store <postgres-url>] [--json]
  *
  * Rotates the facts store identity: a new store id bound to the live server, every readiness row
- * pending, and every registered catalog rebound. Run it after every clone or restore of the facts
+ * pending, and the configured catalog (--cms-schema, WO-SEC-16) rebound; other catalogs stay
+ * refused. Run it after every clone or restore of the facts
  * database, before serving traffic (docs/developer/deploy/identity-store-rotation.md).
  *
  * Direct mode only: the operator's own database connection (--store or DATABASE_URL). The database
@@ -20,10 +21,11 @@ const HELP = `
 pilotswarm identity — owner-only identity-session administration
 
 USAGE
-  pilotswarm identity rotate-facts-store --facts-schema <schema> [--store <postgres-url>] [--json]
+  pilotswarm identity rotate-facts-store --facts-schema <schema> --cms-schema <schema> [--store <postgres-url>] [--json]
 
   Writes a new facts store id bound to this server, moves every identity readiness row to
-  pending and rebinds the registered session catalogs. Reads and identity admission stay
+  pending and rebinds the configured session catalog (--cms-schema) only; other catalogs keep
+  their old binding and stay refused until their own rotation. Reads and identity admission stay
   closed until each facts store reconciles again. Run it after every clone or restore of the
   facts database, before serving traffic, then set the printed pin entry in
   PILOTSWARM_IDENTITY_FACTS_STORE_PIN (deployment config) for every worker and portal.
@@ -38,6 +40,7 @@ function parseArgs(argv) {
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
         if (arg === "--facts-schema") flags.factsSchema = argv[++i];
+        else if (arg === "--cms-schema") flags.cmsSchema = argv[++i];
         else if (arg === "--store") flags.store = argv[++i];
         else if (arg === "--api-url") flags.apiUrl = argv[++i];
         else if (arg === "--json") flags.json = true;
@@ -76,8 +79,13 @@ export async function runIdentityCommand(argv) {
         console.error(`[pilotswarm] ${IDENTITY_ADMIN_REQUIRED}: rotate-facts-store needs --store <postgres-url> or DATABASE_URL`);
         return 1;
     }
+    const cmsSchema = String(flags.cmsSchema || "").trim();
+    if (!cmsSchema) {
+        console.error("[pilotswarm] rotate-facts-store needs --cms-schema <schema> (the configured session catalog)");
+        return 1;
+    }
     // The operator's direct database connection; its database role is the authority.
-    const result = await rotateIdentityFactsStore({ isAdmin: true }, { connectionString, factsSchema });
+    const result = await rotateIdentityFactsStore({ isAdmin: true }, { connectionString, factsSchema, cmsSchema });
     if (flags.json) {
         console.log(JSON.stringify(result));
     } else {

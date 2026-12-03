@@ -155,16 +155,22 @@ export async function runMigrations(
             }
         };
 
-        await client.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
-
         const migrationsTable = `"${schema}".schema_migrations`;
-        await client.query(`
-            CREATE TABLE IF NOT EXISTS ${migrationsTable} (
-                version     TEXT PRIMARY KEY,
-                name        TEXT NOT NULL,
-                applied_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-        `);
+        // WO-SEC-16: a runtime role without CREATE on the database (identity sessions require
+        // one) must start against an already-migrated schema; PostgreSQL checks CREATE even for
+        // IF NOT EXISTS, so skip both statements when the bookkeeping table already exists.
+        const { rows: present } = await client.query(
+            "SELECT to_regclass($1) IS NOT NULL AS present", [migrationsTable]);
+        if (present?.[0]?.present !== true) {
+            await client.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);
+            await client.query(`
+                CREATE TABLE IF NOT EXISTS ${migrationsTable} (
+                    version     TEXT PRIMARY KEY,
+                    name        TEXT NOT NULL,
+                    applied_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+                )
+            `);
+        }
 
         const { rows: applied } = await client.query(
             `SELECT version FROM ${migrationsTable} ORDER BY version`,
