@@ -157,6 +157,7 @@ export {
     IDENTITY_FACTS_STORE_PIN_ENV,
     IDENTITY_FACTS_DEPLOYMENT_UNSET,
     IDENTITY_FACTS_DEPLOYMENT_MISMATCH,
+    IDENTITY_FACTS_STORE_UNCLASSIFIED,
     identityFactsStorePinRefusal,
 } from "./identity-sessions.js";
 export {
@@ -164,6 +165,7 @@ export {
     identityFactsStorePin,
     setIdentityFactsDeployment,
     reconcileIdentityFacts,
+    classifyIdentityFactsNeverHeld,
 } from "./identity-store-rotation.js";
 export type { IdentityStoreRotationResult, IdentityStoreRotationOptions } from "./identity-store-rotation.js";
 export type { SessionIdentity, SessionIdentityMode, SessionIdentityCatalog, IdentityAccess } from "./identity-sessions.js";

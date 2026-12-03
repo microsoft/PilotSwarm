@@ -4,6 +4,7 @@
  *   pilotswarm identity rotate-facts-store --facts-schema <schema> --cms-schema <schema> [--store <postgres-url>] [--json]
  *   pilotswarm identity set-deployment --facts-schema <schema> --cms-schema <schema> --flag on|off [--pin <entry>] [--store <postgres-url>]
  *   pilotswarm identity reconcile --facts-schema <schema> [--store <postgres-url>] [--json]
+ *   pilotswarm identity classify-never-held --facts-schema <schema> [--store <postgres-url>]
  *
  * Rotates the facts store identity: a new store id bound to the live server, every readiness row
  * pending, and the configured catalog (--cms-schema, WO-SEC-16) rebound; other catalogs stay
@@ -21,6 +22,7 @@ import {
     rotateIdentityFactsStore,
     setIdentityFactsDeployment,
     reconcileIdentityFacts,
+    classifyIdentityFactsNeverHeld,
     IDENTITY_ADMIN_REQUIRED,
 } from "pilotswarm-sdk";
 
@@ -49,6 +51,12 @@ USAGE
   Reconciles the approved pair and marks its readiness in one trusted transaction, using the
   catalog, pin and flag of the stored deployment binding. Workers never reconcile.
 
+  pilotswarm identity classify-never-held --facts-schema <schema> [--store <postgres-url>]
+
+  Records, once, that the facts store never held identity data. Until then it counts as held:
+  flag-off managed reads refuse (IDENTITY_FACTS_STORE_UNCLASSIFIED). The database refuses a store
+  with any trace of identity data (IDENTITY_FACTS_STORE_HELD).
+
   Direct mode only: --store <postgres-url> or DATABASE_URL, connecting as the owner of the
   identity tables or a member of the pilotswarm_identity_admin role. The Web API cannot rotate.
 `.trim();
@@ -71,7 +79,7 @@ function parseArgs(argv) {
     return { flags, positional };
 }
 
-const MAINTENANCE_COMMANDS = new Set(["rotate-facts-store", "set-deployment", "reconcile"]);
+const MAINTENANCE_COMMANDS = new Set(["rotate-facts-store", "set-deployment", "reconcile", "classify-never-held"]);
 
 export async function runIdentityCommand(argv) {
     const { flags, positional } = parseArgs(argv);
@@ -101,6 +109,11 @@ export async function runIdentityCommand(argv) {
     if (!connectionString) {
         console.error(`[pilotswarm] ${IDENTITY_ADMIN_REQUIRED}: ${sub} needs --store <postgres-url> or DATABASE_URL`);
         return 1;
+    }
+    if (sub === "classify-never-held") {
+        const state = await classifyIdentityFactsNeverHeld({ connectionString, factsSchema });
+        console.log(`Facts store "${factsSchema}" classified: ${state}.`);
+        return 0;
     }
     if (sub === "reconcile") {
         const state = await reconcileIdentityFacts({ connectionString, factsSchema });

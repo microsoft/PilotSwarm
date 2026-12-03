@@ -72,8 +72,21 @@ store the pin applies even with `PILOTSWARM_IDENTITY_SESSIONS` off:
 - reads refuse with `IDENTITY_FACTS_STORE_HELD`;
 - writes, deletes, purges and crawl marks need a matching pin.
 
-Only a store that has never held identity data keeps flag-off managed use
-without a pin. HorizonDB facts stores are excluded from enablement: with the
+Only a store that the maintenance role has classified as never having held
+identity data keeps flag-off managed use without a pin. A store with no
+classification counts as held (facts migration 0024): flag-off reads refuse
+with `IDENTITY_FACTS_STORE_UNCLASSIFIED` and writes need a matching pin. To
+open a store that never held identity data for flag-off managed reads:
+
+```bash
+pilotswarm identity classify-never-held --facts-schema pilotswarm_facts --store "$MAINTENANCE_DATABASE_URL"
+```
+
+The classification is recorded once and refuses with
+`IDENTITY_FACTS_STORE_HELD` when the store has any trace of identity data (the
+held marker, an identity-protected fact, a readiness row or an identity
+tombstone). The held marker always wins over it. The runtime role cannot
+classify. HorizonDB facts stores are excluded from enablement: with the
 flag on they refuse at startup with `IDENTITY_FACTS_NOT_RECONCILED` and a
 message naming the Horizon provider.
 
@@ -279,6 +292,7 @@ store stays unbound.
 | `IDENTITY_FACTS_STORE_COPIED` | The store was bound on another server or database. | Rotate on this copy. |
 | `IDENTITY_FACTS_STORE_UNBOUND` | The store has no server identity. | Rotate. |
 | `IDENTITY_FACTS_CATALOG_UNBOUND` | The session catalog was not bound to this store when it was created. | Rotate with `--cms-schema` for that catalog. |
+| `IDENTITY_FACTS_STORE_UNCLASSIFIED` | The flag is off, and the store has no "never held identity data" classification. | If the store never held identity data, run `pilotswarm identity classify-never-held` as the maintenance role. Otherwise turn the flag on with a pin. |
 | `IDENTITY_FACTS_STORE_HELD` | The flag is off, and this store has held identity data. | Turn the flag on with a pin, or keep the store out of use. |
 | `IDENTITY_RUNTIME_ROLE_PRIVILEGED` | The runtime role is a superuser, owns the identity control tables, or is in the owner or admin role. | Run workers as a member of `pilotswarm_identity_runtime` only. |
 | `IDENTITY_FACTS_STORE_PIN_MISSING` | The flag is on and `PILOTSWARM_IDENTITY_FACTS_STORE_PIN` has no entry for this facts schema. | Set the pin in deployment config. |

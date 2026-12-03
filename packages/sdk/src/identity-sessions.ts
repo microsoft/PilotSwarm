@@ -198,6 +198,12 @@ export const IDENTITY_RUNTIME_ROLE_PRIVILEGED = "IDENTITY_RUNTIME_ROLE_PRIVILEGE
 export const IDENTITY_FACTS_DEPLOYMENT_UNSET = "IDENTITY_FACTS_DEPLOYMENT_UNSET";
 /** WO-SEC-17: this worker's identity flag does not match the facts store's deployment binding. */
 export const IDENTITY_FACTS_DEPLOYMENT_MISMATCH = "IDENTITY_FACTS_DEPLOYMENT_MISMATCH";
+/**
+ * WO-SEC-17: the facts store has no affirmative "never held identity data" classification (facts
+ * 0024, recorded only by the maintenance role with `pilotswarm identity classify-never-held`). An
+ * unclassified store counts as held: flag-off managed reads refuse and writes need the pin.
+ */
+export const IDENTITY_FACTS_STORE_UNCLASSIFIED = "IDENTITY_FACTS_STORE_UNCLASSIFIED";
 
 /**
  * WO-SEC-16: the pin entries of `factsSchema` as the JSON array the facts statements check inside

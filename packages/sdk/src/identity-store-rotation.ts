@@ -234,6 +234,19 @@ export async function reconcileIdentityFacts(opts: IdentityStoreRotationOptions)
     return String(rows?.[0]?.state ?? "refused");
 }
 
+/**
+ * WO-SEC-17: record, once, that `factsSchema` never held identity data (facts 0024,
+ * facts_identity_classify_never_held()). Until then the store counts as held
+ * (IDENTITY_FACTS_STORE_UNCLASSIFIED). The database refuses a store with any trace of identity
+ * data (IDENTITY_FACTS_STORE_HELD) and any role but the maintenance role.
+ */
+export async function classifyIdentityFactsNeverHeld(opts: { connectionString?: string; pool?: any; factsSchema: string }): Promise<string> {
+    const factsSchema = plainSchema(opts?.factsSchema, "classifyIdentityFactsNeverHeld", "factsSchema");
+    const rows = await maintenanceCall(opts as IdentityStoreRotationOptions, "classifyIdentityFactsNeverHeld",
+        `SELECT ${quote(factsSchema)}.facts_identity_classify_never_held() AS state`, []);
+    return String(rows?.[0]?.state ?? "");
+}
+
 function plainSchema(value: unknown, caller: string, name: string): string {
     const v = typeof value === "string" ? value.trim() : "";
     if (!SCHEMA_NAME.test(v)) throw new Error(`${caller}: ${name} must be a plain schema name`);

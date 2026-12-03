@@ -129,6 +129,11 @@ export function FACTS_MIGRATIONS(schema: string): MigrationEntry[] {
             name: "identity_facts_deployment_boundary",
             sql: migration_0023_identity_facts_deployment_boundary(schema),
         },
+        {
+            version: "0024",
+            name: "identity_facts_store_classification",
+            sql: migration_0024_identity_facts_store_classification(schema),
+        },
     ];
 }
 
@@ -4241,3 +4246,70 @@ END $$;
 `;
 }
 
+// ─── Migration 0024: unclassified stores count as held (WO-SEC-17) ───────────
+// A store opens for flag-off managed reads only after the maintenance role records, once, that it
+// never held identity data (facts_identity_classify_never_held()). Until then held_reason answers
+// IDENTITY_FACTS_STORE_UNCLASSIFIED. The classification refuses on a store with any trace of
+// identity data: the held marker, an identity-protected fact (quarantined too), a readiness row,
+// or an identity tombstone. The held marker always wins over it.
+function migration_0024_identity_facts_store_classification(schema: string): string {
+    const s = `"${schema}"`;
+    const lit = schema.replace(/'/g, "''");
+    const cl = `${s}.facts_identity_classification`;
+    const mk = `${s}.facts_identity_marker`;
+    const admin = IDENTITY_ADMIN_ROLE;
+    const runtime = IDENTITY_RUNTIME_ROLE;
+    const definer = `SECURITY DEFINER SET search_path = pg_catalog, pg_temp`;
+    return `
+CREATE TABLE IF NOT EXISTS ${cl} (
+    singleton      BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+    never_held     BOOLEAN NOT NULL CHECK (never_held),
+    classified_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    classified_by  TEXT NOT NULL DEFAULT session_user
+);
+REVOKE ALL ON ${cl} FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_held_reason() RETURNS TEXT
+LANGUAGE sql STABLE ${definer} AS $$
+    SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM ${mk}) THEN 'IDENTITY_FACTS_STORE_HELD'
+        WHEN NOT EXISTS (SELECT 1 FROM ${cl} c WHERE c.never_held IS TRUE) THEN 'IDENTITY_FACTS_STORE_UNCLASSIFIED'
+    END;
+$$;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_held_reason() FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION ${s}.facts_identity_classify_never_held() RETURNS TEXT
+LANGUAGE plpgsql VOLATILE ${definer} AS $$
+BEGIN
+    LOCK TABLE ${cl} IN EXCLUSIVE MODE;
+    IF EXISTS (SELECT 1 FROM ${mk})
+       OR EXISTS (SELECT 1 FROM ${s}.facts f WHERE f.identity_protected IS TRUE)
+       OR EXISTS (SELECT 1 FROM ${s}.facts_identity_readiness)
+       OR EXISTS (SELECT 1 FROM ${s}.facts_identity_tombstones) THEN
+        RAISE EXCEPTION 'IDENTITY_FACTS_STORE_HELD: facts schema ${lit} holds or held identity data; it cannot be classified never held'
+            USING ERRCODE = '42501';
+    END IF;
+    INSERT INTO ${cl} (singleton, never_held, classified_at, classified_by)
+    VALUES (TRUE, TRUE, now(), session_user)
+    ON CONFLICT (singleton) DO NOTHING;
+    RETURN 'never_held';
+END;
+$$;
+REVOKE ALL ON FUNCTION ${s}.facts_identity_classify_never_held() FROM PUBLIC;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${cl} FROM PUBLIC;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${runtime}') THEN
+        REVOKE ALL ON FUNCTION ${s}.facts_identity_classify_never_held() FROM ${runtime};
+        REVOKE ALL ON FUNCTION ${s}.facts_identity_held_reason() FROM ${runtime};
+        REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ${cl} FROM ${runtime};
+        GRANT SELECT ON ${cl} TO ${runtime};
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${admin}') THEN
+        GRANT SELECT ON ${cl} TO ${admin};
+        GRANT EXECUTE ON FUNCTION ${s}.facts_identity_classify_never_held() TO ${admin};
+    END IF;
+END $$;
+`;
+}
