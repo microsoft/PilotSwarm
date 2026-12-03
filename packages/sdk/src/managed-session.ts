@@ -1100,8 +1100,8 @@ export class ManagedSession {
     } | null = null;
     /** Active turn callback for synthetic diagnostic events (e.g. tool.execution_failure_hook). */
     private activeTurnEmitDiagnostic: ((eventType: string, data: Record<string, unknown>) => void) | null = null;
-    /** Active turn predicate gating SDK v2 onAgentStop workflow reminders. */
-    private activeTurnWorkflowStopGate: (() => boolean) | null = null;
+    /** Active turn store-backed gate for SDK v2 onAgentStop workflow reminders. */
+    private activeTurnWorkflowStopGate: (() => Promise<string | null>) | null = null;
 
     setPendingTranscriptRecovery(recovery: {
         plannedBackupPath: string;
@@ -1115,8 +1115,8 @@ export class ManagedSession {
         this.activeTurnEmitDiagnostic?.(eventType, data);
     }
 
-    shouldBlockWorkflowAgentStop(): boolean {
-        return this.activeTurnWorkflowStopGate?.() === true;
+    async shouldBlockWorkflowAgentStop(): Promise<string | null> {
+        return (await this.activeTurnWorkflowStopGate?.()) ?? null;
     }
     /**
      * Workflow intake (runTurnV5): the running turn's interruption (RunInterrupt), read before its initial send. Null between runs.
@@ -4829,7 +4829,7 @@ export class ManagedSession {
         // Q2 (review D2): whether a guard expired, for the step reminder's checks after the run settled.
         let guardExpired = false as boolean;
         for (const guard of guards) guard.catch(() => { guardExpired = true; });
-        let v2AgentStopReminded = false;
+        let v2AgentStopChecked = false;
         // Work that is pending in the turn now (a Stop, an interrupt, a steer in flight, unconfirmed or held): checked
         // before the gate is asked and again when it answers (review E1), so a steer accepted meanwhile goes first.
         const turnWorkPending = (): boolean => Boolean(this.stopRequest)
@@ -4837,20 +4837,39 @@ export class ManagedSession {
             || (opts?.turnControl?.heldStop() ?? null) !== null
             || opts?.turnControl?.hasHeldControls?.() === true
             || (this.steer !== null && (this.steer.inFlight > 0 || this.steer.unconfirmed.size > 0));
-        this.activeTurnWorkflowStopGate = (): boolean => {
-            if (this.config.workflowAgentChild !== true) return false;
-            if (this.workflowVisitIsDecided()) return false;
-            if (v2AgentStopReminded) return false;
-            if (turnState.pendingActions.length > 0) return false;
-            if (turnScheduleEffect(turnState.queuedActions) === "set") return false;
-            if (deferredSessionError !== null || quietedEmptyAnswer !== null || lastStepFailedEmpty) return false;
-            if (collectedEvents.some(event => event.eventType === "session.error")) return false;
-            if (hasInvokedTool(collectedEvents, COMPLETE_WORKFLOW_NODE_TOOL)) return false;
-            if (turnAskedForAnswer(collectedEvents)) return false;
-            if (answerAsksParent(finalContent)) return false;
-            if (guardExpired || turnWorkPending()) return false;
-            v2AgentStopReminded = true;
-            return true;
+        this.activeTurnWorkflowStopGate = async (): Promise<string | null> => {
+            const stepReminder = opts?.stepReminder;
+            if (!stepReminder) return null;
+            if (this.config.workflowAgentChild !== true) return null;
+            if (this.workflowVisitIsDecided()) return null;
+            if (v2AgentStopChecked) return null;
+            if (turnState.pendingActions.length > 0) return null;
+            if (textEmittedToolCallRef.current) return null;
+            if (opts?.requiredTool && !hasInvokedTool(collectedEvents, opts.requiredTool)) return null;
+            const scheduleEffect = turnScheduleEffect(turnState.queuedActions);
+            if (scheduleEffect === "set") return null;
+            if (deferredSessionError !== null || quietedEmptyAnswer !== null || lastStepFailedEmpty) return null;
+            if (collectedEvents.some(event => event.eventType === "session.error")) return null;
+            if (hasInvokedTool(collectedEvents, COMPLETE_WORKFLOW_NODE_TOOL)) return null;
+            if (turnAskedForAnswer(collectedEvents)) return null;
+            if (answerAsksParent(finalContent)) return null;
+            if (guardExpired || turnWorkPending()) return null;
+            const reminder = await this.awaitStepReminderGate(
+                stepReminder,
+                { scheduleCancelled: scheduleEffect === "cancel" },
+                guards,
+                opts?.trace,
+            );
+            v2AgentStopChecked = true;
+            if (!reminder || guardExpired || turnWorkPending()) return null;
+            const diagnostic: CapturedEvent = {
+                eventType: "runtime.workflow_step_reminded",
+                data: { stateId: reminder.stateId, n: reminder.n, max: reminder.max, sessionId: this.sessionId },
+            };
+            collectedEvents.push(diagnostic);
+            finalContent = undefined;
+            if (opts?.onEvent) { try { opts.onEvent(diagnostic); } catch {} }
+            return workflowAgentReminderText(reminder.stateId, reminder.cycle, reminder.requiredTools, reminder.missingTools);
         };
 
         // Review RT-D3 (C5): the error of a control admission that failed (kept by the turn's binding); thrown so the turn
@@ -5180,7 +5199,7 @@ export class ManagedSession {
             const stepReminder = opts?.stepReminder;
             if (stepReminder
                 && this.config.workflowAgentChild === true
-                && !v2AgentStopReminded
+                && !v2AgentStopChecked
                 && turnState.pendingActions.length === 0
                 && scheduleEffect !== "set"
                 && deferredSessionError === null

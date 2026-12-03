@@ -573,6 +573,7 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
         const secretTool = {
             name: "secret_subagent_tool",
             description: "Only for swarm-explore.",
+            exposure: "explicit",
             parameters: { type: "object", properties: {} },
             handler: async () => {
                 secretInvoked = true;
@@ -581,15 +582,31 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
         };
         manager.setToolRegistry(new Map([[secretTool.name, secretTool]]));
         try {
-            const sid = randomUUID();
-            // Do NOT pass config.subagentOnlyTools manually: SessionManager resolves
-            // nativeTaskTools not in root toolNames directly from toolRegistry with exposure='explicit'.
-            const session = await manager.getOrCreate(sid, {
+            // Security invariant (N-C1): if parent toolNames excludes secret_subagent_tool,
+            // native subagent MUST NOT receive it even when listed in nativeTaskTools!
+            const deniedSid = randomUUID();
+            const deniedSession = await manager.getOrCreate(deniedSid, {
                 model: `synthetic:${MODEL}`,
                 workingDirectory: home,
                 copilotSdkVersion: "v2",
                 boundAgentName: "explicit-host",
                 toolNames: [],
+            }, { turnIndex: 0 });
+            await deniedSession.runTurn("Delegate to swarm-explore");
+            expect(childTools).not.toContain("secret_subagent_tool");
+            expect(secretInvoked).toBe(false);
+
+            // Positive path: when admitted to parent with exposure:'explicit', root tools omit it
+            // while swarm-explore receives and invokes it!
+            rootTools = null;
+            childTools = null;
+            const sid = randomUUID();
+            const session = await manager.getOrCreate(sid, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+                boundAgentName: "explicit-host",
+                toolNames: ["secret_subagent_tool"],
             }, { turnIndex: 0 });
             const res = await session.runTurn("Delegate to swarm-explore");
             expect(res.content).toContain("EXPLICIT_DONE");
@@ -782,7 +799,7 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
             expect(wsRes.content).toContain("PARENT_WS_DONE");
             expect(subagentInitialMessages).toContain("Shared session workspace: do not switch branches");
 
-            // 9c: Workflow onAgentStop blocks premature idle until complete_workflow_node is called
+            // 9c: Workflow onAgentStop uses store-backed stepReminder gate to block premature idle
             const wfSid = randomUUID();
             const wfSession = await manager.getOrCreate(wfSid, {
                 model: `synthetic:${MODEL}`,
@@ -791,7 +808,16 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
                 workflowAgentChild: true,
             }, { turnIndex: 0 });
             let completeWorkflowNodeCalled = false;
+            let stepReminderChecked = 0;
+            const wfEvents = [];
             const wfRes = await wfSession.runTurn("TRIGGER_WORKFLOW_STOP_HOOK", {
+                onEvent: e => wfEvents.push(e),
+                stepReminder: {
+                    check: async () => {
+                        stepReminderChecked += 1;
+                        return { remind: true, stateId: "analyze", n: 1, max: 2 };
+                    },
+                },
                 controlToolBridge: {
                     completeWorkflowNode: async () => {
                         completeWorkflowNodeCalled = true;
@@ -800,9 +826,11 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
                     },
                 },
             });
+            expect(stepReminderChecked).toBe(1);
             expect(workflowAttempt).toBeGreaterThanOrEqual(2);
             expect(completeWorkflowNodeCalled).toBe(true);
             expect(wfSession.workflowVisitIsDecided()).toBe(true);
+            expect(wfEvents.some(e => e.eventType === "runtime.workflow_step_reminded")).toBe(true);
             expect(wfRes.type).toBe("completed");
 
             // 9d: TranscriptRecovery emits session.transcript_recovered on corrupt trailing JSONL line
@@ -901,7 +929,11 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
 
         const manager = createManager(home, provider.baseUrl);
         try {
-            // C1a: Workflow agent calling wait() must NOT be blocked by onAgentStop
+            const alwaysRemindGate = {
+                check: async () => ({ remind: true, stateId: "step1", n: 1, max: 2 }),
+            };
+
+            // C1a: Workflow agent calling wait() must NOT be blocked by onAgentStop even with stepReminder active
             const waitSid = randomUUID();
             const waitSession = await manager.getOrCreate(waitSid, {
                 model: `synthetic:${MODEL}`,
@@ -909,12 +941,12 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
                 copilotSdkVersion: "v2",
                 workflowAgentChild: true,
             }, { turnIndex: 0 });
-            const waitRes = await waitSession.runTurn("WF_CALL_WAIT");
+            const waitRes = await waitSession.runTurn("WF_CALL_WAIT", { stepReminder: alwaysRemindGate });
             expect(waitRes.type).toBe("wait");
             expect(waitSawStopBlock).toBe(false);
             expect(waitTurnCalls).toBe(2);
 
-            // C1b: Workflow agent calling ask_user() must NOT be blocked by onAgentStop
+            // C1b: Workflow agent calling ask_user() must NOT be blocked by onAgentStop even with stepReminder active
             const askSid = randomUUID();
             const askSession = await manager.getOrCreate(askSid, {
                 model: `synthetic:${MODEL}`,
@@ -922,7 +954,7 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
                 copilotSdkVersion: "v2",
                 workflowAgentChild: true,
             }, { turnIndex: 0 });
-            const askRes = await askSession.runTurn("WF_CALL_ASK_USER");
+            const askRes = await askSession.runTurn("WF_CALL_ASK_USER", { stepReminder: alwaysRemindGate });
             expect(askRes.type).toBe("input_required");
             expect(askSawStopBlock).toBe(false);
             expect(askUserTurnCalls).toBe(2);
@@ -935,17 +967,38 @@ describe("Copilot SDK v2 feature switch & Bucket-1 capabilities", () => {
                 copilotSdkVersion: "v2",
                 workflowAgentChild: true,
             }, { turnIndex: 0 });
-            const parentQRes = await parentQSession.runTurn("WF_ASK_PARENT");
+            const parentQRes = await parentQSession.runTurn("WF_ASK_PARENT", { stepReminder: alwaysRemindGate });
             expect(parentQRes.type).toBe("completed");
             expect(parentQRes.content).toContain("QUESTION FOR PARENT:");
             expect(parentQuestionCalls).toBe(1);
 
-            // I3: onSubagentStop guard truncates >32KB subagent response
+            // N-I1: When store-side stepReminder refuses (e.g. active child subagent or budget exhausted), onAgentStop allows stop
+            const storeRefuseSid = randomUUID();
+            const storeRefuseSession = await manager.getOrCreate(storeRefuseSid, {
+                model: `synthetic:${MODEL}`,
+                workingDirectory: home,
+                copilotSdkVersion: "v2",
+                workflowAgentChild: true,
+            }, { turnIndex: 0 });
+            let storeRefuseCalls = 0;
+            const storeRefuseRes = await storeRefuseSession.runTurn("PLAIN_STOP", {
+                stepReminder: {
+                    check: async () => {
+                        storeRefuseCalls += 1;
+                        return { remind: false, reason: "active child subagent" };
+                    },
+                },
+            });
+            expect(storeRefuseCalls).toBe(1);
+            expect(storeRefuseRes.type).toBe("completed");
+
+            // Opt-in maxNativeSubagentResponseChars truncates >32KB subagent response via onSubagentStop
             const truncSid = randomUUID();
             const truncSession = await manager.getOrCreate(truncSid, {
                 model: `synthetic:${MODEL}`,
                 workingDirectory: home,
                 copilotSdkVersion: "v2",
+                maxNativeSubagentResponseChars: V2_SUBAGENT_RESPONSE_MAX_CHARS,
             }, { turnIndex: 0 });
             const truncRes = await truncSession.runTurn("TRIGGER_SUBAGENT_TRUNCATE");
             expect(truncRes.content).toContain("PARENT_SAW_TRUNCATED_SUBAGENT");

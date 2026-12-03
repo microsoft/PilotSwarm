@@ -527,8 +527,6 @@ function toolDeclarationForFingerprint(tool: Tool<any>): Omit<Tool<unknown>, "ha
 
 const SHARED_WORKSPACE_SUBAGENT_CONTEXT =
     "Shared session workspace: do not switch branches, reset, or mutate git HEAD concurrently with parent.";
-const WORKFLOW_AGENT_STOP_BLOCK_REASON =
-    "You have not called complete_workflow_node for this workflow step yet. Call complete_workflow_node with your outcome and output (or error) before finishing.";
 export const V2_SUBAGENT_RESPONSE_MAX_CHARS = 32_768;
 const V2_SUBAGENT_RESPONSE_TRUNCATED_SUFFIX = "\n...[truncated by PilotSwarm v2 subagent response guard]";
 
@@ -537,7 +535,8 @@ function withV2LifecycleHooks(
     opts: {
         onToolFailure: (payload: { toolCallId?: string; toolName: string; error: string }) => void;
         sharedWorkspace: boolean;
-        shouldBlockWorkflowAgentStop: (() => boolean) | null;
+        maxSubagentResponseChars?: number;
+        shouldBlockWorkflowAgentStop: (() => Promise<string | null>) | null;
     },
 ): SessionConfig["hooks"] & Partial<CopilotV2SessionHooks> {
     return {
@@ -559,17 +558,26 @@ function withV2LifecycleHooks(
         onSubagentStop: async (input, invocation) => {
             const callerResult = await hooks?.onSubagentStop?.(input, invocation);
             if (callerResult !== undefined) return callerResult;
-            if (typeof input?.response === "string" && input.response.length > V2_SUBAGENT_RESPONSE_MAX_CHARS) {
+            const maxChars = opts.maxSubagentResponseChars;
+            if (
+                typeof maxChars === "number"
+                && maxChars > 0
+                && typeof input?.response === "string"
+                && input.response.length > maxChars
+            ) {
                 return {
                     decision: "allow" as const,
-                    modifiedResponse: input.response.slice(0, V2_SUBAGENT_RESPONSE_MAX_CHARS) + V2_SUBAGENT_RESPONSE_TRUNCATED_SUFFIX,
+                    modifiedResponse: input.response.slice(0, maxChars) + V2_SUBAGENT_RESPONSE_TRUNCATED_SUFFIX,
                 };
             }
             return undefined;
         },
         onAgentStop: async (input, invocation) => {
-            if (!input.stopHookActive && opts.shouldBlockWorkflowAgentStop?.() === true) {
-                return { decision: "block" as const, reason: WORKFLOW_AGENT_STOP_BLOCK_REASON };
+            if (!input.stopHookActive && opts.shouldBlockWorkflowAgentStop) {
+                const reminderReason = await opts.shouldBlockWorkflowAgentStop();
+                if (reminderReason) {
+                    return { decision: "block" as const, reason: reminderReason };
+                }
             }
             return await hooks?.onAgentStop?.(input, invocation);
         },
@@ -3767,19 +3775,7 @@ export class SessionManager {
         // catalog-backed tools, while retaining every other system tool group.
         const systemDeclarations = replaceRuntimeToolDeclarations(systemTools, providerTools);
         const effectiveNativeTaskTools = boundAgentCopy?.nativeTaskTools ?? (config as any).nativeTaskTools;
-        const nativeGrantedToolNames = new Set<string>();
-        if (nativeEnabled && effectiveNativeTaskTools) {
-            for (const names of Object.values(effectiveNativeTaskTools)) {
-                for (const name of (names as string[] | undefined) ?? []) {
-                    if (typeof name === "string" && !name.includes("/")) nativeGrantedToolNames.add(name);
-                }
-            }
-        }
-        const computedSubagentOnlyTools = new Set<string>(config.subagentOnlyTools ?? []);
-        const rootRestrictedToolNames = Array.isArray(effectiveSerializableConfig.toolNames)
-            ? new Set(effectiveSerializableConfig.toolNames)
-            : null;
-        const baseAllTools = assertUniqueRuntimeTools([
+        const allTools = assertUniqueRuntimeTools([
             ...persistentSessionTools.filter((t: any) => !SYSTEM_TOOL_NAMES.has(t.name)),
             ...unlessService(systemDeclarations),
             ...unlessService(subAgentTools),
@@ -3790,40 +3786,15 @@ export class SessionManager {
             ...unlessService(motdTools),
             ...unlessService(decideTools),
         ].filter(tool => !options?.workflowTools || !isWorkflowControlTool(tool.name)));
-        const existingToolNames = new Set(baseAllTools.map((t: any) => t.name));
-        const extraSubagentOnlyTools: Tool<any>[] = [];
-        if (nativeEnabled && nativeGrantedToolNames.size > 0) {
-            for (const tool of baseAllTools) {
-                if (!nativeGrantedToolNames.has(tool.name)) continue;
-                if ((tool as any).exposure === "explicit"
-                    || (rootRestrictedToolNames && !rootRestrictedToolNames.has(tool.name))) {
-                    computedSubagentOnlyTools.add(tool.name);
-                }
-            }
-            if (sdkVersion === "v2") {
-                const packageTools = boundAgentCopy?.packageId
-                    ? this.packageToolRegistry?.get(boundAgentCopy.packageId)
-                    : undefined;
-                for (const name of nativeGrantedToolNames) {
-                    if (existingToolNames.has(name) || SYSTEM_TOOL_NAMES.has(name)) continue;
-                    const staticTool = this.staticToolNames?.has(name) ? this.toolRegistry.get(name) : undefined;
-                    const packageTool = packageTools?.get(name);
-                    if (!staticTool && !packageTool && this.packageToolNames.has(name)) continue;
-                    const candidate = staticTool ?? packageTool ?? this.toolRegistry.get(name);
-                    if (!candidate) continue;
-                    if (options?.workflowTools && isWorkflowControlTool(candidate.name)) continue;
-                    extraSubagentOnlyTools.push({ ...candidate, exposure: "explicit" as const } as Tool<any>);
-                    existingToolNames.add(name);
-                    computedSubagentOnlyTools.add(name);
-                }
+        // Never add registry tools outside the parent's admitted set (docs/developer/native-task-tools.md):
+        // exposure:"explicit" applies only to parent-admitted tools that opt in explicitly.
+        const computedSubagentOnlyTools = new Set<string>(config.subagentOnlyTools ?? []);
+        for (const tool of allTools) {
+            if ((tool as any).exposure === "explicit") {
+                computedSubagentOnlyTools.add(tool.name);
             }
         }
-        const allTools = extraSubagentOnlyTools.length > 0
-            ? assertUniqueRuntimeTools([...baseAllTools, ...extraSubagentOnlyTools])
-            : baseAllTools;
-        config.tools = extraSubagentOnlyTools.length > 0
-            ? [...persistentSessionTools, ...extraSubagentOnlyTools]
-            : persistentSessionTools;
+        config.tools = persistentSessionTools;
         const nativeTaskAccess = nativeEnabled && effectiveNativeTaskTools
             ? new NativeTaskAccess(effectiveNativeTaskTools, allTools,
                 new Set([...systemTools, ...subAgentTools, ...factTools, ...inspectTools, ...graphTools, ...providerTools, ...featureTools, ...motdTools,
@@ -4070,8 +4041,9 @@ export class SessionManager {
                         this.sessions.get(sessionId)?.emitDiagnosticEvent("tool.execution_failure_hook", payload);
                     },
                     sharedWorkspace: Boolean(workspaceAttach),
+                    maxSubagentResponseChars: config.maxNativeSubagentResponseChars,
                     shouldBlockWorkflowAgentStop: config.workflowAgentChild === true
-                        ? () => this.sessions.get(sessionId)?.shouldBlockWorkflowAgentStop() === true
+                        ? async () => (await this.sessions.get(sessionId)?.shouldBlockWorkflowAgentStop()) ?? null
                         : null,
                 })
                 : baseComposedHooks,

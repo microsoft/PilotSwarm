@@ -1056,6 +1056,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     ignoreCopilotSdkEnvOverride?: boolean;
     /** Optional tool names exposed exclusively to native subagents via Tool.exposure = "explicit" on SDK v2. */
     subagentOnlyTools?: string[];
+    /** Optional max characters for native subagent responses on SDK v2 before onSubagentStop truncates. */
+    maxNativeSubagentResponseChars?: number;
     /** Bare SDK model name before v2 provider/model canonicalization (used to normalize subagent.* events). */
     sdkModelName?: string;
     /** Canonical v2 SDK model name (<provider>/<model>) when running on BYOK. */
