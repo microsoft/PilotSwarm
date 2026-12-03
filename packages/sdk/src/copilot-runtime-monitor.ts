@@ -22,7 +22,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import diagnosticsChannel from "node:diagnostics_channel";
 import type { ChildProcess } from "node:child_process";
-import { RuntimeOomScoreSetter } from "./oom-score.js";
+import { errorMessage, RuntimeOomScoreSetter } from "./oom-score.js";
 
 /** Every message of a turn that ended because its runtime exited starts its explanation with this. */
 export const COPILOT_RUNTIME_EXIT_MARKER = "Copilot runtime exited";
@@ -283,7 +283,7 @@ export class CopilotRuntimeMonitor {
             if (set(child.pid, value)) childState.oomScoreAdj = value;
         } catch (error: unknown) {
             console.warn(`[SessionManager] did not set oom_score_adj on Copilot runtime pid ${child.pid ?? "unknown"} `
-                + `(${error instanceof Error ? error.message : String(error)}); it keeps its current score.`);
+                + `(${errorMessage(error)}); it keeps its current score.`);
         }
     }
 }

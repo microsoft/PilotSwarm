@@ -6,8 +6,8 @@
  * worker drops. Since #329 a killed runtime is replaced and its turns retry, so a deployment may ask for the runtime
  * to be the victim instead. Processes the runtime starts after the write, including its tools, inherit the score.
  *
- * The setting is a victim preference, never an exemption: -1000 (OOM-immune) is refused, and a value below the
- * worker's own score is not written, so a runtime is never harder to kill than its worker.
+ * The setting is a victim preference, never an exemption: -1000 (OOM-immune) is refused, a value below the worker's
+ * own score is not written, and when the worker cannot read its own score only 0 or more is written.
  *
  * @internal
  */
@@ -92,9 +92,31 @@ export function oomScorePreferenceWarning(configured: number, own: number | unde
             : "it is not written, so Copilot runtimes keep the worker's score."}`;
 }
 
+/** @internal `String(value)`, or a placeholder when that throws (an object without a prototype, for example). */
+export function printable(value: unknown): string {
+    try {
+        return String(value);
+    } catch {
+        return `unprintable ${typeof value}`;
+    }
+}
+
+/** @internal A thrown value's message; never throws. */
+export function errorMessage(error: unknown): string {
+    try {
+        return error instanceof Error ? printable(error.message) : printable(error);
+    } catch {
+        return `unprintable ${typeof error}`;
+    }
+}
+
+/** A failure's string `code` when it has one, so repeats group by code, else its message; never throws. */
 function errorReason(error: unknown): string {
-    const code = (error as { code?: unknown } | null)?.code;
-    return typeof code === "string" ? code : error instanceof Error ? error.message : String(error);
+    try {
+        const code = (error as { code?: unknown } | null)?.code;
+        if (typeof code === "string") return code;
+    } catch { /* fall through to the message */ }
+    return errorMessage(error);
 }
 
 /**
@@ -114,7 +136,7 @@ export class RuntimeOomScoreSetter {
         if (this.host.platform !== "linux") return false;
         if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 1 || pid === this.host.selfPid) return false;
         const score = parseOomScoreAdj(value);
-        if (score === undefined) return this.fail("INVALID", `invalid value ${String(value)}`, pid);
+        if (score === undefined) return this.fail("INVALID", `invalid value ${printable(value)}`, pid);
         let ownNamespace: boolean;
         try {
             ownNamespace = procIsOwnPidNamespace(this.host);
@@ -132,7 +154,8 @@ export class RuntimeOomScoreSetter {
             this.host.write(`/proc/${pid}/oom_score_adj`, String(score));
             return true;
         } catch (error: unknown) {
-            return this.fail(errorReason(error), errorReason(error), pid, score);
+            const reason = errorReason(error);
+            return this.fail(reason, reason, pid, score);
         }
     }
 

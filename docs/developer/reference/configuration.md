@@ -351,22 +351,26 @@ Duroxide runtime concurrency, and process-wide worker limits.
     at `1000` can make the kernel pick the worker's container and kill all of
     it.
   - `-1000` (never kill) is refused. A value below the worker's own score is
-    not written, so a runtime is never harder to kill than its worker; the
-    worker warns at startup when the value is not above its own score.
+    not written; when the worker cannot read its own score, only 0 or more is
+    written. At startup the worker warns when the value is not above its own
+    score, if it can read that score.
   - A killed runtime's turn is retried. A runtime killed again and again can
     repeat a turn and its side effects. Tool processes of a killed runtime can
     outlive it and run alongside the retry.
   - It does not cover the short runtimes that list models or write title
-    summaries, tool handlers and workflow scripts that run in the worker, or
-    the optional regen distiller: they keep the worker's score. A tool that
-    uses a lot of memory is itself the likelier victim, which is a tool
+    summaries, tool handlers that run in the worker, workflow scripts the
+    worker starts, or the optional regen distiller: they keep the worker's
+    score. Only processes a runtime starts after the write inherit it. So a
+    handler or workflow script that uses a lot of memory can make the kernel
+    kill runtimes, again and again, instead of it. A tool a runtime started
+    that uses a lot of memory is itself the likelier victim, which is a tool
     failure, not a runtime loss.
   - The worker writes only when `/proc` shows its own PID namespace. A failed
     write logs a warning (repeats are counted, not logged each time) and the
     runtime keeps its score.
 
   The `PilotSwarmWorker({ copilotRuntimeOomScoreAdj })` option takes
-  precedence; `null` or `""` there means unset, without reading the env var.
+  precedence; `null` there means unset, without reading the env var.
   An invalid value logs a warning and sets nothing.
 - Duroxide lock settings. Each has a matching `PilotSwarmWorker` option
   (`workerLockTimeoutMs`, `workerLockRenewalBufferMs`, `orchestratorLockTimeoutMs`,

@@ -193,7 +193,7 @@ export function resolveCopilotClientIdleStopMs(
 /**
  * @internal Resolve the Copilot runtime's oom_score_adj (issue 441): explicit option > deployment env > none.
  * Only a whole number from -999 to 1000 is accepted; anything else is ignored with a warning and sets none. An
- * option of null or "" is unset and does not fall back to the env var.
+ * option of null is unset and does not fall back to the env var.
  */
 export function resolveCopilotRuntimeOomScoreAdj(
     explicitValue: unknown,
@@ -290,7 +290,7 @@ interface PackageDirProvenance {
 }
 
 export class PilotSwarmWorker {
-    private config: PilotSwarmWorkerOptions & { waitThreshold: number };
+    private config: Omit<PilotSwarmWorkerOptions, "copilotRuntimeOomScoreAdj"> & { waitThreshold: number; copilotRuntimeOomScoreAdj?: number };
     private sessionManager: SessionManager;
     private sessionStore: SessionStateStore | null = null;
     private blobStore: SessionBlobStore | null = null;

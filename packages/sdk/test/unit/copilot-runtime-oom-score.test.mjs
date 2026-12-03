@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { once } from "node:events";
 import { CopilotRuntimeMonitor } from "../../dist/copilot-runtime-monitor.js";
-import { oomScorePreferenceWarning, parseOomScoreAdj, readOwnOomScoreAdj, RuntimeOomScoreSetter } from "../../dist/oom-score.js";
+import { oomScorePreferenceWarning, parseOomScoreAdj, readOwnOomScoreAdj, RuntimeOomScoreSetter, writeExistingFile } from "../../dist/oom-score.js";
 import { resolveCopilotRuntimeOomScoreAdj } from "../../dist/worker.js";
 
 const IDLE = "setInterval(() => {}, 1000)";
@@ -98,6 +100,7 @@ test("issue 441: the runtime's oom_score_adj is a whole number from -999 to 1000
 
     assert.equal(resolveCopilotRuntimeOomScoreAdj(0, "1000"), 0, "the option wins over the environment, and 0 is a value");
     assert.equal(resolveCopilotRuntimeOomScoreAdj(null, "1000"), undefined, "a null option is unset and does not fall back");
+    assert.equal(resolveCopilotRuntimeOomScoreAdj("", "1000"), undefined, "an empty option is unset too (not documented; pinned so a change is deliberate)");
     assert.equal(resolveCopilotRuntimeOomScoreAdj(2000, "1000"), undefined, "an invalid option does not fall back to the environment");
     assert.match(warnings.at(-1), /copilotRuntimeOomScoreAdj=2000/);
 });
@@ -130,6 +133,21 @@ test("issue 441: the score is written to the runtime's existing /proc file on Li
     assert.equal(new RuntimeOomScoreSetter(invalid).set(4321, -1000), false);
     assert.deepEqual(invalid.writes, []);
     assert.match(invalid.warnings[0], /pid 4321 \(invalid value -1000\)/);
+    const unprintable = host();
+    assert.equal(new RuntimeOomScoreSetter(unprintable).set(4321, Object.create(null)), false);
+    assert.match(unprintable.warnings[0], /pid 4321 \(invalid value unprintable object\)/);
+});
+
+test("issue 441: writeExistingFile neither creates nor truncates a file", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "oom-score-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const missing = join(dir, "missing");
+    assert.throws(() => writeExistingFile(missing, "1000"), { code: "ENOENT" });
+    assert.equal(existsSync(missing), false);
+    const existing = join(dir, "existing");
+    writeFileSync(existing, "abcdefgh");
+    writeExistingFile(existing, "1000");
+    assert.equal(readFileSync(existing, "utf8"), "1000efgh");
 });
 
 test("issue 441: the score is written only when /proc is this worker's own PID namespace, checked before every write", () => {
@@ -138,9 +156,11 @@ test("issue 441: the score is written only when /proc is this worker's own PID n
     assert.equal(setter.set(4321, 1000), true);
     assert.equal(setter.set(4322, 1000), true);
     assert.equal(fine.reads.filter((path) => path === "/proc/self/status").length, 2, "not cached");
+    assert.equal(fine.reads.filter((path) => path === "/proc/self/oom_score_adj").length, 2, "the worker's own score is not cached either");
 
     for (const [label, status] of [
         ["nested namespace", "NStgid:\t4567\t100\n"],
+        ["equal numbers, two namespaces", "NStgid:\t100\t100\n"],
         ["another pid", "NStgid:\t101\n"],
         ["no NStgid", "Name:\tnode\nPid:\t100\n"],
         ["unreadable", Object.assign(new Error("EACCES: denied"), { code: "EACCES" })],
@@ -153,7 +173,7 @@ test("issue 441: the score is written only when /proc is this worker's own PID n
     }
 });
 
-test("issue 441: a score below the worker's own is not written, so a runtime is never harder to kill than its worker", () => {
+test("issue 441: a score below the worker's own is not written, and with the worker's own score unreadable only 0 or more is", () => {
     const worker500 = host({ files: { "/proc/self/oom_score_adj": "500\n" } });
     const setter = new RuntimeOomScoreSetter(worker500);
     assert.equal(setter.set(4321, 400), false);
@@ -182,6 +202,10 @@ test("issue 441: repeated write failures are counted, not logged per spawn, and 
     setter.set(4321, 1000);
     assert.equal(failing.warnings.length, 3);
     assert.match(failing.warnings[2], /\(ENOENT\)/);
+
+    const odd = host({ write: () => { throw Object.create(null); } });
+    assert.equal(new RuntimeOomScoreSetter(odd).set(4321, 1000), false, "a throw that cannot be printed still fails cleanly");
+    assert.match(odd.warnings[0], /\(unprintable object\)/);
 });
 
 test("issue 441: the worker reads its own score and warns at startup when the runtime would get no preference", () => {
@@ -233,6 +257,7 @@ test("issue 441: a refused score is not reported, and a throwing writer or setti
         { runtimeOomScoreAdj: () => 500, setOomScoreAdj: () => false },
         { runtimeOomScoreAdj: () => 500, setOomScoreAdj: () => { throw new Error("writer boom"); } },
         { runtimeOomScoreAdj: () => { throw new Error("setting boom"); }, setOomScoreAdj: () => true },
+        { runtimeOomScoreAdj: () => { throw Object.create(null); }, setOomScoreAdj: () => true },
     ];
     for (const options of variants) {
         const exits = [];
@@ -248,9 +273,10 @@ test("issue 441: a refused score is not reported, and a throwing writer or setti
         assert.equal(watch.exit().oomScoreAdj, undefined);
         assert.equal(exits.length, 1);
     }
-    assert.equal(warnings.length, 2);
+    assert.equal(warnings.length, 3);
     assert.match(warnings[0], new RegExp("did not set oom_score_adj on Copilot runtime pid \\d+ \\(writer boom\\)"));
     assert.match(warnings[1], /\(setting boom\)/);
+    assert.match(warnings[2], /\(unprintable object\)/);
 });
 
 const score = (pid) => Number(readFileSync(`/proc/${pid}/oom_score_adj`, "utf8").trim());

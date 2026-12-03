@@ -35,10 +35,12 @@ With `1000`, an out-of-memory kill usually takes a runtime, which the worker
 replaces (#329), rather than the worker, which drops every session. It does
 not help where the kernel kills the container's processes together, and then
 a node-wide shortage can take the whole worker container. A value below the
-worker's own score is not written. Unset changes nothing. A killed runtime's
+worker's own score is not written; when the worker cannot read its own score,
+only 0 or more is written. Unset changes nothing. A killed runtime's
 tool processes can outlive it (#385), and a runtime killed again and again can
 repeat a turn (#384). See [configuration](docs/developer/reference/configuration.md)
 for the limits.
+
 ## 0.8.22 — 2026-12-01
 
 **Upgrade: rolling deploy from 0.8.21 works.** No migration and no

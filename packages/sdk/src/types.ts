@@ -1796,12 +1796,14 @@ export interface PilotSwarmWorkerOptions {
      * after the write, including its tools, inherit it. 1000 makes a runtime,
      * which is replaced, the OOM killer's likelier victim than the worker. It
      * is a preference, not a guarantee; see the configuration reference for
-     * its limits. A value below the worker's own score is not written, and the
+     * its limits. A value below the worker's own score is not written; when
+     * the worker cannot read its own score, only 0 or more is written. The
      * worker's own score never changes. undefined =
-     * PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ or none. Ignored elsewhere than
-     * Linux and without a runtime process.
+     * PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ or none; null = none, without
+     * reading the env var. Ignored elsewhere than Linux and without a runtime
+     * process.
      */
-    copilotRuntimeOomScoreAdj?: number;
+    copilotRuntimeOomScoreAdj?: number | null;
 
     /**
      * Base directory for local session state files.
