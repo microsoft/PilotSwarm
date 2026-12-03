@@ -138,29 +138,15 @@ test("SEC7-A03: an identity session does not start when the catalog reports mana
     await assert.rejects(recorded.manager.getOrCreate("ida-root", { toolNames: [] }, { turnIndex: 0 }), disabledBy(/separate database/));
 });
 
-test("SEC7-A04: identity mode does not enable with a separate facts store or Horizon facts; does with the same database", (t) => {
+test("SEC7-A04 (WO-DEV-18): with the fact store off in identity sessions, where facts live does not gate identity mode", (t) => {
     platformEnv(t);
     const cms = "postgres://cms.invalid:5432/app";
     const facts = "postgres://facts.invalid:5432/facts";
-    assert.equal(identitySessionsEnabled({ [FLAG]: "1" }), true, "control: flag only");
-    assert.equal(identitySessionsEnabled({ [FLAG]: "1", DATABASE_URL: cms }), true, "control: one database");
-    assert.equal(identitySessionsEnabled({ [FLAG]: "1", DATABASE_URL: cms, PILOTSWARM_FACTSTORE_URL: cms }), true,
-        "control: a facts URL equal to the CMS URL is the same database");
-    assert.equal(identitySessionsEnabled({ [FLAG]: "1", DATABASE_URL: cms, PILOTSWARM_FACTSTORE_URL: facts }), false,
-        "a facts store in another database refuses identity mode");
-    assert.equal(identitySessionsEnabled({ [FLAG]: "1", DATABASE_URL: cms, PILOTSWARM_RUNTIME_FACTS_URL: facts }), false);
-    assert.equal(identitySessionsEnabled({ [FLAG]: "1", DATABASE_URL: facts, PILOTSWARM_SESSION_CATALOG_URL: cms, PILOTSWARM_FACTSTORE_URL: facts }), false,
-        "compared against the session catalog URL, not DATABASE_URL");
-    assert.equal(identitySessionsEnabled({ [FLAG]: "1", DATABASE_URL: cms, PILOTSWARM_RUNTIME_PROVIDER: "horizondb" }), false,
-        "the Horizon facts provider refuses identity mode");
-    assert.equal(identitySessionsEnabled({ [FLAG]: "1", DATABASE_URL: cms, HORIZON_DATABASE_URL: facts }), false,
-        "legacy Horizon selection refuses identity mode");
-    assert.equal(identitySessionsEnabled({ [FLAG]: "1", DATABASE_URL: cms, PILOTSWARM_RUNTIME_PROVIDER: "postgres", HORIZON_DATABASE_URL: facts }), true,
-        "control: an explicit postgres provider ignores HORIZON_DATABASE_URL (as resolveStorageConfig does)");
-    // The default process.env path reads the same settings.
-    process.env.DATABASE_URL = cms;
-    process.env.PILOTSWARM_FACTSTORE_URL = facts;
-    assert.equal(identitySessionsEnabled(), false);
+    assert.equal(identitySessionsEnabled({ [FLAG]: "1", DATABASE_URL: cms }), true, "one database");
+    assert.equal(identitySessionsEnabled({ [FLAG]: "1", DATABASE_URL: cms, PILOTSWARM_FACTSTORE_URL: facts }), true, "separate facts store");
+    assert.equal(identitySessionsEnabled({ [FLAG]: "1", DATABASE_URL: cms, PILOTSWARM_RUNTIME_PROVIDER: "horizondb" }), true, "Horizon facts");
+    assert.equal(identitySessionsEnabled({ [FLAG]: "1", DATABASE_URL: cms, HORIZON_DATABASE_URL: facts }), true, "legacy Horizon selection");
+    assert.equal(identitySessionsEnabled({ [FLAG]: "1", DATABASE_URL: cms, [MI]: "true" }), false, "control: managed identity still refuses");
 });
 
 test("SEC7-A05: the SDK client refuses to create an identity session with managed identity auth (env or catalog)", async (t) => {

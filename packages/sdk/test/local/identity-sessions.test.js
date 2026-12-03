@@ -13,9 +13,6 @@
 
 import { describe, it, beforeAll, afterAll, expect } from "vitest";
 import { PgSessionCatalog } from "../../dist/cms.js";
-import { PgFactStore } from "../../dist/facts-store.js";
-import { pinIdentityStore, pinOnInitialize } from "../helpers/identity-pin.js";
-import { runtimeFactsUrl, dropRuntimeLogin } from "../helpers/identity-runtime.js";
 import {
     IDENTITY_SESSION_DENIED,
     IDENTITY_SESSIONS_DISABLED,
@@ -25,8 +22,6 @@ import {
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const SCHEMA = `tidsess_${Date.now().toString(36)}`;
-// WO-SEC-11: identity admission needs a facts store that is ready for this catalog's pair.
-const FACTS_SCHEMA = `${SCHEMA}_facts`;
 const GATE = "PILOTSWARM_IDENTITY_SESSIONS";
 
 const persona = (id) => ({ provider: "dev", subject: id, email: `${id}@dev.local`, displayName: id });
@@ -56,7 +51,7 @@ async function expectIdentityRefusal(promise) {
 }
 
 describe.skipIf(!DATABASE_URL)("identity sessions (S1, migration 0106)", () => {
-    let catalog, factStore, pool, savedGate;
+    let catalog, pool, savedGate;
     let root, child, managed, managedOther;
     const S = `"${SCHEMA}"`;
     const q = (text, values = []) => pool.query(text, values);
@@ -68,18 +63,6 @@ describe.skipIf(!DATABASE_URL)("identity sessions (S1, migration 0106)", () => {
         await catalog.initialize();
         const { default: pg } = await import("pg");
         pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
-        // WO-SEC-16: the owner migrates the facts schema; the deployment pins it before the store (a runtime
-        // role, never the owner) first reconciles.
-        const runtimeUrl = await runtimeFactsUrl(pool, DATABASE_URL, FACTS_SCHEMA, [SCHEMA]);
-        await pinIdentityStore(pool, FACTS_SCHEMA);
-        factStore = await PgFactStore.create(runtimeUrl, FACTS_SCHEMA, { cmsSchema: SCHEMA });
-        await factStore.initialize();
-        // WO-SEC-12: identity admission needs the catalog's full pair (client/worker bind it in start()).
-        catalog.bindIdentityFactsSchema(FACTS_SCHEMA);
-        // WO-SEC-14: the catalog was created here, so it records its store binding (CMS 0108).
-        await catalog.establishIdentityStoreBinding();
-        // WO-SEC-15: the deployment pins the facts store once it exists.
-        await pinIdentityStore(pool, FACTS_SCHEMA);
 
         root = sid("root");
         child = sid("child");
@@ -94,10 +77,7 @@ describe.skipIf(!DATABASE_URL)("identity sessions (S1, migration 0106)", () => {
     afterAll(async () => {
         if (savedGate === undefined) delete process.env[GATE]; else process.env[GATE] = savedGate;
         try {
-            await factStore?.close?.().catch(() => {});
-            await pool?.query(`DROP SCHEMA IF EXISTS "${FACTS_SCHEMA}" CASCADE`);
             await pool?.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
-            await dropRuntimeLogin(pool).catch(() => {});
             await pool?.end();
         } finally {
             await catalog?.close?.();
