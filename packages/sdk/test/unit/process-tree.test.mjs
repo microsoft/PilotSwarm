@@ -541,17 +541,23 @@ test("a cancel bounded by its caller's wait kills an unanswered cancel inside th
 });
 
 test("#456: a teardown's cancel and a shutdown's list read the process table with their deadline, and none after it, also not once per shell", async () => {
-    // A table read that runs records its deadline; once the deadline has passed it reads nothing, as on the real hosts.
+    // A table or pid read that runs records its deadline; once the deadline has passed it reads nothing, as on the real hosts.
     const twoShells = () => {
         const host = cliLayout();
         host.add({ pid: 300, ppid: 100, pgid: 300, sid: 300, start: T - 5 });
         host.add({ pid: 301, ppid: 300, pgid: 300, sid: 300, start: T - 4 });
-        const snapshot = host.snapshot;
+        const { snapshot, read } = host;
         host.reads = [];
+        host.pidReads = [];
         host.snapshot = (deadline = Infinity) => {
             if (!(host.now() < deadline)) return undefined;
             host.reads.push(deadline);
             return snapshot();
+        };
+        host.read = (pid, deadline = Infinity) => {
+            if (!(host.now() < deadline)) return null;
+            host.pidReads.push(deadline);
+            return read(pid);
         };
         const session = fakeTaskSession(host, [
             { id: "a1", type: "shell", pid: 201, startedAt: T },
@@ -576,17 +582,52 @@ test("#456: a teardown's cancel and a shutdown's list read the process table wit
     assert.deepEqual(inTime.host.reads, [100], "one read, with the deadline");
     assert.equal(await cancelTasks(inTime.session, { deadline: 100, pauseMs: 0 }), 2);
     assert.ok(inTime.host.reads.length > 1 && inTime.host.reads.every((deadline) => deadline === 100), "the cancel's reads have its deadline");
+    assert.ok(inTime.host.pidReads.length > 0 && inTime.host.pidReads.every((deadline) => deadline === 100), "so do its pid reads");
 
+    // Answered at the deadline, a shutdown's list throws, as at its caller's timer: the caller uses the shells listed earlier.
     const late = twoShells();
     answerAt(late, 100);
-    assert.deepEqual(await listShells(late.session, 100), [{ pid: 201, startedAt: T }, { pid: 301, startedAt: T }], "listed unbound");
-    assert.deepEqual(late.host.reads, []);
+    await assert.rejects(listShells(late.session, 100), /deadline/);
+    assert.deepEqual([late.host.reads, late.host.pidReads], [[], []]);
 
     const lateCancel = twoShells();
     answerAt(lateCancel, 100);
     await assert.rejects(cancelTasks(lateCancel.session, { deadline: 100, pauseMs: 0 }), /deadline/);
-    assert.deepEqual(lateCancel.host.reads, [], "no read once the deadline has passed");
+    assert.deepEqual([lateCancel.host.reads, lateCancel.host.pidReads], [[], []], "no read once the deadline has passed");
+    assert.deepEqual(lateCancel.session.calls, ["list", "cancel:a1", "cancel:a2"], "each shell's cancel is still asked for");
     assert.deepEqual(lateCancel.host.kills, []);
+
+    // With no table, a list with a deadline leaves its shells unbound; one without a deadline binds each shell, as before.
+    for (const deadline of [100, undefined]) {
+        const failed = twoShells();
+        const snapshot = failed.host.snapshot;
+        let first = true;
+        failed.host.snapshot = (...args) => (first ? (first = false, undefined) : snapshot(...args));
+        const shells = await listShells(failed.session, deadline);
+        assert.deepEqual(shells.map((shell) => shell.identity?.pid), deadline ? [undefined, undefined] : [201, 301]);
+    }
+});
+
+test("#456 (review COR-1): a task that now reports another pid, not bound again for want of a table, is not killed by its old binding", async () => {
+    const host = cliLayout();
+    host.add({ pid: 300, ppid: 100, pgid: 300, sid: 300, start: T - 5 });
+    host.add({ pid: 301, ppid: 300, pgid: 300, sid: 300, start: T - 4 });
+    const snapshot = host.snapshot;
+    let readable = true;
+    host.snapshot = (...args) => (readable ? snapshot(...args) : undefined);
+    const task = { id: "sh", type: "shell", pid: 201, startedAt: T };
+    let cancels = 0;
+    // The first cancel is refused; then the task reports pid 301 and the table cannot be read until the next cancel.
+    const session = fakeTaskSession(host, [task], async () => {
+        if (++cancels === 1) {
+            task.pid = 301;
+            readable = false;
+        } else readable = true;
+        return { cancelled: false };
+    });
+    await assert.rejects(cancelTasks(session, { rounds: 2, pauseMs: 0 }), /still active/);
+    assert.deepEqual(host.kills, [], "neither pid 201 nor its session was signalled");
+    assert.ok(host.table.has(201));
 });
 
 test("one process-table read per pass serves every shell, however many a session has (review 377 SF-5)", async () => {

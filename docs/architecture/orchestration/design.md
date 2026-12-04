@@ -528,8 +528,11 @@ again first (`/proc`, or `ps -p` elsewhere), so a pid that changed hands since
 the table was read is spared. A kill with a deadline starts no read after it:
 a `ps` read gives up at it, and a `/proc` table read finishes the file it is
 reading and reads no more; rows left unread leave the kill unconfirmed. The
-reads that bind a teardown's shells and a shutdown's listed shells have the
-same deadline, and a shell is bound only from a table read in time. A
+reads that bind a teardown's shells and a shutdown's listed shells, and the
+checks that each still runs, have the same deadline. A shell is bound only
+from a table whose read started in time, and a task that reports a new pid
+loses its old binding until one is read. A shutdown list that reaches its
+deadline uses the shells listed earlier. A
 teardown's kill has the teardown's deadline, shared with its cancel, and a
 kill at the handle's close has its caller's deadline when there is one; the
 kill at the exit has none. A teardown is the session's last kill: it signals
@@ -938,7 +941,7 @@ zombie, which holds only its PID slot.
 **Shutdown.** A running turn must still be ended by `CopilotClient.stop()`,
 which aborts it so the attempt saves nothing. Cancelling its shells first
 would end the turn's tool call before that. So a shutdown lists and records
-each warm session's shells (bounded at 5 s, its process-table read included),
+each warm session's shells (bounded at 5 s, its process reads included),
 stops the runtimes, and kills each runtime's listed shells as soon as that
 runtime has stopped. These kills have no deadline.
 

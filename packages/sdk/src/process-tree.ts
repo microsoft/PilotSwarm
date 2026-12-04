@@ -323,14 +323,15 @@ const signallable = (host: ProcessHost, pid: unknown): pid is number => host.pla
  * the task is that other process. When either start time is unknown, a live
  * pid counts: this answers whether a task still runs (the busy check), and
  * never decides a signal; the kills bind the process by its exact start.
- * A zombie (ended, not yet reaped) does not run.
+ * A zombie (ended, not yet reaped) does not run. With a `deadline`
+ * (host.now() ms), no read starts after it, and a pid not read counts (#456).
  */
-export function taskProcessAlive(pid: unknown, startedAt?: unknown, host: ProcessHost = defaultProcessHost()): boolean {
+export function taskProcessAlive(pid: unknown, startedAt?: unknown, host: ProcessHost = defaultProcessHost(), deadline?: number): boolean {
     if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 1 || pid === host.selfPid) return false;
     if (!host.exists(pid)) return false;
     const taskStart = taskStartMs(startedAt);
     // /proc reads are cheap; `ps` runs only when a start time is to be compared.
-    const info = host.freshReads || Number.isFinite(taskStart) ? host.read(pid) : undefined;
+    const info = host.freshReads || Number.isFinite(taskStart) ? host.read(pid, deadline) : undefined;
     if (info?.zombie) return false;
     if (!Number.isFinite(taskStart) || !info) return true;
     const processStart = host.startEpochMs(info);
