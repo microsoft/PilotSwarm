@@ -98,7 +98,11 @@ async function setup(overrides = {}) {
         });
         return request;
     };
-    const ctx = { broker, store, events, seal, handOff, keyProvider, now: () => clock, advance: (ms) => { clock += ms; } };
+    const ctx = {
+        broker, store, allEvents: events, seal, handOff, keyProvider, now: () => clock, advance: (ms) => { clock += ms; },
+        /** Events in the asking session; a sub-agent's request is also copied to the tree root. */
+        get events() { return events.filter((e) => e.sessionId === e.data.askingSessionId); },
+    };
     return ctx;
 }
 
@@ -144,7 +148,7 @@ test("cache miss: posts an approval event with no token, takes the handoff once,
     assert.equal(event.data.action, "read connection data");
     assert.equal(event.data.kind, "approval");
     assert.equal(typeof event.data.requestId, "string");
-    assert.equal(JSON.stringify(ctx.events).includes(CANARY), false, "no token in the event");
+    assert.equal(JSON.stringify(ctx.allEvents).includes(CANARY), false, "no token in the event");
     assert.equal(ctx.store.handoffs.size, 0, "handoff consumed");
     const cached = [...ctx.store.cache.values()][0];
     assert.ok(cached, "cached");
@@ -158,6 +162,21 @@ test("cache miss: posts an approval event with no token, takes the handoff once,
     assert.equal(again.token.reveal(), CANARY);
     assert.equal(ctx.events.length, 1);
     assert.equal(ctx.now(), before);
+});
+
+test("a sub-agent's request is also posted to the tree root, where the owner's portal view is", async () => {
+    const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
+    await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
+    assert.deepEqual(ctx.allEvents.map((e) => e.sessionId).sort(), ["child-1", TREE]);
+    const [first, second] = ctx.allEvents;
+    assert.deepEqual(first.data, second.data, "one request, the same fields in both sessions");
+    assert.equal(first.data.askingSessionId, "child-1");
+    assert.equal(ctx.store.requests.size, 1);
+
+    const root = await setup({ options: { approvalTimeoutMs: 3_000 } });
+    await assert.rejects(() => root.broker.getToken({ ...REQ, sessionId: TREE }), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
+    assert.deepEqual(root.allEvents.map((e) => e.sessionId), [TREE], "a root request is posted once");
+    assert.equal(root.allEvents[0].data.askingSessionId, TREE);
 });
 
 test("a cached value bound to another tree is not usable here", async () => {
@@ -266,7 +285,7 @@ test("no token reaches logs or events on any path", async () => {
         await ctx.broker.getToken(REQ);
         ctx.advance(2 * 3_600_000);
         await ctx.broker.getToken(REQ).catch(() => {});
-        assert.equal(JSON.stringify(ctx.events).includes(CANARY), false);
+        assert.equal(JSON.stringify(ctx.allEvents).includes(CANARY), false);
     } finally {
         Object.assign(console, orig);
     }

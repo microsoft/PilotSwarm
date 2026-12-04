@@ -8,7 +8,7 @@
 export const IDENTITY_TOKEN_APPROVAL_EVENT = "identity.token_approval_requested";
 export const IDENTITY_TOKEN_APPROVAL_WINDOW_MS = 2 * 60 * 1000;
 
-const APPROVAL_FIELDS = ["requestId", "resource", "scope", "action", "agent", "kind", "expiresAt"];
+const APPROVAL_FIELDS = ["requestId", "resource", "scope", "action", "agent", "kind", "expiresAt", "askingSessionId"];
 
 const SERVICE_LABELS = { ado: "Azure DevOps" };
 

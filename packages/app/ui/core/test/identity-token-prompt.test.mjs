@@ -160,6 +160,21 @@ test("TP-07 managed sessions, duplicate and stale requests do not prompt", async
     assert.equal(calls.submit.length, 1);
 });
 
+test("TP-10 a sub-agent's request shown in the root view opens one prompt and is answered for the tree", async () => {
+    const { controller, store, calls } = makeController();
+    controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-sub", askingSessionId: "idc" }));
+    await settle();
+    const modal = modalOf(store);
+    assert.equal(modal?.action, "identityTokenApproval");
+    assert.equal(modal.identityTokenRequest.askingSessionId, "idc");
+    controller.mergeSessionEvent("idc", approvalEvent({ requestId: "r-sub", askingSessionId: "idc" }));
+    await settle();
+    await controller.confirmModal();
+    await settle();
+    assert.deepEqual(calls.submit.map((c) => [c.sessionId, c.requestId]), [["ida", "r-sub"]], "one answer, from the root view");
+    assert.equal(modalOf(store), null, "the child's copy does not prompt again");
+});
+
 test("TP-08 the approval event never carries a token into the transcript", async () => {
     const { controller, store } = makeController();
     controller.mergeSessionEvent("idc", approvalEvent({ token: CANARY }));
