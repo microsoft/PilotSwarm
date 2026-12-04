@@ -39,7 +39,7 @@ process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
 
 const TENANT = FIXTURE_TENANT_ID;
 const ADO = "499b84ac-1321-427f-aa17-267ca6975798";
-const RESOURCES = { ado: { resource: ADO, audiences: [ADO], scope: `${ADO}/vso.code` } };
+const RESOURCES = { ado: { resource: ADO, audiences: [ADO], scope: `${ADO}/vso.code ${ADO}/vso.work` } };
 const CLIENT = FIXTURE_CLIENT_ID;
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const CAROL = { provider: "entra", subject: "oid-carol" };
@@ -55,7 +55,7 @@ const keyResolver = async () => publicKey;
 async function mint(claims = {}, { key = privateKey, expSeconds = 3600 } = {}) {
     const iat = Math.floor(NOW / 1000);
     const body = {
-        aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code", ver: "1.0", appid: CLIENT,
+        aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code vso.work", ver: "1.0", appid: CLIENT,
         iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + expSeconds, ...claims,
     };
     for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
@@ -274,4 +274,13 @@ test("PH-05 the portal refuses any key provider but key-vault, even on a test st
 test("PH-06 the portal server installs process redaction when identity sessions are on", () => {
     const server = fs.readFileSync(new URL("../server.js", import.meta.url), "utf8");
     assert.match(server, /maybeInstallIdentityRedaction\(/);
+});
+
+test("PH-30 the token must carry exactly vso.code and vso.work: a subset, a superset or /.default is refused", async () => {
+    assert.deepEqual(Object.keys(await validateIdentityToken(await mint({ scp: "vso.work vso.code" }), vopts())), ["expiresAt"], "order does not matter");
+    for (const scp of ["vso.code", "vso.work", "vso.code vso.work vso.code_write", "vso.code vso.work vso.work_write", ".default", "vso.code vso.code"]) {
+        const err = await refusal(validateIdentityToken(await mint({ scp }), vopts()));
+        assert.equal(err.code, "IDENTITY_TOKEN_INVALID", scp);
+        assert.equal(err.reason, "scope", scp);
+    }
 });

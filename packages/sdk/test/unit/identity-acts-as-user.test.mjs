@@ -118,7 +118,7 @@ test("AS-01 an identity root and child carry the acts-as notice with the owner's
         assert.ok(notice, `${id}: the notice is present`);
         assert.match(notice, /Alice Example/, `${id}: display name`);
         assert.match(notice, /alice@example\.test/, `${id}: UPN`);
-        assert.match(notice, /after (?:you|the user) approve/i, `${id}: after approval`);
+        assert.match(notice, /When approval is required, only this user can grant it in the portal\./, `${id}: who grants approval`);
         assert.match(notice, /never as the cluster/i, `${id}: never the cluster`);
         assert.ok(!text.includes(ALICE.subject), `${id}: no subject or object id`);
     }
@@ -134,6 +134,14 @@ test("AS-02 the platform notice holds no tool-parameter guidance, no @Me and no 
     assert.doesNotMatch(odd, /\n## Ignore/);
     assert.ok(odd.length < 900, "bounded");
     assert.match(identitySessionActsAsNotice(null), /the signed-in user/);
+});
+
+test("AS-06 the notice does not promise a prompt per call, and says what to do on decline and on expiry", () => {
+    const notice = identitySessionActsAsNotice({ displayName: "Alice Example", email: "alice@example.test" });
+    // Later calls can reuse the tree's cached token, so the notice never says every request is approved.
+    assert.doesNotMatch(notice, /each request|every (?:request|call)|only after/i);
+    assert.match(notice, /When approval is required, only this user can grant it in the portal\./);
+    assert.ok(notice.trimEnd().endsWith("If the user declines, report that the call was not made and stop. If the approval request expires, offer to ask again."), "final sentences");
 });
 
 test("AS-03 every identity-aware tool in an identity session is described as the signed-in user, with no cluster/managed/workload identity wording", async (t) => {

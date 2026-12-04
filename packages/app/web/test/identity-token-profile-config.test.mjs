@@ -27,7 +27,7 @@ process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
 
 const TENANT = FIXTURE_TENANT_ID;
 const ADO = "499b84ac-1321-427f-aa17-267ca6975798";
-const RESOURCES = { ado: { resource: ADO, audiences: [ADO, "https://app.vssps.visualstudio.com"], scope: `${ADO}/vso.code` } };
+const RESOURCES = { ado: { resource: ADO, audiences: [ADO, "https://app.vssps.visualstudio.com"], scope: `${ADO}/vso.code ${ADO}/vso.work` } };
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const as = (p) => ({ principal: { ...p, tenantId: TENANT, oid: p.subject, tid: TENANT }, authorization: { role: "user" } });
 const NOW = Date.UTC(2026, 11, 3, 17, 0, 0);
@@ -39,7 +39,7 @@ const kp = createFixtureKeyProvider();
 async function mint() {
     const iat = Math.floor(NOW / 1000);
     return new jose.SignJWT({
-        aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code", ver: "1.0",
+        aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code vso.work", ver: "1.0",
         iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + 3600, appid: FIXTURE_CLIENT_ID,
     }).setProtectedHeader({ alg: "RS256", kid: "k1" }).sign(privateKey);
 }

@@ -51,7 +51,7 @@ const OTHER = await jose.generateKeyPair("RS256");
 
 async function mint(claims = {}, key = privateKey) {
     const iat = Math.floor(Date.now() / 1000);
-    const body = { aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code", ver: "1.0", appid: CLIENT,
+    const body = { aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code vso.work", ver: "1.0", appid: CLIENT,
         iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + 3600, ...claims };
     return new jose.SignJWT(body).setProtectedHeader({ alg: "RS256", kid: "k1" }).sign(key);
 }
@@ -288,7 +288,7 @@ test("W21-P02 token routes answer only fixed allowlisted bodies on /api/v1 and /
         action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
     const good = await mint();
     const wrongAud = await mint({ aud: "https://management.azure.com" });
-    const extraScope = await mint({ scp: "vso.code vso.code_write" });
+    const extraScope = await mint({ scp: "vso.code vso.work vso.code_write" });
     const cases = [
         { name: "unknown request", params: { requestId: "nope", action: "act", token: good },
             want: { status: 404, error: { code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND", message: "No pending token request matches." } } },

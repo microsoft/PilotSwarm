@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { PilotSwarmUiController, appReducer, createInitialState, createStore, selectConfirmModal, selectSessionRows, selectIdentityWaitingBar, IDENTITY_WAKE_PROMPT } from "../src/index.js";
 
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.ui-canary.sig";
-const SCOPE = "499b84ac-1321-427f-aa17-267ca6975798/vso.code";
+const SCOPE = "499b84ac-1321-427f-aa17-267ca6975798/vso.code 499b84ac-1321-427f-aa17-267ca6975798/vso.work";
 const ALICE = { provider: "entra", subject: "oid-alice", displayName: "Alice" };
 const NOW = Date.now();
 
