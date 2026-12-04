@@ -55,7 +55,7 @@ export function nativeSubagentsSetting(env) {
 export function copilotSdkV2Setting(env) {
   const raw = env?.PILOTSWARM_COPILOT_SDK_V2;
   const value = String(raw ?? "").trim().toLowerCase();
-  if (value === "") return "";
+  if (value === "" || value === "__ps_unset__") return "";
   if (value === "v2" || value === "true" || value === "1") return "v2";
   if (value === "v1" || value === "false" || value === "0") return "v1";
   throw new Error(`PILOTSWARM_COPILOT_SDK_V2 must be empty, v1 or v2, not '${raw}'.`);

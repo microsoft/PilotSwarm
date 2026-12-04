@@ -249,7 +249,7 @@ test("worker-env: the native tasks default is sync; off and unset deploy sync; o
 
 test("worker-env: the Copilot SDK override is empty by default (the flag decides) and accepts only v1 or v2", () => {
   assert.equal(WORKER_ENV_DEFAULTS.PILOTSWARM_COPILOT_SDK_V2, "");
-  for (const value of [undefined, "", " "]) assert.equal(copilotSdkV2Setting({ PILOTSWARM_COPILOT_SDK_V2: value }), "");
+  for (const value of [undefined, "", " ", "__PS_UNSET__"]) assert.equal(copilotSdkV2Setting({ PILOTSWARM_COPILOT_SDK_V2: value }), "");
   for (const value of ["v2", "V2", "true", "1"]) assert.equal(copilotSdkV2Setting({ PILOTSWARM_COPILOT_SDK_V2: value }), "v2", value);
   for (const value of ["v1", "false", "0"]) assert.equal(copilotSdkV2Setting({ PILOTSWARM_COPILOT_SDK_V2: value }), "v1", value);
   for (const value of ["on", "flag", "force", "2"]) {

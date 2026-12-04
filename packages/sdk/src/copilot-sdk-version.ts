@@ -25,6 +25,8 @@ export interface ResolveCopilotSdkVersionOptions {
 /**
  * Parse `PILOTSWARM_COPILOT_SDK_V2` from an environment record.
  * Accepts `"1" | "true" | "v2"` -> `"v2"` and `"0" | "false" | "v1"` -> `"v1"`.
+ * Anything else, including empty and the deploy scripts' `__PS_UNSET__`
+ * sentinel, means no override: the flag decides.
  */
 export function parseCopilotSdkVersionEnv(
     env: Record<string, string | undefined> = process.env,
