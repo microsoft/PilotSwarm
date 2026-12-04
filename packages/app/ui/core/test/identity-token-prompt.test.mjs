@@ -13,15 +13,15 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PilotSwarmUiController, appReducer, createInitialState, createStore } from "../src/index.js";
+import { PilotSwarmUiController, appReducer, createInitialState, createStore, selectConfirmModal, selectSessionRows } from "../src/index.js";
 
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.ui-canary.sig";
 const SCOPE = "499b84ac-1321-427f-aa17-267ca6975798/vso.code";
 const ALICE = { provider: "entra", subject: "oid-alice", displayName: "Alice" };
 const NOW = Date.now();
 
-function makeController({ acquire, submit, sessions: seed } = {}) {
-    const calls = { acquire: [], submit: [], deny: [] };
+function makeController({ acquire, submit, sessions: seed, pending } = {}) {
+    const calls = { acquire: [], submit: [], deny: [], list: 0 };
     const sessions = seed ?? [
         { sessionId: "ida", title: "Mine", status: "running", identityMode: "user", rootSessionId: "ida" },
         { sessionId: "idc", title: "Child", status: "running", identityMode: "user", rootSessionId: "ida", parentSessionId: "ida" },
@@ -43,7 +43,11 @@ function makeController({ acquire, submit, sessions: seed } = {}) {
             return { ok: true };
         },
         denyIdentityToken: async (sessionId, requestId, action) => { calls.deny.push({ sessionId, requestId, action }); return { ok: true }; },
+        getIdentitySessionsCapability: () => "available",
     };
+    if (pending) {
+        transport.listIdentityTokenRequests = async () => { calls.list += 1; return { requests: typeof pending === "function" ? pending() : pending }; };
+    }
     const store = createStore(appReducer, createInitialState({ mode: "remote" }));
     store.dispatch({ type: "auth/context", principal: ALICE, authorization: { role: "user" } });
     for (const s of sessions) store.dispatch({ type: "sessions/merged", session: s });
@@ -244,4 +248,124 @@ test("TP-12 a root session's prompt has no parent section, and missing details a
     const labels = modalOf(store).identityTokenDetails.map((d) => d.label);
     assert.deepEqual(labels, ["Session", "Tool call"]);
     assert.equal(modalOf(store).identityTokenDetails[0].text, "Mine (ida)", "the title falls back to the session list");
+});
+
+// The owner-wide approval queue: the portal lists every pending request of the signed-in owner, so the
+// prompt appears whichever session is selected, or none. Sessions "cron1" and "cron2" are not in the list.
+const queued = (over = {}) => ({
+    requestId: "q-1", sessionId: "cron1", sessionShortId: "cron1", rootSessionId: "cron1", rootSessionTitle: "Nightly digest",
+    resource: "ado", scope: SCOPE, action: "Read Azure DevOps as you (ado_rest GET)", agent: "generic", kind: "approval",
+    expiresAt: NOW + 90_000, expiresAtUtc: new Date(NOW + 90_000).toISOString(),
+    askingSessionTitle: "Nightly digest", promptExcerpt: "Summarize my work items", toolName: "ado_rest", httpMethod: "GET", httpPath: "/org/_apis/connectionData",
+    ...over,
+});
+const childOfUnselectedRoot = () => queued({
+    requestId: "q-2", sessionId: "cron2-child", sessionShortId: "cron2-ch", rootSessionId: "cron2", rootSessionTitle: "Hourly check",
+    askingSessionTitle: "Query helper", parentSessionId: "cron2", parentSessionTitle: "Hourly check", httpMethod: "POST", httpPath: "/org/_apis/wit/wiql",
+});
+
+test("TP-13 a request from an unselected root that is not in the session list opens the prompt; Allow answers that session", async () => {
+    const { controller, store, calls } = makeController({ pending: [queued()] });
+    store.dispatch({ type: "sessions/selected", sessionId: "m1" });
+    assert.equal(store.getState().sessions.activeSessionId, "m1", "a managed session is selected, not the asking one");
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    const modal = modalOf(store);
+    assert.equal(modal?.action, "identityTokenApproval");
+    assert.equal(modal.requestId, "q-1");
+    const details = Object.fromEntries(modal.identityTokenDetails.map((d) => [d.label, d]));
+    assert.equal(details.Session.text, "Nightly digest (cron1)");
+    assert.equal(details.Session.sessionId, "cron1");
+    assert.equal(details["Prompt that started it"].text, "Summarize my work items");
+    await controller.confirmModal();
+    await settle();
+    assert.deepEqual(calls.acquire, [{ scope: SCOPE, interactive: true }]);
+    assert.deepEqual(calls.submit.map((c) => [c.sessionId, c.requestId]), [["cron1", "q-1"]]);
+    noCanary(store);
+});
+
+test("TP-14 a request from a child of an unselected root names the child, its parent and its root", async () => {
+    const { controller, store } = makeController({ pending: [{ ...childOfUnselectedRoot(), parentSessionId: "cron2-mid", parentSessionTitle: "Planner" }] });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    const details = Object.fromEntries(modalOf(store).identityTokenDetails.map((d) => [d.label, d]));
+    assert.deepEqual(Object.keys(details), ["Session", "Prompt that started it", "Tool call", "Parent session", "Root session"]);
+    assert.equal(details.Session.text, "Query helper (cron2-ch)");
+    assert.equal(details["Tool call"].text, "ado_rest POST /org/_apis/wit/wiql");
+    assert.equal(details["Parent session"].text, "Planner (cron2-mi)");
+    assert.equal(details["Root session"].text, "Hourly check (cron2)");
+    assert.equal(details["Root session"].sessionId, "cron2");
+});
+
+test("TP-15 several pending requests stack in one queue: the prompt says 1 of 2, and answering one shows the next", async () => {
+    let pending = [queued(), childOfUnselectedRoot()];
+    const { controller, store, calls } = makeController({ pending: () => pending });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store).requestId, "q-1");
+    assert.deepEqual(modalOf(store).identityTokenQueue, { position: 1, total: 2 });
+    assert.equal(selectConfirmModal(store.getState()).queueText, "Request 1 of 2 waiting for you");
+    assert.deepEqual(store.getState().identityApprovals.queue.map((r) => r.requestId), ["q-1", "q-2"]);
+    controller.closeModal();
+    await settle();
+    assert.deepEqual(calls.deny.map((d) => [d.sessionId, d.requestId]), [["cron1", "q-1"]]);
+    assert.equal(modalOf(store)?.requestId, "q-2", "the next request is shown at once");
+    assert.deepEqual(modalOf(store).identityTokenQueue, { position: 1, total: 1 });
+    assert.equal(selectConfirmModal(store.getState()).queueText, null, "a single request needs no count");
+    pending = [childOfUnselectedRoot()];
+    await controller.confirmModal();
+    await settle();
+    assert.deepEqual(calls.submit.map((c) => [c.sessionId, c.requestId]), [["cron2-child", "q-2"]]);
+    assert.equal(modalOf(store), null);
+    assert.deepEqual(store.getState().identityApprovals.queue, []);
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store), null, "an answered request does not prompt again while the server still lists it");
+});
+
+test("TP-16 the same request seen as a session event and in the owner's list prompts once", async () => {
+    const { controller, store, calls } = makeController({ pending: [queued({ requestId: "r-1", sessionId: "idc", rootSessionId: "ida" })] });
+    controller.mergeSessionEvent("idc", approvalEvent());
+    await settle();
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store)?.requestId, "r-1");
+    assert.deepEqual(modalOf(store).identityTokenQueue, { position: 1, total: 1 });
+    await controller.confirmModal();
+    await settle();
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(calls.submit.length, 1);
+    assert.equal(modalOf(store), null);
+});
+
+test("TP-17 the queue waits behind another dialog, drops expired and answered-elsewhere requests, and a renewal stays silent", async () => {
+    let pending = [queued(), childOfUnselectedRoot(), queued({ requestId: "q-old", expiresAt: NOW - 1 }), queued({ requestId: "q-ren", kind: "renewal" })];
+    const { controller, store, calls } = makeController({ pending: () => pending });
+    store.dispatch({ type: "ui/modal", modal: { type: "confirm", action: "deleteSession", title: "Delete?", message: "x" } });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store).action, "deleteSession", "another dialog is not replaced");
+    assert.deepEqual(store.getState().identityApprovals.queue.map((r) => r.requestId), ["q-1", "q-2"]);
+    assert.deepEqual(calls.submit.map((c) => c.requestId), ["q-ren"], "the renewal is answered silently");
+    pending = [childOfUnselectedRoot()];
+    store.dispatch({ type: "ui/modal", modal: null });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.deepEqual(store.getState().identityApprovals.queue.map((r) => r.requestId), ["q-2"], "answered in another tab: dropped");
+    assert.equal(modalOf(store)?.requestId, "q-2");
+});
+
+test("TP-18 a session waiting for the owner's approval, and its root, show a badge in the session list until it is answered", async () => {
+    const { controller, store } = makeController({ pending: [queued({ requestId: "q-b", sessionId: "idc", rootSessionId: "ida", rootSessionTitle: "Mine" })] });
+    const badged = () => selectSessionRows(store.getState())
+        .filter((row) => (row.titleRuns || row.runs || []).some((run) => run.role === "identityPending"))
+        .map((row) => row.sessionId).sort();
+    assert.deepEqual(badged(), []);
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.deepEqual(badged(), ["ida", "idc"]);
+    controller.closeModal();
+    await settle();
+    assert.deepEqual(badged(), []);
 });

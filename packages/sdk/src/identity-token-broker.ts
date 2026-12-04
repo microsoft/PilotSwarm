@@ -72,6 +72,8 @@ export interface IdentityTokenStore {
     createRequest(row: {
         requestId: string; sessionId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner;
         action: string; agent: string; kind: "approval" | "renewal"; expiresAt: number;
+        /** What the request is for, for the owner's approval queue: plain strings, never a token, body or header. */
+        context?: Record<string, string>;
     }): Promise<{ generation: number } | void>;
     /** Single use: the handoff of this request only, deleted by the read. */
     takeHandoff(requestId: string, nowMs: number): Promise<IdentityTokenHandoff | null>;
@@ -270,17 +272,17 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         const action = clip(req.action, 200) || "use this resource";
         const agent = clip(req.agent, 100) || "agent";
         const expiresAt = Math.trunc(now()) + approvalTimeoutMs;
+        const context = { ...approvalCallFields(req.call), ...(await approvalSessionFields(req.sessionId)) };
         const created = await store.createRequest({
             requestId, sessionId: req.sessionId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
-            action, agent, kind, expiresAt,
+            action, agent, kind, expiresAt, context,
         });
         const generation = Number.isSafeInteger((created as any)?.generation) ? (created as any).generation : 0;
         const event = {
             eventType: IDENTITY_TOKEN_APPROVAL_EVENT,
             data: {
                 requestId, resource: req.resourceKey, scope, action, agent, kind, expiresAt, askingSessionId: req.sessionId,
-                ...approvalCallFields(req.call),
-                ...(await approvalSessionFields(req.sessionId)),
+                ...context,
             },
         };
         await recordEvent(req.sessionId, event);

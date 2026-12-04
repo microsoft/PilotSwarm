@@ -1,5 +1,5 @@
 /**
- * The PG store behind the user token broker (migrations 0108 and 0109).
+ * The PG store behind the user token broker (migrations 0108 to 0111).
  *
  * A handoff answers exactly one request and is taken by that
  * request id only. Every tree has a generation; revoke, cancel and delete bump
@@ -29,6 +29,41 @@ export interface IdentityTokenRequestRow {
     agent?: string;
     kind: "approval" | "renewal";
     expiresAt: number;
+    /** What the request is for, shown in the owner's approval queue. Allowlisted plain strings only. */
+    context?: IdentityTokenRequestContext;
+}
+
+/** The fields an approval prompt may show. Never a token, a body or a header. */
+export const IDENTITY_TOKEN_REQUEST_CONTEXT_FIELDS = [
+    "askingSessionTitle", "promptExcerpt", "toolName", "httpMethod", "httpPath", "resourceOrganization",
+    "parentSessionId", "parentSessionTitle",
+] as const;
+export type IdentityTokenRequestContext = Partial<Record<(typeof IDENTITY_TOKEN_REQUEST_CONTEXT_FIELDS)[number], string>>;
+const CONTEXT_VALUE_LIMIT = 500;
+
+/** Keep only the allowlisted, non-empty string fields, each clipped. */
+export function sanitizeIdentityTokenRequestContext(input: unknown): IdentityTokenRequestContext {
+    const clean: IdentityTokenRequestContext = {};
+    if (!input || typeof input !== "object") return clean;
+    for (const field of IDENTITY_TOKEN_REQUEST_CONTEXT_FIELDS) {
+        const value = (input as Record<string, unknown>)[field];
+        if (typeof value === "string" && value.trim()) clean[field] = value.slice(0, CONTEXT_VALUE_LIMIT);
+    }
+    return clean;
+}
+
+/** One pending request in the owner's approval queue. Times are epoch ms; no token material. */
+export interface IdentityTokenPendingRow {
+    requestId: string;
+    sessionId: string;
+    rootSessionId: string;
+    rootSessionTitle: string | null;
+    resource: string;
+    action: string;
+    agent: string;
+    kind: "approval" | "renewal";
+    expiresAt: number;
+    context: IdentityTokenRequestContext;
 }
 
 export interface IdentityTokenRequestRecord {
@@ -80,6 +115,11 @@ export interface IdentityTokenStore {
     putCache(input: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; envelope: IdentityTokenEnvelope; expiresAt: number; generation?: number }): Promise<boolean>;
     getCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner, nowMs?: number): Promise<{ envelope: IdentityTokenEnvelope; expiresAt: number } | null>;
     revokeCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<boolean>;
+    /**
+     * The owner's pending requests from every tree they own, oldest first: the owner-wide approval queue.
+     * Answered, expired, revoked (older generation) and deleted-tree requests are left out.
+     */
+    listOwnerPendingRequests(owner: IdentityTokenOwner, nowMs?: number): Promise<IdentityTokenPendingRow[]>;
     /** The owner's live cache rows, one per tree and resource. Never returns the envelope. */
     listOwnerCache(owner: IdentityTokenOwner, nowMs?: number): Promise<IdentityTokenConnectedRow[]>;
     /**
@@ -104,6 +144,11 @@ function mapDbError(err: any): never {
     throw err;
 }
 
+function contextJson(context: unknown): string | null {
+    const clean = sanitizeIdentityTokenRequestContext(context);
+    return Object.keys(clean).length ? JSON.stringify(clean) : null;
+}
+
 function requireOwner(owner: IdentityTokenOwner | undefined): IdentityTokenOwner {
     if (!owner || typeof owner.provider !== "string" || !owner.provider || typeof owner.subject !== "string" || !owner.subject) {
         throw new IdentitySessionError("An identity token row needs the tree owner.", "IDENTITY_TOKEN_OWNER_MISMATCH", 400);
@@ -126,11 +171,12 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
             const owner = requireOwner(row.owner);
             const { rows } = await query(
                 `INSERT INTO ${s}.identity_token_requests
-                    (request_id, session_id, root_session_id, resource, owner_provider, owner_subject, action, agent, kind, expires_at, generation)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ${TS("$10")}, ${GEN(s, "$3")})
+                    (request_id, session_id, root_session_id, resource, owner_provider, owner_subject, action, agent, kind, expires_at, generation, context)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ${TS("$10")}, ${GEN(s, "$3")}, $11::jsonb)
                  RETURNING generation`,
                 [row.requestId, row.sessionId, row.rootSessionId, row.resource, owner.provider, owner.subject,
-                    String(row.action ?? "").slice(0, 500), String(row.agent ?? "").slice(0, 200), row.kind, row.expiresAt],
+                    String(row.action ?? "").slice(0, 500), String(row.agent ?? "").slice(0, 200), row.kind, row.expiresAt,
+                    contextJson(row.context)],
             );
             return { generation: Number(rows[0]?.generation ?? 0) };
         },
@@ -266,6 +312,33 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
                 [rootSessionId, resource, owner.provider, owner.subject],
             );
             return (result.rowCount ?? 0) > 0;
+        },
+
+        async listOwnerPendingRequests(ownerIn, nowMs = Date.now()) {
+            const owner = requireOwner(ownerIn);
+            const { rows } = await query(
+                `SELECT r.request_id, r.session_id, r.root_session_id, root.title AS root_title, r.resource, r.action, r.agent,
+                        r.kind, r.context, ${MS("r.expires_at")} AS expires_ms
+                   FROM ${s}.identity_token_requests r
+                   JOIN ${s}.sessions root ON root.session_id = r.root_session_id AND root.deleted_at IS NULL
+                  WHERE r.owner_provider = $1 AND r.owner_subject = $2 AND r.status = 'pending'
+                    AND r.expires_at > GREATEST(now(), ${TS("$3")})
+                    AND r.generation = ${GEN(s, "r.root_session_id")}
+                  ORDER BY r.created_at, r.request_id`,
+                [owner.provider, owner.subject, nowMs],
+            );
+            return rows.map((r: any) => ({
+                requestId: String(r.request_id),
+                sessionId: String(r.session_id),
+                rootSessionId: String(r.root_session_id),
+                rootSessionTitle: r.root_title == null ? null : String(r.root_title),
+                resource: String(r.resource),
+                action: String(r.action ?? ""),
+                agent: String(r.agent ?? ""),
+                kind: r.kind === "renewal" ? "renewal" as const : "approval" as const,
+                expiresAt: Math.round(Number(r.expires_ms)),
+                context: sanitizeIdentityTokenRequestContext(r.context),
+            }));
         },
 
         async listOwnerCache(ownerIn, nowMs = Date.now()) {

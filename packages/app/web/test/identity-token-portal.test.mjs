@@ -77,8 +77,9 @@ const identityOf = (id) => {
         : { mode: "managed", provider: null, subject: null, rootSessionId: s.root };
 };
 
-function fixture({ requests = {}, cacheRows = [] } = {}) {
+function fixture({ requests = {}, cacheRows = [], pendingRows = [] } = {}) {
     const handoffs = [];
+    const pendingLists = [];
     const lists = [];
     const ownerRevokes = [];
     const revokes = [];
@@ -109,6 +110,10 @@ function fixture({ requests = {}, cacheRows = [] } = {}) {
         writeIdentityTokenHandoff: async (row) => { handoffs.push(row); return { ok: true }; },
         revokeIdentityTokenCache: async (row) => { revokes.push(row); return true; },
         listOwnerIdentityTokens: async ({ owner }) => { lists.push(owner); return cacheRows.filter((r) => same(r.owner, owner)).map(({ owner: _o, ...r }) => ({ ...r })); },
+        listOwnerIdentityTokenRequests: async ({ owner }) => {
+            pendingLists.push(owner);
+            return pendingRows.filter((r) => same(r.owner, owner)).map(({ owner: _o, ...r }) => ({ ...r, context: { ...(r.context || {}) } }));
+        },
         revokeIdentityTokens: async (input) => {
             ownerRevokes.push(input);
             const hit = cacheRows.filter((r) => same(r.owner, input.owner) && (!input.rootSessionId || r.rootSessionId === input.rootSessionId));
@@ -116,7 +121,7 @@ function fixture({ requests = {}, cacheRows = [] } = {}) {
         },
         mgmt: { getSessionIdentity: async (id) => identityOf(id) },
     };
-    return { runtime, handoffs, revokes, audits, lists, ownerRevokes };
+    return { runtime, handoffs, revokes, audits, lists, ownerRevokes, pendingLists };
 }
 
 const LIVE = { action: "read repos", expiresAt: Date.now() + 600_000, generation: 0 };
@@ -355,4 +360,56 @@ test("PT-17 list and revoke-all are authenticated owner-scoped routes", async ()
         ["listIdentityTokens", "revokeAllIdentityTokens"].map((n) => { const op = getOperation(n); return op && [op.access, op.method, op.path]; }),
         [["authed", "GET", "/identity-sessions/tokens"], ["authed", "POST", "/identity-sessions/tokens/revoke-all"]],
     );
+});
+
+// The owner's approval queue: every pending request in every one of the owner's trees, whatever page is open.
+const PENDING_ROWS = [
+    {
+        owner: ALICE, requestId: "q-root", sessionId: "cron1", rootSessionId: "cron1", rootSessionTitle: "Nightly digest",
+        resource: "ado", action: "Read Azure DevOps as you (ado_rest GET)", agent: "generic", kind: "approval", expiresAt: NOW + 90_000,
+        context: { askingSessionTitle: "Nightly digest", promptExcerpt: "Summarize my work items", toolName: "ado_rest", httpMethod: "GET", httpPath: "/org/_apis/connectionData", resourceOrganization: "org" },
+    },
+    {
+        owner: ALICE, requestId: "q-child", sessionId: "cron2-child", rootSessionId: "cron2", rootSessionTitle: "Hourly check",
+        resource: "ado", action: "Read Azure DevOps as you (ado_rest POST)", agent: "helper", kind: "approval", expiresAt: NOW + 60_000,
+        context: { askingSessionTitle: "Query helper", parentSessionId: "cron2", parentSessionTitle: "Hourly check", toolName: "ado_rest", httpMethod: "POST", httpPath: "/org/_apis/wit/wiql" },
+    },
+    { owner: BOB, requestId: "q-bob", sessionId: "bobroot", rootSessionId: "bobroot", rootSessionTitle: "Bob", resource: "ado", action: "x", agent: "generic", kind: "approval", expiresAt: NOW + 60_000, context: {} },
+];
+
+test("PT-18 the owner's approval queue lists pending requests from any of their trees, including a child of an unselected root", async () => {
+    const { runtime, pendingLists } = fixture({ pendingRows: PENDING_ROWS });
+    const res = await runtime.call("listIdentityTokenRequests", {}, as(ALICE));
+    assert.deepEqual(pendingLists, [ALICE]);
+    assert.deepEqual(res.requests.map((r) => r.requestId), ["q-root", "q-child"]);
+    const child = res.requests.find((r) => r.requestId === "q-child");
+    assert.deepEqual(child, {
+        requestId: "q-child", sessionId: "cron2-child", sessionShortId: "cron2-ch", rootSessionId: "cron2", rootSessionTitle: "Hourly check",
+        resource: "ado", scope: ADO_SCOPE, action: "Read Azure DevOps as you (ado_rest POST)", agent: "helper", kind: "approval",
+        expiresAtUtc: new Date(NOW + 60_000).toISOString(), expiresAt: NOW + 60_000,
+        askingSessionTitle: "Query helper", parentSessionId: "cron2", parentSessionTitle: "Hourly check",
+        toolName: "ado_rest", httpMethod: "POST", httpPath: "/org/_apis/wit/wiql",
+    });
+    assert.doesNotMatch(JSON.stringify(res), /envelope|bearer|"token"/i);
+});
+
+test("PT-19 the approval queue is owner-scoped and refused when identity sessions are off", async () => {
+    const { runtime } = fixture({ pendingRows: PENDING_ROWS });
+    const bob = await runtime.call("listIdentityTokenRequests", {}, as(BOB));
+    assert.deepEqual(bob.requests.map((r) => r.requestId), ["q-bob"]);
+    const ada = await runtime.call("listIdentityTokenRequests", {}, as(ADA, "admin"));
+    assert.deepEqual(ada.requests, [], "an admin sees only their own requests");
+    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    process.env.PILOTSWARM_IDENTITY_SESSIONS = "0";
+    try {
+        await rejectsWith(runtime.call("listIdentityTokenRequests", {}, as(ALICE)), { code: "IDENTITY_SESSIONS_DISABLED" });
+    } finally {
+        process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
+    }
+});
+
+test("PT-20 the approval queue is an authenticated GET route", async () => {
+    const { getOperation } = await import("pilotswarm-sdk/api");
+    const op = getOperation("listIdentityTokenRequests");
+    assert.deepEqual(op && [op.access, op.method, op.path], ["authed", "GET", "/identity-sessions/token-requests"]);
 });

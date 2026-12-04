@@ -1391,6 +1391,8 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
 
     // An identity ("Run as me") session wears a badge next to its title. Tagged so the portal draws a chip.
     if (session?.identityMode === "user" && !session?.isGroup) titleRuns.push(identityBadgeRun());
+    // A session (or the root of a tree) with a token request waiting for the owner's Allow.
+    if (identityApprovalPending(state, session?.sessionId)) titleRuns.push(identityPendingRun());
 
     const collapseBadge = getCollapseBadge(session?.sessionId, entry, totalDescendantCounts, visibleDescendantCounts);
     if (collapseBadge) {
@@ -1934,6 +1936,7 @@ export function selectSessionRows(state) {
             // back a row built before the draw and the marker never appears.
             state.canvas?.bySessionId?.[entry.sessionId],
             state.canvas?.prefs?.[entry.sessionId],
+            identityApprovalPending(state, entry.sessionId),
             // Why the session is parked, if it is. `session` above changes
             // identity whenever this does, so this entry is belt and braces —
             // but a row's inputs should be readable off this list, and a
@@ -8125,6 +8128,17 @@ function identityBadgeRun() {
     return { text: " Run as me", color: "yellow", role: "identityBadge" };
 }
 
+function identityPendingRun() {
+    return { text: " Needs your Allow", color: "red", role: "identityPending" };
+}
+
+/** Whether a queued token approval request comes from this session or from a session in its tree. */
+function identityApprovalPending(state, sessionId) {
+    const queue = state?.identityApprovals?.queue;
+    if (!sessionId || !Array.isArray(queue) || queue.length === 0) return false;
+    return queue.some((request) => request.sessionId === sessionId || request.rootSessionId === sessionId);
+}
+
 const RUN_AS_ME_BETA_LINES = [
     "Run as me is in beta.",
     "- Many tools are off: facts, sharing, credential and cluster tools.",
@@ -10544,6 +10558,9 @@ export function selectConfirmModal(state) {
         message: modal.message || "Are you sure?",
         confirmLabel: modal.confirmLabel || "Confirm",
         details: Array.isArray(modal.identityTokenDetails) ? modal.identityTokenDetails : [],
+        queueText: modal.identityTokenQueue?.total > 1
+            ? `Request ${modal.identityTokenQueue.position} of ${modal.identityTokenQueue.total} waiting for you`
+            : null,
     };
 }
 export const COMPOSER_UPLOAD_INTENT_SESSION_ID = "__composer_default_session__";

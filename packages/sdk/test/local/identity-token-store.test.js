@@ -401,4 +401,57 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         expect((await store.listOwnerCache(OWNER)).length).toBe(0);
         expect(await store.getCache(theirs, "ado", OTHER)).not.toBeNull();
     });
+
+    it("TS12 the owner's pending requests across every tree: live, current-generation and own rows only, with their display context", async () => {
+        const rootA = sid("ts12-a");
+        const childA = sid("ts12-a-child");
+        const rootB = sid("ts12-b");
+        const theirs = sid("ts12-theirs");
+        await catalog.createSession(rootA, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        await catalog.updateSession(rootA, { title: "Nightly digest" });
+        await catalog.createSession(childA, { model: "m", parentSessionId: rootA, owner: ownerInfo(OWNER) });
+        await catalog.createSession(rootB, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        await catalog.createSession(theirs, { model: "m", owner: ownerInfo(OTHER), identityMode: "user" });
+        const make = async (root, session, { owner = OWNER, expiresAt = Date.now() + 120_000, context } = {}) => {
+            const requestId = crypto.randomUUID();
+            await store.createRequest({
+                requestId, sessionId: session, rootSessionId: root, resource: "ado", owner,
+                action: "read", agent: "generic", kind: "approval", expiresAt, context,
+            });
+            return requestId;
+        };
+        const fromChild = await make(rootA, childA, {
+            context: {
+                askingSessionTitle: "Helper", promptExcerpt: "List my items", toolName: "ado_rest", httpMethod: "GET",
+                httpPath: "/org/_apis/connectionData", resourceOrganization: "org", parentSessionId: rootA, parentSessionTitle: "Nightly digest",
+                authorization: `Bearer ${CANARY}`, httpPathTooLong: "x".repeat(5000),
+            },
+        });
+        const fromRootB = await make(rootB, rootB);
+        const answered = await make(rootB, rootB);
+        await store.writeHandoff({ requestId: answered, status: "denied" });
+        await make(rootB, rootB, { expiresAt: Date.now() - 1 });
+        await make(theirs, theirs, { owner: OTHER });
+
+        const mine = (await store.listOwnerPendingRequests(OWNER)).filter((r) => [rootA, rootB, theirs].includes(r.rootSessionId));
+        expect(mine.map((r) => r.requestId).sort()).toEqual([fromChild, fromRootB].sort());
+        const child = mine.find((r) => r.requestId === fromChild);
+        expect(child).toMatchObject({
+            sessionId: childA, rootSessionId: rootA, rootSessionTitle: "Nightly digest", resource: "ado", action: "read", agent: "generic", kind: "approval",
+        });
+        expect(child.context).toEqual({
+            askingSessionTitle: "Helper", promptExcerpt: "List my items", toolName: "ado_rest", httpMethod: "GET",
+            httpPath: "/org/_apis/connectionData", resourceOrganization: "org", parentSessionId: rootA, parentSessionTitle: "Nightly digest",
+        });
+        expect(Number.isFinite(child.expiresAt)).toBe(true);
+        expect(JSON.stringify(mine)).not.toContain(CANARY);
+        expect((await store.listOwnerPendingRequests(OTHER)).map((r) => r.rootSessionId)).toContain(theirs);
+        expect((await store.listOwnerPendingRequests(OTHER)).map((r) => r.rootSessionId)).not.toContain(rootA);
+
+        // A revoked or deleted tree has no pending requests.
+        await store.bumpGeneration(rootB);
+        await catalog.softDeleteSession(rootA);
+        const after = (await store.listOwnerPendingRequests(OWNER)).filter((r) => [rootA, rootB].includes(r.rootSessionId));
+        expect(after).toEqual([]);
+    });
 });
