@@ -566,6 +566,47 @@ test("#385 (review C-N2): the Linux host reads a /proc error as gone (ENOENT), h
     }
 });
 
+test("#385 (PR review): the Linux host starts no /proc read after the deadline; a table cut short is partial", { skip: linuxOnly }, (t) => {
+    const host = defaultProcessHost();
+    let clock = 0;
+    t.mock.method(Date, "now", () => clock);
+    const fake = new Set(["4001", "4002", "4003"]);
+    const reads = [];
+    const readFileSync = fs.readFileSync;
+    t.mock.method(fs, "readFileSync", (path, ...rest) => {
+        const pid = /^\/proc\/(\d+)\/stat$/.exec(String(path))?.[1];
+        if (!fake.has(pid)) return readFileSync.call(fs, path, ...rest);
+        reads.push(Number(pid));
+        clock += 10;
+        return `${pid} (sh) S 1 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 12345 0 0`;
+    });
+    const readdirSync = fs.readdirSync;
+    let listings = 0;
+    t.mock.method(fs, "readdirSync", (path, ...rest) => {
+        if (String(path) !== "/proc") return readdirSync.call(fs, path, ...rest);
+        listings++;
+        return [...fake];
+    });
+
+    const cut = host.snapshot(15);
+    assert.deepEqual(reads, [4001, 4002], "no row is read once the deadline has passed");
+    assert.deepEqual([...cut.keys()], [4001, 4002]);
+    assert.equal(cut.partial, true, "a table cut short cannot show every process");
+
+    reads.length = 0;
+    listings = 0;
+    clock = 100;
+    assert.equal(host.snapshot(100), undefined, "a deadline that passed before the read: nothing is listed");
+    assert.equal(listings, 0);
+    assert.equal(host.read(4001, 100), null, "a read past the deadline: the process may still run");
+    assert.deepEqual(reads, []);
+
+    const whole = host.snapshot();
+    assert.deepEqual([...whole.keys()], [4001, 4002, 4003]);
+    assert.equal(whole.partial, undefined, "without a deadline the whole table is read");
+    assert.equal(host.read(4001, clock + 1)?.start, 12345);
+});
+
 test("a process's start time is read from the host, to within a couple of seconds", { skip: process.platform === "win32" && "process start times use Linux /proc" }, async (t) => {
     const before = Date.now();
     const child = spawn("sleep", ["30"], { stdio: "ignore" });

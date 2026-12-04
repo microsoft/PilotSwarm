@@ -514,17 +514,18 @@ re-parented. Each process is walked once per shell, and once the deadline has
 passed a kept process is kept without a walk. A process the worker cannot
 read (a `/proc` that hides it) is not found. Each signal reads its target
 again first (`/proc`, or `ps -p` elsewhere), so a pid that changed hands since
-the table was read is spared. A kill with a deadline starts no read after it,
-and a `ps` read gives up at it. A teardown's kill has the teardown's deadline,
-shared with its cancel; the kill at the exit has none. A teardown is the
-session's last kill: what it cannot confirm in time is logged as a warning
-and not retried. A listed shell that could not be bound is not signalled; the
-exit logs it as a warning. Shells on a handle the manager no longer holds
-(invalidated or destroyed before the exit kill ran) are logged as a warning
-and not retried. At a worker shutdown, the shutdown's own kill tries the
-shells its list before the stop found, with the processes their handle kept
-since; a shell that list could not bind again keeps its earlier process
-identity, not its earlier scope.
+the table was read is spared. A kill with a deadline starts no read after it:
+a `ps` read gives up at it, and a `/proc` table read finishes the file it is
+reading and reads no more; rows left unread leave the kill unconfirmed. A
+teardown's kill has the teardown's deadline, shared with its cancel; the kill
+at the exit has none. A teardown is the session's last kill: what it cannot
+confirm in time is logged as a warning and not retried. A listed shell that
+could not be bound is not signalled; the exit logs it as a warning. Shells on
+a handle the manager no longer holds (invalidated or destroyed before the exit
+kill ran) are logged as a warning and not retried. At a worker shutdown, the
+shutdown's own kill tries the shells its list before the stop found, with the
+processes their handle kept since; a shell that list could not bind again
+keeps its earlier process identity, not its earlier scope.
 Not covered: a shell started just before the exit, a daemon whose shell had
 already ended, and a child that a kept process starts after the first kill,
 once that process dies. Ending the whole process tree on an exit belongs in

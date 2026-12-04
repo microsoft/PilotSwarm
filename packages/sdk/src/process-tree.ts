@@ -100,11 +100,12 @@ export interface ProcessHost {
      */
     freshReads: boolean;
     /**
-     * Every process, or undefined when the host cannot list them (always on Windows). A host that runs a command to
-     * read (`ps`) gives up at `deadline` (host.now() ms), as when the read fails.
+     * Every process, or undefined when the host cannot list them (always on Windows). No read starts after `deadline`
+     * (host.now() ms): `ps` gives up at it, as when the read fails; /proc gives undefined when it passed before the
+     * read, and otherwise finishes the file it is reading and marks the table partial when rows are left unread.
      */
     snapshot(deadline?: number): ProcessTable | undefined;
-    /** The process now: its row, undefined when it is gone, null when it cannot be read (it may still run). `deadline` as for snapshot. */
+    /** The process now: its row, undefined when it is gone, null when it cannot be read (it may still run), as once `deadline` has passed. */
     read(pid: number, deadline?: number): ProcessInfo | undefined | null;
     exists(pid: number): boolean;
     /** A start (ProcessInfo.start) in epoch milliseconds, or undefined when the host cannot tell. */
@@ -198,7 +199,8 @@ const linuxHost: ProcessHost = {
     platform: "linux",
     get selfPid() { return process.pid; },
     freshReads: true,
-    snapshot() {
+    snapshot(deadline = Number.POSITIVE_INFINITY) {
+        if (!(Date.now() < deadline)) return undefined;
         let entries: string[];
         try {
             entries = fs.readdirSync("/proc");
@@ -208,13 +210,18 @@ const linuxHost: ProcessHost = {
         const table: ProcessTable = new Map();
         for (const entry of entries) {
             if (!/^\d+$/.test(entry)) continue;
+            // #385 (PR review): a kill's deadline. The rows not read leave the table partial, so the kill is not confirmed.
+            if (!(Date.now() < deadline)) {
+                table.partial = true;
+                break;
+            }
             const info = readLinuxStat(Number(entry));
             if (info === "unknown") table.partial = true;
             else if (typeof info !== "string") table.set(info.pid, info);
         }
         return table;
     },
-    read: readLinuxProcess,
+    read: (pid, deadline = Number.POSITIVE_INFINITY) => (Date.now() < deadline ? readLinuxProcess(pid) : null),
     exists: processAlive,
     startEpochMs(info) {
         const boot = linuxBootTime();
