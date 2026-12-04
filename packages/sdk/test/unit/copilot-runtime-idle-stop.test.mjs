@@ -1082,20 +1082,47 @@ test("#385 (review C4-1): a child the exit's kill could not signal during a work
 
     // The shutdown lists the shells, then the stop ends the runtime. Its exit kills the shell but cannot read the
     // child, which is then re-parented, out of the shell's tree.
+    let afterExit;
     s.h.hooks.stop = () => {
         s.die();
         s.host.unknownReads.add(532);
         s.fire({ requested: true });
-        assert.ok(!s.host.table.has(531) && s.host.table.has(532), "the exit killed the shell and left its child");
+        afterExit = { shell: s.host.table.has(531), child: s.host.table.has(532) };
         s.host.table.get(532).ppid = 1;
         s.host.unknownReads.delete(532);
         return [];
     };
     const lists = s.lists();
     await s.h.manager.shutdown();
+    assert.deepEqual(afterExit, { shell: false, child: true }, "the exit killed the shell and left its child");
     assert.equal(s.lists(), lists + 1, "the shutdown's own list ran before the stop");
     assert.ok(s.host.kills.includes(532), "the shutdown kills the child its handle kept");
     assert.equal(s.host.table.has(532), false);
+});
+
+test("#385 (review C5-1): a worker shutdown whose own list no longer has a shell does not bring back its kept scope", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    t.mock.method(console, "info", () => {});
+    const s = await listedShellFixture(t);
+    // The shell ends before the shutdown and leaves its daemon; no listing has run since, so the handle still keeps it.
+    s.host.remove(500);
+    s.handle.tasks.delete("shell-1");
+    // The exit heard during the stop cannot read the daemon, so it keeps the shell unconfirmed.
+    let keptAtExit;
+    s.h.hooks.stop = () => {
+        s.die();
+        s.host.unknownReads.add(600);
+        s.fire({ requested: true });
+        keptAtExit = s.managed.listedShells().map((shell) => shell.pid);
+        s.host.unknownReads.delete(600);
+        return [];
+    };
+    const lists = s.lists();
+    await s.h.manager.shutdown();
+    assert.deepEqual(keptAtExit, [500], "the exit kept the shell");
+    assert.equal(s.lists(), lists + 1, "the shutdown's own list ran, and found no shell");
+    assert.deepEqual(s.host.kills, []);
+    assert.ok(s.host.table.has(600), "the daemon of a shell that ended before the shutdown's list is out of reach");
 });
 
 test("#385 (review V-3): an exit after the handle was dropped warns once of a shell it could not confirm, and nothing retries it", async (t) => {

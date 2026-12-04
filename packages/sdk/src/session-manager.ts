@@ -265,27 +265,23 @@ function lostRuntimeShellsLevel(shells: LostRuntimeShells): "info" | "warn" {
 }
 
 /**
- * Issue 385 (review C4-1): the shells a worker shutdown kills after its stop: the ones it listed before the stop, and
- * the ones the same handle still keeps, which were all listed while the runtime ran. A shell in both is killed once,
- * with the processes below it that either kept (ListedShell.pending). Nothing is bound here.
+ * Issue 385 (review C4-1, C5-1): the shells a worker shutdown kills after its stop. Its own list (or, when that failed,
+ * the shells listed earlier) decides which shells and scopes: a shell it did not list is not brought back, even when the
+ * handle still keeps it. Each listed shell gains the processes below it that the handle kept since, for example from an
+ * exit heard during the stop (ListedShell.pending). Nothing is bound here.
  */
-function withKeptShells(listed: ReadonlyArray<ListedShell>, kept: ReadonlyArray<ListedShell>): ListedShell[] {
+function withKeptPending(listed: ReadonlyArray<ListedShell>, kept: ReadonlyArray<ListedShell>): ListedShell[] {
     const keyOf = (shell: ListedShell) =>
         `${shell.pid}|${shell.identity ? `${shell.identity.pid}:${shell.identity.start}` : "-"}|${String(shell.startedAt)}`;
-    const shells = new Map<string, ListedShell>();
-    for (const shell of [...listed, ...kept]) {
-        const key = keyOf(shell);
-        const earlier = shells.get(key);
-        if (!earlier) {
-            shells.set(key, shell);
-            continue;
-        }
+    const keptPending = new Map<string, ProcessIdentity[]>();
+    for (const shell of kept) if (shell.pending?.length) keptPending.set(keyOf(shell), shell.pending);
+    return listed.map((shell) => {
+        const more = keptPending.get(keyOf(shell));
+        if (!more) return shell;
         const pending = new Map<string, ProcessIdentity>();
-        for (const identity of [...(earlier.pending ?? []), ...(shell.pending ?? [])]) pending.set(`${identity.pid}:${identity.start}`, identity);
-        const scope = earlier.scope ?? shell.scope;
-        shells.set(key, { ...earlier, ...(scope ? { scope } : {}), ...(pending.size > 0 ? { pending: [...pending.values()] } : {}) });
-    }
-    return [...shells.values()];
+        for (const identity of [...(shell.pending ?? []), ...more]) pending.set(`${identity.pid}:${identity.start}`, identity);
+        return { ...shell, pending: [...pending.values()] };
+    });
 }
 
 /**
@@ -4222,7 +4218,7 @@ export class SessionManager {
     ): Promise<number> {
         if (!managed || typeof managed.cancelBackgroundTasks !== "function") return 0;
         const deadline = Date.now() + deadlineMs;
-        // The cancel and the kill after it share one absolute deadline: the kill gets only what the cancel left.
+        // The kill gets only what the cancel left of the deadline; the cancel's budget is read from the same deadline.
         const outcome = await this._endSessionShells(sessionId, managed,
             () => cancelBackgroundTasksWithin(managed, "task cancel", Math.max(0, deadline - Date.now())), deadline);
         if ("error" in outcome) {
@@ -5111,10 +5107,10 @@ export class SessionManager {
         const listShells = (own: Array<[string, ManagedSession]>) => Promise.all(own.map(([sessionId, managed]) =>
             this._listSessionShells(sessionId, managed, "a worker shutdown", SHUTDOWN_TASK_CANCEL_DEADLINE_MS)));
         const killShells = (own: Array<[string, ManagedSession]>, shells: ListedShell[][]) => own.forEach(([sessionId, managed], index) => {
-            // Issue 385 (review C4-1): an exit heard during the stop may have killed a shell and kept the processes
+            // Issue 385 (review C4-1): an exit heard during the stop may have killed a listed shell and kept the processes
             // below it that it could not signal. The shell is gone now, so only those kept identities reach them.
             const kept = typeof managed.listedShells === "function" ? managed.listedShells() : [];
-            const ended = killListedShells(withKeptShells(shells[index], kept), { host: managed.processHost });
+            const ended = killListedShells(withKeptPending(shells[index], kept), { host: managed.processHost });
             if (ended > 0) emitSessionManagerTrace(sessionId, `ended ${ended} background shell(s) after a worker shutdown`);
         });
         const unbound = sessionsOf.get(undefined) ?? [];

@@ -510,7 +510,7 @@ proven gone; otherwise the shell stays listed and is killed again at the
 session's next teardown. The shell also keeps the processes below it that the
 kill could not read or signal; the next kill tries each by its own pid and
 start time, so it is still reached after the shell died and it was
-re-parented. Each process is walked once per kill, and once the deadline has
+re-parented. Each process is walked once per shell, and once the deadline has
 passed a kept process is kept without a walk. A process the worker cannot
 read (a `/proc` that hides it) is not found. Each signal reads its target
 again first (`/proc`, or `ps -p` elsewhere), so a pid that changed hands since
