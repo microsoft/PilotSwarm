@@ -1444,8 +1444,19 @@ function baseReducer(state, action) {
                 ui: {
                     ...state.ui,
                     statusText: action.text,
+                    // The server's refusal code, kept for diagnostics next to the plain text.
+                    statusCode: action.code ?? null,
                 },
             };
+
+        case "ui/modalRunAsMe": {
+            const modal = state.ui.modal;
+            if (!modal || modal.type !== "sessionAgentPicker" || !modal.runAsMe?.enabled) return state;
+            return {
+                ...state,
+                ui: { ...state.ui, modal: { ...modal, runAsMe: { ...modal.runAsMe, checked: Boolean(action.checked) } } },
+            };
+        }
 
         case "ui/theme":
             return {
@@ -2050,6 +2061,9 @@ function baseReducer(state, action) {
             }
             const nextIndex = Math.max(0, Math.min(action.index ?? 0, modal.items.length - 1));
             const previewThemeId = modal.type === "themePicker" ? modal.items[nextIndex]?.id : null;
+            // Moving off Generic turns "Run as me" off; it is Generic-only.
+            const runAsMeOff = modal.type === "sessionAgentPicker" && modal.runAsMe?.checked
+                && modal.items[nextIndex]?.kind !== "generic";
             return {
                 ...state,
                 ui: {
@@ -2058,6 +2072,7 @@ function baseReducer(state, action) {
                     modal: {
                         ...modal,
                         selectedIndex: nextIndex,
+                        ...(runAsMeOff ? { runAsMe: { ...modal.runAsMe, checked: false } } : {}),
                     },
                 },
             };
@@ -4145,10 +4160,17 @@ function baseReducer(state, action) {
             };
         }
         case "admin/section": {
-            const section = ["providers", "packages", "workers", "features", "appearance", "motd", "ghcp"].includes(action.section) ? action.section : "ghcp";
+            const section = ["providers", "packages", "workers", "features", "appearance", "motd", "connected", "ghcp"].includes(action.section) ? action.section : "ghcp";
             if (section === "motd" && !canReadMotd(state)) return state;
+            if (section === "connected" && state.admin?.connectedSessions?.available !== true) return state;
             return { ...state, admin: { ...state.admin, section } };
         }
+        case "identityApprovals/queue":
+            return { ...state, identityApprovals: { ...state.identityApprovals, queue: Array.isArray(action.queue) ? action.queue : [] } };
+        case "identityApprovals/waiting":
+            return { ...state, identityApprovals: { ...state.identityApprovals, waiting: Array.isArray(action.waiting) ? action.waiting : [] } };
+        case "admin/connectedSessions":
+            return { ...state, admin: { ...state.admin, connectedSessions: { ...state.admin?.connectedSessions, ...action.patch } } };
         case "motd/patch":
             return { ...state, motd: { ...state.motd, ...action.patch } };
         case "motd/dismiss": {

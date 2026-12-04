@@ -1,4 +1,5 @@
 import { normalizeSessionSortMode, normalizeSessionUsage } from "../../core/src/session-sort.js";
+import { CONNECTED_SESSIONS_TEXT, connectedSessionsView, sessionAllowsSharing } from "../../core/src/identity-ui.js";
 import { normalizeWorkflowLayouts } from "../../core/src/workflow-layouts.js";
 import { workflowSessionDetails, workflowStepLogHistory, workflowStepLogScope, workflowStepParent } from "../../core/src/workflow-view.js";
 import { ChatCallLine } from "./chat-call-line.js";
@@ -106,6 +107,7 @@ import {
     isVirtualSessionRowId,
     selectSessionStatusSummary,
     selectStatusBar,
+    selectIdentityWaitingBar,
     selectThemePickerModal,
     selectTurnControlView,
     selectTurnStateLabel,
@@ -114,6 +116,7 @@ import {
     STEER_HOLD_MS,
     SESSION_NAV_SETTLE_MS,
     selectConfirmModal,
+    identityTokenCountdownText,
     defaultOwnerFilterForPrincipal,
     normalizeStoredLayoutAdjustments,
     normalizeChatReading,
@@ -276,6 +279,17 @@ export function setPortalWorkspaceFiles(on) {
 function copySessionLinkText(url) {
     const text = formatPortalLinksForCopy(buildPortalLinks(url, portalLinkOrigins));
     if (navigator?.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
+}
+
+/** Time left on a sign-in request, refreshed every second while the prompt is open. */
+function IdentityTokenCountdown({ expiresAt }) {
+    const [now, setNow] = React.useState(() => Date.now());
+    React.useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 1000);
+        return () => clearInterval(timer);
+    }, [expiresAt]);
+    const text = identityTokenCountdownText(expiresAt, now);
+    return text ? React.createElement("p", { className: "ps-identity-countdown", role: "timer", "aria-live": "off", style: { margin: 0 } }, text) : null;
 }
 
 /**
@@ -2185,6 +2199,18 @@ function Runs({ runs, theme }) {
                 const words = run.title || "Has Workflows";
                 return React.createElement("span", { key: index, className: "ps-workflow-owner-mark", title: words, role: "img", "aria-label": words,
                     "data-workflow-owner": "true" }, React.createElement(WorkflowGlyph, { decorative: true }));
+            }
+            if (run?.role === "identityPending") {
+                // A token request from this session or its tree waits for the owner's Allow.
+                return React.createElement("span", { key: index, className: "ps-identity-badge is-pending", style, title: "A tool call is waiting for you to Allow or Deny it." }, String(run.text || "").trim());
+            }
+            if (run?.role === "identityWaiting") {
+                // A sign-in request expired unanswered: the session waits until the owner wakes it.
+                return React.createElement("span", { key: index, className: "ps-identity-badge is-waiting", style, title: "Waiting on your approval. Open the session and click Retry and ask me, or send it any message." }, String(run.text || "").trim());
+            }
+            if (run?.role === "identityBadge") {
+                // An identity ("Run as me") session, beside its title.
+                return React.createElement("span", { key: index, className: "ps-identity-badge", title: "Uses your sign-in. Private, no sharing." }, String(run.text || "").trim());
             }
             if (run?.role === "sessionKind") {
                 // Stage 2.3: a session made for a package's Workflow Definition says which one.
@@ -7341,7 +7367,8 @@ function SessionPane({ controller, actions = null, panelClassName = "", structur
             // box: seeding the stored title made Save prefix the agent twice.
             initialTitle: getRenameSessionEditableTitle(activeSession, controller.cachedAgentTitles?.(activeSession.agentId) || []),
             titlePrefix: getRenameSessionPrefix(activeSession, controller.cachedAgentTitles?.(activeSession.agentId) || []),
-            allowSharing: !actionsOnly,
+            // An identity ("Run as me") session has no Access tab.
+            allowSharing: !actionsOnly && sessionAllowsSharing(activeSession),
             currentModel: activeSession.model || "",
             currentReasoningEffort: activeSession.reasoningEffort || "",
             principal: viewState.auth?.principal || null,
@@ -8409,6 +8436,27 @@ export function activeSessionIsWorkflowSession(state) {
  * tab (spec 18: one screen for a Workflow everywhere; the old workflow screen, with its Notices and Publish review, is
  * no longer mounted).
  */
+/**
+ * "Waiting on your approval": the shown session (or a session in its tree) asked for the owner's sign-in and nobody
+ * answered in time. The call failed closed; the button wakes the session, which asks again with a fresh request.
+ */
+function IdentityWaitingBar({ controller }) {
+    const bar = useControllerSelector(controller, selectIdentityWaitingBar, shallowEqualObject);
+    const [busy, setBusy] = React.useState(false);
+    if (!bar) return null;
+    return React.createElement("div", { className: "ps-identity-waiting-bar", role: "status" },
+        React.createElement("span", { className: "ps-identity-waiting-text" }, bar.text),
+        React.createElement("button", {
+            type: "button",
+            className: "ps-identity-waiting-button",
+            disabled: busy,
+            onClick: () => {
+                setBusy(true);
+                Promise.resolve(controller.wakeIdentityWaitingSession(bar.sessionId)).finally(() => setBusy(false));
+            },
+        }, bar.buttonLabel));
+}
+
 function ChatPane(props) {
     const workflow = useControllerSelector(props.controller, state => state.sessions.byId[state.sessions.activeSessionId]?.sessionKind === "workflow");
     if (!workflow) return React.createElement(ChatTranscriptPane, props);
@@ -8703,6 +8751,9 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
                         : `You have view access to this session. Ask ${access.owner?.displayName || access.owner?.email || "the owner"} for write access to participate.`)
                 : React.createElement(PromptComposer, { controller, mobile, active: true }))
         : null;
+    const identityWaitingBar = composerBase && !readOnly
+        ? React.createElement(IdentityWaitingBar, { controller })
+        : null;
 
     // A failed deep-link intent with nothing else loaded replaces the pane
     // body with the nav-error empty state (the reducer refuses fallback
@@ -8759,7 +8810,7 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
         className: "is-wrapped",
         panelClassName: `ps-chat-panel${reading ? ` is-reading is-reading-${reading.align}` : ""}`,
         panelRef,
-        bottomContent: composer,
+        bottomContent: identityWaitingBar && composer ? React.createElement(React.Fragment, null, identityWaitingBar, composer) : composer,
         topContent: ({ topPullDistance, loadingOlderHistory }) => {
             const loading = loadingOlderHistory || manualLoadingSessionId === viewState.activeSessionId;
             if (!showLoadOlder && topPullDistance <= 0 && !loading) return null;
@@ -15508,6 +15559,20 @@ export function ModalLayer({ controller }) {
         }),
         React.createElement("span", null, "Mobile"));
 
+    // "Run as me (beta)" in the new-session picker footer. Disabled with one short reason.
+    const renderRunAsMeToggle = (runAsMe) => runAsMe ? React.createElement("label", {
+        className: `ps-modal-toggle ps-run-as-me-toggle${runAsMe.enabled ? "" : " is-disabled"}`,
+        title: runAsMe.tooltip,
+    },
+        React.createElement("input", {
+            type: "checkbox",
+            checked: Boolean(runAsMe.checked),
+            disabled: !runAsMe.enabled,
+            onChange: (event) => controller.setRunAsMe(event.target.checked),
+        }),
+        React.createElement("span", null, runAsMe.label),
+        runAsMe.reason ? React.createElement("span", { className: "ps-run-as-me-reason" }, runAsMe.reason) : null) : null;
+
     const renderListModal = (presentation, confirmLabel = "Apply", footerExtras = null, headerExtras = null) => {
         const rows = Array.isArray(presentation.rows) ? presentation.rows : [];
         const rowItemIndexes = Array.isArray(presentation.rowItemIndexes) ? presentation.rowItemIndexes : null;
@@ -15612,6 +15677,27 @@ export function ModalLayer({ controller }) {
                 // One body (review D7): the message and Regenerate's options scroll together, never as two regions.
                 React.createElement("div", { className: "ps-modal-body ps-modal-stack" },
                     React.createElement("p", { id: messageId, style: { color: "#94a3b8", margin: 0 } }, modalState.confirm.message),
+                modalState.confirm.queueText
+                    ? React.createElement("p", { className: "ps-identity-queue", role: "status", style: { margin: 0, fontWeight: 600 } }, modalState.confirm.queueText)
+                    : null,
+                modalState.confirm.errorText
+                    ? React.createElement("p", { className: "ps-identity-error", role: "alert", style: { margin: 0, fontWeight: 600, color: "#f87171" } }, modalState.confirm.errorText)
+                    : null,
+                modalState.confirm.countdownText
+                    ? React.createElement(IdentityTokenCountdown, { expiresAt: modalState.confirm.expiresAt })
+                    : null,
+                modalState.confirm.details?.length
+                    ? React.createElement("dl", { className: "ps-modal-details", style: { margin: 0, display: "grid", gridTemplateColumns: "max-content 1fr", gap: "4px 12px" } },
+                        ...modalState.confirm.details.flatMap((row) => {
+                            const href = row.sessionId ? buildSessionLinkUrl(row.sessionId) : null;
+                            return [
+                                React.createElement("dt", { key: `${row.label}-t`, style: { color: "#94a3b8" } }, row.label),
+                                React.createElement("dd", { key: `${row.label}-d`, style: { margin: 0, overflowWrap: "anywhere" } },
+                                    row.text,
+                                    href ? React.createElement("a", { href, target: "_blank", rel: "noopener noreferrer", style: { marginLeft: "8px" } }, "Open session") : null),
+                            ];
+                        }))
+                    : null,
                 isRegen
                     ? React.createElement("div", { className: "ps-modal-fields" },
                         React.createElement("label", { className: "ps-modal-field-label" },
@@ -15701,7 +15787,7 @@ export function ModalLayer({ controller }) {
                     onClick: () => controller.setAgentPickerSort(value),
                 }, label))),
         );
-        return renderListModal(modalState.sessionAgentPicker, "Create Session", null, toolbar);
+        return renderListModal(modalState.sessionAgentPicker, "Create Session", renderRunAsMeToggle(modalState.sessionAgentPicker.runAsMe), toolbar);
     }
     if (modal.type === "sessionGroupPicker" && modalState.sessionGroupPicker) {
         return renderListModal(modalState.sessionGroupPicker, "Move");
@@ -16671,6 +16757,80 @@ function AppearanceSettingsPane({ controller, mobile = false }) {
             React.createElement(CodeFontControl, { value: codeFont, onChange: setCodeFont })));
 }
 
+// Settings → Connected sessions: the owner's Run as me session trees that hold
+// their sign-in token. Display fields only; a token never reaches the page.
+function ConnectedSessionsPane({ controller, mobile = false }) {
+    const state = useControllerSelector(controller, (s) => s.admin.connectedSessions);
+    const [now, setNow] = React.useState(() => Date.now());
+    React.useEffect(() => {
+        void controller.refreshConnectedSessions();
+        const timer = window.setInterval(() => {
+            setNow(Date.now());
+            void controller.refreshConnectedSessions();
+        }, 30_000);
+        return () => window.clearInterval(timer);
+    }, [controller]);
+    const rows = connectedSessionsView(state?.rows, now);
+    const busy = Boolean(state?.busy);
+    const text = CONNECTED_SESSIONS_TEXT;
+    const confirmRevoke = (row) => {
+        if (window.confirm(`Revoke your approval for "${row.title}" (${row.shortId})? Its next ${row.service} call asks you to Allow again.`))
+            void controller.revokeConnectedSession(row.sessionId);
+    };
+    const confirmRevokeAll = () => {
+        if (window.confirm("Revoke your approval for every connected session? Each one asks you to Allow again before it acts as you."))
+            void controller.revokeAllConnectedSessions();
+    };
+    const openLink = (row) => React.createElement("a", { href: buildSessionLinkUrl(row.sessionId) || undefined,
+        className: "ps-connected-sessions__open", title: row.sessionId }, text.open);
+    const revokeButton = (row) => React.createElement("button", { type: "button", className: "ps-mini-button is-danger",
+        disabled: busy, onClick: () => confirmRevoke(row), "aria-label": `${text.revoke} ${row.title}` }, text.revoke);
+    return React.createElement("section", { className: `ps-admin-detail ps-connected-sessions${mobile ? " is-mobile" : ""}`, "aria-label": text.title },
+        React.createElement("div", { className: "ps-admin-workers__head" },
+            React.createElement("h3", null, text.title),
+            React.createElement("span", { className: "ps-admin-workers__summary" }, "Times are Eastern."),
+            rows.length > 0
+                ? React.createElement("button", { type: "button", className: "ps-mini-button is-danger", disabled: busy,
+                    onClick: confirmRevokeAll }, text.revokeAll)
+                : null),
+        React.createElement("p", { className: "ps-admin-console__hint" }, text.intro),
+        state?.error ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" }, state.error) : null,
+        state?.revoke?.state
+            ? React.createElement("p", { className: "ps-admin-console__hint", role: "status" },
+                state.revoke.state === "revoked" ? text.revoked : text.revoking)
+            : null,
+        state?.revoke?.auditFailed
+            ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" }, text.auditFailed)
+            : null,
+        rows.length === 0
+            ? React.createElement("p", { className: "ps-admin-console__hint" }, state?.loading && !state?.fetchedAt ? "Loading…" : text.empty)
+            : mobile
+                ? React.createElement("div", { className: "ps-admin-worker-cards" }, rows.map((row) =>
+                    React.createElement("details", { key: row.sessionId, className: "ps-admin-worker-card", open: true },
+                        React.createElement("summary", null, React.createElement("strong", null, row.title), React.createElement("span", null, row.shortId)),
+                        React.createElement("dl", null,
+                            [["Service", row.service], ["Last approved", row.lastApprovedAt], ["Token expires", row.expires], ["Last served", row.lastServedAt]]
+                                .map(([label, value]) => React.createElement(React.Fragment, { key: label },
+                                    React.createElement("dt", null, label), React.createElement("dd", null, value)))),
+                        React.createElement("div", { className: "ps-connected-sessions__actions" }, openLink(row), revokeButton(row)))))
+                : React.createElement("div", { className: "ps-admin-workers__scroll" },
+                    React.createElement("table", { className: "ps-admin-workers__table" },
+                        React.createElement("thead", null, React.createElement("tr", null,
+                            ["Session", "Service", "Last approved", "Token expires", "Last served", ""]
+                                .map((label, i) => React.createElement("th", { key: i }, label)))),
+                        React.createElement("tbody", null, rows.map((row) => React.createElement("tr", { key: row.sessionId },
+                            React.createElement("td", null, row.title, " ",
+                                React.createElement("span", { className: "ps-admin-workers__id" }, row.shortId), " ", openLink(row)),
+                            React.createElement("td", null, row.service),
+                            React.createElement("td", null, row.lastApprovedAt),
+                            React.createElement("td", null, row.expires),
+                            React.createElement("td", null, row.lastServedAt),
+                            React.createElement("td", null, revokeButton(row))))))),
+        React.createElement("p", { className: "ps-admin-console__hint" }, text.note),
+        React.createElement("p", { className: "ps-admin-console__hint" },
+            React.createElement("a", { href: text.emergencyHelpUrl, target: "_blank", rel: "noopener noreferrer" }, text.emergencyHelp)));
+}
+
 function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     const view = useControllerSelector(controller, selectAdminConsole, shallowEqualObject);
     const features = useControllerSelector(controller, state => state.admin.features);
@@ -16696,6 +16856,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
     const showWorkers = view.section === "workers";
     const showFeatures = view.section === "features";
     const showAppearance = view.section === "appearance";
+    const showConnected = view.section === "connected";
     const showMotd = view.section === "motd";
     const motdSection = showMotd
         ? React.createElement(MotdAdminPanel, { controller, state: motds, images: motdImages, canRead: motdReadable, mobile,
@@ -16841,7 +17002,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
 
     if (mobile) {
         const section = mobilePath[1]?.section;
-        const sectionTitles = { appearance: "Appearance", providers: "Model Providers", features: "Feature flags",
+        const sectionTitles = { appearance: "Appearance", connected: CONNECTED_SESSIONS_TEXT.title, providers: "Model Providers", features: "Feature flags",
             packages: "Packages", workers: "Workers", motd: "Message of the day" };
         const title = mobilePage?.kind === "file" ? mobilePage.path
             : mobilePage?.kind === "package" ? packages.selectedName
@@ -16862,6 +17023,7 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
             body = React.createElement(AdminWorkersPane, { controller, view, mobile: true });
         } else {
             body = section === "appearance" ? React.createElement(AppearanceSettingsPane, { controller, mobile: true })
+                : section === "connected" ? React.createElement(ConnectedSessionsPane, { controller, mobile: true })
                 : section === "motd" ? motdSection : section === "features" ? featureSection : providerSection;
         }
         return React.createElement("div", { className: "ps-admin-console is-mobile" },
@@ -16914,7 +17076,9 @@ function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
                         ? React.createElement(AdminWorkersPane, { controller, view })
                         : showAppearance
                             ? React.createElement(AppearanceSettingsPane, { controller })
-                            : showMotd ? motdSection : showFeatures ? featureSection : providerSection),
+                            : showConnected
+                                ? React.createElement(ConnectedSessionsPane, { controller })
+                                : showMotd ? motdSection : showFeatures ? featureSection : providerSection),
             workspacePane),
         dialog,
         createProviderDialog);
@@ -17012,7 +17176,7 @@ function highlightPackageQuery(text, query) {
 }
 
 function AdminMobileSettingsList({ controller, view, navigation }) {
-    const summaries = { appearance: "Touch size and theme", providers: "Your model connections and defaults",
+    const summaries = { appearance: "Touch size and theme", connected: "Sessions that act as you, and revoke", providers: "Your model connections and defaults",
         features: "Deployment capabilities", agents: "Browse and manage published packages",
         motd: "Read announcements", workers: "Live workers and health" };
     const rows = (view.settingsTree || []).filter(row => row.kind === "section");
@@ -17065,8 +17229,8 @@ function AdminSettingsTree({ controller, view, mobile = false, navigation = null
                     controller.setAdminModelProviderPage("shared");
                 } else if (row.id === "features") {
                     controller.setAdminSection("features");
-                } else if (row.id === "appearance") {
-                    controller.setAdminSection("appearance");
+                } else if (row.id === "appearance" || row.id === "connected") {
+                    controller.setAdminSection(row.id);
                 } else if (row.id === "motd") {
                     controller.setAdminSection("motd");
                 } else {

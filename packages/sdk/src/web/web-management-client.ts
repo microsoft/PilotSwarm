@@ -285,6 +285,51 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("resolveCanvasShareTokenHash", "the share-token resolve is a server-internal door; tokens are validated only where the doors live");
     }
 
+    /** Identity bindings are a server-internal authz input — never a wire operation. */
+    getSessionIdentity(): never {
+        throw webModeUnsupported("getSessionIdentity", "identity bindings are checked server-side by the session access gate");
+    }
+
+    getSessionIdentities(): never {
+        throw webModeUnsupported("getSessionIdentities", "identity bindings are checked server-side by the session access gate");
+    }
+
+    getIdentityTokenRequest(): never {
+        throw webModeUnsupported("getIdentityTokenRequest", "token approval requests are read server-side by the portal (submitIdentityToken)");
+    }
+
+    writeIdentityTokenHandoff(): never {
+        throw webModeUnsupported("writeIdentityTokenHandoff", "the portal validates and seals the token server-side (submitIdentityToken)");
+    }
+
+    listOwnerIdentityTokens(): never {
+        throw webModeUnsupported("listOwnerIdentityTokens", "use the listIdentityTokens operation; the portal binds it to the signed-in owner");
+    }
+
+    listOwnerIdentityTokenRequests(): never {
+        throw webModeUnsupported("listOwnerIdentityTokenRequests", "use the listIdentityTokenRequests operation; the portal binds it to the signed-in owner");
+    }
+
+    listOwnerIdentityTokenWaiting(): never {
+        throw webModeUnsupported("listOwnerIdentityTokenWaiting", "use the listIdentityTokenRequests operation; the portal binds it to the signed-in owner");
+    }
+
+    clearIdentityTokenWaiting(): never {
+        throw webModeUnsupported("clearIdentityTokenWaiting", "the portal clears the flag when the owner sends the session a message");
+    }
+
+    revokeIdentityTokens(): never {
+        throw webModeUnsupported("revokeIdentityTokens", "use the revokeIdentityToken or revokeAllIdentityTokens operation");
+    }
+
+    sweepRevokedIdentityTokens(): never {
+        throw webModeUnsupported("sweepRevokedIdentityTokens", "the portal sweeps after a revoke");
+    }
+
+    getOwnerIdentityTokenRevokeStatus(): never {
+        throw webModeUnsupported("getOwnerIdentityTokenRevokeStatus", "use the getIdentityTokenRevokeStatus operation; the portal binds it to the signed-in owner");
+    }
+
     async getTopEventEmitters(opts: { since: Date; limit?: number }): Promise<any[]> {
         return this._api.call("getTopEventEmitters", { since: toIso(opts.since), limit: opts.limit });
     }

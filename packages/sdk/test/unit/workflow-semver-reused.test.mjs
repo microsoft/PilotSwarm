@@ -107,6 +107,7 @@ function createHost({ definition = null, guard = async () => {} } = {}) {
         catalog: {
             getSession: async () => null,
             getSessionCreationConfig: async () => null,
+            getSessionIdentity: async () => null,
             createWorkflowSession: async (id, opts) => {
                 calls.claims.push({ id, opts });
                 if (opts.afterClaim) await opts.afterClaim(calls.client);
@@ -168,6 +169,7 @@ test("a replay of a creation that named no owner is compared with the owner it i
             getSession: async id => (id === "wf-new" ? { sessionKind: "workflow", parentSessionId: "chat", deletedAt: null, owner }
                 : id === "chat" ? { sessionId: "chat", owner: parentOwner } : null),
             getSessionCreationConfig: async () => stored,
+            getSessionIdentity: async () => null,
             createWorkflowSession: async () => ({ created: false }),
         },
         store: {
@@ -247,6 +249,7 @@ test("SDK3-F3: a resumed claim's definition is checked when it is stored; a fres
             getSession: async id => (id === "wf-new" ? { sessionKind: "workflow", parentSessionId: "chat", deletedAt: null, owner: null }
                 : id === "chat" ? { sessionId: "chat", owner: null } : null),
             getSessionCreationConfig: async () => stored,
+            getSessionIdentity: async () => null,
             createWorkflowSession: async (id, opts) => { if (created && opts.afterClaim) await opts.afterClaim({}); return { created }; },
         },
         store: {

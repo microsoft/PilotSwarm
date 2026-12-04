@@ -238,7 +238,7 @@ test("a lost package does not re-resolve a captured grant or hide its typed loss
                 ownership: "owned", state: "unavailable", reason: "deleted" }],
         }),
     });
-    manager.setSessionCatalog({
+    manager.setSessionCatalog({ getSessionIdentity: async () => null,
         getSession: async id => rows[id] ?? null,
         getSessionCreationConfig: async () => ({ workflowToolBinding: root }),
         workflowStore: () => ({

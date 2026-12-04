@@ -5,6 +5,7 @@ import type { EnhancedFactStore, FactStore } from "./facts-store.js";
 import type { ArtifactStore } from "./session-store.js";
 import { isOwnerOnlyArtifact } from "../api/src/session-authz.js";
 import { ARTIFACT_OWNER_ONLY, ownerOnlyArtifactMessage } from "./artifact-tools.js";
+import { assertIdentityTreeAccess, disableFactsToolHandlers, IDENTITY_SESSION_DENIED, type SessionIdentity, type SessionIdentityCatalog } from "./identity-sessions.js";
 
 // ─── Knowledge Pipeline Namespace Access Control ────────────────────────────
 const FACTS_MANAGER_AGENT_ID = "facts-manager";
@@ -316,6 +317,8 @@ function checkNamespaceDeletePattern(keyPattern: string, agentIdentity?: string,
 
 export function createFactTools(opts: {
     factStore: FactStore;
+    /** Identity session tree. Every tool is built but refuses with IDENTITY_FACTS_DISABLED. */
+    factsDisabled?: boolean;
     getDescendantSessionIds?: (sessionId: string) => Promise<string[]>;
     getLineageSessionIds?: (sessionId: string) => Promise<string[]>;
     agentIdentity?: string;
@@ -351,8 +354,13 @@ export function createFactTools(opts: {
      * invocation-context facts accessor.
      */
     reservedFactPrefixes?: readonly string[] | null;
+    /**
+     * Identity sessions: resolves session identities, so facts of an identity session never reach a session
+     * outside its tree and an identity tree never writes shared facts. Absent ⇒ no identity checks (legacy doubles).
+     */
+    catalog?: SessionIdentityCatalog | null;
 }): Tool<any>[] {
-    const { factStore, getDescendantSessionIds, getLineageSessionIds, agentIdentity, recordEvent, onSharedIntakeFactStored, enhancedFactStore, artifactStore } = opts;
+    const { factStore, getDescendantSessionIds, getLineageSessionIds, agentIdentity, recordEvent, onSharedIntakeFactStored, enhancedFactStore, artifactStore, catalog } = opts;
     // Per call, never module-level: two workers in one process, or a later
     // createFactTools call without the option, must not change this set.
     const toolOnly = normalizeToolOnlyPrefixes(opts.reservedFactPrefixes);
@@ -384,6 +392,87 @@ export function createFactTools(opts: {
             count: facts.length,
         };
     };
+
+    // ── Identity sessions ──────────────────────────────────
+    const identityError = (message: string) => ({ error: message, code: IDENTITY_SESSION_DENIED });
+    const identityLookupAvailable = () => typeof catalog?.getSessionIdentity === "function";
+    /**
+     * Refusal for a shared write from inside an identity tree (its knowledge must not leave the tree), or null.
+     * A failed lookup refuses (fail closed).
+     */
+    const sharedWriteRefusal = async (sessionId: string | null | undefined, action: string) => {
+        if (!sessionId || !identityLookupAvailable()) return null;
+        try {
+            const identity = await catalog?.getSessionIdentity?.(sessionId);
+            if (identity?.mode !== "user") return null;
+        } catch (err: any) {
+            return identityError(`${action} refused: the identity check for session ${sessionId} failed (${err?.message || String(err)}); nothing was written.`);
+        }
+        return identityError(`${action} refused: session ${sessionId} is an identity session; its facts cannot be shared outside its own tree (shared and intake/ writes are refused). Nothing was written.`);
+    };
+    /**
+     * Refusal for a call an identity session may not make (it reads and changes only its own
+     * tree's session facts, never global shared facts), or null. A failed lookup refuses (fail closed).
+     */
+    const identityCallerRefusal = async (sessionId: string | null | undefined, action: string, why: string) => {
+        if (!sessionId || !identityLookupAvailable()) return null;
+        try {
+            const identity = await catalog?.getSessionIdentity?.(sessionId);
+            if (identity?.mode !== "user") return null;
+        } catch (err: any) {
+            return identityError(`${action} refused: the identity check for session ${sessionId} failed (${err?.message || String(err)}).`);
+        }
+        return identityError(`${action} refused: session ${sessionId} is an identity session; ${why}`);
+    };
+    /**
+     * Drop facts of sessions outside the caller's tree when either side is an identity session. Throws when the
+     * identity lookup fails (callers turn that into a refusal).
+     */
+    const filterIdentityFacts = async (result: any, callerSessionId: string | null | undefined) => {
+        if (!result || !Array.isArray(result.facts) || result.facts.length === 0 || !identityLookupAvailable()) return result;
+        const sessionOf = (fact: any): string | null => {
+            if (typeof fact?.sessionId === "string" && fact.sessionId) return fact.sessionId;
+            const scopeKey = typeof fact?.scopeKey === "string" ? fact.scopeKey : "";
+            return scopeKey.startsWith("session:") ? scopeKey.split(":")[1] || null : null;
+        };
+        const ids = [...new Set([
+            ...(callerSessionId ? [callerSessionId] : []),
+            ...result.facts.map(sessionOf).filter((sid: string | null): sid is string => Boolean(sid)),
+        ])];
+        const lookup = catalog as SessionIdentityCatalog;
+        let identities: Map<string, SessionIdentity>;
+        if (lookup.getSessionIdentities) {
+            identities = await lookup.getSessionIdentities(ids);
+        } else {
+            identities = new Map();
+            for (const sid of ids) {
+                const identity = await lookup.getSessionIdentity?.(sid);
+                if (identity) identities.set(sid, identity);
+            }
+        }
+        const caller = callerSessionId ? identities.get(callerSessionId) ?? null : null;
+        const callerRoot = caller && callerSessionId ? (caller.rootSessionId || callerSessionId) : null;
+        const facts = result.facts.filter((fact: any) => {
+            const sid = sessionOf(fact);
+            // An identity caller reads tree-only — never shared facts (with or without a
+            // session), never facts of sessions it cannot place in its own identity tree.
+            if (caller?.mode === "user") {
+                if (fact?.shared === true || !sid) return false;
+                const owner = identities.get(sid);
+                return Boolean(owner) && callerRoot !== null && (owner!.rootSessionId || sid) === callerRoot;
+            }
+            if (!sid) return true;                       // shared facts
+            const identity = identities.get(sid);
+            if (!identity) return true;                  // unknown session: nothing to protect here
+            // (The caller is not an identity caller here: that case returned above.)
+            if (identity.mode !== "user") return true;
+            return callerRoot !== null && (identity.rootSessionId || sid) === callerRoot;
+        });
+        if (facts.length === result.facts.length) return result;
+        return { ...result, facts, count: facts.length };
+    };
+    const identityFilterFailure = (action: string, err: any) =>
+        identityError(`${action} refused: the identity check failed (${err?.message || String(err)}).`);
 
     const storeTool = defineTool("store_fact", {
         description:
@@ -438,6 +527,11 @@ export function createFactTools(opts: {
             for (const fact of factInputs) {
                 const nsError = checkNamespaceWrite(fact.key, agentIdentity, toolOnly);
                 if (nsError) return { error: nsError };
+            }
+            // Identity sessions: no shared (or shared intake) write from inside an identity tree.
+            if (factInputs.some((fact) => fact.shared === true || String(fact.key ?? "").startsWith("intake/"))) {
+                const refused = await sharedWriteRefusal(ctx?.sessionId, "store_fact");
+                if (refused) return refused;
             }
 
             const result = await factStore.storeFact(factInputs.map((fact) => ({
@@ -566,6 +660,17 @@ export function createFactTools(opts: {
                 // stance as draw_canvas fromArtifact and read_artifact.
                 const sourceSessionId = String(from.session_id || ctx?.sessionId || "").trim();
                 if (!sourceSessionId) return { error: "Error: from.session_id is required when there is no session context." };
+                // Identity sessions: an artifact of another tree's identity session (or, from an identity tree,
+                // of any session outside it) is not read. A failed lookup refuses.
+                if (sourceSessionId !== ctx?.sessionId) {
+                    try {
+                        await assertIdentityTreeAccess(catalog, ctx?.sessionId ?? null, sourceSessionId, { action: "bulk_store_facts" });
+                    } catch (err: any) {
+                        return identityError(err?.code === IDENTITY_SESSION_DENIED
+                            ? `${err.message} Nothing was written.`
+                            : `bulk_store_facts refused: the identity check for session ${sourceSessionId} failed (${err?.message || String(err)}); nothing was written.`);
+                    }
+                }
                 let text: string;
                 try {
                     // Raw bytes, not downloadArtifactText: large apply
@@ -632,6 +737,19 @@ export function createFactTools(opts: {
                     valid.push({ record, index });
                 }
             });
+
+            // Identity sessions: an identity tree writes no shared facts; such records fail, the rest are written.
+            if (valid.some(({ record }) => record?.shared === true)) {
+                const refused = await sharedWriteRefusal(ctx?.sessionId, "bulk_store_facts");
+                if (refused) {
+                    for (let i = valid.length - 1; i >= 0; i--) {
+                        if (valid[i].record?.shared !== true) continue;
+                        const { _error: _stale, ...original } = valid[i].record;
+                        failures.push({ record: original, index: valid[i].index, reason: "identity_session_shared", message: refused.error });
+                        valid.splice(i, 1);
+                    }
+                }
+            }
 
             // ── Write ───────────────────────────────────────────────
             const written = await writeBulkRecords(factStore, valid, {
@@ -744,6 +862,12 @@ export function createFactTools(opts: {
             if (args.scope === "all" && !canReadAllFacts) {
                 return { error: "Error: read_facts scope='all' is reserved for crawler, facts-manager, and agent-tuner sessions." };
             }
+            // An identity tree reads only its own session facts; global shared facts are not offered.
+            if (args.scope === "shared") {
+                const refused = await identityCallerRefusal(ctx?.sessionId, "read_facts scope='shared'",
+                    "it reads only its own tree's session facts; global shared facts are not available to it.");
+                if (refused) return refused;
+            }
             const nsError = checkNamespaceRead(args.key_pattern, agentIdentity, toolOnly);
             if (nsError) return { error: nsError };
 
@@ -821,6 +945,13 @@ export function createFactTools(opts: {
                     }
                 }
                 return filterReservedReadFacts(result);
+            }).then(async (result) => {
+                // Identity sessions: facts of sessions outside the caller's identity tree never come back.
+                try {
+                    return await filterIdentityFacts(result, ctx?.sessionId ?? null);
+                } catch (err: any) {
+                    return identityFilterFailure("read_facts", err);
+                }
             });
         },
     });
@@ -861,6 +992,14 @@ export function createFactTools(opts: {
                 ? checkNamespaceDeletePattern(args.key, agentIdentity, toolOnly)
                 : checkNamespaceDelete(args.key, agentIdentity, toolOnly);
             if (nsError) return { error: nsError };
+
+            // An identity tree never touches global shared facts (exact shared delete,
+            // or pattern scope shared/all).
+            const deleteScope = args.pattern ? (args.scope ?? (args.shared === true ? "shared" : "session")) : (args.shared === true ? "shared" : "session");
+            if (deleteScope === "shared" || deleteScope === "all") {
+                const refused = await sharedWriteRefusal(ctx?.sessionId, "delete_fact");
+                if (refused) return refused;
+            }
 
             if (args.pattern) {
                 const scope = args.scope ?? (args.shared === true ? "shared" : "session");
@@ -951,6 +1090,9 @@ export function createFactTools(opts: {
     }
 
     const enhancedTools: Tool<any>[] = [];
+    // Search providers run their own ACL outside facts_read_facts (no identity-tree rule),
+    // so an identity tree uses read_facts instead.
+    const SEARCH_IDENTITY_REASON = "search is not available to identity sessions (its index spans facts outside the tree); use read_facts with key_pattern instead.";
     if (enhancedFactStore && enhancedFactStore.capabilities.search) {
         const isPrivilegedSearchReader = isTuner || isCrawler || isFactsManager;
         // Resolve the SAME lineage visibility read_facts uses: the tuner is an
@@ -1026,11 +1168,18 @@ export function createFactTools(opts: {
                 required: ["query"] as const,
             },
             handler: async (a: { query: string; mode?: any; namespace?: string; tags?: string[]; limit?: number }, ctx?: { sessionId?: string }) => {
+                const identityRefused = await identityCallerRefusal(ctx?.sessionId, "facts_search", SEARCH_IDENTITY_REASON);
+                if (identityRefused) return identityRefused;
                 const nsError = blockReservedSearch(a.namespace);
                 if (nsError) return { error: nsError };
                 const startedAt = Date.now();
                 const access = await resolveSearchAccess(ctx);
-                const result = stripReserved(await enhancedFactStore.searchFacts(a.query, { mode: a.mode, namespace: a.namespace, tags: a.tags, limit: a.limit }, access));
+                let result = stripReserved(await enhancedFactStore.searchFacts(a.query, { mode: a.mode, namespace: a.namespace, tags: a.tags, limit: a.limit }, access));
+                try {
+                    result = await filterIdentityFacts(result, ctx?.sessionId ?? null);
+                } catch (err: any) {
+                    return identityFilterFailure("facts_search", err);
+                }
                 recordRetrievalEvent(ctx?.sessionId, "facts.searched", {
                     operation: "facts_search",
                     queryPreview: boundedPreview(a.query),
@@ -1066,6 +1215,8 @@ export function createFactTools(opts: {
                 required: ["scopeKey"] as const,
             },
             handler: async (a: { scopeKey: string; namespace?: string; k?: number; minScore?: number }, ctx?: { sessionId?: string }) => {
+                const identityRefused = await identityCallerRefusal(ctx?.sessionId, "facts_similar", SEARCH_IDENTITY_REASON);
+                if (identityRefused) return identityRefused;
                 const nsError = blockReservedSearch(a.namespace);
                 if (nsError) return { error: nsError };
                 const startedAt = Date.now();
@@ -1074,7 +1225,12 @@ export function createFactTools(opts: {
                 // Post-filter reserved keys — similarFacts has no namespace arg, so
                 // a kNN from an accessible anchor could still surface reserved
                 // near-neighbours for a task agent when namespace is broad/omitted.
-                const filtered = stripReserved(result);
+                let filtered = stripReserved(result);
+                try {
+                    filtered = await filterIdentityFacts(filtered, ctx?.sessionId ?? null);
+                } catch (err: any) {
+                    return identityFilterFailure("facts_similar", err);
+                }
                 recordRetrievalEvent(ctx?.sessionId, "facts.similar", {
                     operation: "facts_similar",
                     scopeKey: a.scopeKey,
@@ -1108,6 +1264,9 @@ export function createFactTools(opts: {
                     required: ["query"] as const,
                 },
                 handler: async (a: { query: string; limit?: number }, ctx?: { sessionId?: string }) => {
+                    // Skills are global shared facts; an identity tree reads only its own facts.
+                    const identityRefused = await identityCallerRefusal(ctx?.sessionId, "search_skills", SEARCH_IDENTITY_REASON);
+                    if (identityRefused) return identityRefused;
                     const startedAt = Date.now();
                     // Skills are SHARED + curated; access is the shared scope (no
                     // private-session leakage possible — namespace is pinned to
@@ -1247,7 +1406,8 @@ export function createFactTools(opts: {
 
     // bulkStoreTool sits AFTER the original trio: callers (tests included)
     // destructure this array positionally as [store, read, delete, ...].
-    return [storeTool, readTool, deleteTool, bulkStoreTool, ...managerTools, ...enhancedTools];
+    const tools = [storeTool, readTool, deleteTool, bulkStoreTool, ...managerTools, ...enhancedTools];
+    return opts.factsDisabled === true ? disableFactsToolHandlers(tools) : tools;
 }
 
 function safeParse(s: string): any {

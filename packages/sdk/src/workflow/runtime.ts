@@ -68,6 +68,10 @@ import { redactErrorThenClip, redactThenClip, redactWorkflowSecrets, workflowOut
 import { workflowErrorWords } from "./error-words.js";
 import { isWorkflowTestBench } from "./test-bench.js";
 import { WORKFLOW_SCRIPTS_DISABLED_MESSAGE } from "./scripts-gate.js";
+import {
+    classifyScriptIdentity, CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE, IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE, identityToolDeniedMessage,
+    looksLikeCredentialTool, SCRIPT_CREDENTIAL_TOOL, ScriptSandboxUnavailableError, scriptToolError,
+} from "./script-sandbox.js";
 import { TYPED_INPUT_REFUSALS } from "./authority.js";
 import {
     MESSAGE_SENT,
@@ -577,7 +581,7 @@ export interface WorkflowRuntimeDeps {
      * turn stopped when the visit is decided (session: continue; formal Q2); without it, the turn runs on and only binding
      * by node execution id keeps its late answer from deciding the next visit.
      */
-    catalog: Pick<SessionCatalog, "getSession" | "getSessionEvents"> & Partial<Pick<SessionCatalog, "turnControlAdd" | "getSessionCreationConfig" | "createWorkflowSession" | "softDeleteSession">>;
+    catalog: Pick<SessionCatalog, "getSession" | "getSessionEvents"> & Partial<Pick<SessionCatalog, "turnControlAdd" | "getSessionCreationConfig" | "createWorkflowSession" | "softDeleteSession" | "getSessionIdentity">>;
     /** Optional WorkflowHost builder for spawn states; defaults to one built from store, catalog, and the activity client. */
     spawnChildHost?: (client: NonNullable<ReturnType<ActivityContext["getClient"]>>) => WorkflowHost | Promise<WorkflowHost>;
     /**
@@ -3406,9 +3410,17 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
         const node = nodeOf(ir, executed.nodeId);
         if (node.type !== "script") throw new WorkflowStoreError("WORKFLOW_STORE_CORRUPT", `${executed.nodeId} is not a script state.`);
         if (!deps.enabled()) return { kind: "result", result: runtimeError("unavailable", WORKFLOW_SCRIPTS_DISABLED_MESSAGE) };
+        // Scripts run in identity session trees too, but never with the worker's credentials. Each
+        // run (however it was started, resumed, woken or recovered) is classified here, before its tool grant is read, its
+        // entry is stored or any process starts: an explicit "managed" answer, as always; "user" (an identity tree), credential-
+        // scrubbed (runner.ts, script-sandbox.ts) with no tools; anything else, no answer or a failed lookup refuses this run only.
+        const identityClass = await classifyScriptIdentity(deps.catalog, run.workflowSessionId);
+        if (identityClass.kind === "refused") return { kind: "result", result: runtimeError("unavailable", identityClass.message) };
+        const scrubbed = identityClass.kind === "user";
         // Everything the script needs is prepared before its entry, so the
-        // entry decision and the process start are one step (store.enterScript).
-        const binding = await deps.resolveToolBinding(run.workflowSessionId);
+        // entry decision and the process start are one step (store.enterScript). An identity-tree script gets no tool, so
+        // its grant is not read.
+        const binding = scrubbed ? null : await deps.resolveToolBinding(run.workflowSessionId);
         // The script's tool executor, opened at its first tool call (once, whatever calls race to it), and the means to stop
         // an opening, or a call waiting for its turn on the workflow's shared tool session, when the script ends (RT-2,
         // VR-1..3, E1b).
@@ -3493,12 +3505,28 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 actx.traceWarn(`[workflow] ${eventType} for ${executed.nodeExecutionId} was not recorded: ${workflowErrorMessage(error)}`);
             }
         };
+        // An identity-tree script's tool call is refused before any tool executor or child_workflows is reached: a
+        // credential request needs user auth, which does not exist yet (never the worker's identity); any other tool is not
+        // available to it yet (the identity tool executor cannot open Workflow bindings).
+        const identityToolRefusal = (name: string): Error => scriptToolError(looksLikeCredentialTool(name)
+            ? IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE : identityToolDeniedMessage(name));
+        /** Defense in depth: classified again where a tool session or child_workflows would be opened. */
+        const recheckIdentity = async (name: string): Promise<void> => {
+            const now = await classifyScriptIdentity(deps.catalog, run.workflowSessionId);
+            if (now.kind === "refused") throw scriptToolError(now.message);
+            if (now.kind === "user") throw identityToolRefusal(name);
+        };
         const callTool = async (call: ScriptToolCall): Promise<unknown> => {
+            if (call.name === SCRIPT_CREDENTIAL_TOOL) {
+                throw scriptToolError(scrubbed ? IDENTITY_USER_AUTH_UNAVAILABLE_MESSAGE : CREDENTIAL_REQUEST_UNSUPPORTED_MESSAGE);
+            }
+            if (scrubbed) throw identityToolRefusal(call.name);
             // G3: a test run's call is answered by its fixture even where the grant lacks its tool (or there is no grant).
             if (testFixtures !== null) return interceptedToolCall(binding, call, testFixtures);
             if (!binding && call.name !== "child_workflows") throw new Error(NO_TOOL_GRANT_MESSAGE);
             if (scriptDone || tools.stop.signal.aborted) throw new Error("The script ended before its tool call ran.");
             if (call.name === "child_workflows") {
+                await recheckIdentity(call.name);
                 const client = actx.getClient();
                 if (!client) throw new Error("child_workflows requires the durable client.");
                 const { childWorkflowsFromTool } = await import("./tools.js");
@@ -3515,6 +3543,8 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 return parsed;
             }
             if (!binding) throw new Error(NO_TOOL_GRANT_MESSAGE);
+            // No tool session is opened for an identity session tree.
+            if (!tools.opening) await recheckIdentity(call.name);
             tools.opening ??= deps.openToolExecutor(run.workflowSessionId, binding, executed.ordinal, { signal: tools.stop.signal })
                 .catch(error => {
                     if (error instanceof WorkflowPackageCheckError) tools.opening = null;
@@ -3580,8 +3610,11 @@ export function registerWorkflow(runtime: WorkflowActivityRuntime, deps: Workflo
                 enter: async start => (await store.enterScript(executed.nodeExecutionId, attempt => start(scriptContext(attempt)))).entered,
                 cancelTools: async () => { tools.stop.abort(); if (tools.executor) await tools.executor.close(); },
                 isCancelled: () => actx.isCancelled() || decidedElsewhere,
+                ...(scrubbed ? { credentialScrub: true } : {}),
             });
         } catch (error) {
+            // A scrubbed run that cannot be isolated is refused (this run only; the next is classified again).
+            if (error instanceof ScriptSandboxUnavailableError) return { kind: "result", result: runtimeError("unavailable", error.message) };
             return { kind: "result", result: runtimeError("execution_failed", workflowErrorMessage(error)) };
         } finally {
             scriptDone = true;

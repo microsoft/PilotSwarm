@@ -1,0 +1,579 @@
+/**
+ * Identity sessions — portal token handoff.
+ *
+ * The owner's open tab answers an approval request with a resource token it
+ * got from MSAL. The portal server validates it (aud = resource, tid = the
+ * tenant, oid = the session owner, scp has the configured scope, not expired,
+ * signed), seals it into an AAD-bound envelope (purpose "handoff") and writes a
+ * handoff row with a TTL of at most 2 minutes. Only the identity owner reaches
+ * these calls; admins and other users get NOT_FOUND. The token never reaches the
+ * response, the audit or the logs.
+ *
+ * Run: node --test web/test/identity-token-portal.test.mjs
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import * as jose from "jose";
+import { PortalRuntime } from "../runtime.js";
+import { openIdentityToken } from "pilotswarm-sdk";
+import {
+    createFixtureKeyProvider,
+    identityTokenHandoffBinding,
+    FIXTURE_TENANT_ID,
+    FIXTURE_CLIENT_ID,
+    FIXTURE_ADO_ORGANIZATION,
+    fixtureProfileEnv,
+    fixturePortalEnv,
+} from "../../../sdk/test/support/identity-token-fixture.mjs";
+
+// The required profile settings (fake values); the validator reads them from the process environment.
+Object.assign(process.env, fixtureProfileEnv());
+
+process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+import { validateIdentityToken } from "../identity-token-validate.js";
+
+const TENANT = FIXTURE_TENANT_ID;
+const ADO = "499b84ac-1321-427f-aa17-267ca6975798";
+const ADO_SCOPE = `${ADO}/vso.code ${ADO}/vso.work`;
+const RESOURCES = { ado: { resource: ADO, audiences: [ADO, `https://app.vssps.visualstudio.com`], scope: ADO_SCOPE } };
+const ALICE = { provider: "entra", subject: "oid-alice" };
+const BOB = { provider: "entra", subject: "oid-bob" };
+const ADA = { provider: "entra", subject: "oid-ada" };
+const DEVAL = { provider: "dev", subject: "alice" };
+const as = (principal, role = "user") => ({ principal: { ...principal, tenantId: TENANT, oid: principal.subject, tid: TENANT }, authorization: { role } });
+const NOW = Date.UTC(2026, 11, 3, 17, 0, 0);
+
+const { publicKey, privateKey } = await jose.generateKeyPair("RS256");
+const OTHER = await jose.generateKeyPair("RS256");
+const keyResolver = async () => publicKey;
+const kp = createFixtureKeyProvider();
+const CLIENT = FIXTURE_CLIENT_ID;
+
+async function mint(claims = {}, { key = privateKey, expSeconds = 3600 } = {}) {
+    const iat = Math.floor(NOW / 1000);
+    const body = {
+        aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code vso.work", ver: "1.0",
+        iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + expSeconds,
+        upn: "alice@contoso.test", appid: CLIENT, ...claims,
+    };
+    for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
+    return new jose.SignJWT(body).setProtectedHeader({ alg: "RS256", kid: "k1" }).sign(key);
+}
+
+// Sessions: ida (alice's identity tree, entra), idc (child), idd (dev-auth identity tree), m1 (managed).
+const SESSIONS = {
+    ida: { root: "ida", identity: ALICE },
+    idc: { root: "ida", identity: ALICE },
+    idd: { root: "idd", identity: DEVAL },
+    m1: { root: "m1", identity: null, owner: BOB },
+};
+const same = (a, b) => Boolean(a && b && a.provider === b.provider && a.subject === b.subject);
+const identityOf = (id) => {
+    const s = SESSIONS[id];
+    if (!s) return null;
+    return s.identity
+        ? { mode: "user", provider: s.identity.provider, subject: s.identity.subject, rootSessionId: s.root }
+        : { mode: "managed", provider: null, subject: null, rootSessionId: s.root };
+};
+
+function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows = [], auditFails = false, markFails = false } = {}) {
+    const handoffs = [];
+    const waiting = waitingRows.map((r) => ({ ...r }));
+    const sent = [];
+    const cleared = [];
+    const pendingLists = [];
+    const lists = [];
+    const ownerRevokes = [];
+    const revokes = [];
+    const audits = [];
+    const sweeps = [];
+    const marked = new Set();
+    let swept = true;
+    const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
+    runtime.start = async () => {};
+    runtime.authz = { ...runtime.authz, enforce: false, adminScope: "unrestricted", systemVisibility: "read", defaultVisibility: "private" };
+    runtime.identityTokens = { keyResolver, now: () => NOW, resources: RESOURCES, keyProvider: kp, authProviderId: "entra", env: fixturePortalEnv() };
+    const origAudit = runtime._recordAudit?.bind(runtime);
+    runtime._recordAudit = (entry) => { audits.push(entry); return origAudit?.(entry); };
+    runtime.transport = {
+        getSessionAccess: async (id, viewer) => {
+            const s = SESSIONS[id];
+            if (!s) return null;
+            const owner = s.identity ?? s.owner;
+            return {
+                rootSessionId: s.root, isSystem: false, systemVisibility: null, visibility: s.identity ? "private" : "shared_write",
+                viewerIsOwner: same(owner, viewer), owner: { ...owner }, viewerShareAccess: null,
+                identityMode: s.identity ? "user" : "managed",
+                identityOwner: s.identity ? { ...s.identity } : null,
+                viewerIsIdentityOwner: same(s.identity, viewer),
+            };
+        },
+        getSessionIdentity: async (id) => identityOf(id),
+        getSessionIdentities: async (ids) => new Map((ids || []).filter((id) => SESSIONS[id]).map((id) => [id, identityOf(id)])),
+        recordAuthzAudit: async () => { if (auditFails) throw new Error("audit store unavailable"); },
+        getIdentityTokenRequest: async (requestId) => (requests[requestId] ? { ...requests[requestId], requestId } : null),
+        writeIdentityTokenHandoff: async (row) => { handoffs.push(row); return { ok: true }; },
+        revokeIdentityTokenCache: async (row) => { revokes.push(row); return true; },
+        listOwnerIdentityTokens: async ({ owner }) => { lists.push(owner); return cacheRows.filter((r) => same(r.owner, owner)).map(({ owner: _o, ...r }) => ({ ...r })); },
+        listOwnerIdentityTokenRequests: async ({ owner }) => {
+            pendingLists.push(owner);
+            return pendingRows.filter((r) => same(r.owner, owner)).map(({ owner: _o, ...r }) => ({ ...r, context: { ...(r.context || {}) } }));
+        },
+        revokeIdentityTokens: async (input) => {
+            ownerRevokes.push(input);
+            if (markFails) return { marked: false, rootSessionIds: [] };
+            marked.add(`${input.owner.provider}/${input.owner.subject}`);
+            swept = false;
+            return { marked: true, rootSessionIds: input.rootSessionId ? [input.rootSessionId] : [] };
+        },
+        sweepRevokedIdentityTokens: async (input) => { sweeps.push(input); swept = true; return { requests: 0, handoffs: 0, cache: 0 }; },
+        getOwnerIdentityTokenRevokeStatus: async ({ owner }) => {
+            if (!marked.has(`${owner.provider}/${owner.subject}`)) return { state: "none" };
+            return { state: swept ? "revoked" : "revoking" };
+        },
+        listOwnerIdentityTokenWaiting: async ({ owner }) => {
+            // The revoke marker hides the flag at once (the sweep deletes it later).
+            if (marked.has(`${owner.provider}/${owner.subject}`)) return [];
+            return waiting.filter((r) => same(r.owner, owner)).map(({ owner: _o, ...r }) => ({ ...r }));
+        },
+        clearIdentityTokenWaiting: async ({ sessionId, owner }) => {
+            cleared.push({ sessionId, owner });
+            const i = waiting.findIndex((r) => r.sessionId === sessionId && same(r.owner, owner));
+            if (i >= 0) waiting.splice(i, 1);
+            return i >= 0;
+        },
+        sendMessage: async (sessionId, prompt) => {
+            sent.push({ sessionId, prompt });
+            // The woken session asks again: a fresh request with a new id.
+            pendingRows.push({ ...pendingRows[0], requestId: `fresh-${sent.length}`, sessionId, owner: ALICE });
+            return { ok: true };
+        },
+        mgmt: { getSessionIdentity: async (id) => identityOf(id) },
+    };
+    return { runtime, handoffs, revokes, audits, lists, ownerRevokes, pendingLists, sweeps, sent, cleared, waiting };
+}
+
+const LIVE = { action: "read repos", expiresAt: Date.now() + 600_000, generation: 0 };
+const REQ = {
+    "r-1": { sessionId: "idc", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "pending", ...LIVE },
+    "r-m": { sessionId: "m1", rootSessionId: "m1", resource: "ado", owner: BOB, status: "pending", ...LIVE },
+    "r-other": { sessionId: "zz", rootSessionId: "zz", resource: "ado", owner: ALICE, status: "pending", ...LIVE },
+    "r-done": { sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "answered", ...LIVE },
+    "r-dev": { sessionId: "idd", rootSessionId: "idd", resource: "ado", owner: DEVAL, status: "pending", ...LIVE },
+    "r-late": { sessionId: "idc", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "pending", ...LIVE, expiresAt: Date.now() - 1 },
+};
+
+function captureConsole() {
+    const lines = [];
+    const saved = {};
+    for (const m of ["log", "info", "warn", "error", "debug"]) {
+        saved[m] = console[m];
+        console[m] = (...args) => { lines.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ")); };
+    }
+    return { lines, restore: () => Object.assign(console, saved) };
+}
+
+async function rejectsWith(promise, { status, code, reason } = {}) {
+    let err;
+    try { await promise; } catch (e) { err = e; }
+    assert.ok(err, "expected a refusal");
+    if (status) assert.equal(err.status, status, `status ${err.status} ${err.code}: ${err.message}`);
+    if (code) assert.equal(err.code, code, err.message);
+    if (reason) assert.equal(err.reason, reason, err.message);
+    return err;
+}
+
+// ── validator ───────────────────────────────────────────────────────────
+
+const vopts = (over = {}) => ({ resource: RESOURCES.ado, owner: ALICE, principal: { ...ALICE, tenantId: TENANT, oid: ALICE.subject, tid: TENANT }, keyResolver, now: () => NOW, ...over });
+
+test("PT-01 the validator accepts a v1 and a v2 ADO token for the owner and returns its expiry", async () => {
+    const v1 = await validateIdentityToken(await mint(), vopts());
+    assert.equal(v1.expiresAt, NOW + 3600 * 1000);
+    const v2 = await validateIdentityToken(await mint({ ver: "2.0", iss: `https://login.microsoftonline.com/${TENANT}/v2.0` }), vopts());
+    assert.equal(v2.expiresAt, NOW + 3600 * 1000);
+});
+
+test("PT-02 the validator refuses wrong audience, tenant, owner, scope, expiry, signature and junk", async () => {
+    const cases = [
+        ["audience", await mint({ aud: "api://someone-else" })],
+        ["tenant", await mint({ tid: "00000000-0000-0000-0000-000000000000" })],
+        ["owner", await mint({ oid: BOB.subject })],
+        ["scope", await mint({ scp: "user_impersonation" })],
+        ["expired", await mint({}, { expSeconds: -60 })],
+        ["signature", await mint({}, { key: OTHER.privateKey })],
+        ["not-a-jwt", "not.a.jwt-at-all"],
+    ];
+    for (const [reason, token] of cases) {
+        const err = await rejectsWith(validateIdentityToken(token, vopts()), { code: "IDENTITY_TOKEN_INVALID", reason });
+        assert.ok(!String(err.message).includes(token), `${reason}: the message must not echo the token`);
+    }
+});
+
+test("PT-03 the validator refuses a non-Entra owner", async () => {
+    await rejectsWith(validateIdentityToken(await mint({ oid: "alice" }), vopts({ owner: DEVAL, principal: { ...DEVAL, tenantId: TENANT, oid: DEVAL.subject, tid: TENANT } })), { code: "IDENTITY_TOKEN_INVALID", reason: "owner" });
+});
+
+// ── RPCs ────────────────────────────────────────────────────────────────
+
+test("PT-04 the owner submits a valid token: a sealed handoff row with TTL <= 2 min; the response has no token", async () => {
+    const { runtime, handoffs, audits } = fixture({ requests: REQ });
+    const token = await mint();
+    const con = captureConsole();
+    let res;
+    try {
+        res = await runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token }, as(ALICE));
+    } finally { con.restore(); }
+    assert.equal(handoffs.length, 1);
+    const row = handoffs[0];
+    assert.equal(row.requestId, "r-1");
+    assert.equal(row.status, "approved");
+    assert.ok(row.ttlMs > 0 && row.ttlMs <= 120000, `ttl ${row.ttlMs}`);
+    assert.equal(row.tokenExpiresAt, NOW + 3600 * 1000);
+    assert.ok(!JSON.stringify(row.envelope).includes(token));
+    const binding = identityTokenHandoffBinding({ ...REQ["r-1"], requestId: "r-1" }, row.tokenExpiresAt);
+    assert.equal(await openIdentityToken(kp, binding, row.envelope), token);
+    for (const other of [{ rootSessionId: "idb" }, { requestId: "r-2" }, { actionHash: "x" }, { notAfter: binding.notAfter + 1 }, { generation: 1 }]) {
+        await assert.rejects(openIdentityToken(kp, { ...binding, ...other }, row.envelope), /IDENTITY_TOKEN_(DECRYPT_FAILED|BINDING_INVALID)/);
+    }
+    for (const sink of [JSON.stringify(res ?? null), JSON.stringify(audits), con.lines.join("\n")]) {
+        assert.ok(!sink.includes(token), "token leaked to a sink");
+    }
+});
+
+test("PT-05 an invalid token is refused 400 IDENTITY_TOKEN_INVALID; nothing is written", async () => {
+    const { runtime, handoffs } = fixture({ requests: REQ });
+    const token = await mint({ oid: BOB.subject });
+    const err = await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token }, as(ALICE)), { status: 400, code: "IDENTITY_TOKEN_INVALID" });
+    assert.ok(!String(err.message).includes(token));
+    assert.equal(handoffs.length, 0);
+});
+
+test("PT-06 other users and admins get NOT_FOUND for submit, deny and revoke", async () => {
+    const { runtime, handoffs, revokes } = fixture({ requests: REQ });
+    const token = await mint();
+    for (const ctx of [as(BOB), as(ADA, "admin")]) {
+        await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token }, ctx), { status: 404, code: "NOT_FOUND" });
+        await rejectsWith(runtime.call("denyIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos" }, ctx), { status: 404, code: "NOT_FOUND" });
+        await rejectsWith(runtime.call("revokeIdentityToken", { sessionId: "idc", resource: "ado" }, ctx), { status: 404, code: "NOT_FOUND" });
+    }
+    assert.equal(handoffs.length, 0);
+    assert.equal(revokes.length, 0);
+});
+
+test("PT-07 a managed session is refused 400 IDENTITY_TOKEN_NOT_IDENTITY_TREE", async () => {
+    const { runtime, handoffs } = fixture({ requests: REQ });
+    await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "m1", requestId: "r-m", action: "read repos", token: await mint({ oid: BOB.subject }) }, as(BOB)), { status: 400, code: "IDENTITY_TOKEN_NOT_IDENTITY_TREE" });
+    assert.equal(handoffs.length, 0);
+});
+
+test("PT-08 an unknown, foreign-tree, answered or expired request, or another action, is refused 404; nothing is written", async () => {
+    const { runtime, handoffs } = fixture({ requests: REQ });
+    const token = await mint();
+    for (const requestId of ["r-nope", "r-other", "r-done", "r-late"]) {
+        await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId, action: "read repos", token }, as(ALICE)), { status: 404, code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND" });
+    }
+    for (const action of ["delete repos", "", undefined]) {
+        await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action, token }, as(ALICE)), { status: 404, code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND" });
+        await rejectsWith(runtime.call("denyIdentityToken", { sessionId: "idc", requestId: "r-1", action }, as(ALICE)), { status: 404, code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND" });
+    }
+    assert.equal(handoffs.length, 0);
+});
+
+test("PT-09 a dev-auth identity owner cannot hand over a token", async () => {
+    const { runtime, handoffs } = fixture({ requests: REQ });
+    await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idd", requestId: "r-dev", action: "read repos", token: await mint({ oid: "alice" }) }, as(DEVAL)), { status: 400, code: "IDENTITY_TOKEN_INVALID" });
+    assert.equal(handoffs.length, 0);
+});
+
+test("PT-10 deny writes a denied handoff with no envelope", async () => {
+    const { runtime, handoffs } = fixture({ requests: REQ });
+    await runtime.call("denyIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos" }, as(ALICE));
+    assert.equal(handoffs.length, 1);
+    assert.equal(handoffs[0].status, "denied");
+    assert.equal(handoffs[0].envelope ?? null, null);
+    assert.ok(handoffs[0].ttlMs <= 120000);
+});
+
+test("PT-11 a one-resource revoke marks the whole tree revoked (requests and handoffs too), and says it is still revoking", async () => {
+    const { runtime, revokes, ownerRevokes } = fixture({ requests: REQ });
+    const res = await runtime.call("revokeIdentityToken", { sessionId: "idc", resource: "ado" }, as(ALICE));
+    assert.deepEqual(revokes, []);
+    assert.deepEqual(ownerRevokes, [{ owner: ALICE, rootSessionId: "ida" }]);
+    assert.equal(res.revoked, true);
+    assert.equal(res.state, "revoking");
+});
+
+test("PT-12 the three RPCs are in the protocol as owner-only session writes", async () => {
+    const { getOperation } = await import("pilotswarm-sdk/api");
+    for (const name of ["submitIdentityToken", "denyIdentityToken", "revokeIdentityToken"]) {
+        const op = getOperation(name);
+        assert.ok(op, `${name} missing from protocol`);
+        assert.equal(op.access, "session:write");
+        assert.equal(op.method, "POST");
+    }
+});
+
+// Connected sessions: the owner's own view of the trees that hold their token.
+const CACHE_ROWS = [
+    { owner: ALICE, rootSessionId: "ida", title: "Work items", resource: "ado", lastApprovedAt: NOW - 600_000, expiresAt: NOW + 3_000_000, lastServedAt: NOW - 60_000 },
+    { owner: BOB, rootSessionId: "idb", title: "Bob's tree", resource: "ado", lastApprovedAt: NOW - 600_000, expiresAt: NOW + 3_000_000, lastServedAt: null },
+];
+
+test("PT-13 the owner lists only their connected sessions: times in UTC, no token, no envelope", async () => {
+    const { runtime, lists } = fixture({ cacheRows: CACHE_ROWS });
+    const res = await runtime.call("listIdentityTokens", {}, as(ALICE));
+    assert.deepEqual(lists, [ALICE]);
+    assert.equal(res.rows.length, 1);
+    const [row] = res.rows;
+    assert.deepEqual(row, {
+        resource: "ado", sessionId: "ida", sessionShortId: "ida", sessionTitle: "Work items", resourceOrganization: null,
+        lastApprovedAtUtc: new Date(NOW - 600_000).toISOString(),
+        accessTokenExpiresAtUtc: new Date(NOW + 3_000_000).toISOString(), accessTokenRemainingSeconds: 3000,
+        lastServedAtUtc: new Date(NOW - 60_000).toISOString(),
+        consentExpiresAtUtc: null, consentRemainingSeconds: null, revocationScope: "session-tree",
+    });
+    const bob = await runtime.call("listIdentityTokens", {}, as(BOB));
+    assert.deepEqual(bob.rows.map((r) => r.sessionId), ["idb"]);
+    assert.doesNotMatch(JSON.stringify(res), /envelope|token"|bearer/i);
+});
+
+test("PT-14 revoke all marks only the caller revoked, answers \"revoking\", starts the sweep, and reports that the audit was recorded (no audit id)", async () => {
+    const { runtime, ownerRevokes, audits, sweeps } = fixture({ cacheRows: CACHE_ROWS });
+    const res = await runtime.call("revokeAllIdentityTokens", {}, as(ALICE));
+    assert.deepEqual(ownerRevokes, [{ owner: ALICE, rootSessionId: null }]);
+    assert.deepEqual(res, { revoked: true, state: "revoking", sessionId: null, resource: null, audit: "recorded" });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(sweeps, [{ owner: ALICE }]);
+    const audit = audits.find((a) => a.action === "identity_token_revoked");
+    assert.ok(audit, "audit missing");
+    assert.equal(audit.decision, "allow");
+    assert.equal(audit.actor.subject, ALICE.subject);
+    assert.equal(audit.details.scope, "all");
+});
+
+test("PT-15 revoke without a resource drops every resource of that tree; another owner gets NOT_FOUND", async () => {
+    const { runtime, ownerRevokes, revokes, audits } = fixture({ requests: REQ, cacheRows: CACHE_ROWS });
+    await rejectsWith(runtime.call("revokeIdentityToken", { sessionId: "idc" }, as(BOB)), { status: 404, code: "NOT_FOUND" });
+    assert.equal(ownerRevokes.length + revokes.length, 0);
+    const res = await runtime.call("revokeIdentityToken", { sessionId: "idc" }, as(ALICE));
+    assert.deepEqual(ownerRevokes, [{ owner: ALICE, rootSessionId: "ida" }]);
+    assert.deepEqual(res, { revoked: true, state: "revoking", sessionId: "ida", resource: null, audit: "recorded" });
+    const audit = audits.find((a) => a.action === "identity_token_revoked");
+    assert.equal(audit.sessionId, "ida");
+});
+
+test("PT-16 a one-resource revoke is audited too; list and revoke-all are refused when identity sessions are off", async () => {
+    const { runtime, audits } = fixture({ requests: REQ, cacheRows: CACHE_ROWS });
+    const res = await runtime.call("revokeIdentityToken", { sessionId: "idc", resource: "ado" }, as(ALICE));
+    assert.equal(res.resource, "ado");
+    assert.ok(audits.some((a) => a.action === "identity_token_revoked" && a.target === "ado"));
+    assert.equal(res.audit, "recorded");
+    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    process.env.PILOTSWARM_IDENTITY_SESSIONS = "0";
+    try {
+        await rejectsWith(runtime.call("listIdentityTokens", {}, as(ALICE)), { code: "IDENTITY_SESSIONS_DISABLED" });
+        await rejectsWith(runtime.call("revokeAllIdentityTokens", {}, as(ALICE)), { code: "IDENTITY_SESSIONS_DISABLED" });
+    } finally {
+        process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
+    }
+});
+
+test("PT-17 list and revoke-all are authenticated owner-scoped routes", async () => {
+    const { getOperation } = await import("pilotswarm-sdk/api");
+    assert.deepEqual(
+        ["listIdentityTokens", "revokeAllIdentityTokens"].map((n) => { const op = getOperation(n); return op && [op.access, op.method, op.path]; }),
+        [["authed", "GET", "/identity-sessions/tokens"], ["authed", "POST", "/identity-sessions/tokens/revoke-all"]],
+    );
+});
+
+// The owner's approval queue: every pending request in every one of the owner's trees, whatever page is open.
+const PENDING_ROWS = [
+    {
+        owner: ALICE, requestId: "q-root", sessionId: "cron1", rootSessionId: "cron1", rootSessionTitle: "Nightly digest",
+        resource: "ado", action: "Read Azure DevOps as you (ado_rest GET)", agent: "generic", kind: "approval", expiresAt: NOW + 90_000,
+        context: { askingSessionTitle: "Nightly digest", promptExcerpt: "Summarize my work items", toolName: "ado_rest", httpMethod: "GET", httpPath: "/org/_apis/connectionData", resourceOrganization: "org" },
+    },
+    {
+        owner: ALICE, requestId: "q-child", sessionId: "cron2-child", rootSessionId: "cron2", rootSessionTitle: "Hourly check",
+        resource: "ado", action: "Read Azure DevOps as you (ado_rest POST)", agent: "helper", kind: "approval", expiresAt: NOW + 60_000,
+        context: {
+            askingSessionTitle: "Query helper", parentSessionId: "cron2", parentSessionTitle: "Hourly check", promptExcerpt: "List my bugs",
+            toolName: "ado_rest", provider: "Azure DevOps", target: "org", maskedCall: "POST /{organization}/{project}/_apis/wit/wiql",
+            httpMethod: "POST", httpPath: "/org/Secret/_apis/wit/wiql", httpRoute: "/x", resourceOrganization: "org", resourceProject: "Secret",
+        },
+    },
+    { owner: BOB, requestId: "q-bob", sessionId: "bobroot", rootSessionId: "bobroot", rootSessionTitle: "Bob", resource: "ado", action: "x", agent: "generic", kind: "approval", expiresAt: NOW + 60_000, context: {} },
+];
+
+test("PT-18 the owner's approval queue lists pending requests from any of their trees, including a child of an unselected root, with the tool call only", async () => {
+    const { runtime, pendingLists } = fixture({ pendingRows: PENDING_ROWS });
+    const res = await runtime.call("listIdentityTokenRequests", {}, as(ALICE));
+    assert.deepEqual(pendingLists, [ALICE]);
+    assert.deepEqual(res.requests.map((r) => r.requestId), ["q-root", "q-child"]);
+    const child = res.requests.find((r) => r.requestId === "q-child");
+    assert.deepEqual(child, {
+        requestId: "q-child", sessionId: "cron2-child", sessionShortId: "cron2-ch", rootSessionId: "cron2",
+        resource: "ado", scope: ADO_SCOPE, action: "Read Azure DevOps as you (ado_rest POST)", agent: "helper", kind: "approval",
+        expiresAtUtc: new Date(NOW + 60_000).toISOString(), expiresAt: NOW + 60_000,
+        toolName: "ado_rest", provider: "Azure DevOps", target: "org", maskedCall: "POST /{organization}/{project}/_apis/wit/wiql",
+    });
+    assert.doesNotMatch(JSON.stringify(res), /envelope|bearer|"token"/i);
+    // Titles are read live by the page; prompt text and raw paths are never served.
+    assert.doesNotMatch(JSON.stringify(res), /Title|promptExcerpt|Nightly digest|Hourly check|Query helper|List my bugs|httpPath|\/org\/Secret|Secret|resourceProject|resourceOrganization|httpRoute|httpMethod/);
+});
+
+test("PT-19 the approval queue is owner-scoped and refused when identity sessions are off", async () => {
+    const { runtime } = fixture({ pendingRows: PENDING_ROWS });
+    const bob = await runtime.call("listIdentityTokenRequests", {}, as(BOB));
+    assert.deepEqual(bob.requests.map((r) => r.requestId), ["q-bob"]);
+    const ada = await runtime.call("listIdentityTokenRequests", {}, as(ADA, "admin"));
+    assert.deepEqual(ada.requests, [], "an admin sees only their own requests");
+    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    process.env.PILOTSWARM_IDENTITY_SESSIONS = "0";
+    try {
+        await rejectsWith(runtime.call("listIdentityTokenRequests", {}, as(ALICE)), { code: "IDENTITY_SESSIONS_DISABLED" });
+    } finally {
+        process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
+    }
+});
+
+test("PT-20 the approval queue is an authenticated GET route", async () => {
+    const { getOperation } = await import("pilotswarm-sdk/api");
+    const op = getOperation("listIdentityTokenRequests");
+    assert.deepEqual(op && [op.access, op.method, op.path], ["authed", "GET", "/identity-sessions/token-requests"]);
+});
+
+test("PT-21 the approval queue lists each request once, even when the store returns it twice", async () => {
+    const { runtime } = fixture({ pendingRows: [PENDING_ROWS[0], PENDING_ROWS[1], { ...PENDING_ROWS[0] }] });
+    const res = await runtime.call("listIdentityTokenRequests", {}, as(ALICE));
+    assert.deepEqual(res.requests.map((r) => r.requestId), ["q-root", "q-child"]);
+});
+
+test("PT-22 a failed audit write is reported to the caller; the revoke itself still stands", async () => {
+    const { runtime, ownerRevokes } = fixture({ cacheRows: CACHE_ROWS, auditFails: true });
+    const res = await runtime.call("revokeAllIdentityTokens", {}, as(ALICE));
+    assert.equal(ownerRevokes.length, 1);
+    assert.equal(res.revoked, true);
+    assert.equal(res.audit, "failed");
+    assert.equal("auditEventId" in res, false);
+});
+
+test("PT-22b F2 Medium: a revoke the store did not mark is refused, with no success and no allow audit, and no sweep", async () => {
+    for (const [method, params] of [["revokeIdentityToken", { sessionId: "idc", resource: "ado" }], ["revokeIdentityToken", { sessionId: "idc" }], ["revokeAllIdentityTokens", {}]]) {
+        const { runtime, ownerRevokes, audits, sweeps } = fixture({ requests: REQ, cacheRows: CACHE_ROWS, markFails: true });
+        let err;
+        try { await runtime.call(method, params, as(ALICE)); } catch (e) { err = e; }
+        assert.ok(err, `${method} must not report success`);
+        assert.equal(err.code, "IDENTITY_TOKEN_REVOKE_NOT_MARKED", method);
+        assert.equal(err.status, 409, method);
+        assert.equal(ownerRevokes.length, 1, method);
+        const revokeAudits = audits.filter((a) => a.action === "identity_token_revoked");
+        assert.equal(revokeAudits.some((a) => a.decision === "allow"), false, `${method}: no allow audit`);
+        assert.equal(revokeAudits.length, 1, `${method}: the refusal is audited`);
+        assert.equal(revokeAudits[0].decision, "deny");
+        await new Promise((r) => setImmediate(r));
+        assert.equal(sweeps.length, 0, `${method}: nothing to sweep`);
+    }
+});
+
+test("PT-23 revoke status is an authenticated owner-scoped GET: revoking until the sweep finishes, then revoked", async () => {
+    const { getOperation } = await import("pilotswarm-sdk/api");
+    const op = getOperation("getIdentityTokenRevokeStatus");
+    assert.deepEqual(op && [op.access, op.method, op.path], ["authed", "GET", "/identity-sessions/tokens/revoke-status"]);
+    const { runtime, sweeps } = fixture({ cacheRows: CACHE_ROWS });
+    assert.deepEqual(await runtime.call("getIdentityTokenRevokeStatus", {}, as(ALICE)), { state: "none" });
+    await runtime.call("revokeAllIdentityTokens", {}, as(ALICE));
+    await new Promise((r) => setImmediate(r));
+    const status = await runtime.call("getIdentityTokenRevokeStatus", {}, as(ALICE));
+    assert.equal(status.state, "revoked");
+    assert.ok(sweeps.length >= 1);
+    assert.deepEqual(await runtime.call("getIdentityTokenRevokeStatus", {}, as(BOB)), { state: "none" });
+    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    process.env.PILOTSWARM_IDENTITY_SESSIONS = "0";
+    try {
+        await rejectsWith(runtime.call("getIdentityTokenRevokeStatus", {}, as(ALICE)), { code: "IDENTITY_SESSIONS_DISABLED" });
+    } finally {
+        process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
+    }
+});
+
+// ── durable wait: "Waiting on your approval" ──────────────────────────────
+
+const WAITING_ROWS = [
+    { sessionId: "idc", rootSessionId: "ida", resource: "ado", since: NOW - 300_000, owner: ALICE },
+    { sessionId: "m9", rootSessionId: "m9", resource: "ado", since: NOW - 60_000, owner: BOB },
+];
+
+test("PT-24 the owner's list carries the sessions waiting on their approval (owner-bound; ids, resource and time only)", async () => {
+    const { runtime } = fixture({ pendingRows: [], waitingRows: WAITING_ROWS });
+    const res = await runtime.call("listIdentityTokenRequests", {}, as(ALICE));
+    assert.deepEqual(res.waiting, [{
+        sessionId: "idc", sessionShortId: "idc", rootSessionId: "ida", resource: "ado", sinceUtc: new Date(NOW - 300_000).toISOString(), since: NOW - 300_000,
+    }]);
+    const bob = await runtime.call("listIdentityTokenRequests", {}, as(BOB));
+    assert.deepEqual(bob.waiting.map((w) => w.sessionId), ["m9"]);
+    const ada = await runtime.call("listIdentityTokenRequests", {}, as(ADA, "admin"));
+    assert.deepEqual(ada.waiting, [], "an admin sees only their own");
+});
+
+test("PT-25 a message from the owner wakes a waiting session: the flag clears and the session asks again with a fresh request", async () => {
+    const { runtime, sent, cleared } = fixture({ pendingRows: [...PENDING_ROWS.filter((r) => same(r.owner, BOB))], waitingRows: WAITING_ROWS });
+    await runtime.call("sendMessage", { sessionId: "idc", prompt: "Retry and ask me" }, as(ALICE));
+    assert.deepEqual(sent.map((m) => m.sessionId), ["idc"]);
+    assert.deepEqual(cleared, [{ sessionId: "idc", owner: ALICE }]);
+    const res = await runtime.call("listIdentityTokenRequests", {}, as(ALICE));
+    assert.deepEqual(res.waiting, []);
+    assert.deepEqual(res.requests.map((r) => r.requestId), ["fresh-1"], "a new request, not the expired one");
+    // A managed session, or one the caller does not own, never touches the flag.
+    await runtime.call("sendMessage", { sessionId: "m1", prompt: "hi" }, as(BOB)).catch(() => {});
+    assert.equal(cleared.length, 1);
+});
+
+test("PT-27 a failed send keeps the waiting flag, so the Retry bar stays", async () => {
+    const { runtime, cleared } = fixture({ waitingRows: WAITING_ROWS });
+    runtime.transport.sendMessage = async () => { throw new Error("enqueue failed"); };
+    await assert.rejects(() => runtime.call("sendMessage", { sessionId: "idc", prompt: "Retry and ask me" }, as(ALICE)));
+    assert.deepEqual(cleared, [], "nothing is cleared before the enqueue succeeds");
+    assert.deepEqual((await runtime.call("listIdentityTokenRequests", {}, as(ALICE))).waiting.map((w) => w.sessionId), ["idc"]);
+});
+
+test("PT-26 revoke clears the waiting flag for the owner at once", async () => {
+    const { runtime } = fixture({ waitingRows: WAITING_ROWS });
+    assert.equal((await runtime.call("listIdentityTokenRequests", {}, as(ALICE))).waiting.length, 1);
+    await runtime.call("revokeAllIdentityTokens", {}, as(ALICE));
+    assert.deepEqual((await runtime.call("listIdentityTokenRequests", {}, as(ALICE))).waiting, []);
+    assert.deepEqual((await runtime.call("listIdentityTokenRequests", {}, as(BOB))).waiting.map((w) => w.sessionId), ["m9"]);
+});
+
+test("PT-28 a failed submit or deny writes one warn line and one audit row with only server-verified ids, never the token", async () => {
+    const { runtime, handoffs, audits } = fixture({ requests: REQ });
+    const token = await mint({ scp: "user_impersonation" });
+    const forged = "forged-id-\u001b[31m-not-verified";
+    const con = captureConsole();
+    try {
+        await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token }, as(ALICE)), { status: 400, code: "IDENTITY_TOKEN_INVALID" });
+        await rejectsWith(runtime.call("denyIdentityToken", { sessionId: "idc", requestId: forged, action: "read repos" }, as(ALICE)), { status: 404, code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND" });
+        await rejectsWith(runtime.call("denyIdentityToken", { sessionId: forged, requestId: "r-1", action: "read repos" }, as(ALICE)), { status: 404 });
+    } finally { con.restore(); }
+    assert.equal(handoffs.length, 0);
+    const warns = con.lines.filter((line) => line.includes("identity_token_handoff_failed")).map((line) => JSON.parse(line));
+    assert.deepEqual(warns.map(({ code, ...rest }) => rest), [
+        { event: "identity_token_handoff_failed", method: "submitIdentityToken", reason: "scope", requestId: "r-1", sessionId: "idc" },
+        { event: "identity_token_handoff_failed", method: "denyIdentityToken", reason: null, requestId: null, sessionId: "idc" },
+        { event: "identity_token_handoff_failed", method: "denyIdentityToken", reason: null, requestId: null, sessionId: null },
+    ]);
+    assert.deepEqual(warns.slice(0, 2).map((w) => w.code), ["IDENTITY_TOKEN_INVALID", "IDENTITY_TOKEN_REQUEST_NOT_FOUND"]);
+    const rows = audits.filter((a) => a.action === "identity_token_handoff_failed");
+    assert.equal(rows.length, 3);
+    assert.deepEqual(rows.map((r) => [r.sessionId ?? null, r.decision, r.details.requestId, r.details.method]), [
+        ["idc", "deny", "r-1", "submitIdentityToken"],
+        ["idc", "deny", null, "denyIdentityToken"],
+        [null, "deny", null, "denyIdentityToken"],
+    ]);
+    assert.equal(rows[0].actor.subject, ALICE.subject);
+    for (const sink of [JSON.stringify(audits), con.lines.join("\n")]) assert.ok(!sink.includes(token), "token leaked to a sink");
+    // The failure logger's own sinks never carry an id the server did not verify.
+    for (const sink of [JSON.stringify(rows), JSON.stringify(warns)]) assert.ok(!sink.includes("forged-id"), "an unverified id reached the failure log or audit");
+});

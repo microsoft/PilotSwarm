@@ -869,12 +869,18 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             pausedError: null,
         },
         motd: createMotdState(),
+        // Identity sessions: the owner's pending token approval requests from every session they own,
+        // oldest first. The head is the one the Allow prompt shows. Display fields only, never a token.
+        identityApprovals: { queue: [], waiting: [] },
         admin: {
             // Whether the Admin Console is taking over the workspace and
             // hiding the session/chat panes. Persisted only in-memory.
             visible: false,
             loading: false,
             loadError: null,
+            // Settings "Connected sessions": the owner's Run as me session trees
+            // holding their token. Display fields only, never a token.
+            connectedSessions: { available: false, rows: [], loading: false, error: null, busy: false, fetchedAt: 0 },
             // Public profile snapshot from the management API. Never holds
             // the raw GitHub Copilot key — only the `githubCopilotKeySet`
             // boolean flag.

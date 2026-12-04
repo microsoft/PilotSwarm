@@ -31,6 +31,7 @@ async function withParent(run, { lineage = null, limit = null, row = {}, storeFa
         toolNames: ["allowed_tool", "blocked_tool"], toolCeiling: ["allowed_tool"] };
     const handlers = new Map();
     const catalog = {
+        getSessionIdentity: async () => null,
         getSession: async id => ({ sessionId: id, owner: OWNER, parentSessionId: null, isSystem: false,
             currentIteration: 0, transcriptEpoch: 0, ...row }),
         getSessionCreationConfig: async () => config,

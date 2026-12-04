@@ -20,6 +20,7 @@ export * from "./steer-hold.js";
 export * from "./motd.js";
 export * from "./random-id.js";
 export * from "./controller.js";
+export { CONNECTED_SESSIONS_TEXT, connectedSessionsView, identityRefusalText, sessionAllowsSharing } from "./identity-ui.js";
 export { isThemeLight } from "./themes/helpers.js";
 export * from "./themes/index.js";
 export { validateCanvasAction, formatCanvasActionPrompt, parseCanvasActionContent, isCanvasActionContent, createCanvasActionLimiter, CANVAS_ACTION_PREFIX } from "./canvas-actions.js";

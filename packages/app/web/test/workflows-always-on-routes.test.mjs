@@ -28,6 +28,7 @@ async function harness() {
         // As every management client is now configured (its default): a person's commands, on the full engine.
         config: { workflowCommands: {} },
         _catalog: {
+            getSessionIdentity: async () => null,
             workflowStore: () => { counts.reads += 1; return { readDefinition: async () => ({ parentSessionId: "p1" }), readWorkflowLineage: async () => null }; },
             getSession: async (sessionId) => { counts.reads += 1; return { sessionId, sessionKind: "workflow", deletedAt: null }; },
         },
@@ -41,7 +42,8 @@ async function harness() {
     const owner = { provider: "dev", subject: "alice" };
     runtime.transport = {
         getWorkflowCapabilities: (...args) => NodeSdkTransport.prototype.getWorkflowCapabilities.apply({ mgmt }, [...args]),
-        getSessionAccess: async (sessionId, viewer) => ({ rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+        getSessionIdentities: async () => new Map(),
+        getSessionAccess: async (sessionId, viewer) => ({ identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null }),
         recordAuthzAudit: async () => {},
         readWorkflow: (sessionId, options) => PilotSwarmManagementClient.prototype.readWorkflow.call(mgmt, sessionId, options),

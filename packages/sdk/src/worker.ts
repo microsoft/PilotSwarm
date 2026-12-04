@@ -37,6 +37,10 @@ import { createDistillerTools } from "./distiller-tools.js";
 import { isEnhancedFactStore, PgFactStore, type FactStore } from "./facts-store.js";
 import type { GraphStore } from "./graph-store.js";
 import { DEFAULT_CMS_SCHEMA, resolveStorageConfig, type StorageConfig } from "./storage-config.js";
+import { recordIdentityPlatformRefusal } from "./identity-sessions.js";
+import { attachIdentityToolDelegates, createIdentityAdoDelegation } from "./identity-ado-tools.js";
+import type { IdentityAdoDelegation } from "./identity-ado-tools.js";
+import { maybeInstallIdentityRedaction } from "./identity-secret-redaction.js";
 import { getDuroxideStorageProvider, getRuntimeStorageProvider } from "./storage-providers.js";
 import { createSweeperTools } from "./sweeper-tools.js";
 import { createResourceManagerTools } from "./resourcemgr-tools.js";
@@ -306,9 +310,12 @@ export class PilotSwarmWorker {
     private _started = false;
     private _runtimeStartup: Promise<void> | null = null;
     private _stopRequested = false;
+    /** Process-level token/key redaction, installed once when identity sessions are on. */
+    private _identityRedactionUninstall: (() => void) | null = null;
     private _spawnSdkClient: Promise<{ stop(): Promise<void>; _workflowAgentModelCheck(): any; _workflowDecisionCapability(): any; _workflowDecisionProviderBindings(): any }> | null = null;
     /** Worker-level tool registry — name → Tool. */
     private toolRegistry = new Map<string, Tool<any>>();
+    private _identityAdoDelegation: IdentityAdoDelegation | null = null;
     /** Loaded skill directories from plugins + direct config. */
     private _loadedSkillDirs: string[] = [];
     /** Loaded skills by name for agent-declared eager prompt injection. */
@@ -677,6 +684,8 @@ export class PilotSwarmWorker {
         for (const tool of tools) {
             this.toolRegistry.set((tool as any).name, tool);
         }
+        // A statically registered ado_rest that asks for it acts as the owner in a Run-as-me session.
+        attachIdentityToolDelegates(tools, this._identityAdoDelegation);
         this._pushMergedToolRegistry();
     }
 
@@ -800,6 +809,9 @@ export class PilotSwarmWorker {
     async start(): Promise<void> {
         if (this._started) return;
         this._stopRequested = false;
+        // Hard rule: with identity sessions on, stdout, stderr and Error stacks are scrubbed of tokens and keys.
+        // It stays for the life of the process, so shutdown logs are scrubbed too.
+        if (!this._identityRedactionUninstall) this._identityRedactionUninstall = maybeInstallIdentityRedaction(process.env);
         // Workflow tools are available again after a stop of this worker (E1-R4).
         this.sessionManager.startWorkflowTools();
         this.sessionManager.startGeneration();
@@ -859,6 +871,9 @@ export class PilotSwarmWorker {
                 throw new Error(`CMS initialization failed after ${attempts} attempts — refusing to run a degraded worker without catalog-gated tools: ${String((lastErr as Error)?.message ?? lastErr)}`);
             }
         }
+        // Tell the catalog when the resolved storage (options or env) refuses identity mode (managed
+        // identity database auth).
+        recordIdentityPlatformRefusal(this._catalog, storage);
 
         // Session turn control: one LISTEN connection per worker (design 4.4).
         // Without a PostgreSQL client config the hub still runs on its 5 s look.
@@ -1296,7 +1311,7 @@ export class PilotSwarmWorker {
 
         // Auto-register artifact tools (blob storage or local filesystem)
         if (this.artifactStore) {
-            const artifactTools = createArtifactTools({ blobStore: this.artifactStore });
+            const artifactTools = createArtifactTools({ blobStore: this.artifactStore, catalog: this._catalog });
             // The write bundle attaches patch artifacts through the same store.
             if (this.sessionManager) this.sessionManager.artifactStore = this.artifactStore ?? null;
             this.registerTools(artifactTools);
@@ -1340,6 +1355,19 @@ export class PilotSwarmWorker {
             },
         });
         this.registerTools([listAgentsTool]);
+        // The owner-token path for ado_rest, only when the flag, token store, organization and key
+        // provider all admit it. Without it a Run-as-me session refuses ado_rest (never the cluster identity).
+        // An expired sign-in with no open tab pauses the session's turn rather than only failing the tool.
+        this._identityAdoDelegation = createIdentityAdoDelegation({
+            catalog: this._catalog as any,
+            brokerOptions: {
+                onSignInExpired: (sessionId: string) => this.sessionManager.abortWarmSessionTurn(sessionId, { reason: "identity sign-in expired" }),
+                onApprovalWaiting: (sessionId: string) => this.sessionManager.abortWarmSessionTurn(sessionId, { reason: "identity approval waiting" }),
+            },
+        });
+        if (this._identityAdoDelegation && attachIdentityToolDelegates(this.toolRegistry.values(), this._identityAdoDelegation)) {
+            this._pushMergedToolRegistry();
+        }
 
         // Runtime.start resolves after native initialization; dispatch continues
         // in the background. Await it so stop cannot close the catalog while a

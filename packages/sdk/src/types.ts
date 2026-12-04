@@ -909,6 +909,10 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     baseV2CapabilityIndex?: string;
     /** Worker-local native delegation policy; never a durable session setting. */
     nativeSubagents?: "off" | "sync";
+    /** Runtime-only: an identity session, whose turn handlers are cut to the identity tool allowlist. */
+    identityRestricted?: boolean;
+    /** Runtime-only: the signed-in user a Run-as-me session acts as (display name and UPN only), for its session notice. */
+    identityPrincipal?: { displayName?: string | null; email?: string | null };
     /** Runtime-only exact native child capability map. */
     nativeTaskAccess?: import("./native-task-policy.js").NativeTaskAccess;
     /** Memory-only owner policy; never serialize or reconfigure cleanup mid-turn. */
@@ -1231,6 +1235,10 @@ export interface PilotSwarmSessionInfo {
     owner?: SessionOwnerInfo;
     /** Latest known context-window usage snapshot for this session. */
     contextUsage?: SessionContextUsage;
+    /** Root of this session's spawn tree (worker-side listings). */
+    rootSessionId?: string;
+    /** Identity sessions: "user" = bound to its owner's identity; reachable only from its own tree. */
+    identityMode?: "managed" | "user";
 }
 
 export interface CronSchedule {
@@ -2316,6 +2324,8 @@ export interface SteerTurnOptions {
      */
     replacesClientMessageId?: string;
     caller?: TurnControlCaller;
+    /** Identity sessions: the owner or same-tree session authorizing this control. */
+    identityAccess?: import("./identity-sessions.js").IdentityAccess;
 }
 
 export type SteerTurnResult =
@@ -2328,6 +2338,8 @@ export interface StopTurnOptions {
     /** Pass one to make retries after a transport failure safe. */
     requestId?: string;
     caller?: TurnControlCaller;
+    /** Identity sessions: the owner or same-tree session authorizing this control. */
+    identityAccess?: import("./identity-sessions.js").IdentityAccess;
 }
 
 /** `user.steer` event data. */

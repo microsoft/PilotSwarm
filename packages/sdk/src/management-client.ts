@@ -92,6 +92,8 @@ import type {
     AgentPackageScope, AgentPackageSummary, AgentPackageDetail, AgentPackageEditorInfo, AgentWorkerStateRow, WorkerRow,
 } from "./cms.js";
 import { SYSTEM_USER_PRINCIPAL } from "./cms.js";
+import type { SessionIdentity, IdentityAccess } from "./identity-sessions.js";
+import { assertIdentityContactAllowed } from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { readCanvasKv, writeCanvasKv, CanvasKvError } from "./canvas-kv.js";
 import type { CanvasKvStore, CanvasKvPrincipal, CanvasKvReadResult, CanvasKvWriteOp, CanvasKvWriteResult, CanvasKvMe } from "./canvas-kv.js";
@@ -227,6 +229,7 @@ import path from "node:path";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
+import type { IdentityTokenStore } from "./identity-token-store.js";
 const require = createRequire(import.meta.url);
 const { SqliteProvider, Client } = require("duroxide");
 
@@ -603,6 +606,8 @@ function sessionViewFromCmsRow(row: SessionRow): PilotSwarmSessionView {
         statusVersion: undefined,
         visibility: row.visibility ?? "private",
         rootSessionId: row.rootSessionId ?? row.sessionId,
+        identityMode: row.identityMode === "user" ? "user" : "managed",
+        identityOwner: row.identityMode === "user" ? (row.identity ?? null) : null,
     };
 }
 
@@ -670,6 +675,10 @@ export interface PilotSwarmSessionView {
     visibility?: SessionVisibility;
     /** Denormalized session-tree root id (self for top-level sessions). */
     rootSessionId?: string;
+    /** Identity sessions: "user" = bound to its owner's identity, never shared. */
+    identityMode?: "managed" | "user";
+    /** The identity a user-mode session is bound to (null for managed sessions). */
+    identityOwner?: { provider: string; subject: string } | null;
     /**
      * Session turn control, detailed view only (`getSession`): the running
      * turn's index, or null between turns. List rows do not carry it.
@@ -1389,22 +1398,51 @@ export class PilotSwarmManagementClient {
             assertValidDate(updatedAfterDate, "updatedAfter");
         }
 
-        const rows = await this._catalog!.listSessionsPage({
-            limit: limit + 1,
-            cursorUpdatedAt,
-            cursorSessionId,
-            includeDeleted: opts.includeDeleted,
-            systemFilter,
-            updatedAfter: updatedAfterDate,
-            viewer: opts.viewer ?? null,
-            placement: opts.placement ?? null,
-        });
-        const pageRows = rows.slice(0, limit);
-        const hasMore = rows.length > limit;
-        const last = pageRows[pageRows.length - 1];
-        // Stage 2.2: an agent's test bench is never listed (test-bench.ts); left out after the page is cut, so the cursor and
-        // hasMore stay the catalog's (a page may hold fewer rows).
-        const visibleRows = pageRows.filter((row: any) => !isWorkflowTestBench(row));
+        // the next cursor is the last row RETURNED, never a row left out of the page (a hidden
+        // row's id or timestamp must not leave in it). visibility is applied BEFORE hasMore / the
+        // cursor are decided. The catalog is read page by page, its own keyset kept internal, until
+        // `limit + 1` shown rows are known or the catalog is exhausted, so a tail of only hidden rows
+        // answers exactly like the end of the list; nothing shown is skipped or repeated. A keyset that
+        // does not advance counts as exhausted. Stage 2.2: an agent's test bench is never listed (test-bench.ts).
+        // Identity sessions: a viewer-scoped page never shows another identity's session (the
+        // catalog's viewer predicate already leaves them out; this is the backstop).
+        const viewer = opts.viewer ?? null;
+        const shown = (row: any) => !isWorkflowTestBench(row)
+            && (!viewer || row?.identityMode !== "user"
+                || (row.identity?.provider === String(viewer.provider ?? "").trim()
+                    && row.identity?.subject === String(viewer.subject ?? "").trim()));
+        const shownRows: any[] = [];
+        let pageCursorUpdatedAt = cursorUpdatedAt;
+        let pageCursorSessionId = cursorSessionId;
+        scan: for (;;) {
+            const rows = await this._catalog!.listSessionsPage({
+                limit: limit + 1,
+                cursorUpdatedAt: pageCursorUpdatedAt,
+                cursorSessionId: pageCursorSessionId,
+                includeDeleted: opts.includeDeleted,
+                systemFilter,
+                updatedAfter: updatedAfterDate,
+                viewer,
+                placement: opts.placement ?? null,
+            });
+            const pageRows = rows.slice(0, limit);
+            const catalogHasMore = rows.length > limit;
+            for (const row of pageRows) {
+                if (!shown(row)) continue;
+                shownRows.push(row);
+                if (shownRows.length > limit) break scan;
+            }
+            const lastRaw = pageRows[pageRows.length - 1];
+            if (!catalogHasMore || !lastRaw) break;
+            const nextUpdatedAt: Date = lastRaw.updatedAt;
+            if (pageCursorUpdatedAt && pageCursorSessionId === lastRaw.sessionId
+                && pageCursorUpdatedAt.getTime() === nextUpdatedAt.getTime()) break; // no progress: stop
+            pageCursorUpdatedAt = nextUpdatedAt;
+            pageCursorSessionId = lastRaw.sessionId;
+        }
+        const hasMore = shownRows.length > limit;
+        const visibleRows = shownRows.slice(0, limit);
+        const last = visibleRows[visibleRows.length - 1];
 
         // Canvas summaries ride the list DTO so the portal can mark rows on
         // cold load without replaying events. Optional method, non-fatal:
@@ -1448,6 +1486,109 @@ export class PilotSwarmManagementClient {
     async getSessionAccess(sessionId: string, viewer: { provider: string; subject: string }): Promise<SessionAccessSnapshot | null> {
         this._ensureStarted();
         return this._catalog!.getSessionAccess(sessionId, viewer);
+    }
+
+    /**
+     * Identity sessions: the identity binding of one session (null = missing/deleted).
+     * Throws when the catalog cannot report identities, so callers fail closed.
+     */
+    async getSessionIdentity(sessionId: string): Promise<SessionIdentity | null> {
+        this._ensureStarted();
+        if (typeof this._catalog!.getSessionIdentity !== "function") {
+            throw new Error("Session identity lookup is unavailable on this catalog.");
+        }
+        return this._catalog!.getSessionIdentity(sessionId);
+    }
+
+    /** Identity sessions: the token store, or a fail-closed error when the catalog has none. */
+    private _identityTokenStore() {
+        this._ensureStarted();
+        if (typeof this._catalog!.identityTokenStore !== "function") {
+            throw new Error("Identity token store is unavailable on this catalog.");
+        }
+        return this._catalog!.identityTokenStore();
+    }
+
+    /** Identity sessions: one token approval request (null = unknown). */
+    async getIdentityTokenRequest(requestId: string) {
+        return this._identityTokenStore().getRequest(requestId);
+    }
+
+    /** Identity sessions: answer a pending approval request with a sealed handoff (approved) or a denial. */
+    async writeIdentityTokenHandoff(input: Parameters<IdentityTokenStore["writeHandoff"]>[0]) {
+        await this._identityTokenStore().writeHandoff(input);
+        return { ok: true };
+    }
+
+    /** Identity sessions: the owner's live cached-token rows, one per tree and resource. Never returns token material. */
+    async listOwnerIdentityTokens(input: { owner: { provider: string; subject: string } }) {
+        return this._identityTokenStore().listOwnerCache(input.owner);
+    }
+
+    /** Identity sessions: the owner's pending token requests from every tree they own (the approval queue). Never returns token material. */
+    async listOwnerIdentityTokenRequests(input: { owner: { provider: string; subject: string } }) {
+        return this._identityTokenStore().listOwnerPendingRequests(input.owner);
+    }
+
+    /** Identity sessions: the owner's sessions waiting on their approval (an unanswered request expired). Ids, resource and time only. */
+    async listOwnerIdentityTokenWaiting(input: { owner: { provider: string; subject: string } }) {
+        const store = this._identityTokenStore();
+        return typeof store.listOwnerWaiting === "function" ? store.listOwnerWaiting(input.owner) : [];
+    }
+
+    /** Identity sessions: the owner's wake clears one session's waiting flag. True when a flag was removed. */
+    async clearIdentityTokenWaiting(input: { sessionId: string; owner: { provider: string; subject: string } }) {
+        const store = this._identityTokenStore();
+        return typeof store.clearWaiting === "function" ? store.clearWaiting(input.sessionId, { owner: input.owner }) : false;
+    }
+
+    /**
+     * Identity sessions: the owner's revoke marker for one tree (rootSessionId) or all of them (null). Takes effect
+     * at once, also on trees with no cache row: nothing made before it is released, approved or used again.
+     * Deletes nothing; sweepRevokedIdentityTokens removes the rows later.
+     */
+    async revokeIdentityTokens(input: { owner: { provider: string; subject: string }; rootSessionId?: string | null }) {
+        return this._identityTokenStore().markRevoked(input.owner, { rootSessionId: input.rootSessionId ?? undefined });
+    }
+
+    /** Identity sessions: remove the owner's rows that a revoke refused. Idempotent. */
+    async sweepRevokedIdentityTokens(input: { owner: { provider: string; subject: string } }) {
+        return this._identityTokenStore().sweepRevoked(input.owner);
+    }
+
+    /** Identity sessions: the owner's last revoke — "none", "revoking" (sweep pending) or "revoked". */
+    async getOwnerIdentityTokenRevokeStatus(input: { owner: { provider: string; subject: string } }) {
+        return this._identityTokenStore().getRevokeStatus(input.owner);
+    }
+
+    /** Cancel of a session in an identity tree: bump the tree's token generation. Best effort; never blocks the cancel. */
+    private async _revokeIdentityTokensForCancel(sessionId: string): Promise<void> {
+        try {
+            if (typeof this._catalog!.getSessionIdentity !== "function" || typeof this._catalog!.identityTokenStore !== "function") return;
+            const identity = await this._catalog!.getSessionIdentity(sessionId);
+            if (identity?.mode !== "user") return;
+            await this._catalog!.identityTokenStore().bumpGeneration(identity.rootSessionId || sessionId);
+        } catch {
+            /* the cancel still proceeds; the handoff deadline bounds anything left */
+        }
+    }
+
+    /** Identity sessions: identity bindings of many sessions (missing ids are absent from the map). */
+    async getSessionIdentities(sessionIds: string[]): Promise<Map<string, SessionIdentity>> {
+        this._ensureStarted();
+        if (typeof this._catalog!.getSessionIdentities !== "function") {
+            throw new Error("Session identity lookup is unavailable on this catalog.");
+        }
+        return this._catalog!.getSessionIdentities(sessionIds);
+    }
+
+    /**
+     * Identity sessions: refuse any queue or lifecycle
+     * effect on an identity session unless `access` names its owner or a
+     * session of its own tree. Sender attribution is not authorization.
+     */
+    private async _assertIdentityContact(sessionId: string, access: IdentityAccess | null | undefined, action: string): Promise<void> {
+        await assertIdentityContactAllowed(this._catalog as any, sessionId, access, { action });
     }
 
     /** Set the sharing level on the ROOT of the given session's tree. */
@@ -1718,6 +1859,7 @@ export class PilotSwarmManagementClient {
             splash: row.splash ?? undefined,
             splashMobile: row.splashMobile ?? undefined,
             owner: row.owner ?? undefined,
+            identityMode: row.identityMode === "user" ? "user" : "managed",
             status: liveStatus,
             orchestrationStatus: orchStatus,
             orchestrationVersion,
@@ -1905,8 +2047,9 @@ export class PilotSwarmManagementClient {
      * session (409 SYSTEM_SESSION_PROTECTED). With wait: false, return once
      * the command is sent, without waiting for the session to finish.
      */
-    async completeSession(sessionId: string, reason?: string, options: { wait?: boolean } = {}): Promise<void> {
+    async completeSession(sessionId: string, reason?: string, options: { wait?: boolean; identityAccess?: IdentityAccess } = {}): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "completeSession");
         const session = await this.getSession(sessionId);
         if (!session) return;
         if (session.isSystem) {
@@ -1922,7 +2065,7 @@ export class PilotSwarmManagementClient {
             cmd: "done",
             id: buildLifecycleCommandId("done"),
             args: { reason: doneReason },
-        });
+        }, options.identityAccess);
         if (options.wait === false) return;
 
         await this._waitForSession(
@@ -1937,8 +2080,9 @@ export class PilotSwarmManagementClient {
      * its agent-name prefix; pass the agent's catalog title in
      * `options.agentTitles` so a custom display title is recognized as one.
      */
-    async renameSession(sessionId: string, title: string, options: { agentTitles?: readonly string[] } = {}): Promise<void> {
+    async renameSession(sessionId: string, title: string, options: { agentTitles?: readonly string[]; identityAccess?: IdentityAccess } = {}): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "renameSession");
         const session = await this._catalog!.getSession(sessionId);
         if (!session) {
             throw new Error(`Session ${sessionId.slice(0, 8)} was not found.`);
@@ -1962,8 +2106,9 @@ export class PilotSwarmManagementClient {
      * Cancel a session's orchestration.
      * Refuses to cancel system sessions.
      */
-    async cancelSession(sessionId: string, reason?: string): Promise<void> {
+    async cancelSession(sessionId: string, reason?: string, options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "cancelSession");
         const session = await this.getSession(sessionId);
         if (!session) return;
         if (session.isSystem) {
@@ -1974,11 +2119,12 @@ export class PilotSwarmManagementClient {
         }
 
         const cancelReason = reason ?? "Cancelled by management client";
+        await this._revokeIdentityTokensForCancel(sessionId);
         await this._sendLifecycleCommand(sessionId, {
             cmd: "cancel",
             id: buildLifecycleCommandId("cancel"),
             args: { reason: cancelReason },
-        });
+        }, options.identityAccess);
 
         await this._waitForSession(
             sessionId,
@@ -1991,8 +2137,9 @@ export class PilotSwarmManagementClient {
      * Delete a session: cancel orchestration + soft-delete from CMS.
      * Refuses to delete system sessions.
      */
-    async deleteSession(sessionId: string, reason?: string): Promise<void> {
+    async deleteSession(sessionId: string, reason?: string, options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "deleteSession");
         const session = await this.getSession(sessionId);
         if (!session) return;
         if (session.isSystem) {
@@ -2041,7 +2188,7 @@ export class PilotSwarmManagementClient {
             cmd: "delete",
             id: buildLifecycleCommandId("delete"),
             args: { reason: deleteReason },
-        });
+        }, options.identityAccess);
 
         await this._waitForSession(
             sessionId,
@@ -2058,9 +2205,10 @@ export class PilotSwarmManagementClient {
     async setSessionModel(
         sessionId: string,
         model: string,
-        opts?: { reasoningEffort?: ReasoningEffort | null; contextTier?: ContextTier | null; source?: string },
+        opts?: { reasoningEffort?: ReasoningEffort | null; contextTier?: ContextTier | null; source?: string; identityAccess?: IdentityAccess },
     ): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "setSessionModel");
         const trimmed = String(model || "").trim();
         if (!trimmed) throw new Error("setSessionModel requires a model id");
         const session = await this.getSession(sessionId).catch(() => null);
@@ -2154,12 +2302,13 @@ export class PilotSwarmManagementClient {
     async setSessionWorkspace(
         sessionId: string,
         input: { expectedRevision: number; workspace: SessionWorkspace | { root: string; folder?: string } | null },
-        opts?: { timeoutMs?: number },
+        opts?: { timeoutMs?: number; identityAccess?: IdentityAccess },
     ): Promise<
         | { status: "changed" | "unchanged"; revision: number; workspace: SessionWorkspace | null; path?: string | null }
         | { status: "pending"; commandId: string }
     > {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "setSessionWorkspace");
         if (!Number.isInteger(input?.expectedRevision) || input.expectedRevision < 0) {
             throw Object.assign(new Error("expectedRevision must be a non-negative integer"), { code: "WORKSPACE_PATH_INVALID", status: 400 });
         }
@@ -2358,8 +2507,10 @@ export class PilotSwarmManagementClient {
      * its reason (batch 7, n-3).
      */
     async updateWorkflow(sessionId: string, command: Record<string, unknown>,
-        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null } = {})
+        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null; identityAccess?: IdentityAccess } = {})
         : Promise<Record<string, unknown>> {
+        this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "updateWorkflow");
         try {
             return await this._updateWorkflow(sessionId, command, options);
         } catch (error) {
@@ -2423,8 +2574,10 @@ export class PilotSwarmManagementClient {
     async sendWorkflowInput(
         sessionId: string,
         input: SendWorkflowInputRequest,
-        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null } = {},
+        options: { principal?: { provider?: string | null; subject?: string | null } | null; originatingSessionId?: string | null; identityAccess?: IdentityAccess } = {},
     ): Promise<WorkflowInputSendReceipt> {
+        this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "sendWorkflowInput");
         try {
             return await this._sendWorkflowInput(sessionId, input, options);
         } catch (error) {
@@ -3653,8 +3806,9 @@ export class PilotSwarmManagementClient {
      * turn runs the held prompts, or holds them again with no model call.
      * `retried` is false when the session was not waiting on its workspace.
      */
-    async retrySessionWorkspace(sessionId: string, opts?: { timeoutMs?: number }): Promise<{ retried: boolean } | { status: "pending"; commandId: string }> {
+    async retrySessionWorkspace(sessionId: string, opts?: { timeoutMs?: number; identityAccess?: IdentityAccess }): Promise<{ retried: boolean } | { status: "pending"; commandId: string }> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "retrySessionWorkspace");
         await assertWorkflowHumanInputAllowed(this._workflowStoreOrNull(), sessionId, "workspace");
         const id = buildLifecycleCommandId("retry-workspace");
         await this._sendWorkspaceCommand(sessionId, { cmd: "retry_workspace", id });
@@ -3701,9 +3855,10 @@ export class PilotSwarmManagementClient {
      */
     async regenerateSession(
         sessionId: string,
-        opts?: { handoff?: string; instructions?: string; distillMode?: "llm" | "deterministic"; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string; model?: string; source?: string; force?: boolean },
+        opts?: { handoff?: string; instructions?: string; distillMode?: "llm" | "deterministic"; distillerModel?: string; distillerReasoningEffort?: string; distillerContextTier?: string; model?: string; source?: string; force?: boolean; identityAccess?: IdentityAccess },
     ): Promise<{ attemptId: string }> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "regenerateSession");
         const session = await this.getSession(sessionId).catch(() => null);
         if (!session) throw new Error(`Session ${sessionId.slice(0, 8)} was not found`);
         if ((session as any).isSystem) {
@@ -3850,6 +4005,7 @@ export class PilotSwarmManagementClient {
      */
     async steerSessionTurn(sessionId: string, opts: SteerTurnOptions): Promise<SteerTurnResult> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "steerSessionTurn");
         const text = opts?.text;
         if (typeof text !== "string" || !text.trim()) {
             throw invalidTurnControlRequest("steerSessionTurn requires non-empty text");
@@ -3907,6 +4063,7 @@ export class PilotSwarmManagementClient {
      */
     async stopSessionTurn(sessionId: string, opts?: StopTurnOptions): Promise<StopTurnResult> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, opts?.identityAccess, "stopSessionTurn");
         const reason = opts?.reason ?? "Stopped by user";
         if (typeof reason !== "string") {
             throw invalidTurnControlRequest("stopSessionTurn reason must be a string");
@@ -5344,9 +5501,10 @@ export class PilotSwarmManagementClient {
     async sendMessage(
         sessionId: string,
         prompt: string,
-        options?: { clientMessageIds?: string[]; sender?: MessageSender; attachments?: PromptAttachmentRef[] },
+        options?: { clientMessageIds?: string[]; sender?: MessageSender; attachments?: PromptAttachmentRef[]; identityAccess?: IdentityAccess },
     ): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options?.identityAccess, "sendMessage");
         const session = await this.getSession(sessionId);
         if (!session) {
             throw new Error(`Session ${sessionId.slice(0, 8)} was not found.`);
@@ -5477,8 +5635,9 @@ export class PilotSwarmManagementClient {
     /**
      * Send an answer to a pending question from a session.
      */
-    async sendAnswer(sessionId: string, answer: string, options?: { sender?: MessageSender; expectedQuestion?: { question: string; iteration?: number } | null }): Promise<void> {
+    async sendAnswer(sessionId: string, answer: string, options?: { sender?: MessageSender; expectedQuestion?: { question: string; iteration?: number } | null; identityAccess?: IdentityAccess }): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options?.identityAccess, "sendAnswer");
         if ((await this.getSession(sessionId))?.sessionKind === "workflow") {
             throw workflowNotConversationalError(sessionId);
         }
@@ -5505,8 +5664,9 @@ export class PilotSwarmManagementClient {
      * callers and the public client transport surface for remote callers; this
      * method is the low-level durable enqueue both layers funnel through.
      */
-    async cancelPendingMessage(sessionId: string, clientMessageIds: string[]): Promise<void> {
+    async cancelPendingMessage(sessionId: string, clientMessageIds: string[], options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "cancelPendingMessage");
         const ids = (clientMessageIds || []).filter((id): id is string => typeof id === "string" && Boolean(id));
         if (ids.length === 0) return;
         const orchId = `session-${sessionId}`;
@@ -5524,7 +5684,7 @@ export class PilotSwarmManagementClient {
      * further step starts), and the command is queued for its controller only when that says so; any other session's
      * command is queued as before (sendCommand).
      */
-    private async _sendLifecycleCommand(sessionId: string, command: { cmd: "cancel" | "done" | "delete"; id: string; args: { reason: string } }): Promise<void> {
+    private async _sendLifecycleCommand(sessionId: string, command: { cmd: "cancel" | "done" | "delete"; id: string; args: { reason: string } }, identityAccess?: IdentityAccess): Promise<void> {
         this._ensureStarted();
         const store = this._workflowStoreOrNull();
         if (store) {
@@ -5542,14 +5702,15 @@ export class PilotSwarmManagementClient {
             await this._assertOrchestrationLive(`session-${sessionId}`, sessionId, "sendCommand");
             await recordSessionEndRequested(this._catalog!, sessionId, command);
         }
-        await this.sendCommand(sessionId, command);
+        await this.sendCommand(sessionId, command, { identityAccess });
     }
 
     /**
      * Send a command to a session's orchestration.
      */
-    async sendCommand(sessionId: string, command: { cmd: string; id: string; args?: Record<string, unknown> }): Promise<void> {
+    async sendCommand(sessionId: string, command: { cmd: string; id: string; args?: Record<string, unknown> }, options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
         this._ensureStarted();
+        await this._assertIdentityContact(sessionId, options.identityAccess, "sendCommand");
         const orchId = `session-${sessionId}`;
         await this._assertOrchestrationLive(orchId, sessionId, "sendCommand");
         await this._duroxideClient.enqueueEvent(
