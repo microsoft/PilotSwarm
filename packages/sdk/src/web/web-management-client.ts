@@ -326,8 +326,8 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("sweepRevokedIdentityTokens", "the portal sweeps after a revoke");
     }
 
-    getIdentityTokenRevokeStatus(): never {
-        throw webModeUnsupported("getIdentityTokenRevokeStatus", "use the getIdentityTokenRevokeStatus operation; the portal binds it to the signed-in owner");
+    getOwnerIdentityTokenRevokeStatus(): never {
+        throw webModeUnsupported("getOwnerIdentityTokenRevokeStatus", "use the getIdentityTokenRevokeStatus operation; the portal binds it to the signed-in owner");
     }
 
     async getTopEventEmitters(opts: { since: Date; limit?: number }): Promise<any[]> {

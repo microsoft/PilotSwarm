@@ -128,7 +128,7 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows 
             return { marked: true, rootSessionIds: input.rootSessionId ? [input.rootSessionId] : [] };
         },
         sweepRevokedIdentityTokens: async (input) => { sweeps.push(input); swept = true; return { requests: 0, handoffs: 0, cache: 0 }; },
-        getIdentityTokenRevokeStatus: async ({ owner }) => {
+        getOwnerIdentityTokenRevokeStatus: async ({ owner }) => {
             if (!marked.has(`${owner.provider}/${owner.subject}`)) return { state: "none" };
             return { state: swept ? "revoked" : "revoking" };
         },
