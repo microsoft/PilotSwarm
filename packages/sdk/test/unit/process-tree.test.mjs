@@ -589,6 +589,10 @@ test("#456: a teardown's cancel and a shutdown's list read the process table wit
     answerAt(late, 100);
     await assert.rejects(listShells(late.session, 100), /deadline/);
     assert.deepEqual([late.host.reads, late.host.pidReads], [[], []]);
+    // A table read that starts in time but ends at the deadline with no table throws the same way (review COR-7).
+    const timedOut = twoShells();
+    timedOut.host.snapshot = () => { timedOut.host.setClock(100); return undefined; };
+    await assert.rejects(listShells(timedOut.session, 100), /deadline/);
 
     const lateCancel = twoShells();
     answerAt(lateCancel, 100);
@@ -628,6 +632,17 @@ test("#456 (review COR-1): a task that now reports another pid, not bound again 
     await assert.rejects(cancelTasks(session, { rounds: 2, pauseMs: 0 }), /still active/);
     assert.deepEqual(host.kills, [], "neither pid 201 nor its session was signalled");
     assert.ok(host.table.has(201));
+});
+
+test("#456 (review COR-6): a cancel with no deadline still binds each shell by its own read when the shared table fails", async () => {
+    const host = cliLayout();
+    const snapshot = host.snapshot;
+    let first = true;
+    host.snapshot = (...args) => (first ? (first = false, undefined) : snapshot(...args));
+    // The CLI's cancel ends the shell only; the daemon 202 left in its session is reached through the shell's binding.
+    const session = fakeTaskSession(host, [{ id: "sh", type: "shell", pid: 201, startedAt: T }]);
+    assert.equal(await cancelTasks(session, { rounds: 3, pauseMs: 0 }), 1);
+    assert.equal(host.table.has(202), false, "the daemon in the shell's session was killed");
 });
 
 test("one process-table read per pass serves every shell, however many a session has (review 377 SF-5)", async () => {

@@ -5760,10 +5760,10 @@ export class ManagedSession {
                 const pid = (task as { pid?: unknown }).pid;
                 return task.type === "shell" && typeof pid === "number" && bindings.get(String(task.id))?.pid !== pid;
             });
-            // Issue 456: no table read starts after the deadline. A shell is bound only from a table read in time:
-            // bindShellProcess given none would read the whole table again, for each shell.
+            // Issue 456: no table read starts after the deadline. With a deadline, a shell is bound only from a table
+            // read in time: bindShellProcess given none would read the whole table again, for each shell.
             const snapshot = unbound.length > 0 && left() > 0 ? host.snapshot(deadline) : undefined;
-            if (snapshot) for (const task of unbound) {
+            if (snapshot || !Number.isFinite(deadline)) for (const task of unbound) {
                 const pid = (task as { pid?: unknown }).pid as number;
                 bindings.set(String(task.id), { pid, ...bindShellProcess(pid, task.startedAt, { host, snapshot }) });
             }
@@ -5808,8 +5808,8 @@ export class ManagedSession {
      * (same pid and start) keeps its binding, so the process table is read only for new shells (#385), and for a known
      * shell bound without its scope, which is tried again a few times while the runtime runs (review C-1). A list
      * answered after the runtime exited throws: nothing is bound then (review T3a). With a `deadline` (host.now() ms),
-     * no process read starts after it: a list that still has a table to read then throws, as at its caller's timer,
-     * and a new shell is listed unbound when the table could not be read in time (#456).
+     * no process read starts after it: a list whose table is not read by then throws, as at its caller's timer, and a
+     * new shell is listed unbound when the table read fails before it (#456).
      */
     async listBackgroundShells(known: ReadonlyArray<ListedShell> = [], opts: { deadline?: number } = {}): Promise<ListedShell[]> {
         const host = this.processHost ?? defaultProcessHost();
@@ -5824,8 +5824,9 @@ export class ManagedSession {
             known.find((shell) => shell.identity && shell.pid === pidOf(task) && shell.startedAt === task.startedAt);
         const rescope = (shell: ListedShell) => !shell.scope && (shell.scopeTries ?? 0) < SCOPE_REBIND_TRIES;
         const needsTable = tasks.some((task) => { const shell = earlier(task); return !shell || rescope(shell); });
-        if (needsTable && !(host.now() < deadline)) throw new Error("the shell list passed its deadline");
-        const snapshot = needsTable ? host.snapshot(deadline) : undefined;
+        const snapshot = needsTable && host.now() < deadline ? host.snapshot(deadline) : undefined;
+        // A table not read by the deadline throws, as at the caller's timer: its caller uses the shells listed earlier.
+        if (needsTable && !snapshot && !(host.now() < deadline)) throw new Error("the shell list passed its deadline");
         return tasks.map((task) => {
             const pid = pidOf(task);
             const shell = earlier(task);
