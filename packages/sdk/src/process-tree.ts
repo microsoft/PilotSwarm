@@ -666,6 +666,17 @@ export interface ListedShellKill {
      * and never signalled, so its shell stays unconfirmed.
      */
     pending?: ProcessIdentity[];
+    /** ListedShellsKillOptions.retryLater: the process table could not be read in full, so nothing was signalled. */
+    deferred?: true;
+}
+
+export interface ListedShellsKillOptions extends KillOptions {
+    /**
+     * Another kill follows (#385). When the process table cannot be read in full, signal nothing and leave every shell
+     * unconfirmed for that kill. A process the table left out may be a shell's child: once the shell is killed, the
+     * child is re-parented, and no later table ties it to the shell.
+     */
+    retryLater?: boolean;
 }
 
 /**
@@ -681,16 +692,24 @@ export function killListedShells(shells: ReadonlyArray<ListedShell>, opts: KillO
  * killListedShells, per shell. A process is signalled one by one at most once per call. Each shell's tree is killed
  * from the shell and from each process an earlier kill kept (ListedShell.pending), by identity, so a descendant that
  * could not be signalled while the shell ran is still tried once the shell is gone (#385). Each process is walked once
- * per shell. Once the deadline has passed, a kept process is kept again without being walked.
+ * per shell. Once the deadline has passed, a kept process is kept again without being walked. With `retryLater`, a
+ * table that cannot be read in full defers every shell with a process or scope to kill to the next kill.
  */
-export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: KillOptions = {}): ListedShellKill[] {
+export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: ListedShellsKillOptions = {}): ListedShellKill[] {
     const host = opts.host ?? defaultProcessHost();
     if (host.platform === "win32" || shells.length === 0) return shells.map(() => ({ killed: false, confirmed: true }));
     const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
     const signalled = new Set<string>();
     const readTable = () => (host.now() < deadline ? host.snapshot(deadline) : undefined);
     const roots = (shell: ListedShell) => [...(shell.identity ? [shell.identity] : []), ...(shell.pending ?? [])];
-    const shared = shells.some((shell) => roots(shell).length > 0) ? readTable() : undefined;
+    const targeted = (shell: ListedShell) => roots(shell).length > 0 || (opts.retryLater === true && shell.scope !== undefined);
+    const shared = shells.some(targeted) ? readTable() : undefined;
+    if (opts.retryLater && shells.some(targeted) && (!shared || shared.partial)) {
+        const inTime = host.now() < deadline;
+        return shells.map((shell): ListedShellKill => (targeted(shell)
+            ? { killed: false, confirmed: false, deferred: true, ...(shell.pending?.length ? { pending: [...shell.pending] } : {}) }
+            : { killed: false, confirmed: inTime }));
+    }
     const indexes = new WeakMap<ProcessSnapshot, Map<number, ProcessInfo[]>>();
     const indexOf = (snapshot: ProcessSnapshot) => {
         let index = indexes.get(snapshot);

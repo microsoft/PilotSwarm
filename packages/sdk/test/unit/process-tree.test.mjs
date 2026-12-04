@@ -189,6 +189,50 @@ test("#385 (PR review): a child the first kill could not signal is kept, and a l
     assert.equal(reused.table.has(210), true);
 });
 
+test("#385 (PR review): when a later kill follows, a partial process table signals nothing, so a child it left out is not lost with its shell", () => {
+    // The shell's child is left out of the table. Killing the shell now would leave the child re-parented, and no
+    // later table would tie it to the shell.
+    const host = cliLayout({ unknown: [210] });
+    // Bound without a scope, as a shell still in the CLI's session is: only the shell's tree reaches the child.
+    const { identity } = bindShellProcess(201, T, { host });
+    const shell = { pid: 201, identity };
+    assert.deepEqual(killListedShellsEach([shell, { pid: 999 }], { host, retryLater: true }),
+        [{ killed: false, confirmed: false, deferred: true }, { killed: false, confirmed: true }]);
+    assert.deepEqual(host.kills, []);
+    host.unknown.delete(210);
+    assert.deepEqual(killListedShellsEach([shell], { host, retryLater: true }), [{ killed: true, confirmed: true }]);
+    assert.deepEqual(host.kills, [201, 210]);
+
+    // The last kill signals what the table shows, and the child left out of it survives the shell.
+    const last = cliLayout({ unknown: [210] });
+    const lastBound = bindShellProcess(201, T, { host: last });
+    assert.deepEqual(killListedShellsEach([{ pid: 201, identity: lastBound.identity }], { host: last }),
+        [{ killed: true, confirmed: false }]);
+    assert.deepEqual(last.kills, [201]);
+
+    // A scoped shell waits too, keeping what earlier kills kept, and the next kill ends its session.
+    const scoped = cliLayout({ unknown: [555] });
+    scoped.add({ pid: 555, ppid: 1, start: T });
+    const bound = bindShellProcess(201, T, { host: scoped });
+    assert.ok(bound.identity && bound.scope);
+    const pending = [{ pid: 777, start: T + 1 }];
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...bound, pending }], { host: scoped, retryLater: true }),
+        [{ killed: false, confirmed: false, deferred: true, pending }]);
+    assert.deepEqual(scoped.kills, []);
+    scoped.unknown.delete(555);
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...bound, pending }], { host: scoped, retryLater: true }),
+        [{ killed: true, confirmed: true }]);
+    assert.deepEqual(pids(scoped), [100, 555, 1000]);
+
+    // A table that cannot be read at all waits the same way.
+    const failed = cliLayout();
+    const failedBound = bindShellProcess(201, T, { host: failed });
+    failed.snapshot = () => undefined;
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...failedBound }], { host: failed, retryLater: true }),
+        [{ killed: false, confirmed: false, deferred: true }]);
+    assert.deepEqual(failed.kills, []);
+});
+
 test("#385 (review C4-2): kept processes nested in one another are each walked once, and once the deadline has passed they are kept without a walk", () => {
     // A chain below the shell whose rows cannot be read: 210 -> 211 -> 212.
     const host = cliLayout({ unknownReads: [210, 211, 212] });

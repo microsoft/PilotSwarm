@@ -1138,6 +1138,29 @@ test("#385 (review C7-1): a shell the worker shutdown's list could not bind agai
     assert.ok(s.host.table.has(600), "the daemon in the scope that list did not bind again is not signalled");
 });
 
+test("#385 (PR review): an exit heard after a worker shutdown's kill is the handle's last kill, and signals what a partial table shows", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    t.mock.method(console, "info", () => {});
+    const s = await listedShellFixture(t);
+    // The shutdown's kill leaves the daemon in the shell's scope (review C7-1), and its stop returns before the exit.
+    s.host.unknown.add(500);
+    s.h.hooks.stop = () => {
+        s.host.unknown.delete(500);
+        return [];
+    };
+    await s.h.manager.shutdown();
+    assert.deepEqual(s.host.kills, [500]);
+    s.host.add({ pid: 555, ppid: 1, start: 5 });
+    s.host.unknown.add(555);
+    s.die();
+    s.fire({ requested: true });
+    assert.deepEqual(s.host.kills.sort(), s.shellAndDaemon, "no kill follows, so the exit does not wait for a full table");
+    const exits = warn.mock.calls.map((call) => String(call.arguments[0]))
+        .filter((line) => line.includes(`session=${s.id} `) && line.includes("Copilot runtime stopped"));
+    assert.equal(exits.length, 1);
+    assert.match(exits[0], /ended 1 of 1 listed background shell\(s\), 1 unconfirmed \(not retried\)$/);
+});
+
 test("#385 (review C5-1): a worker shutdown whose own list no longer has a shell does not bring back its kept scope", async (t) => {
     t.mock.method(console, "warn", () => {});
     t.mock.method(console, "info", () => {});
@@ -1190,7 +1213,7 @@ test("#385 (review V-3): an exit after the handle was dropped warns once of a sh
     assert.ok(s.host.table.has(500));
 });
 
-test("#385 (review V-2): a process table with an unreadable row still binds a new shell; the exit kills what it can read and keeps what it cannot confirm", async (t) => {
+test("#385 (review V-2): a process table with an unreadable row still binds a new shell; the exit waits for a full table, and the last kill signals what it can read", async (t) => {
     const warn = t.mock.method(console, "warn", () => {});
     const s = await listedShellFixture(t);
     const startedAt = Date.now();
@@ -1203,19 +1226,62 @@ test("#385 (review V-2): a process table with an unreadable row still binds a ne
     assert.equal(shell.identity?.start, startedAt - 100);
     assert.equal(shell.scope?.id, 540);
 
+    // PR review: the row left out could be a shell's child, lost once the shell is killed and it is re-parented.
     s.die();
     s.fire();
-    assert.deepEqual(s.host.kills.sort(), [500, 540, 600], "every readable target is killed");
-    assert.deepEqual(s.managed.listedShells().map((one) => one.pid).sort(), [500, 540], "a kill on a partial table is not confirmed");
+    assert.deepEqual(s.host.kills, [], "the teardown follows, so the exit signals nothing on a partial table");
+    assert.deepEqual(s.managed.listedShells().map((one) => one.pid).sort(), [500, 540]);
     const exits = warn.mock.calls.map((call) => String(call.arguments[0]))
         .filter((line) => line.includes(`session=${s.id} `) && line.includes("Copilot runtime exited"));
     assert.equal(exits.length, 1);
-    assert.match(exits[0], /ended 2 of 2 listed background shell\(s\), 2 unconfirmed \(kept for the next teardown\)/);
+    assert.match(exits[0],
+        /ended 0 of 2 listed background shell\(s\), 2 unconfirmed \(kept for the next teardown\); 2 not signalled: the process table could not be read in full/);
 
-    s.host.unknown.delete(555);
+    // The teardown is the last kill: it kills what the table still shows, and warns of what it cannot confirm.
     await s.h.manager.invalidateWarmSession(s.id);
-    assert.deepEqual(s.host.kills.sort(), [500, 540, 600], "nothing was left");
-    assert.deepEqual(s.managed.listedShells(), [], "the teardown confirmed it");
+    assert.deepEqual(s.host.kills.sort(), [500, 540, 600], "every readable target is killed");
+    const last = warn.mock.calls.map((call) => String(call.arguments[0]))
+        .filter((line) => line.includes(`session=${s.id} `) && line.includes("after its Copilot runtime exited"));
+    assert.equal(last.length, 1);
+    assert.match(last[0], /ended 2 of 2 listed background shell\(s\), 2 unconfirmed \(not retried\)$/);
+});
+
+test("#385 (PR review): when the exit is heard during a teardown that ran no kill after it, closing the handle kills the shells it left", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const s = await listedShellFixture(t);
+    s.host.add({ pid: 555, ppid: 1, start: 5 });
+    // The teardown's cancel fails while the runtime may still run, so it kills nothing. The exit is heard after that,
+    // before the handle closes, while the table is partial.
+    s.die();
+    const destroy = s.managed.destroy.bind(s.managed);
+    let atExit;
+    s.managed.destroy = () => {
+        s.host.unknown.add(555);
+        s.fire();
+        atExit = [...s.host.kills];
+        s.host.unknown.delete(555);
+        return destroy();
+    };
+    await s.h.manager.invalidateWarmSession(s.id);
+    assert.deepEqual(atExit, [], "the exit left the shell to the handle");
+    assert.deepEqual(s.host.kills.sort(), s.shellAndDaemon, "closing the handle killed it");
+    assert.deepEqual(s.managed.listedShells(), []);
+    const traces = warn.mock.calls.map((call) => String(call.arguments[0])).filter((line) => line.includes(`session=${s.id} `));
+    assert.ok(traces.some((line) => /Copilot runtime exited: .*1 unconfirmed \(kept for the next teardown\); 1 not signalled/.test(line)));
+
+    // Closing the handle is the last kill: it signals what a partial table shows, and what it cannot confirm is not retried.
+    const u = await listedShellFixture(t, { id: "u" });
+    u.host.add({ pid: 555, ppid: 1, start: 5 });
+    u.host.unknown.add(555);
+    u.die();
+    const destroyU = u.managed.destroy.bind(u.managed);
+    u.managed.destroy = () => { u.fire(); return destroyU(); };
+    await u.h.manager.invalidateWarmSession(u.id);
+    assert.deepEqual(u.host.kills.sort(), u.shellAndDaemon, "the handle's close signals what the table shows");
+    const closing = warn.mock.calls.map((call) => String(call.arguments[0]))
+        .filter((line) => line.includes("session=u ") && line.includes("after its Copilot runtime exited"));
+    assert.equal(closing.length, 1);
+    assert.match(closing[0], /1 unconfirmed \(not retried\)$/);
 });
 
 test("#385 (PR review): a child the exit's kill could not signal stays listed with its shell, and the teardown kills it by its identity once the shell is gone", async (t) => {

@@ -235,10 +235,10 @@ function isMissingDehydrateSnapshotError(error: unknown): boolean {
 }
 
 /**
- * Issue 385: who tries a session's unconfirmed shells again after its runtime exit. "teardown": the manager still holds
- * the handle, so its next teardown does. "shutdown": a worker shutdown is stopping the runtime, and its own kill tries
- * those of them that its list before the stop still found, with what the handle kept since. "none": the handle was
- * dropped (invalidated or destroyed), so nothing does.
+ * Issue 385: who tries a session's unconfirmed shells again after its runtime exit. "teardown": the handle is still
+ * open, so its next teardown does, or its destroy when that teardown ran no kill after the exit. "shutdown": a worker
+ * shutdown is stopping the runtime, and its own kill tries those of them that its list before the stop still found,
+ * with what the handle kept since. "none": the handle was closed (destroyed), so nothing does.
  */
 type LostShellRetry = "teardown" | "shutdown" | "none";
 
@@ -255,6 +255,7 @@ function describeLostRuntimeShells(shells: LostRuntimeShells, retry: LostShellRe
     let text = `ended ${shells.ended} of ${shells.tracked} listed background shell(s)`;
     if (shells.unbound > 0) text += `, ${shells.unbound} unbound (not signalled)`;
     if (shells.unconfirmed > 0) text += `, ${shells.unconfirmed} unconfirmed (${left})`;
+    if (shells.deferred) text += `; ${shells.deferred} not signalled: the process table could not be read in full`;
     if (shells.stale) text += "; the last shell list had failed or not finished";
     return text;
 }
@@ -2114,15 +2115,14 @@ export class SessionManager {
     /** Bind a warm session to the runtime of the client it was created or resumed on. */
     private _bindRuntimeWatch(managed: ManagedSession, client: CopilotClient): void {
         const sessionId = managed.sessionId;
-        managed.bindRuntimeWatch(this.runtimeMonitor.watch(client), (shells, exit) => {
+        managed.bindRuntimeWatch(this.runtimeMonitor.watch(client), (shells, exit, { atExit, retryLater }) => {
             // A requested stop of a runtime that never listed a shell has nothing to report.
             if (shells.tracked === 0 && !shells.stale && shells.error === undefined && !shells.listed && exit.requested) return;
-            // Review V-3: only a handle the manager still holds has a next teardown to retry its shells; a shutdown's
-            // own kill tries the ones it listed.
-            const retry: LostShellRetry = this.sessions.get(sessionId) === managed ? "teardown"
-                : this.shutdownHandles.has(managed) ? "shutdown" : "none";
-            emitSessionManagerTrace(sessionId,
-                `Copilot runtime ${exit.requested ? "stopped" : "exited"}: ${describeLostRuntimeShells(shells, retry)}`,
+            // Review V-3: only an open handle has a later kill to retry its shells: its teardown (or, failing that, its
+            // destroy), or a worker shutdown's own kill of the ones it listed.
+            const retry: LostShellRetry = !retryLater ? "none" : this.shutdownHandles.has(managed) ? "shutdown" : "teardown";
+            const what = atExit ? `Copilot runtime ${exit.requested ? "stopped" : "exited"}` : "after its Copilot runtime exited";
+            emitSessionManagerTrace(sessionId, `${what}: ${describeLostRuntimeShells(shells, retry)}`,
                 { level: lostRuntimeShellsLevel(shells) });
         });
         this.runtimeClients.set(managed, client);
@@ -4262,7 +4262,8 @@ export class SessionManager {
      */
     private _killShellsOfLostRuntime(sessionId: string, managed: ManagedSession, deadline: number): number {
         if (typeof managed.killShellsOfLostRuntime !== "function") return 0;
-        // The teardown drops the handle, so a shell this kill does not confirm is not tried again (review V-3).
+        // The teardown drops the handle, so this is the last kill: it signals what a partial process table shows, and a
+        // shell it does not confirm is not tried again (review V-3).
         try {
             const shells = managed.killShellsOfLostRuntime({ deadline });
             if (!shells) return 0;
@@ -5115,6 +5116,8 @@ export class SessionManager {
             const kept = typeof managed.listedShells === "function" ? managed.listedShells() : [];
             const ended = killListedShells(withKeptPending(shells[index], kept), { host: managed.processHost });
             if (ended > 0) emitSessionManagerTrace(sessionId, `ended ${ended} background shell(s) after a worker shutdown`);
+            // This was the handle's last kill: an exit heard later kills what it can read, without waiting for another.
+            if (typeof managed.closeShellListing === "function") managed.closeShellListing({ killLeft: false });
         });
         const unbound = sessionsOf.get(undefined) ?? [];
         const unboundShells = listShells(unbound);

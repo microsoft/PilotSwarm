@@ -507,7 +507,11 @@ shell's session be told apart from the runtime's. A list answered after the
 exit, including a teardown's or a shutdown's, binds and cancels nothing. A
 kill counts as done only when every process it had to check was signalled or
 proven gone; otherwise the shell stays listed and is killed again at the
-session's next teardown. The shell also keeps the processes below it that the
+session's next teardown. When the exit cannot read the process table in full,
+it signals nothing and leaves every shell to that teardown, or to the handle's
+close when the teardown ran no kill after the exit: a child left out of the
+table would otherwise be lost once its shell died and it was re-parented.
+The shell also keeps the processes below it that the
 kill could not read or signal; the next kill tries each by its own pid and
 start time, so it is still reached after the shell died and it was
 re-parented. Each process is walked once per shell, and once the deadline has
@@ -518,17 +522,20 @@ the table was read is spared. A kill with a deadline starts no read after it:
 a `ps` read gives up at it, and a `/proc` table read finishes the file it is
 reading and reads no more; rows left unread leave the kill unconfirmed. A
 teardown's kill has the teardown's deadline, shared with its cancel; the kill
-at the exit has none. A teardown is the session's last kill: what it cannot
-confirm in time is logged as a warning and not retried. A listed shell that
+at the exit has none. A teardown is the session's last kill: it signals what
+a partial table shows, and what it cannot confirm in time is logged as a
+warning and not retried. A listed shell that
 could not be bound is not signalled; the exit logs it as a warning. Shells on
-a handle the manager no longer holds (invalidated or destroyed before the exit
-kill ran) are logged as a warning and not retried. At a worker shutdown, the
+a handle already closed (destroyed before the exit kill ran) are killed as far
+as the table can be read, and what is left is logged as a warning and not
+retried. At a worker shutdown, the
 shutdown's own kill tries the shells its list before the stop found, with the
 processes their handle kept since; a shell that list could not bind again
 keeps its earlier process identity, not its earlier scope.
 Not covered: a shell started just before the exit, a daemon whose shell had
-already ended, and a child that a kept process starts after the first kill,
-once that process dies. Ending the whole process tree on an exit belongs in
+already ended, a child that a kept process starts after the first kill, once
+that process dies, and a child left out of a partial process table at the
+session's last kill. Ending the whole process tree on an exit belongs in
 the SDK. POSIX only.
 
 With a versioned session store, the retry starts a fresh runtime and its

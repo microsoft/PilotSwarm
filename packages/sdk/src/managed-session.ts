@@ -804,7 +804,8 @@ const SCOPE_REBIND_TRIES = 2;
  * Issue 385: what happened to a session's listed shells when its runtime exited. `tracked` were listed; `ended` had a
  * process left to kill; `unbound` had neither identity nor scope, so nothing could be signalled; `unconfirmed` could
  * not be confirmed ended (a process it had to check could not be read or signalled) and stay listed for the next
- * teardown; `stale` means the last listing failed or had not finished, so a shell started since may be missing;
+ * teardown; `deferred` of them were not signalled at all, because the process table could not be read in full and a
+ * later kill follows; `stale` means the last listing failed or had not finished, so a shell started since may be missing;
  * `listed` means a listing finished while the runtime ran, so a session with no `tracked` shell had none running at
  * its last listing. `error` is set when the kill itself threw: what it ended is unknown and every shell stays listed.
  */
@@ -813,9 +814,20 @@ export interface LostRuntimeShells {
     ended: number;
     unbound: number;
     unconfirmed: number;
+    deferred?: number;
     stale: boolean;
     listed: boolean;
     error?: unknown;
+}
+
+/**
+ * Issue 385: when a lost runtime's shells were killed. `atExit`: at the exit itself, else when the handle closed
+ * (ManagedSession.destroy) because no teardown killed them after the exit. `retryLater`: the handle was still open, so
+ * its teardown (or a worker shutdown) kills what this kill left.
+ */
+export interface LostRuntimeShellsKill {
+    atExit: boolean;
+    retryLater: boolean;
 }
 
 // The inactivity settle is phrased to match isCopilotConnectionClosedError()
@@ -1155,7 +1167,9 @@ export class ManagedSession {
     private shellsListed = false;
     private stopListingShells: (() => void) | null = null;
     private stopWatchingShellsExit: (() => void) | null = null;
-    private onLostRuntimeShells: ((shells: LostRuntimeShells, exit: CopilotRuntimeExit) => void) | undefined;
+    private onLostRuntimeShells: ((shells: LostRuntimeShells, exit: CopilotRuntimeExit, kill: LostRuntimeShellsKill) => void) | undefined;
+    /** The exit's kill left shells for this handle's teardown, and no kill has run since: destroy() runs it. */
+    private lostShellsLeft = false;
 
     constructor(
         sessionId: string,
@@ -1937,7 +1951,10 @@ export class ManagedSession {
      * Issue 329: watch the runtime process this session runs on (SessionManager binds it when it opens the session).
      * Issue 385: `onLostRuntimeShells` hears what the exit did to this session's listed shells.
      */
-    bindRuntimeWatch(watch: CopilotRuntimeWatch, onLostRuntimeShells?: (shells: LostRuntimeShells, exit: CopilotRuntimeExit) => void): void {
+    bindRuntimeWatch(
+        watch: CopilotRuntimeWatch,
+        onLostRuntimeShells?: (shells: LostRuntimeShells, exit: CopilotRuntimeExit, kill: LostRuntimeShellsKill) => void,
+    ): void {
         this.runtimeWatch = watch;
         this.onLostRuntimeShells = onLostRuntimeShells;
         // Issue 385: the CLI sends this when a shell starts (sync or background) or ends, also between turns.
@@ -1991,35 +2008,43 @@ export class ManagedSession {
      * Issue 385: once this session's runtime has exited, SIGKILL the shells it last listed while the runtime ran, and
      * what is left of their scopes (killListedShellsEach). The CLI that would cancel them is gone. A shell whose kill
      * could not be confirmed stays listed for the next teardown, with the processes below it that could not be read or
-     * signalled (ListedShell.pending). Nothing is read or signalled after `deadline` (host.now() ms). Null while the
-     * runtime runs.
+     * signalled (ListedShell.pending). Nothing is read or signalled after `deadline` (host.now() ms). With `retryLater`
+     * (another kill follows), a process table that cannot be read in full signals nothing. Null while the runtime runs.
      */
-    killShellsOfLostRuntime({ deadline }: { deadline?: number } = {}): LostRuntimeShells | null {
+    killShellsOfLostRuntime({ deadline, retryLater }: { deadline?: number; retryLater?: boolean } = {}): LostRuntimeShells | null {
         if (!this.runtimeLost) return null;
+        this.lostShellsLeft = false;
         const shells = this.knownShells;
         const stale = this.shellListFailed || this.shellListing;
-        const results = killListedShellsEach(shells, { host: this.processHost, deadline });
+        const results = killListedShellsEach(shells, { host: this.processHost, deadline, retryLater });
         this.knownShells = shells.flatMap((shell, i) => {
             if (results[i].confirmed) return [];
             const { pending: _, ...kept } = shell;
             return [results[i].pending ? { ...kept, pending: results[i].pending } : kept];
         });
+        const deferred = results.filter((result) => result.deferred).length;
         return {
             tracked: shells.length,
             ended: results.filter((result) => result.killed).length,
             unbound: shells.filter((shell) => !shell.identity && !shell.scope).length,
             unconfirmed: this.knownShells.length,
+            ...(deferred > 0 ? { deferred } : {}),
             stale,
             listed: this.shellsListed,
         };
     }
 
-    /** Issue 385: the runtime exited (requested or not): end its shells and report once, also when the kill threw. */
-    private endShellsOfLostRuntime(exit: CopilotRuntimeExit): void {
-        this.stopWatchingShellsExit = null;
+    /**
+     * Issue 385: the runtime exited (requested or not): end its shells and report once, also when the kill threw. While
+     * this handle is open, its teardown or a worker shutdown kills again, so this kill waits for a process table it can
+     * read in full (retryLater); destroy() runs that kill if no teardown did. `atExit` false: destroy() runs it.
+     */
+    private endShellsOfLostRuntime(exit: CopilotRuntimeExit, atExit = true): void {
+        if (atExit) this.stopWatchingShellsExit = null;
+        const retryLater = this.stopListingShells !== null;
         let shells: LostRuntimeShells | null;
         try {
-            shells = this.killShellsOfLostRuntime();
+            shells = this.killShellsOfLostRuntime({ retryLater });
         } catch (error) {
             const kept = this.knownShells;
             shells = {
@@ -2033,12 +2058,14 @@ export class ManagedSession {
             };
         }
         if (!shells) return;
-        try { this.onLostRuntimeShells?.(shells, exit); } catch {}
+        this.lostShellsLeft = retryLater && this.knownShells.length > 0;
+        try { this.onLostRuntimeShells?.(shells, exit, { atExit, retryLater }); } catch {}
     }
 
     /** Issue 385: a teardown's cancel ended this session's shells while its runtime ran. */
     shellsCancelled(): void {
         this.knownShells = [];
+        this.lostShellsLeft = false;
         if (!this.stopListingShells) this.stopShellsExitWatch();
     }
 
@@ -5477,11 +5504,22 @@ export class ManagedSession {
      */
     async destroy(): Promise<void> {
         this.closeWorkflowTools();
+        this.closeShellListing();
+        await this.copilotSession.disconnect();
+    }
+
+    /**
+     * Issue 385: no later kill follows for this handle's shells (its destroy, or after a worker shutdown's kill): stop
+     * listing them. With `killLeft`, kill now what the runtime's exit left for a teardown that ran no kill after it.
+     * Shells still listed (their cancel failed) are killed if the runtime exits later, as far as the table can be read.
+     */
+    closeShellListing({ killLeft = true }: { killLeft?: boolean } = {}): void {
         this.stopListingShells?.();
         this.stopListingShells = null;
-        // Issue 385: shells still listed (their cancel failed) are ended if the runtime exits later.
+        const exit = this.lostShellsLeft && killLeft ? this.runtimeWatch?.exit() : null;
+        this.lostShellsLeft = false;
+        if (exit) this.endShellsOfLostRuntime(exit, false);
         if (this.knownShells.length === 0) this.stopShellsExitWatch();
-        await this.copilotSession.disconnect();
     }
 
     /** Session workspaces: the running turn's state, read by the native deny hook. */
