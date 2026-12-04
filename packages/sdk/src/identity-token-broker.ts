@@ -183,6 +183,8 @@ export interface IdentityTokenBroker {
     /**
      * The dispatch boundary: one indexed read of the tree and owner revoke generations. Refuses (IDENTITY_TOKEN_REVOKED)
      * a missing lease or one a revoke has passed; a store error refuses too, without its cause.
+     * Accepted best effort: revoke blocks every call that passes the check after the revoke commits; a call already
+     * past the check (sub-millisecond window) may still go out.
      */
     assertCurrent(lease: IdentityTokenLease | null | undefined): Promise<void>;
 }
