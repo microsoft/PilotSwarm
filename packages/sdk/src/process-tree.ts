@@ -407,9 +407,28 @@ export function killProcessTree(pid: unknown, opts: KillOptions & { identity?: P
     return killTree(pid, opts).killed;
 }
 
-/** killProcessTree, also telling whether the kill is complete: not when the table was partial or a target failed. */
+/** Each process's children in `snapshot`, by parent pid. */
+function childIndex(snapshot: ProcessSnapshot): Map<number, ProcessInfo[]> {
+    const children = new Map<number, ProcessInfo[]>();
+    for (const info of snapshot.values()) {
+        const list = children.get(info.ppid);
+        if (list) list.push(info);
+        else children.set(info.ppid, [info]);
+    }
+    return children;
+}
+
+/**
+ * killProcessTree, also telling whether the kill is complete: not when the table was partial or a target failed.
+ * `index`: gives the index of `snapshot` (childIndex), so a caller that kills several trees from it builds it once.
+ * `seen`: the pids a caller's earlier trees already walked; they are not walked or checked again.
+ */
 function killTree(
-    pid: unknown, opts: KillOptions & { identity?: ProcessIdentity; snapshot?: ProcessSnapshot; signalled?: Set<string> },
+    pid: unknown,
+    opts: KillOptions & {
+        identity?: ProcessIdentity; snapshot?: ProcessSnapshot; signalled?: Set<string>;
+        index?: (snapshot: ProcessSnapshot) => Map<number, ProcessInfo[]>; seen?: Set<number>;
+    },
 ): KillResult {
     const host = opts.host ?? defaultProcessHost();
     if (!signallable(host, pid)) return { killed: false, complete: true, unresolved: [] };
@@ -428,14 +447,9 @@ function killTree(
     }
     // The pid runs another process: the one recorded has ended.
     if (opts.identity && opts.identity.start !== root.start) return { killed: false, complete, unresolved: [] };
-    const children = new Map<number, ProcessInfo[]>();
-    for (const info of snapshot.values()) {
-        const list = children.get(info.ppid);
-        if (list) list.push(info);
-        else children.set(info.ppid, [info]);
-    }
+    const children = (opts.index ?? childIndex)(snapshot);
     const tree: ProcessInfo[] = [];
-    const seen = new Set<number>();
+    const seen = opts.seen ?? new Set<number>();
     const walk = (current: ProcessInfo) => {
         if (seen.has(current.pid) || current.pid === host.selfPid || current.pid <= 1) return;
         seen.add(current.pid);
@@ -659,7 +673,8 @@ export function killListedShells(shells: ReadonlyArray<ListedShell>, opts: KillO
 /**
  * killListedShells, per shell. A process is signalled one by one at most once per call. Each shell's tree is killed
  * from the shell and from each process an earlier kill kept (ListedShell.pending), by identity, so a descendant that
- * could not be signalled while the shell ran is still tried once the shell is gone (#385).
+ * could not be signalled while the shell ran is still tried once the shell is gone (#385). Each process is walked once
+ * per shell. Once the deadline has passed, a kept process is kept again without being walked.
  */
 export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: KillOptions = {}): ListedShellKill[] {
     const host = opts.host ?? defaultProcessHost();
@@ -669,12 +684,25 @@ export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: K
     const readTable = () => (host.now() < deadline ? host.snapshot(deadline) : undefined);
     const roots = (shell: ListedShell) => [...(shell.identity ? [shell.identity] : []), ...(shell.pending ?? [])];
     const shared = shells.some((shell) => roots(shell).length > 0) ? readTable() : undefined;
+    const indexes = new WeakMap<ProcessSnapshot, Map<number, ProcessInfo[]>>();
+    const indexOf = (snapshot: ProcessSnapshot) => {
+        let index = indexes.get(snapshot);
+        if (!index) indexes.set(snapshot, index = childIndex(snapshot));
+        return index;
+    };
     const trees = shells.map((shell): KillResult => {
         const targets = roots(shell);
         if (targets.length === 0) return { killed: false, complete: true, unresolved: [] };
         const snapshot = shared ?? readTable();
         if (!snapshot) return { killed: false, complete: false, unresolved: targets };
-        const results = targets.map((identity) => killTree(identity.pid, { identity, deadline, host, snapshot, signalled }));
+        const seen = new Set<number>();
+        const own = shell.identity ? 1 : 0;
+        // The shell's own tree is walked also after the deadline, from a table read in time, so the processes it
+        // could not signal are kept by identity. A kept process is not walked again once the deadline has passed.
+        const results = targets.map((identity, i): KillResult =>
+            i >= own && !(host.now() < deadline)
+                ? { killed: false, complete: false, unresolved: [identity] }
+                : killTree(identity.pid, { identity, deadline, host, snapshot, signalled, index: indexOf, seen }));
         return {
             killed: results.some((result) => result.killed),
             complete: results.every((result) => result.complete),

@@ -13,9 +13,11 @@ shells while the runtime runs, and kills the ones still running at the last
 listing. A kill counts as done only when every process it had to check was
 signalled or proven gone; otherwise the session's next teardown tries again
 within its own deadline, also on the processes below the shell that the first
-kill could not signal. When the worker no longer holds the session, it logs a
-warning instead. Not covered: a shell started just before the exit, and a
-daemon whose shell had already ended. POSIX only.
+kill could not signal. What that teardown cannot confirm is logged as a
+warning. When the worker no longer holds the session, it logs a warning
+instead. Not covered: a shell started just before the exit, a daemon whose
+shell had already ended, and a child that a kept process starts after the
+first kill. POSIX only.
 
 ## 0.8.22 — 2026-12-01
 

@@ -20,7 +20,7 @@ import { BYOK_CLIENT_PREFIX, createCopilotClient, needsByokRequestCompatibility,
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS, type LostRuntimeShells } from "./managed-session.js";
-import { killListedShells, type ListedShell } from "./process-tree.js";
+import { killListedShells, type ListedShell, type ProcessIdentity } from "./process-tree.js";
 import { isPinnedAgentPackageId, pinnedAgentPackageId } from "./agent-package-pins.js";
 import { readWorkflowPackagePins, refuseLostWorkflowTool, retryWorkflowPackageCheck, withoutWorkflowPackageCheck, workflowUnavailableToolMessages, WorkflowPackageCheckError, type WorkflowCapabilitySnapshot, type WorkflowToolLabels } from "./workflow/package-pins.js";
 import type { SessionStateStore } from "./session-store.js";
@@ -236,8 +236,9 @@ function isMissingDehydrateSnapshotError(error: unknown): boolean {
 
 /**
  * Issue 385: who tries a session's unconfirmed shells again after its runtime exit. "teardown": the manager still holds
- * the handle, so its next teardown does. "shutdown": a worker shutdown dropped the handle, and its own kill tries the
- * shells it listed before the stop. "none": the handle was dropped (invalidated or destroyed), so nothing does.
+ * the handle, so its next teardown does. "shutdown": a worker shutdown is stopping the runtime, and its own kill tries
+ * the shells it listed before the stop with what the handle kept since. "none": the handle was dropped (invalidated or
+ * destroyed), so nothing does.
  */
 type LostShellRetry = "teardown" | "shutdown" | "none";
 
@@ -261,6 +262,30 @@ function describeLostRuntimeShells(shells: LostRuntimeShells, retry: LostShellRe
 /** Issue 385: a shell the exit may have left running, or one it may have missed or could not signal, is a warning. */
 function lostRuntimeShellsLevel(shells: LostRuntimeShells): "info" | "warn" {
     return shells.unconfirmed > 0 || shells.unbound > 0 || shells.stale || shells.error !== undefined ? "warn" : "info";
+}
+
+/**
+ * Issue 385 (review C4-1): the shells a worker shutdown kills after its stop: the ones it listed before the stop, and
+ * the ones the same handle still keeps, which were all listed while the runtime ran. A shell in both is killed once,
+ * with the processes below it that either kept (ListedShell.pending). Nothing is bound here.
+ */
+function withKeptShells(listed: ReadonlyArray<ListedShell>, kept: ReadonlyArray<ListedShell>): ListedShell[] {
+    const keyOf = (shell: ListedShell) =>
+        `${shell.pid}|${shell.identity ? `${shell.identity.pid}:${shell.identity.start}` : "-"}|${String(shell.startedAt)}`;
+    const shells = new Map<string, ListedShell>();
+    for (const shell of [...listed, ...kept]) {
+        const key = keyOf(shell);
+        const earlier = shells.get(key);
+        if (!earlier) {
+            shells.set(key, shell);
+            continue;
+        }
+        const pending = new Map<string, ProcessIdentity>();
+        for (const identity of [...(earlier.pending ?? []), ...(shell.pending ?? [])]) pending.set(`${identity.pid}:${identity.start}`, identity);
+        const scope = earlier.scope ?? shell.scope;
+        shells.set(key, { ...earlier, ...(scope ? { scope } : {}), ...(pending.size > 0 ? { pending: [...pending.values()] } : {}) });
+    }
+    return [...shells.values()];
 }
 
 /**
@@ -4197,8 +4222,9 @@ export class SessionManager {
     ): Promise<number> {
         if (!managed || typeof managed.cancelBackgroundTasks !== "function") return 0;
         const deadline = Date.now() + deadlineMs;
+        // The cancel and the kill after it share one absolute deadline: the kill gets only what the cancel left.
         const outcome = await this._endSessionShells(sessionId, managed,
-            () => cancelBackgroundTasksWithin(managed, "task cancel", deadlineMs), deadline);
+            () => cancelBackgroundTasksWithin(managed, "task cancel", Math.max(0, deadline - Date.now())), deadline);
         if ("error" in outcome) {
             emitSessionManagerTrace(sessionId, `background tasks not cancelled before ${reason}: ${normalizeError(outcome.error).message}`, { level: "warn" });
         } else if (outcome.cancelled > 0 && !outcome.lost) {
@@ -5085,7 +5111,10 @@ export class SessionManager {
         const listShells = (own: Array<[string, ManagedSession]>) => Promise.all(own.map(([sessionId, managed]) =>
             this._listSessionShells(sessionId, managed, "a worker shutdown", SHUTDOWN_TASK_CANCEL_DEADLINE_MS)));
         const killShells = (own: Array<[string, ManagedSession]>, shells: ListedShell[][]) => own.forEach(([sessionId, managed], index) => {
-            const ended = killListedShells(shells[index], { host: managed.processHost });
+            // Issue 385 (review C4-1): an exit heard during the stop may have killed a shell and kept the processes
+            // below it that it could not signal. The shell is gone now, so only those kept identities reach them.
+            const kept = typeof managed.listedShells === "function" ? managed.listedShells() : [];
+            const ended = killListedShells(withKeptShells(shells[index], kept), { host: managed.processHost });
             if (ended > 0) emitSessionManagerTrace(sessionId, `ended ${ended} background shell(s) after a worker shutdown`);
         });
         const unbound = sessionsOf.get(undefined) ?? [];

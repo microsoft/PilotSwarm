@@ -189,6 +189,63 @@ test("#385 (PR review): a child the first kill could not signal is kept, and a l
     assert.equal(reused.table.has(210), true);
 });
 
+test("#385 (review C4-2): kept processes nested in one another are each walked once, and once the deadline has passed they are kept without a walk", () => {
+    // A chain below the shell whose rows cannot be read: 210 -> 211 -> 212.
+    const host = cliLayout({ unknownReads: [210, 211, 212] });
+    host.add({ pid: 211, ppid: 210, pgid: 200, sid: 200, start: T + 110 });
+    host.add({ pid: 212, ppid: 211, pgid: 200, sid: 200, start: T + 120 });
+    const { identity } = bindShellProcess(201, T, { host });
+    const chain = [{ pid: 210, start: T + 100 }, { pid: 211, start: T + 110 }, { pid: 212, start: T + 120 }];
+    const [first] = killListedShellsEach([{ pid: 201, identity }], { host });
+    assert.deepEqual(first, { killed: true, confirmed: false, pending: chain });
+    host.table.get(210).ppid = 1;
+
+    // Count the process reads and the scans of the table (one per index of the children).
+    const reads = [];
+    const read = host.read;
+    host.read = (pid, deadline) => { reads.push(pid); return read(pid, deadline); };
+    let scans = 0;
+    const snapshot = host.snapshot;
+    host.snapshot = (deadline) => {
+        const rows = snapshot(deadline);
+        const values = rows.values.bind(rows);
+        rows.values = () => { scans++; return values(); };
+        return rows;
+    };
+    const shell = { pid: 201, identity, pending: first.pending };
+    assert.deepEqual(killListedShellsEach([shell], { host }), [{ killed: false, confirmed: false, pending: chain }]);
+    assert.deepEqual(reads, [210, 211, 212], "each kept process is read once, not again from each one above it");
+    assert.equal(scans, 1, "the table is indexed once");
+
+    // The table read uses the whole budget: the kept processes are kept, unwalked and unread.
+    reads.length = 0;
+    scans = 0;
+    let clock = 0;
+    host.now = () => clock;
+    const timed = host.snapshot;
+    host.snapshot = (deadline) => { const rows = timed(deadline); clock = 100; return rows; };
+    assert.deepEqual(killListedShellsEach([shell], { host, deadline: 50 }), [{ killed: false, confirmed: false, pending: chain }]);
+    assert.deepEqual(reads, []);
+    assert.equal(scans, 0, "nothing is walked: the shell is gone and the kept processes are past the deadline");
+    assert.deepEqual(host.kills, [201]);
+});
+
+test("#385 (testing review C4-1): a kept process whose start was unknown is never signalled, and its shell is unconfirmed while its pid runs", () => {
+    const host = cliLayout();
+    const { identity } = bindShellProcess(201, T, { host });
+    host.table.get(210).start = Number.NaN;
+    const [first] = killListedShellsEach([{ pid: 201, identity }], { host });
+    assert.deepEqual(first, { killed: true, confirmed: false, pending: [{ pid: 210, start: Number.NaN }] });
+    // Its start can be read again, but nothing tells whether it is still the process the first kill saw.
+    host.table.get(210).ppid = 1;
+    host.table.get(210).start = T + 100;
+    const shell = { pid: 201, identity, pending: first.pending };
+    assert.deepEqual(killListedShellsEach([shell], { host }), [{ killed: false, confirmed: false, pending: first.pending }]);
+    assert.deepEqual(host.kills, [201]);
+    host.remove(210);
+    assert.deepEqual(killListedShellsEach([shell], { host }), [{ killed: false, confirmed: true }], "confirmed once its pid is gone");
+});
+
 test("#385 (review V-2): a partial process table still binds and kills, but does not confirm; a hidden process is not found", () => {
     // An unrelated process whose row cannot be read.
     const partial = cliLayout({ unknown: [555] });

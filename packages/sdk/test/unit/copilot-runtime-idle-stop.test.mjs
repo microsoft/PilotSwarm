@@ -1069,6 +1069,35 @@ test("#385 (review V-9): a worker shutdown's shell list answered after the runti
     assert.ok(s.host.table.has(520), "the pid named after the exit is neither bound nor killed");
 });
 
+test("#385 (review C4-1): a child the exit's kill could not signal during a worker shutdown's stop is killed by the shutdown's own kill", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    t.mock.method(console, "info", () => {});
+    const s = await listedShellFixture(t);
+    const startedAt = Date.now();
+    // A shell still in the CLI's session: bound without a scope, so only its tree reaches its child.
+    s.host.add({ pid: 531, ppid: 900, pgid: 1000, sid: 1000, start: startedAt - 100 });
+    s.host.add({ pid: 532, ppid: 531, pgid: 1000, sid: 1000, start: startedAt });
+    s.handle.tasks.set("shell-531", { id: "shell-531", type: "shell", status: "running", pid: 531, startedAt: new Date(startedAt).toISOString() });
+    await relist(s.h, s.id);
+
+    // The shutdown lists the shells, then the stop ends the runtime. Its exit kills the shell but cannot read the
+    // child, which is then re-parented, out of the shell's tree.
+    s.h.hooks.stop = () => {
+        s.die();
+        s.host.unknownReads.add(532);
+        s.fire({ requested: true });
+        assert.ok(!s.host.table.has(531) && s.host.table.has(532), "the exit killed the shell and left its child");
+        s.host.table.get(532).ppid = 1;
+        s.host.unknownReads.delete(532);
+        return [];
+    };
+    const lists = s.lists();
+    await s.h.manager.shutdown();
+    assert.equal(s.lists(), lists + 1, "the shutdown's own list ran before the stop");
+    assert.ok(s.host.kills.includes(532), "the shutdown kills the child its handle kept");
+    assert.equal(s.host.table.has(532), false);
+});
+
 test("#385 (review V-3): an exit after the handle was dropped warns once of a shell it could not confirm, and nothing retries it", async (t) => {
     const warn = t.mock.method(console, "warn", () => {});
     const s = await listedShellFixture(t);
@@ -1182,7 +1211,7 @@ test("#385 (PR review): a teardown's kill of a lost runtime's shells starts no p
     lose(s);
     const reads = slowReads(s);
     await s.h.manager.invalidateWarmSession(s.id);
-    assert.deepEqual(reads, [500], "neither the scope's leader nor a member is read after the deadline");
+    assert.deepEqual(reads, [500], "only the shell is read, by the read that spends the deadline; its scope is not");
     assert.deepEqual(s.host.kills, []);
 
     // The runtime is lost while the teardown's cancel runs: its fallback kill has the same deadline.
@@ -1197,9 +1226,23 @@ test("#385 (PR review): a teardown's kill of a lost runtime's shells starts no p
     await teardown;
     assert.deepEqual(fallbackReads, [500]);
     assert.deepEqual(f.host.kills, []);
+
+    // A cancel that spent the teardown's whole deadline leaves its fallback kill nothing to read.
+    const g = await listedShellFixture(t, { id: "g" });
+    const stuck = deferred();
+    g.h.hooks.list = (id) => (id === g.id ? stuck.promise : undefined);
+    const spent = g.h.manager.invalidateWarmSession(g.id);
+    await waitFor(() => g.lists() === 2, "the teardown's task list in flight");
+    lose(g);
+    const spentReads = slowReads(g);
+    g.host.setClock(Date.now() + 60_000);
+    stuck.resolve();
+    await spent;
+    assert.deepEqual(spentReads, []);
+    assert.deepEqual(g.host.kills, []);
     const unconfirmed = warn.mock.calls.map((call) => String(call.arguments[0]))
         .filter((line) => line.includes("after its Copilot runtime exited") && /1 unconfirmed \(not retried\)/.test(line));
-    assert.equal(unconfirmed.length, 2, "each teardown reports the shell it could not confirm");
+    assert.equal(unconfirmed.length, 3, "each teardown reports the shell it could not confirm");
 });
 
 test("#385 (review V-5, V-10, F-4): the exit report warns of unbound shells, marks a failed listing stale, and tells an empty listing from none", async (t) => {

@@ -510,18 +510,23 @@ proven gone; otherwise the shell stays listed and is killed again at the
 session's next teardown. The shell also keeps the processes below it that the
 kill could not read or signal; the next kill tries each by its own pid and
 start time, so it is still reached after the shell died and it was
-re-parented. A process the worker cannot read (a `/proc` that
-hides it) is not found. Each signal reads its target again first (`/proc`, or
-`ps -p` elsewhere), so a pid that changed hands since the table was read is
-spared. A kill with a deadline starts no read after it, and a `ps` read gives
-up at it. A teardown's kill has the teardown's deadline; the kill at the exit
-has none. A listed shell that could not be bound is not signalled; the exit
-logs it as a warning. Shells on a handle the manager no longer holds
+re-parented. Each process is walked once per kill, and once the deadline has
+passed a kept process is kept without a walk. A process the worker cannot
+read (a `/proc` that hides it) is not found. Each signal reads its target
+again first (`/proc`, or `ps -p` elsewhere), so a pid that changed hands since
+the table was read is spared. A kill with a deadline starts no read after it,
+and a `ps` read gives up at it. A teardown's kill has the teardown's deadline,
+shared with its cancel; the kill at the exit has none. A teardown is the
+session's last kill: what it cannot confirm in time is logged as a warning
+and not retried. A listed shell that could not be bound is not signalled; the
+exit logs it as a warning. Shells on a handle the manager no longer holds
 (invalidated or destroyed before the exit kill ran) are logged as a warning
 and not retried. At a worker shutdown, the shutdown's own kill also tries the
-shells it listed before the stop. Not covered: a shell started just before the
-exit, and a daemon whose shell had already ended. Ending the whole process
-tree on an exit belongs in the SDK. POSIX only.
+shells it listed before the stop, with the processes their handle kept since.
+Not covered: a shell started just before the exit, a daemon whose shell had
+already ended, and a child that a kept process starts after the first kill,
+once that process dies. Ending the whole process tree on an exit belongs in
+the SDK. POSIX only.
 
 With a versioned session store, the retry starts a fresh runtime and its
 preamble resumes from the last committed snapshot on whichever worker takes
