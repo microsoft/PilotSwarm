@@ -297,6 +297,27 @@ export function trustIdentityToolDelegate(delegate: Function): void {
     trustedIdentityToolDelegates.add(delegate);
 }
 
+/** Base-prompt sections that teach tools a Run-as-me session does not have. */
+const IDENTITY_SESSION_ABSENT_SECTIONS = ["Visuals and the Canvas", "Facts Table", "Shared Knowledge Pipeline", "Workflows"];
+
+/** Stands in for the dropped sections, so the model neither offers nor promises them. */
+export const IDENTITY_SESSION_UNAVAILABLE_NOTE = `## Not available in this session
+
+Canvas, Workflows and facts are not available in this Run-as-me session. Do not offer, promise or plan to use them. Show results as Markdown tables or text in your reply, and keep state in the conversation. If the user asks for a canvas, a Workflow or facts, say plainly that this session cannot use them, and that a regular session can.`;
+
+/** A Run-as-me session's base instructions: the sections for absent tools removed, and one plain note in their place. */
+export function identitySessionBasePrompt(text: string): string {
+    const kept: string[] = [];
+    let skipping = false;
+    for (const line of text.split("\n")) {
+        const heading = /^## (.+?)\s*$/.exec(line);
+        if (heading) skipping = IDENTITY_SESSION_ABSENT_SECTIONS.includes(heading[1]);
+        else if (/^# /.test(line)) skipping = false;
+        if (!skipping) kept.push(line);
+    }
+    return `${kept.join("\n").trimEnd()}\n\n${IDENTITY_SESSION_UNAVAILABLE_NOTE}`;
+}
+
 export function isIdentitySessionToolAllowed(toolName: string | null | undefined): boolean {
     return typeof toolName === "string" && IDENTITY_SESSION_TOOL_ALLOWLIST.includes(toolName);
 }
