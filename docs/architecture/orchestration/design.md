@@ -523,7 +523,8 @@ exit logs it as a warning. Shells on a handle the manager no longer holds
 (invalidated or destroyed before the exit kill ran) are logged as a warning
 and not retried. At a worker shutdown, the shutdown's own kill tries the
 shells its list before the stop found, with the processes their handle kept
-since; a shell that list could not bind again keeps its earlier binding.
+since; a shell that list could not bind again keeps its earlier process
+identity, not its earlier scope.
 Not covered: a shell started just before the exit, a daemon whose shell had
 already ended, and a child that a kept process starts after the first kill,
 once that process dies. Ending the whole process tree on an exit belongs in

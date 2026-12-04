@@ -265,26 +265,25 @@ function lostRuntimeShellsLevel(shells: LostRuntimeShells): "info" | "warn" {
 }
 
 /**
- * Issue 385 (review C4-1, C5-1, C6-1): the shells a worker shutdown kills after its stop. Its own list (or, when that
- * failed, the shells listed earlier) decides which shells: a shell it did not list is not brought back, even when the
- * handle still keeps it. A listed shell whose task (pid and start) the handle keeps gains the processes below it that
- * the handle kept since (ListedShell.pending), for example from an exit heard during the stop. When the list could not
- * bind that shell again, it keeps the binding the handle verified earlier; a different binding is left as listed.
- * Nothing is bound here.
+ * Issue 385 (review C4-1, C5-1, C6-1, C7-1): the shells a worker shutdown kills after its stop. Its own list (or, when
+ * that failed, the shells listed earlier) decides which shells and scopes: a shell it did not list is not brought back,
+ * even when the handle still keeps it. A listed shell whose task (pid and start) the handle keeps gains the processes
+ * below it that the handle kept since (ListedShell.pending), for example from an exit heard during the stop, and, when
+ * the list could not bind it again, the process identity the handle verified earlier. Not the earlier scope: its leader
+ * is read again before a signal, but a leader that is gone counts as the scope still holding. Each kept process is read
+ * again by pid and exact start before it is signalled. Nothing is bound here.
  */
 function withKeptPending(listed: ReadonlyArray<ListedShell>, kept: ReadonlyArray<ListedShell>): ListedShell[] {
     const taskOf = (shell: ListedShell) => `${shell.pid}|${String(shell.startedAt)}`;
-    const keptBound = new Map<string, ListedShell & { identity: ProcessIdentity }>();
-    for (const shell of kept) if (shell.identity) keptBound.set(taskOf(shell), shell as ListedShell & { identity: ProcessIdentity });
+    const keptByTask = new Map(kept.map((shell) => [taskOf(shell), shell] as const));
     return listed.map((shell) => {
-        const earlier = keptBound.get(taskOf(shell));
+        const earlier = keptByTask.get(taskOf(shell));
         if (!earlier) return shell;
-        if (shell.identity && (shell.identity.pid !== earlier.identity.pid || shell.identity.start !== earlier.identity.start)) return shell;
-        const bound: ListedShell = shell.identity ? shell : { ...shell, identity: earlier.identity, scope: shell.scope ?? earlier.scope };
-        if (!earlier.pending?.length) return bound;
+        const identity = shell.identity ?? earlier.identity;
+        if (!earlier.pending?.length) return identity === shell.identity ? shell : { ...shell, identity };
         const pending = new Map<string, ProcessIdentity>();
-        for (const identity of [...(bound.pending ?? []), ...earlier.pending]) pending.set(`${identity.pid}:${identity.start}`, identity);
-        return { ...bound, pending: [...pending.values()] };
+        for (const entry of [...(shell.pending ?? []), ...earlier.pending]) pending.set(`${entry.pid}:${entry.start}`, entry);
+        return { ...shell, identity, pending: [...pending.values()] };
     });
 }
 
