@@ -2187,6 +2187,10 @@ function Runs({ runs, theme }) {
                 return React.createElement("span", { key: index, className: "ps-workflow-owner-mark", title: words, role: "img", "aria-label": words,
                     "data-workflow-owner": "true" }, React.createElement(WorkflowGlyph, { decorative: true }));
             }
+            if (run?.role === "identityPending") {
+                // A token request from this session or its tree waits for the owner's Allow.
+                return React.createElement("span", { key: index, className: "ps-identity-badge is-pending", style, title: "A tool call is waiting for you to Allow or Deny it." }, String(run.text || "").trim());
+            }
             if (run?.role === "identityBadge") {
                 // An identity ("Run as me") session, beside its title.
                 return React.createElement("span", { key: index, className: "ps-identity-badge", title: "Uses your sign-in. Private, no sharing." }, String(run.text || "").trim());
@@ -15632,6 +15636,9 @@ export function ModalLayer({ controller }) {
                 // One body (review D7): the message and Regenerate's options scroll together, never as two regions.
                 React.createElement("div", { className: "ps-modal-body ps-modal-stack" },
                     React.createElement("p", { id: messageId, style: { color: "#94a3b8", margin: 0 } }, modalState.confirm.message),
+                modalState.confirm.queueText
+                    ? React.createElement("p", { className: "ps-identity-queue", role: "status", style: { margin: 0, fontWeight: 600 } }, modalState.confirm.queueText)
+                    : null,
                 modalState.confirm.details?.length
                     ? React.createElement("dl", { className: "ps-modal-details", style: { margin: 0, display: "grid", gridTemplateColumns: "max-content 1fr", gap: "4px 12px" } },
                         ...modalState.confirm.details.flatMap((row) => {

@@ -282,6 +282,36 @@ export function portalRuntimeOptions(storageOptions, mode) {
     return { ...storageOptions, mode };
 }
 
+const PENDING_REQUEST_CONTEXT_FIELDS = Object.freeze([
+    "askingSessionTitle", "promptExcerpt", "toolName", "httpMethod", "httpPath", "resourceOrganization",
+    "parentSessionId", "parentSessionTitle",
+]);
+
+/** One item of the owner's approval queue: display fields only, never token material. */
+function pendingIdentityTokenRequest(row, resources, iso) {
+    const sessionId = String(row.sessionId);
+    const item = {
+        requestId: String(row.requestId),
+        sessionId,
+        sessionShortId: sessionId.slice(0, 8),
+        rootSessionId: String(row.rootSessionId),
+        rootSessionTitle: row.rootSessionTitle ?? null,
+        resource: String(row.resource),
+        scope: resources?.[row.resource]?.scope ?? null,
+        action: String(row.action ?? ""),
+        agent: String(row.agent ?? ""),
+        kind: row.kind === "renewal" ? "renewal" : "approval",
+        expiresAtUtc: iso(row.expiresAt),
+        expiresAt: row.expiresAt,
+    };
+    const context = row.context && typeof row.context === "object" ? row.context : {};
+    for (const field of PENDING_REQUEST_CONTEXT_FIELDS) {
+        const value = context[field];
+        if (typeof value === "string" && value.trim()) item[field] = value.slice(0, 500);
+    }
+    return item;
+}
+
 export class PortalRuntime {
     constructor({ store, mode, useManagedIdentity, cmsFactsDatabaseUrl, aadDbUser, workflowCommands } = {}) {
         // workflowCommands (Workflow): a person's workflow commands; unset, the management client's default (taken). Only a
@@ -693,7 +723,8 @@ export class PortalRuntime {
     }
 
     /**
-     * Identity sessions, owner-wide calls: the caller's connected sessions, or revoke them all. The owner is
+     * Identity sessions, owner-wide calls: the caller's pending approval requests, the caller's connected
+     * sessions, or revoke them all. The owner is
      * always the signed-in principal, never a parameter, so nobody (admins included) can list or revoke another
      * person's tokens through these routes.
      */
@@ -713,6 +744,10 @@ export class PortalRuntime {
             const resources = settings.resources ?? {};
             const now = typeof settings.now === "function" ? settings.now() : Date.now();
             const iso = (ms) => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null);
+            if (method === "listIdentityTokenRequests") {
+                const pending = await this.transport.listOwnerIdentityTokenRequests({ owner: ownerRef });
+                return { requests: (pending ?? []).map((row) => pendingIdentityTokenRequest(row, resources, iso)) };
+            }
             const rows = await this.transport.listOwnerIdentityTokens({ owner: ownerRef });
             return {
                 rows: (rows ?? []).map((row) => ({
@@ -2017,6 +2052,7 @@ export class PortalRuntime {
             case "revokeIdentityToken":
                 return this._identityTokenCall(method, safeParams, owner, authContext);
             case "listIdentityTokens":
+            case "listIdentityTokenRequests":
             case "revokeAllIdentityTokens":
                 return this._identityTokenOwnerCall(method, owner, authContext);
             case "renameSession":

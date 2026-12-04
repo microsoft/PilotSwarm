@@ -323,6 +323,14 @@ test("the approval event says which session, prompt and call it is for, with no 
     assert.ok(event.data.promptExcerpt.endsWith("…"));
     assert.equal(event.data.parentSessionId, TREE);
     assert.equal(event.data.parentSessionTitle, "Owner root");
+    // The request row keeps the same display context, so the owner's queue can show it from any page.
+    const [row] = [...ctx.store.requests.values()];
+    assert.deepEqual(row.context, {
+        toolName: "ado_rest", httpMethod: "GET", httpPath: "/org/_apis/connectionData", resourceOrganization: "org",
+        askingSessionTitle: "Work item helper", promptExcerpt: event.data.promptExcerpt,
+        parentSessionId: TREE, parentSessionTitle: "Owner root",
+    });
+    assert.equal(JSON.stringify(row).includes(CANARY), false);
     const dump = JSON.stringify(ctx.allEvents);
     assert.equal(dump.includes(CANARY), false);
     assert.equal(dump.includes("leak"), false);

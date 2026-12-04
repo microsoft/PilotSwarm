@@ -417,6 +417,11 @@ export class HttpApiTransport {
         return this.api.call("listIdentityTokens", {});
     }
 
+    /** Identity sessions: the caller's pending token approval requests, from every session they own. */
+    async listIdentityTokenRequests() {
+        return this.api.call("listIdentityTokenRequests", {});
+    }
+
     async revokeAllIdentityTokens() {
         return this.api.call("revokeAllIdentityTokens", {});
     }

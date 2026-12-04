@@ -4165,6 +4165,8 @@ function baseReducer(state, action) {
             if (section === "connected" && state.admin?.connectedSessions?.available !== true) return state;
             return { ...state, admin: { ...state.admin, section } };
         }
+        case "identityApprovals/queue":
+            return { ...state, identityApprovals: { ...state.identityApprovals, queue: Array.isArray(action.queue) ? action.queue : [] } };
         case "admin/connectedSessions":
             return { ...state, admin: { ...state.admin, connectedSessions: { ...state.admin?.connectedSessions, ...action.patch } } };
         case "motd/patch":

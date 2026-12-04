@@ -1536,6 +1536,11 @@ export class PilotSwarmManagementClient {
         return this._identityTokenStore().listOwnerCache(input.owner);
     }
 
+    /** Identity sessions: the owner's pending token requests from every tree they own (the approval queue). Never returns token material. */
+    async listOwnerIdentityTokenRequests(input: { owner: { provider: string; subject: string } }) {
+        return this._identityTokenStore().listOwnerPendingRequests(input.owner);
+    }
+
     /**
      * Identity sessions: drop the owner's cached tokens in one tree (rootSessionId) or in all of them (null).
      * Each tree that lost a row gets a new generation, so its pending requests and handoffs die too.

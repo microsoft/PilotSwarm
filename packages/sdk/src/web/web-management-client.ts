@@ -310,6 +310,10 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("listOwnerIdentityTokens", "use the listIdentityTokens operation; the portal binds it to the signed-in owner");
     }
 
+    listOwnerIdentityTokenRequests(): never {
+        throw webModeUnsupported("listOwnerIdentityTokenRequests", "use the listIdentityTokenRequests operation; the portal binds it to the signed-in owner");
+    }
+
     revokeIdentityTokens(): never {
         throw webModeUnsupported("revokeIdentityTokens", "use the revokeIdentityToken or revokeAllIdentityTokens operation");
     }

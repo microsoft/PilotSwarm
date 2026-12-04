@@ -12,7 +12,7 @@ const APPROVAL_FIELDS = [
     "requestId", "resource", "scope", "action", "agent", "kind", "expiresAt", "askingSessionId",
     // What the prompt shows about the request: the session, its latest prompt, the call and the parent session.
     "askingSessionTitle", "promptExcerpt", "toolName", "httpMethod", "httpPath", "resourceOrganization",
-    "parentSessionId", "parentSessionTitle",
+    "parentSessionId", "parentSessionTitle", "rootSessionId", "rootSessionTitle",
 ];
 
 /** The request fields the prompt shows; copied from the sanitized event. */
@@ -63,8 +63,8 @@ const shortSessionId = (id) => String(id).slice(0, 8);
 const sessionLabel = (title, id) => (title ? `${title} (${shortSessionId(id)})` : shortSessionId(id));
 
 /**
- * The prompt's detail rows: the asking session, the prompt that started it, the tool call, and the parent
- * session for a sub-agent. Each row is plain text; a session row also names the session to link to.
+ * The prompt's detail rows: the asking session, the prompt that started it, the tool call, the parent
+ * session for a sub-agent, and the root session when it is neither of those. Each row is plain text; a session row also names the session to link to.
  * `titleOf` looks a title up in the session list when the event has none.
  */
 export function identityTokenApprovalDetails(request, titleOf = () => "") {
@@ -86,7 +86,34 @@ export function identityTokenApprovalDetails(request, titleOf = () => "") {
         const title = oneLine(request.parentSessionTitle || titleOf(parentId) || "", 120);
         rows.push({ label: "Parent session", text: sessionLabel(title, parentId), sessionId: parentId });
     }
+    const rootId = String(request.rootSessionId || "");
+    if (rootId && rootId !== askingId && rootId !== parentId) {
+        const title = oneLine(request.rootSessionTitle || titleOf(rootId) || "", 120);
+        rows.push({ label: "Root session", text: sessionLabel(title, rootId), sessionId: rootId });
+    }
     return rows;
+}
+
+/**
+ * One item of the owner's approval queue as a prompt request, or null when it cannot be answered (no request
+ * ID, session or scope). Only the known display fields are kept, as plain strings.
+ */
+export function identityTokenQueueRequest(item) {
+    if (!item || typeof item !== "object") return null;
+    const requestId = typeof item.requestId === "string" ? item.requestId.trim() : "";
+    const sessionId = typeof item.sessionId === "string" ? item.sessionId.trim() : "";
+    const scope = typeof item.scope === "string" ? item.scope.trim() : "";
+    if (!requestId || !sessionId || !scope) return null;
+    const request = { sessionId, requestId, scope, askingSessionId: sessionId, kind: item.kind === "renewal" ? "renewal" : "approval" };
+    for (const field of ["resource", "action", "agent"]) {
+        if (typeof item[field] === "string" && item[field]) request[field] = item[field];
+    }
+    const expiresAt = Number(item.expiresAt);
+    if (Number.isFinite(expiresAt) && expiresAt > 0) request.expiresAt = expiresAt;
+    for (const field of IDENTITY_TOKEN_CONTEXT_FIELDS) {
+        if (typeof item[field] === "string" && item[field]) request[field] = item[field].slice(0, 500);
+    }
+    return request;
 }
 
 /**

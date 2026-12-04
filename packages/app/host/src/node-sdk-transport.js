@@ -1137,6 +1137,11 @@ export class NodeSdkTransport {
         return this.mgmt.listOwnerIdentityTokens(input);
     }
 
+    /** Identity sessions: the owner's pending token approval requests (no token material). */
+    async listOwnerIdentityTokenRequests(input) {
+        return this.mgmt.listOwnerIdentityTokenRequests(input);
+    }
+
     /** Identity sessions: drop the owner's cached tokens (one tree, or all). */
     async revokeIdentityTokens(input) {
         return this.mgmt.revokeIdentityTokens(input);

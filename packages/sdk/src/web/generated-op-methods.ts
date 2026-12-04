@@ -120,6 +120,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "listFeatureFlags",
     "listFeatureFlagUsers",
     "listGraphNamespaces",
+    "listIdentityTokenRequests",
     "listIdentityTokens",
     "listKnownUsers",
     "listModels",
@@ -1215,6 +1216,12 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Identity sessions: the caller's pending token approval requests from every session they own, including sub-agents and timer sessions, oldest first. Each names the session, its root and parent, the prompt excerpt and the tool call. Never returns token material.
+     * @remarks `GET /identity-sessions/token-requests` — access: `authed`
+     */
+    listIdentityTokenRequests(params?: Record<string, never>): Promise<any>;
+
+    /**
      * Identity sessions: the caller's connected sessions — each tree that holds the caller's cached token, with approval, expiry and last-use times. Never returns token material.
      * @remarks `GET /identity-sessions/tokens` — access: `authed`
      */
@@ -2231,6 +2238,7 @@ export function createManagementOps(
         listFeatureFlags: (params: Record<string, unknown> = {}) => callOp("listFeatureFlags", params),
         listFeatureFlagUsers: (params: Record<string, unknown> = {}) => callOp("listFeatureFlagUsers", params),
         listGraphNamespaces: (params: Record<string, unknown> = {}) => callOp("listGraphNamespaces", params),
+        listIdentityTokenRequests: (params: Record<string, unknown> = {}) => callOp("listIdentityTokenRequests", params),
         listIdentityTokens: (params: Record<string, unknown> = {}) => callOp("listIdentityTokens", params),
         listKnownUsers: (params: Record<string, unknown> = {}) => callOp("listKnownUsers", params),
         listModels: (params: Record<string, unknown> = {}) => callOp("listModels", params),
