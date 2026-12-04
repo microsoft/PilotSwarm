@@ -94,6 +94,71 @@ export interface IdentityAdoFetchInit {
     timeoutMs?: number;
     /** The caller's abort signal. Already aborted: nothing is sent. Aborted later: the request is cancelled. */
     signal?: AbortSignal;
+    /** Only for POST to wit/wiql: a JSON string `{"query": "SELECT ..."}`, at most 64 KiB. */
+    body?: string | null;
+}
+
+/** The one POST a Run-as-me session may send: a WIQL read query. */
+export const IDENTITY_WIQL_MAX_BODY_BYTES = 65_536;
+export const IDENTITY_WIQL_RATE_LIMIT = Object.freeze({ calls: 30, windowMs: 60_000 });
+const WIQL_PROJECT_MAX_CHARS = 64;
+const WIQL_TOP_MAX = 1000;
+const METHOD_OVERRIDE_HEADERS = ["x-http-method-override", "x-http-method", "x-method-override"];
+// Exactly one member, "query", whose value is a JSON string. No other key, no duplicate key, no other shape.
+const WIQL_BODY = /^\s*\{\s*"query"\s*:\s*("(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*")\s*\}\s*$/;
+
+function refuseUnsupported(detail: string): never {
+    throw new IdentityAdoError(IDENTITY_TOOL_NOT_SUPPORTED, `${detail}; nothing was sent.`);
+}
+
+function wiqlProjectSegment(segment: string): boolean {
+    let decoded: string;
+    try { decoded = decodeURIComponent(segment); } catch { return false; }
+    if (!decoded || decoded.length > WIQL_PROJECT_MAX_CHARS || decoded === "." || decoded === "..") return false;
+    if (/[\/\\\u0000-\u001f\u007f]/.test(decoded)) return false;
+    // One canonical encoding only, so the project ADO sees is the one that was checked.
+    return encodeURIComponent(decoded) === segment;
+}
+
+/**
+ * Validate a WIQL POST and return the body to send. Every check runs before the broker is asked for a token.
+ * The query text is never logged, never put in an error and never passed to the broker.
+ */
+function validatedWiqlBody(rawUrl: string, url: URL, segments: string[], headers: Headers, body: unknown): string {
+    const route = segments.length === 5 ? segments.slice(2) : segments.length === 6 ? segments.slice(3) : [];
+    if (route.join("/") !== "_apis/wit/wiql" || (segments.length === 6 && !wiqlProjectSegment(segments[2]))) {
+        refuseUnsupported("A Run-as-me session sends GET only, plus POST to an Azure DevOps WIQL query (_apis/wit/wiql)");
+    }
+    if (String(rawUrl) !== url.href || url.hash) refuseUnsupported("The WIQL query URL is not in its canonical form");
+    const seen = new Set<string>();
+    for (const [key, value] of url.searchParams) {
+        if (seen.has(key)) refuseUnsupported("A WIQL query parameter is repeated");
+        seen.add(key);
+        const ok = key === "api-version" ? value === "7.1"
+            : key === "$top" ? /^[1-9][0-9]{0,3}$/.test(value) && Number(value) <= WIQL_TOP_MAX
+            : key === "timePrecision" ? value === "true" || value === "false"
+            : false;
+        if (!ok) refuseUnsupported("Only api-version=7.1, $top (1 to 1000) and timePrecision are allowed on a WIQL query");
+    }
+    if (!seen.has("api-version")) refuseUnsupported("A WIQL query needs api-version=7.1");
+    if (!/^application\/json(\s*;\s*charset=utf-8)?$/i.test((headers.get("content-type") ?? "").trim())) {
+        refuseUnsupported("A WIQL query body must be application/json in UTF-8");
+    }
+    if (headers.has("content-encoding")) refuseUnsupported("A WIQL query body cannot be compressed");
+    if (typeof body !== "string" || Buffer.byteLength(body, "utf8") > IDENTITY_WIQL_MAX_BODY_BYTES) {
+        refuseUnsupported(`A WIQL query body must be a JSON string of at most ${IDENTITY_WIQL_MAX_BODY_BYTES} bytes`);
+    }
+    const match = WIQL_BODY.exec(body);
+    let query: unknown = null;
+    if (match) { try { query = JSON.parse(match[1]); } catch { query = null; } }
+    if (typeof query !== "string" || !/^\s*select\b/i.test(query)) {
+        refuseUnsupported("A WIQL query body must be exactly {\"query\": \"SELECT ...\"}");
+    }
+    const sent = JSON.stringify({ query });
+    if (Buffer.byteLength(sent, "utf8") > IDENTITY_WIQL_MAX_BODY_BYTES) {
+        refuseUnsupported(`A WIQL query body must be a JSON string of at most ${IDENTITY_WIQL_MAX_BODY_BYTES} bytes`);
+    }
+    return sent;
 }
 
 export const IDENTITY_TOOL_CONTEXT_SYMBOL = Symbol.for("pilotswarm.identityToolContext");
@@ -156,13 +221,24 @@ function invocationSessionId(invocation: any): string {
 
 /**
  * Build the per-invocation `adoFetch`. Order of checks, each failing closed before anything is sent:
- * URL (origin, pinned organization), method (GET only), caller abort, identity tree, token configuration,
- * broker token, deadline. Then exactly one request: no retry, no redirect, no other credential.
+ * URL (origin, pinned organization), method (GET, or POST to wit/wiql with a validated query), caller abort,
+ * WIQL rate, identity tree, token configuration, broker token, deadline. Then exactly one request: no retry, no
+ * redirect, no other credential.
  */
 export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invocation: any) => IdentityToolContext["adoFetch"] {
     const fetchImpl = options.fetch ?? globalThis.fetch;
     const env = options.env ?? process.env;
     const log = options.log ?? ((m: string) => console.warn(m));
+    const wiqlCalls = new Map<string, number[]>();
+    const takeWiqlSlot = (sessionId: string): boolean => {
+        const now = Date.now();
+        const recent = (wiqlCalls.get(sessionId) ?? []).filter((t) => now - t < IDENTITY_WIQL_RATE_LIMIT.windowMs);
+        if (recent.length >= IDENTITY_WIQL_RATE_LIMIT.calls) { wiqlCalls.set(sessionId, recent); return false; }
+        recent.push(now);
+        wiqlCalls.set(sessionId, recent);
+        if (wiqlCalls.size > 10_000) wiqlCalls.delete(wiqlCalls.keys().next().value as string);
+        return true;
+    };
     return (invocation: any) => async (rawUrl: string, init: IdentityAdoFetchInit = {}) => {
         const sessionId = invocationSessionId(invocation);
         let org: string;
@@ -179,11 +255,24 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
                 `In a Run-as-me session only ${IDENTITY_ADO_PROFILE.adoOrigin}/${org} can be called; nothing was sent.`);
         }
         const method = String(init.method ?? "GET").toUpperCase();
-        if (method !== "GET") {
-            throw new IdentityAdoError(IDENTITY_TOOL_NOT_SUPPORTED, `${method} is not supported in a Run-as-me session (GET only); nothing was sent.`);
+        let callerHeaders: Headers;
+        try { callerHeaders = new Headers(init.headers as any); } catch { refuseUnsupported("The request headers are not valid"); }
+        if (METHOD_OVERRIDE_HEADERS.some((name) => callerHeaders.has(name))) {
+            refuseUnsupported("A method override header is not supported in a Run-as-me session");
+        }
+        let body: string | undefined;
+        if (method === "GET") {
+            if (init.body !== undefined && init.body !== null) refuseUnsupported("A GET request cannot carry a body");
+        } else if (method === "POST") {
+            body = validatedWiqlBody(String(rawUrl), url, segments, callerHeaders, init.body);
+        } else {
+            refuseUnsupported(`${method} is not supported in a Run-as-me session (GET only, plus POST to a WIQL query)`);
         }
         if (init.signal?.aborted) {
             throw new IdentityAdoError(IDENTITY_ADO_REQUEST_FAILED, "The Azure DevOps request was cancelled; nothing was sent.");
+        }
+        if (body !== undefined && !takeWiqlSlot(sessionId)) {
+            refuseUnsupported(`Too many WIQL queries: at most ${IDENTITY_WIQL_RATE_LIMIT.calls} a minute in one session. Wait a minute, then ask again`);
         }
         const identity = sessionId ? await options.resolveIdentity(sessionId).catch(() => null) : null;
         if (!identity || identity.mode !== "user" || !identity.rootSessionId || !identity.provider || !identity.subject) {
@@ -215,8 +304,10 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
         if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
             throw new IdentityAdoError(IDENTITY_SIGNIN_EXPIRED, `Your Azure DevOps token has expired; nothing was sent. ${identityTokenNextStep(IDENTITY_SIGNIN_EXPIRED)}`);
         }
-        const headers = new Headers(init.headers as any);
+        // A WIQL POST gets headers built here only; a GET keeps the caller's harmless headers.
+        const headers = body !== undefined ? new Headers() : callerHeaders;
         for (const name of ["authorization", "cookie", "proxy-authorization", "x-tfs-fedauthredirect"]) headers.delete(name);
+        if (body !== undefined) headers.set("content-type", "application/json; charset=utf-8");
         if (!headers.has("accept")) headers.set("accept", "application/json");
         headers.set("authorization", `Bearer ${typeof token === "string" ? token : token.reveal()}`);
         // Ask ADO for a plain 401 instead of a sign-in redirect when it rejects the token.
@@ -257,7 +348,9 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
         }
         let res: Response;
         try {
-            res = await fetchImpl(url.toString(), { method: "GET", headers, signal: controller.signal, redirect: "error" });
+            res = await fetchImpl(url.toString(), body !== undefined
+                ? { method: "POST", headers, body, signal: controller.signal, redirect: "error" }
+                : { method: "GET", headers, signal: controller.signal, redirect: "error" });
         } catch {
             throw new IdentityAdoError(IDENTITY_ADO_REQUEST_FAILED, "The Azure DevOps request did not complete.");
         } finally {
