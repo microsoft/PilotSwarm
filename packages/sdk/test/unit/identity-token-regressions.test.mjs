@@ -218,9 +218,16 @@ async function brokerWith(store, onRequest, extra = {}) {
     const { createIdentityTokenBroker } = await load("identity-token-broker");
     const { resolveIdentityTokenResources } = await load("identity-token-resources");
     const events = [];
+    const answered = new Set();
     const broker = createIdentityTokenBroker({
         store, keyProvider: createFixtureKeyProvider(), resources: resolveIdentityTokenResources({}),
-        recordEvent: async (sessionId, ev) => { events.push(ev); await onRequest(ev.data); },
+        // A sub-agent's request is also recorded on the tree root; the owner answers each request once.
+        recordEvent: async (sessionId, ev) => {
+            events.push(ev);
+            if (answered.has(ev.data.requestId)) return;
+            answered.add(ev.data.requestId);
+            await onRequest(ev.data);
+        },
         pollMs: 2, approvalTimeoutMs: 400, env: fixtureKeyProviderEnv(), ...extra,
     });
     return { broker, events };
