@@ -9,17 +9,16 @@ export const IDENTITY_TOKEN_APPROVAL_EVENT = "identity.token_approval_requested"
 export const IDENTITY_TOKEN_APPROVAL_WINDOW_MS = 2 * 60 * 1000;
 
 const APPROVAL_FIELDS = [
-    "requestId", "resource", "scope", "action", "agent", "kind", "expiresAt", "askingSessionId",
-    // What the prompt shows about the request: the session, its latest prompt, the call and the parent session.
-    "askingSessionTitle", "promptExcerpt", "toolName", "httpMethod", "httpPath", "resourceOrganization",
-    "parentSessionId", "parentSessionTitle", "rootSessionId", "rootSessionTitle",
+    "requestId", "resource", "scope", "action", "agent", "kind", "expiresAt", "askingSessionId", "rootSessionId",
+    // The tool call the prompt shows. Never a title or prompt text: the title is read live when the prompt renders.
+    "toolName", "httpMethod", "httpRoute", "resourceOrganization", "resourceProject",
 ];
 
-/** The request fields the prompt shows; copied from the sanitized event. */
-export const IDENTITY_TOKEN_CONTEXT_FIELDS = APPROVAL_FIELDS.slice(8);
+/** The request fields the prompt shows about the tool call; copied from the sanitized event. */
+export const IDENTITY_TOKEN_CONTEXT_FIELDS = APPROVAL_FIELDS.slice(9);
 
 export const IDENTITY_TOKEN_APPROVAL_TITLE = "Allow as you?";
-const PROMPT_EXCERPT_LIMIT = 160;
+const SESSION_TITLE_LIMIT = 80;
 
 const SERVICE_LABELS = { ado: "Azure DevOps" };
 
@@ -55,43 +54,34 @@ export function identityTokenApprovalMessage(data) {
         + "Your sign-in gives a short-lived token for this session only.";
 }
 
-const oneLine = (value, max) => {
-    const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+// Direction overrides, isolates and marks, zero-width characters, and C0/C1 controls.
+const UNSAFE_DISPLAY_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
+/** Plain display text: unsafe characters become spaces, whitespace collapses, and long text is clipped. */
+export function identityTokenDisplayText(value, max) {
+    const text = typeof value === "string" ? value.replace(UNSAFE_DISPLAY_CHARS, " ").replace(/\s+/g, " ").trim() : "";
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-};
-const shortSessionId = (id) => String(id).slice(0, 8);
-const sessionLabel = (title, id) => (title ? `${title} (${shortSessionId(id)})` : shortSessionId(id));
+}
 
 /**
- * The prompt's detail rows: the asking session, the prompt that started it, the tool call, the parent
- * session for a sub-agent, and the root session when it is neither of those. Each row is plain text; a session row also names the session to link to.
- * `titleOf` looks a title up in the session list when the event has none.
+ * The prompt's detail rows, exactly three: the calling session's ID (it may be a sub-agent or a timer
+ * session), that session's title, and the tool call as a route template. `title` is read live from the
+ * session store when the prompt renders; requests and events never carry it. Each row is plain text.
  */
-export function identityTokenApprovalDetails(request, titleOf = () => "") {
-    const rows = [];
-    const askingId = String(request.askingSessionId || request.sessionId || "");
-    if (askingId) {
-        const title = oneLine(request.askingSessionTitle || titleOf(askingId) || "", 120);
-        rows.push({ label: "Session", text: sessionLabel(title, askingId), sessionId: askingId });
-    }
-    const excerpt = oneLine(request.promptExcerpt, PROMPT_EXCERPT_LIMIT);
-    if (excerpt) rows.push({ label: "Prompt that started it", text: excerpt });
-    const call = [request.toolName, request.httpMethod, request.httpPath].map((part) => oneLine(part, 200)).filter(Boolean).join(" ");
-    if (call) {
-        const org = oneLine(request.resourceOrganization, 100);
-        rows.push({ label: "Tool call", text: org ? `${call} (${org})` : call });
-    }
-    const parentId = String(request.parentSessionId || "");
-    if (parentId && parentId !== askingId) {
-        const title = oneLine(request.parentSessionTitle || titleOf(parentId) || "", 120);
-        rows.push({ label: "Parent session", text: sessionLabel(title, parentId), sessionId: parentId });
-    }
-    const rootId = String(request.rootSessionId || "");
-    if (rootId && rootId !== askingId && rootId !== parentId) {
-        const title = oneLine(request.rootSessionTitle || titleOf(rootId) || "", 120);
-        rows.push({ label: "Root session", text: sessionLabel(title, rootId), sessionId: rootId });
-    }
-    return rows;
+export function identityTokenApprovalDetails(request, title = "") {
+    const sessionId = identityTokenDisplayText(String(request?.askingSessionId || request?.sessionId || ""), 120);
+    const where = [request?.resourceOrganization, request?.resourceProject].map((part) => identityTokenDisplayText(part, 64)).filter(Boolean).join("/");
+    const call = [
+        identityTokenDisplayText(request?.toolName, 64),
+        identityTokenDisplayText(request?.httpMethod, 10),
+        where,
+        identityTokenDisplayText(request?.httpRoute, 200),
+    ].filter(Boolean).join(" ");
+    return [
+        { label: "Session ID", text: sessionId || "unknown", ...(sessionId ? { sessionId } : {}) },
+        { label: "Session title", text: identityTokenDisplayText(title, SESSION_TITLE_LIMIT) || "(untitled)" },
+        { label: "Tool call", text: call || "unknown" },
+    ];
 }
 
 /**
@@ -105,7 +95,7 @@ export function identityTokenQueueRequest(item) {
     const scope = typeof item.scope === "string" ? item.scope.trim() : "";
     if (!requestId || !sessionId || !scope) return null;
     const request = { sessionId, requestId, scope, askingSessionId: sessionId, kind: item.kind === "renewal" ? "renewal" : "approval" };
-    for (const field of ["resource", "action", "agent"]) {
+    for (const field of ["resource", "action", "agent", "rootSessionId"]) {
         if (typeof item[field] === "string" && item[field]) request[field] = item[field];
     }
     const expiresAt = Number(item.expiresAt);

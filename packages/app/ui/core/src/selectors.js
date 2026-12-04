@@ -38,6 +38,7 @@ import {
     getContextHeaderBadge,
 } from "./context-usage.js";
 import { canonicalSystemTitle } from "./system-titles.js";
+import { identityTokenApprovalDetails } from "./identity-token-prompt.js";
 import { runAsMeForSelection } from "./identity-ui.js";
 import { isWorkflowSession, WORKFLOW_SESSION_GLYPH } from "./workflow-sessions.js";
 import { isWorkflowChild, sessionGrowsWorkflows, WORKFLOW_OWNER_MARK_TITLE, workflowHighlightedSessionId, workflowNodeSessionTitle, workflowRowTitle, workflowStateOf,
@@ -10550,6 +10551,15 @@ export function selectThemePickerModal(state, maxWidth = 80) {
     };
 }
 
+/** The asking session's title, read from the session list when the prompt renders; never from the request. */
+function identityTokenLiveTitle(state, modal) {
+    const request = modal.identityTokenRequest;
+    const sessionId = request.askingSessionId || request.sessionId;
+    const listed = sessionId ? state.sessions?.byId?.[sessionId] : null;
+    if (listed) return typeof listed.title === "string" ? listed.title : "";
+    return typeof modal.identityTokenSessionTitle === "string" ? modal.identityTokenSessionTitle : "";
+}
+
 export function selectConfirmModal(state) {
     const modal = state.ui.modal;
     if (!modal || modal.type !== "confirm") return null;
@@ -10557,7 +10567,9 @@ export function selectConfirmModal(state) {
         title: modal.title || "Confirm",
         message: modal.message || "Are you sure?",
         confirmLabel: modal.confirmLabel || "Confirm",
-        details: Array.isArray(modal.identityTokenDetails) ? modal.identityTokenDetails : [],
+        details: modal.action === "identityTokenApproval" && modal.identityTokenRequest
+            ? identityTokenApprovalDetails(modal.identityTokenRequest, identityTokenLiveTitle(state, modal))
+            : [],
         queueText: modal.identityTokenQueue?.total > 1
             ? `Request ${modal.identityTokenQueue.position} of ${modal.identityTokenQueue.total} waiting for you`
             : null,

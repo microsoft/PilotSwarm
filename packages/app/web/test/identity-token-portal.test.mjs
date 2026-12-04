@@ -372,25 +372,31 @@ const PENDING_ROWS = [
     {
         owner: ALICE, requestId: "q-child", sessionId: "cron2-child", rootSessionId: "cron2", rootSessionTitle: "Hourly check",
         resource: "ado", action: "Read Azure DevOps as you (ado_rest POST)", agent: "helper", kind: "approval", expiresAt: NOW + 60_000,
-        context: { askingSessionTitle: "Query helper", parentSessionId: "cron2", parentSessionTitle: "Hourly check", toolName: "ado_rest", httpMethod: "POST", httpPath: "/org/_apis/wit/wiql" },
+        context: {
+            askingSessionTitle: "Query helper", parentSessionId: "cron2", parentSessionTitle: "Hourly check", promptExcerpt: "List my bugs",
+            toolName: "ado_rest", httpMethod: "POST", httpPath: "/org/Secret/_apis/wit/wiql", httpRoute: "/{organization}/{project}/_apis/wit/wiql",
+            resourceOrganization: "org", resourceProject: "Secret",
+        },
     },
     { owner: BOB, requestId: "q-bob", sessionId: "bobroot", rootSessionId: "bobroot", rootSessionTitle: "Bob", resource: "ado", action: "x", agent: "generic", kind: "approval", expiresAt: NOW + 60_000, context: {} },
 ];
 
-test("PT-18 the owner's approval queue lists pending requests from any of their trees, including a child of an unselected root", async () => {
+test("PT-18 the owner's approval queue lists pending requests from any of their trees, including a child of an unselected root, with the tool call only", async () => {
     const { runtime, pendingLists } = fixture({ pendingRows: PENDING_ROWS });
     const res = await runtime.call("listIdentityTokenRequests", {}, as(ALICE));
     assert.deepEqual(pendingLists, [ALICE]);
     assert.deepEqual(res.requests.map((r) => r.requestId), ["q-root", "q-child"]);
     const child = res.requests.find((r) => r.requestId === "q-child");
     assert.deepEqual(child, {
-        requestId: "q-child", sessionId: "cron2-child", sessionShortId: "cron2-ch", rootSessionId: "cron2", rootSessionTitle: "Hourly check",
+        requestId: "q-child", sessionId: "cron2-child", sessionShortId: "cron2-ch", rootSessionId: "cron2",
         resource: "ado", scope: ADO_SCOPE, action: "Read Azure DevOps as you (ado_rest POST)", agent: "helper", kind: "approval",
         expiresAtUtc: new Date(NOW + 60_000).toISOString(), expiresAt: NOW + 60_000,
-        askingSessionTitle: "Query helper", parentSessionId: "cron2", parentSessionTitle: "Hourly check",
-        toolName: "ado_rest", httpMethod: "POST", httpPath: "/org/_apis/wit/wiql",
+        toolName: "ado_rest", httpMethod: "POST", httpRoute: "/{organization}/{project}/_apis/wit/wiql",
+        resourceOrganization: "org", resourceProject: "Secret",
     });
     assert.doesNotMatch(JSON.stringify(res), /envelope|bearer|"token"/i);
+    // Titles are read live by the page; prompt text and raw paths are never served.
+    assert.doesNotMatch(JSON.stringify(res), /Title|promptExcerpt|Nightly digest|Hourly check|Query helper|List my bugs|httpPath|\/org\/Secret/);
 });
 
 test("PT-19 the approval queue is owner-scoped and refused when identity sessions are off", async () => {
