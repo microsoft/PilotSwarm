@@ -33,10 +33,12 @@ export interface IdentityTokenRequestRow {
     context?: IdentityTokenRequestContext;
 }
 
-/** The fields an approval prompt may show. Never a token, a body or a header. */
+/**
+ * The tool call an approval is for, as a route template. Never a token, a body, a header, a raw path, a session
+ * title or prompt text; a stored row with older fields has them dropped on read.
+ */
 export const IDENTITY_TOKEN_REQUEST_CONTEXT_FIELDS = [
-    "askingSessionTitle", "promptExcerpt", "toolName", "httpMethod", "httpPath", "resourceOrganization",
-    "parentSessionId", "parentSessionTitle",
+    "toolName", "httpMethod", "httpRoute", "resourceOrganization", "resourceProject",
 ] as const;
 export type IdentityTokenRequestContext = Partial<Record<(typeof IDENTITY_TOKEN_REQUEST_CONTEXT_FIELDS)[number], string>>;
 const CONTEXT_VALUE_LIMIT = 500;
@@ -57,7 +59,6 @@ export interface IdentityTokenPendingRow {
     requestId: string;
     sessionId: string;
     rootSessionId: string;
-    rootSessionTitle: string | null;
     resource: string;
     action: string;
     agent: string;
@@ -317,7 +318,7 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
         async listOwnerPendingRequests(ownerIn, nowMs = Date.now()) {
             const owner = requireOwner(ownerIn);
             const { rows } = await query(
-                `SELECT r.request_id, r.session_id, r.root_session_id, root.title AS root_title, r.resource, r.action, r.agent,
+                `SELECT r.request_id, r.session_id, r.root_session_id, r.resource, r.action, r.agent,
                         r.kind, r.context, ${MS("r.expires_at")} AS expires_ms
                    FROM ${s}.identity_token_requests r
                    JOIN ${s}.sessions root ON root.session_id = r.root_session_id AND root.deleted_at IS NULL
@@ -331,7 +332,6 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
                 requestId: String(r.request_id),
                 sessionId: String(r.session_id),
                 rootSessionId: String(r.root_session_id),
-                rootSessionTitle: r.root_title == null ? null : String(r.root_title),
                 resource: String(r.resource),
                 action: String(r.action ?? ""),
                 agent: String(r.agent ?? ""),

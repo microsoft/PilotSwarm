@@ -402,7 +402,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         expect(await store.getCache(theirs, "ado", OTHER)).not.toBeNull();
     });
 
-    it("TS12 the owner's pending requests across every tree: live, current-generation and own rows only, with their display context", async () => {
+    it("TS12 the owner's pending requests across every tree: live, current-generation and own rows only, with the tool call only (no title, no prompt text)", async () => {
         const rootA = sid("ts12-a");
         const childA = sid("ts12-a-child");
         const rootB = sid("ts12-b");
@@ -423,7 +423,8 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         const fromChild = await make(rootA, childA, {
             context: {
                 askingSessionTitle: "Helper", promptExcerpt: "List my items", toolName: "ado_rest", httpMethod: "GET",
-                httpPath: "/org/_apis/connectionData", resourceOrganization: "org", parentSessionId: rootA, parentSessionTitle: "Nightly digest",
+                httpRoute: "/{organization}/{project}/_apis/wit/wiql", httpPath: "/org/Secret/_apis/wit/wiql", resourceOrganization: "org", resourceProject: "Secret",
+                parentSessionId: rootA, parentSessionTitle: "Nightly digest", rootSessionTitle: "Nightly digest",
                 authorization: `Bearer ${CANARY}`, httpPathTooLong: "x".repeat(5000),
             },
         });
@@ -437,12 +438,18 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         expect(mine.map((r) => r.requestId).sort()).toEqual([fromChild, fromRootB].sort());
         const child = mine.find((r) => r.requestId === fromChild);
         expect(child).toMatchObject({
-            sessionId: childA, rootSessionId: rootA, rootSessionTitle: "Nightly digest", resource: "ado", action: "read", agent: "generic", kind: "approval",
+            sessionId: childA, rootSessionId: rootA, resource: "ado", action: "read", agent: "generic", kind: "approval",
         });
         expect(child.context).toEqual({
-            askingSessionTitle: "Helper", promptExcerpt: "List my items", toolName: "ado_rest", httpMethod: "GET",
-            httpPath: "/org/_apis/connectionData", resourceOrganization: "org", parentSessionId: rootA, parentSessionTitle: "Nightly digest",
+            toolName: "ado_rest", httpMethod: "GET", httpRoute: "/{organization}/{project}/_apis/wit/wiql", resourceOrganization: "org", resourceProject: "Secret",
         });
+        // Neither the stored row nor the list keeps a title or prompt text.
+        expect(child).not.toHaveProperty("rootSessionTitle");
+        const stored = await pool.query(`SELECT context::text AS c FROM "${SCHEMA}".identity_token_requests WHERE request_id = $1`, [fromChild]);
+        for (const needle of ["Helper", "List my items", "Nightly digest", "/org/Secret", "Title", "promptExcerpt"]) {
+            expect(stored.rows[0].c).not.toContain(needle);
+            expect(JSON.stringify(mine)).not.toContain(needle);
+        }
         expect(Number.isFinite(child.expiresAt)).toBe(true);
         expect(JSON.stringify(mine)).not.toContain(CANARY);
         expect((await store.listOwnerPendingRequests(OTHER)).map((r) => r.rootSessionId)).toContain(theirs);

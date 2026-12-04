@@ -88,26 +88,63 @@ export interface IdentityTokenRequest {
     resourceKey: string;
     action?: string;
     agent?: string;
-    /** The tool call the token is for, shown in the approval prompt. Only these four fields are kept. */
+    /** The tool call the token is for. Only its route template and names are kept, never the raw path. */
     call?: IdentityTokenCall;
 }
 
 export interface IdentityTokenCall {
     toolName?: string;
     httpMethod?: string;
+    /** Input only: reduced to a route template before anything is stored or posted. */
     httpPath?: string;
     resourceOrganization?: string;
 }
 
-/** What the approval prompt shows about a session. Read from the session catalog, never from the model. */
-export interface IdentityTokenSessionDescription {
-    title?: string | null;
-    parentSessionId?: string | null;
-    promptExcerpt?: string | null;
-}
+/** Fixed Azure DevOps API words a route template keeps after `_apis`. Every other segment becomes a placeholder. */
+const ADO_ROUTE_WORDS = new Set([
+    "_apis", "approvals", "artifacts", "attachments", "branches", "build", "builds", "changes", "classificationnodes",
+    "comments", "commits", "connectiondata", "core", "definitions", "diffs", "distributedtask", "fields", "git", "graph",
+    "identities", "items", "iterations", "labels", "logs", "me", "pipelines", "policy", "profile", "profiles", "projects",
+    "pullrequests", "pushes", "queries", "refs", "release", "releases", "repositories", "revisions", "reviewers", "runs",
+    "search", "stats", "statuses", "tags", "teams", "teamsettings", "test", "threads", "timeline", "updates", "users",
+    "wiql", "wit", "work", "workitems", "workitemsbatch", "workitemtypes",
+]);
+const ROUTE_NAME = /^[A-Za-z0-9_.-]{1,100}$/;
+const PROJECT_NAME = /^[\p{L}\p{N} _.-]{1,64}$/u;
+const ROUTE_ID = /^(?:\d{1,20}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
-/** The prompt excerpt length in the approval event. */
-export const IDENTITY_TOKEN_PROMPT_EXCERPT_LIMIT = 160;
+/**
+ * A request path as a route template: `/org/proj/_apis/wit/workitems/123?x` becomes
+ * `/{organization}/{project}/_apis/wit/workitems/{id}`. Query and fragment are dropped, fixed API words are kept,
+ * and every user value is a placeholder. The organization and a plain project name are returned on their own.
+ */
+export function identityTokenRouteTemplate(path: unknown): { route: string; organization?: string; project?: string } {
+    const raw = typeof path === "string" ? path.split(/[?#]/)[0] : "";
+    const segments = raw.split("/").filter(Boolean).slice(0, 32);
+    const apis = segments.findIndex((segment) => segment.toLowerCase() === "_apis");
+    const prefixEnd = apis < 0 ? segments.length : apis;
+    const out: { route: string; organization?: string; project?: string } = { route: "" };
+    const parts = segments.map((segment, index) => {
+        if (index < prefixEnd) {
+            if (index === 0) {
+                if (ROUTE_NAME.test(segment)) out.organization = segment;
+                return "{organization}";
+            }
+            if (index === 1) {
+                let decoded = "";
+                try { decoded = decodeURIComponent(segment); } catch { decoded = ""; }
+                if (PROJECT_NAME.test(decoded) && decoded.trim()) out.project = decoded;
+                return "{project}";
+            }
+            if (index === 2) return "{team}";
+            return "{value}";
+        }
+        if (ADO_ROUTE_WORDS.has(segment.toLowerCase())) return segment;
+        return ROUTE_ID.test(segment) ? "{id}" : "{value}";
+    });
+    out.route = parts.length ? `/${parts.join("/")}` : "";
+    return out;
+}
 
 export interface IdentityTokenBroker {
     getToken(request: IdentityTokenRequest): Promise<{ token: IdentitySecret; expiresAt: number }>;
@@ -126,8 +163,6 @@ export interface IdentityTokenBrokerOptions {
     approvalTimeoutMs?: number;
     /** The settings the complete token configuration is checked against on every call (default: process.env). */
     env?: Record<string, string | undefined>;
-    /** Session title, parent and latest prompt for the approval prompt. Best effort: a failure leaves them out. */
-    describeSession?: (sessionId: string) => Promise<IdentityTokenSessionDescription | null | undefined>;
 }
 
 interface PendingRequest {
@@ -146,24 +181,22 @@ function clip(text: unknown, max: number): string {
     return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
-/** One line of plain text: control characters dropped, whitespace collapsed, clipped. */
-function oneLine(text: unknown, max: number): string {
-    const value = typeof text === "string" ? text.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ") : "";
-    return clip(value, max);
-}
-
-/** The call fields the prompt may show: a method word, a path without query or fragment, plain names. */
+/**
+ * The tool call fields an approval may carry: the tool name, the method word, the route template, the organization
+ * and a plain project name. No query, body, header, session title or prompt text.
+ */
 function approvalCallFields(call: IdentityTokenCall | undefined): Record<string, string> {
     const out: Record<string, string> = {};
     if (!call || typeof call !== "object") return out;
-    const toolName = oneLine(call.toolName, 64);
-    if (/^[A-Za-z0-9_.-]+$/.test(toolName)) out.toolName = toolName;
-    const method = oneLine(call.httpMethod, 10).toUpperCase();
-    if (/^[A-Z]+$/.test(method)) out.httpMethod = method;
-    const path = oneLine(String(call.httpPath ?? "").split(/[?#]/)[0], 200);
-    if (path.startsWith("/")) out.httpPath = path;
-    const org = oneLine(call.resourceOrganization, 100);
-    if (/^[A-Za-z0-9_.-]+$/.test(org)) out.resourceOrganization = org;
+    const toolName = typeof call.toolName === "string" ? call.toolName.trim() : "";
+    if (/^[A-Za-z0-9_.-]{1,64}$/.test(toolName)) out.toolName = toolName;
+    const method = typeof call.httpMethod === "string" ? call.httpMethod.trim().toUpperCase() : "";
+    if (/^[A-Z]{1,10}$/.test(method)) out.httpMethod = method;
+    const template = identityTokenRouteTemplate(call.httpPath);
+    if (template.route) out.httpRoute = template.route.slice(0, 400);
+    const org = typeof call.resourceOrganization === "string" ? call.resourceOrganization.trim() : "";
+    if (ROUTE_NAME.test(org)) out.resourceOrganization = org;
+    if (template.project) out.resourceProject = template.project;
     return out;
 }
 
@@ -244,35 +277,12 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         return { token: identitySecret(token), expiresAt: tokenExpiresAt };
     }
 
-    async function describe(sessionId: string): Promise<IdentityTokenSessionDescription | null> {
-        if (!options.describeSession || !sessionId) return null;
-        try { return (await options.describeSession(sessionId)) ?? null; } catch { return null; }
-    }
-
-    /** The asking session's title and latest prompt, and its parent's title, for the approval prompt. */
-    async function approvalSessionFields(sessionId: string): Promise<Record<string, string>> {
-        const out: Record<string, string> = {};
-        const asking = await describe(sessionId);
-        if (!asking) return out;
-        const title = oneLine(asking.title, 120);
-        if (title) out.askingSessionTitle = title;
-        const excerpt = oneLine(asking.promptExcerpt, IDENTITY_TOKEN_PROMPT_EXCERPT_LIMIT);
-        if (excerpt) out.promptExcerpt = excerpt;
-        const parentId = typeof asking.parentSessionId === "string" ? asking.parentSessionId.trim() : "";
-        if (parentId && /^[A-Za-z0-9-]{1,64}$/.test(parentId)) {
-            out.parentSessionId = parentId;
-            const parentTitle = oneLine((await describe(parentId))?.title, 120);
-            if (parentTitle) out.parentSessionTitle = parentTitle;
-        }
-        return out;
-    }
-
     async function requestToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, scope: string, kind: "approval" | "renewal"): Promise<PendingRequest> {
         const requestId = crypto.randomUUID();
         const action = clip(req.action, 200) || "use this resource";
         const agent = clip(req.agent, 100) || "agent";
         const expiresAt = Math.trunc(now()) + approvalTimeoutMs;
-        const context = { ...approvalCallFields(req.call), ...(await approvalSessionFields(req.sessionId)) };
+        const context = approvalCallFields(req.call);
         const created = await store.createRequest({
             requestId, sessionId: req.sessionId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
             action, agent, kind, expiresAt, context,
@@ -282,7 +292,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             eventType: IDENTITY_TOKEN_APPROVAL_EVENT,
             data: {
                 requestId, resource: req.resourceKey, scope, action, agent, kind, expiresAt, askingSessionId: req.sessionId,
-                ...context,
+                rootSessionId: req.rootSessionId, ...context,
             },
         };
         await recordEvent(req.sessionId, event);

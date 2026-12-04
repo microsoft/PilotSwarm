@@ -20,7 +20,7 @@ const SCOPE = "499b84ac-1321-427f-aa17-267ca6975798/vso.code";
 const ALICE = { provider: "entra", subject: "oid-alice", displayName: "Alice" };
 const NOW = Date.now();
 
-function makeController({ acquire, submit, sessions: seed, pending } = {}) {
+function makeController({ acquire, submit, sessions: seed, pending, remote = {} } = {}) {
     const calls = { acquire: [], submit: [], deny: [], list: 0 };
     const sessions = seed ?? [
         { sessionId: "ida", title: "Mine", status: "running", identityMode: "user", rootSessionId: "ida" },
@@ -29,7 +29,7 @@ function makeController({ acquire, submit, sessions: seed, pending } = {}) {
     ];
     const transport = {
         listSessions: async () => sessions,
-        getSession: async (id) => sessions.find((s) => s.sessionId === id) || null,
+        getSession: async (id) => sessions.find((s) => s.sessionId === id) || remote[id] || null,
         subscribeSession: () => () => {},
         getSessionEvents: async () => [],
         acquireIdentityToken: async (opts) => {
@@ -216,13 +216,19 @@ test("TP-09 Provider and portal error text never reaches the status line; only f
     }
 });
 
-test("TP-11 the prompt shows the session, the prompt that started it, the tool call and the parent session; never a body, header or token", async () => {
+// Security F1 (owner decision): the pop-up shows exactly the calling session's ID, that session's title, read
+// live from the session list when the pop-up renders, and the tool call as a route template. No prompt text.
+const detailsOf = (store) => Object.fromEntries(selectConfirmModal(store.getState()).details.map((d) => [d.label, d]));
+const BIDI = "\u202e\u2066\u200f\u0007";
+
+test("TP-11 the pop-up shows exactly the calling session ID, its live title and the tool call; event text is ignored", async () => {
     const { controller, store } = makeController();
     controller.mergeSessionEvent("ida", approvalEvent({
         requestId: "r-ctx", askingSessionId: "idc",
-        askingSessionTitle: "Child helper", promptExcerpt: "List my work items",
-        toolName: "ado_rest", httpMethod: "GET", httpPath: "/contoso/_apis/connectionData", resourceOrganization: "contoso",
-        parentSessionId: "ida", parentSessionTitle: "Mine",
+        askingSessionTitle: "Stale event title", promptExcerpt: "List my work items",
+        toolName: "ado_rest", httpMethod: "POST", httpRoute: "/{organization}/{project}/_apis/wit/wiql",
+        resourceOrganization: "contoso", resourceProject: "Fabrikam",
+        parentSessionId: "ida", parentSessionTitle: "Mine", rootSessionTitle: "Mine",
         body: CANARY, authorization: `Bearer ${CANARY}`, headers: { authorization: CANARY },
     }));
     await settle();
@@ -230,42 +236,49 @@ test("TP-11 the prompt shows the session, the prompt that started it, the tool c
     assert.equal(modal?.action, "identityTokenApproval");
     assert.equal(modal.title, "Allow as you?");
     assert.match(String(modal.message), /^This session needs your sign-in for the next tool call\./);
-    const details = Object.fromEntries(modal.identityTokenDetails.map((d) => [d.label, d]));
-    assert.deepEqual(Object.keys(details), ["Session", "Prompt that started it", "Tool call", "Parent session"]);
-    assert.equal(details.Session.text, "Child helper (idc)");
-    assert.equal(details.Session.sessionId, "idc");
-    assert.equal(details["Prompt that started it"].text, "List my work items");
-    assert.equal(details["Tool call"].text, "ado_rest GET /contoso/_apis/connectionData (contoso)");
-    assert.equal(details["Parent session"].text, "Mine (ida)");
-    assert.equal(details["Parent session"].sessionId, "ida");
+    const details = detailsOf(store);
+    assert.deepEqual(Object.keys(details), ["Session ID", "Session title", "Tool call"]);
+    assert.equal(details["Session ID"].text, "idc");
+    assert.equal(details["Session ID"].sessionId, "idc");
+    assert.equal(details["Session title"].text, "Child", "the title comes from the session list, not the event");
+    assert.equal(details["Tool call"].text, "ado_rest POST contoso/Fabrikam /{organization}/{project}/_apis/wit/wiql");
+    const dump = JSON.stringify(store.getState(), (k, v) => (v instanceof Map ? [...v.entries()] : v));
+    for (const needle of ["List my work items", "Stale event title", "parentSessionTitle", "promptExcerpt"]) {
+        assert.ok(!dump.includes(needle), `UI state keeps ${needle}`);
+    }
     noCanary(store);
 });
 
-test("TP-12 a root session's prompt has no parent section, and missing details are left out", async () => {
+test("TP-12 the title is read live when the pop-up renders: a rename shows at once, and direction and control characters are stripped", async () => {
     const { controller, store } = makeController();
-    controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-root", askingSessionId: "ida", toolName: "ado_rest", httpMethod: "GET", httpPath: "/contoso/_apis/wit/wiql" }));
+    controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-root", askingSessionId: "ida", toolName: "ado_rest", httpMethod: "GET", httpRoute: "/{organization}/_apis/connectionData", resourceOrganization: "contoso" }));
     await settle();
-    const labels = modalOf(store).identityTokenDetails.map((d) => d.label);
-    assert.deepEqual(labels, ["Session", "Tool call"]);
-    assert.equal(modalOf(store).identityTokenDetails[0].text, "Mine (ida)", "the title falls back to the session list");
+    assert.equal(detailsOf(store)["Session title"].text, "Mine");
+    store.dispatch({ type: "sessions/merged", session: { sessionId: "ida", title: `Pay${BIDI}roll   ${"x".repeat(200)}`, status: "running", identityMode: "user", rootSessionId: "ida" } });
+    const title = detailsOf(store)["Session title"].text;
+    assert.ok(title.startsWith("Pay roll x"), `renamed, cleaned title: ${title}`);
+    assert.ok(!/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(title), "no direction or control characters");
+    assert.ok(title.length <= 80 && title.endsWith("…"), "clipped");
+    assert.equal(detailsOf(store)["Tool call"].text, "ado_rest GET contoso /{organization}/_apis/connectionData");
 });
 
 // The owner-wide approval queue: the portal lists every pending request of the signed-in owner, so the
 // prompt appears whichever session is selected, or none. Sessions "cron1" and "cron2" are not in the list.
 const queued = (over = {}) => ({
-    requestId: "q-1", sessionId: "cron1", sessionShortId: "cron1", rootSessionId: "cron1", rootSessionTitle: "Nightly digest",
+    requestId: "q-1", sessionId: "cron1", sessionShortId: "cron1", rootSessionId: "cron1",
     resource: "ado", scope: SCOPE, action: "Read Azure DevOps as you (ado_rest GET)", agent: "generic", kind: "approval",
     expiresAt: NOW + 90_000, expiresAtUtc: new Date(NOW + 90_000).toISOString(),
-    askingSessionTitle: "Nightly digest", promptExcerpt: "Summarize my work items", toolName: "ado_rest", httpMethod: "GET", httpPath: "/org/_apis/connectionData",
+    toolName: "ado_rest", httpMethod: "GET", httpRoute: "/{organization}/_apis/connectionData", resourceOrganization: "org",
     ...over,
 });
 const childOfUnselectedRoot = () => queued({
-    requestId: "q-2", sessionId: "cron2-child", sessionShortId: "cron2-ch", rootSessionId: "cron2", rootSessionTitle: "Hourly check",
-    askingSessionTitle: "Query helper", parentSessionId: "cron2", parentSessionTitle: "Hourly check", httpMethod: "POST", httpPath: "/org/_apis/wit/wiql",
+    requestId: "q-2", sessionId: "cron2-child", sessionShortId: "cron2-ch", rootSessionId: "cron2",
+    httpMethod: "POST", httpRoute: "/{organization}/{project}/_apis/wit/wiql", resourceProject: "Fabrikam",
 });
+const REMOTE = { cron1: { sessionId: "cron1", title: "Nightly digest" }, "cron2-child": { sessionId: "cron2-child", title: "Query\u202e helper" } };
 
-test("TP-13 a request from an unselected root that is not in the session list opens the prompt; Allow answers that session", async () => {
-    const { controller, store, calls } = makeController({ pending: [queued()] });
+test("TP-13 a request from an unselected root that is not in the session list opens the prompt with the title read from the server; Allow answers that session", async () => {
+    const { controller, store, calls } = makeController({ pending: [queued({ askingSessionTitle: "Event title", promptExcerpt: "Summarize my work items" })], remote: REMOTE });
     store.dispatch({ type: "sessions/selected", sessionId: "m1" });
     assert.equal(store.getState().sessions.activeSessionId, "m1", "a managed session is selected, not the asking one");
     await controller.refreshIdentityTokenRequests();
@@ -273,10 +286,11 @@ test("TP-13 a request from an unselected root that is not in the session list op
     const modal = modalOf(store);
     assert.equal(modal?.action, "identityTokenApproval");
     assert.equal(modal.requestId, "q-1");
-    const details = Object.fromEntries(modal.identityTokenDetails.map((d) => [d.label, d]));
-    assert.equal(details.Session.text, "Nightly digest (cron1)");
-    assert.equal(details.Session.sessionId, "cron1");
-    assert.equal(details["Prompt that started it"].text, "Summarize my work items");
+    const details = detailsOf(store);
+    assert.deepEqual(Object.keys(details), ["Session ID", "Session title", "Tool call"]);
+    assert.equal(details["Session ID"].text, "cron1");
+    assert.equal(details["Session title"].text, "Nightly digest");
+    assert.ok(!JSON.stringify(store.getState()).includes("Summarize my work items"), "no prompt text in UI state");
     await controller.confirmModal();
     await settle();
     assert.deepEqual(calls.acquire, [{ scope: SCOPE, interactive: true }]);
@@ -284,17 +298,15 @@ test("TP-13 a request from an unselected root that is not in the session list op
     noCanary(store);
 });
 
-test("TP-14 a request from a child of an unselected root names the child, its parent and its root", async () => {
-    const { controller, store } = makeController({ pending: [{ ...childOfUnselectedRoot(), parentSessionId: "cron2-mid", parentSessionTitle: "Planner" }] });
+test("TP-14 a request from a child of an unselected root names the child itself: its ID, live title and tool call", async () => {
+    const { controller, store } = makeController({ pending: [{ ...childOfUnselectedRoot(), parentSessionId: "cron2-mid", parentSessionTitle: "Planner" }], remote: REMOTE });
     await controller.refreshIdentityTokenRequests();
     await settle();
-    const details = Object.fromEntries(modalOf(store).identityTokenDetails.map((d) => [d.label, d]));
-    assert.deepEqual(Object.keys(details), ["Session", "Prompt that started it", "Tool call", "Parent session", "Root session"]);
-    assert.equal(details.Session.text, "Query helper (cron2-ch)");
-    assert.equal(details["Tool call"].text, "ado_rest POST /org/_apis/wit/wiql");
-    assert.equal(details["Parent session"].text, "Planner (cron2-mi)");
-    assert.equal(details["Root session"].text, "Hourly check (cron2)");
-    assert.equal(details["Root session"].sessionId, "cron2");
+    const details = detailsOf(store);
+    assert.deepEqual(Object.keys(details), ["Session ID", "Session title", "Tool call"]);
+    assert.equal(details["Session ID"].text, "cron2-child");
+    assert.equal(details["Session title"].text, "Query helper");
+    assert.equal(details["Tool call"].text, "ado_rest POST org/Fabrikam /{organization}/{project}/_apis/wit/wiql");
 });
 
 test("TP-15 several pending requests stack in one queue: the prompt says 1 of 2, and answering one shows the next", async () => {
@@ -357,7 +369,7 @@ test("TP-17 the queue waits behind another dialog, drops expired and answered-el
 });
 
 test("TP-18 a session waiting for the owner's approval, and its root, show a badge in the session list until it is answered", async () => {
-    const { controller, store } = makeController({ pending: [queued({ requestId: "q-b", sessionId: "idc", rootSessionId: "ida", rootSessionTitle: "Mine" })] });
+    const { controller, store } = makeController({ pending: [queued({ requestId: "q-b", sessionId: "idc", rootSessionId: "ida" })] });
     const badged = () => selectSessionRows(store.getState())
         .filter((row) => (row.titleRuns || row.runs || []).some((run) => run.role === "identityPending"))
         .map((row) => row.sessionId).sort();

@@ -17,7 +17,7 @@ import { parseAgentSourceLink } from "./repo-links.js";
 import { importPackageFilesFromLink, readImportedPackageName } from "./repo-import.js";
 import { randomUuid } from "./random-id.js";
 import {
-    IDENTITY_TOKEN_APPROVAL_EVENT, IDENTITY_TOKEN_APPROVAL_TITLE, IDENTITY_TOKEN_APPROVAL_WINDOW_MS, IDENTITY_TOKEN_CONTEXT_FIELDS, identityTokenApprovalDetails,
+    IDENTITY_TOKEN_APPROVAL_EVENT, IDENTITY_TOKEN_APPROVAL_TITLE, IDENTITY_TOKEN_APPROVAL_WINDOW_MS, IDENTITY_TOKEN_CONTEXT_FIELDS,
     identityTokenApprovalFresh, identityTokenApprovalMessage, identityTokenQueueRequest, identityTokenServiceLabel, identityTokenSignInFailure, identityTokenRefusalText, sanitizeIdentityTokenApprovalEvent,
 } from "./identity-token-prompt.js";
 import { MOTD_REFRESH_MS, canReadMotd, motdPrincipal, duplicateMotdDraft, motdDraftWindow, createMotdDraft, motdLocalParts, isMotdMessage, motdRequestId } from "./motd.js";
@@ -8626,6 +8626,7 @@ export class PilotSwarmUiController {
         this._markIdentityTokenSeen(requestId, Number(data.expiresAt));
         const request = { sessionId, requestId, scope: String(data.scope), resource: data.resource, action: data.action, agent: data.agent };
         if (data.askingSessionId) request.askingSessionId = String(data.askingSessionId);
+        if (data.rootSessionId) request.rootSessionId = String(data.rootSessionId);
         const expiresAt = Number(data.expiresAt);
         if (Number.isFinite(expiresAt) && expiresAt > 0) request.expiresAt = expiresAt;
         for (const field of IDENTITY_TOKEN_CONTEXT_FIELDS) {
@@ -8749,13 +8750,28 @@ export class PilotSwarmUiController {
             confirmLabel: "Allow",
             cancelLabel: "Deny",
             message: identityTokenApprovalMessage(request),
-            identityTokenDetails: identityTokenApprovalDetails(request, (id) => state.sessions.byId?.[id]?.title || ""),
             sessionId: request.sessionId,
             requestId: request.requestId,
             identityTokenRequest: request,
             identityTokenQueue,
             previousFocus: state.ui.modal?.previousFocus ?? state.ui.focusRegion,
         } });
+        const sessionId = request.askingSessionId || request.sessionId;
+        if (sessionId && !state.sessions.byId?.[sessionId]) void this._loadIdentityTokenSessionTitle(request.requestId, sessionId);
+    }
+
+    /** The asking session is not in the list: read its title from the server and show it if the prompt is still open. */
+    async _loadIdentityTokenSessionTitle(requestId, sessionId) {
+        let title = "";
+        try {
+            const session = await this.transport.getSession?.(sessionId);
+            title = typeof session?.title === "string" ? session.title : "";
+        } catch {
+            return;
+        }
+        const modal = this.getState().ui.modal;
+        if (!title || modal?.action !== "identityTokenApproval" || modal.requestId !== requestId) return;
+        this.dispatch({ type: "ui/modal", modal: { ...modal, identityTokenSessionTitle: title } });
     }
 
     async _renewIdentityTokenSilently(request) {

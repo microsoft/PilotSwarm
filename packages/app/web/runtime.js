@@ -282,9 +282,9 @@ export function portalRuntimeOptions(storageOptions, mode) {
     return { ...storageOptions, mode };
 }
 
+// The tool call only. Titles are read live by the page; prompt text and raw paths are never served.
 const PENDING_REQUEST_CONTEXT_FIELDS = Object.freeze([
-    "askingSessionTitle", "promptExcerpt", "toolName", "httpMethod", "httpPath", "resourceOrganization",
-    "parentSessionId", "parentSessionTitle",
+    "toolName", "httpMethod", "httpRoute", "resourceOrganization", "resourceProject",
 ]);
 
 /** One item of the owner's approval queue: display fields only, never token material. */
@@ -295,7 +295,6 @@ function pendingIdentityTokenRequest(row, resources, iso) {
         sessionId,
         sessionShortId: sessionId.slice(0, 8),
         rootSessionId: String(row.rootSessionId),
-        rootSessionTitle: row.rootSessionTitle ?? null,
         resource: String(row.resource),
         scope: resources?.[row.resource]?.scope ?? null,
         action: String(row.action ?? ""),

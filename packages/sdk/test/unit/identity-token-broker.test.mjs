@@ -292,58 +292,54 @@ test("no token reaches logs or events on any path", async () => {
     assert.equal(seen.join("\n").includes(CANARY), false, "no canary in console output");
 });
 
-test("the approval event says which session, prompt and call it is for, with no body, header or token", async () => {
-    const long = `Please list   my\nwork items ${"x".repeat(300)}`;
-    const sessions = {
-        "child-1": { title: "Work item helper", parentSessionId: TREE, promptExcerpt: long },
-        [TREE]: { title: "Owner root", parentSessionId: null, promptExcerpt: "root prompt" },
-    };
-    const ctx = await setup({
-        options: {
-            approvalTimeoutMs: 3_000,
-            describeSession: async (id) => sessions[id] ?? null,
-        },
-    });
+// Security F1 (owner decision): the approval event and the request row carry the tool call as a route
+// template only. No prompt text, no session title, no query, body or header, and user path values become placeholders.
+test("F1 the approval event and request row carry no prompt text and no session title", async () => {
+    const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
     const req = {
         ...REQ,
+        sessionId: "child-1",
         call: {
             toolName: "ado_rest", httpMethod: "get", httpPath: "/org/_apis/connectionData?token=leak#frag",
             resourceOrganization: "org", authorization: `Bearer ${CANARY}`, body: CANARY,
+            promptExcerpt: "Please list my work items", askingSessionTitle: "Work item helper", parentSessionTitle: "Owner root",
         },
     };
     await assert.rejects(() => ctx.broker.getToken(req), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
     const [event] = ctx.events;
-    assert.equal(event.data.toolName, "ado_rest");
+    assert.deepEqual(Object.keys(event.data).sort(), [
+        "action", "agent", "askingSessionId", "expiresAt", "httpMethod", "httpRoute", "kind", "requestId", "resource",
+        "resourceOrganization", "rootSessionId", "scope", "toolName",
+    ]);
+    assert.equal(event.data.httpRoute, "/{organization}/_apis/connectionData");
     assert.equal(event.data.httpMethod, "GET");
-    assert.equal(event.data.httpPath, "/org/_apis/connectionData", "no query string or fragment");
-    assert.equal(event.data.resourceOrganization, "org");
-    assert.equal(event.data.askingSessionTitle, "Work item helper");
-    assert.equal(event.data.promptExcerpt.length, 160);
-    assert.ok(event.data.promptExcerpt.startsWith("Please list my work items x"), "whitespace collapsed");
-    assert.ok(event.data.promptExcerpt.endsWith("…"));
-    assert.equal(event.data.parentSessionId, TREE);
-    assert.equal(event.data.parentSessionTitle, "Owner root");
-    // The request row keeps the same display context, so the owner's queue can show it from any page.
     const [row] = [...ctx.store.requests.values()];
-    assert.deepEqual(row.context, {
-        toolName: "ado_rest", httpMethod: "GET", httpPath: "/org/_apis/connectionData", resourceOrganization: "org",
-        askingSessionTitle: "Work item helper", promptExcerpt: event.data.promptExcerpt,
-        parentSessionId: TREE, parentSessionTitle: "Owner root",
-    });
-    assert.equal(JSON.stringify(row).includes(CANARY), false);
-    const dump = JSON.stringify(ctx.allEvents);
-    assert.equal(dump.includes(CANARY), false);
-    assert.equal(dump.includes("leak"), false);
-    assert.equal(dump.includes("authorization"), false);
+    assert.deepEqual(row.context, { toolName: "ado_rest", httpMethod: "GET", httpRoute: "/{organization}/_apis/connectionData", resourceOrganization: "org" });
+    const dump = JSON.stringify([ctx.allEvents, [...ctx.store.requests.values()]]);
+    for (const needle of [CANARY, "leak", "authorization", "Please list", "Work item helper", "Owner root", "promptExcerpt", "Title"]) {
+        assert.equal(dump.includes(needle), false, `persisted ${needle}`);
+    }
 });
 
-test("the approval event is still posted when the session details cannot be read", async () => {
-    const ctx = await setup({
-        options: { approvalTimeoutMs: 3_000, describeSession: async () => { throw new Error(`db down ${CANARY}`); } },
-    });
-    await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
-    assert.equal(ctx.events.length, 1);
-    assert.equal(ctx.events[0].data.askingSessionTitle, undefined);
-    assert.equal(ctx.events[0].data.parentSessionId, undefined);
-    assert.equal(JSON.stringify(ctx.allEvents).includes(CANARY), false);
+test("F1 user path values become placeholders; only fixed API words, the organization and a plain project name are kept", async () => {
+    const { identityTokenRouteTemplate } = await loadBroker();
+    const cases = [
+        ["/org/Fabrikam%20Web/_apis/wit/workitems/123", { route: "/{organization}/{project}/_apis/wit/workitems/{id}", organization: "org", project: "Fabrikam Web" }],
+        ["/org/proj/_apis/wit/wiql", { route: "/{organization}/{project}/_apis/wit/wiql", organization: "org", project: "proj" }],
+        ["/org/proj/team-a/_apis/work/teamsettings/iterations", { route: "/{organization}/{project}/{team}/_apis/work/teamsettings/iterations", organization: "org", project: "proj" }],
+        ["/org/proj/_apis/git/repositories/secret-repo/items", { route: "/{organization}/{project}/_apis/git/repositories/{value}/items", organization: "org", project: "proj" }],
+        ["/org/_apis/git/repositories/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/pullrequests/42/threads", { route: "/{organization}/_apis/git/repositories/{id}/pullrequests/{id}/threads", organization: "org" }],
+        ["/org/_apis/wit/queries/My%20Queries/Ship%20it%20%E2%80%AE", { route: "/{organization}/_apis/wit/queries/{value}/{value}", organization: "org" }],
+        ["/org/Proj%E2%80%AEevil/_apis/projects", { route: "/{organization}/{project}/_apis/projects", organization: "org" }],
+        ["/org/proj/notapi/stuff", { route: "/{organization}/{project}/{team}/{value}", organization: "org", project: "proj" }],
+    ];
+    for (const [path, expected] of cases) {
+        assert.deepEqual(identityTokenRouteTemplate(path), expected, path);
+    }
+    const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
+    await assert.rejects(() => ctx.broker.getToken({ ...REQ, call: { toolName: "ado_rest", httpMethod: "POST", httpPath: "/org/Secret%20Project/_apis/wit/workitems/987654", resourceOrganization: "org" } }));
+    assert.equal(ctx.events[0].data.httpRoute, "/{organization}/{project}/_apis/wit/workitems/{id}");
+    assert.equal(ctx.events[0].data.resourceProject, "Secret Project");
+    assert.equal(JSON.stringify(ctx.allEvents).includes("987654"), false, "the work item number is not persisted");
 });
+
