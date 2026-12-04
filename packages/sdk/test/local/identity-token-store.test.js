@@ -240,9 +240,10 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         const broker = createIdentityTokenBroker({
             store, keyProvider, resources: resolveIdentityTokenResources({}), env: fixtureKeyProviderEnv(),
             recordEvent: async (sessionId, event) => {
-                events.push(event);
+                events.push({ sessionId, ...event });
                 await catalog.recordEvents(sessionId, [event]);
-                // The portal answers the request it just saw (steps 4–10).
+                // The portal answers the request in the root view, where the owner sees it (steps 4–10).
+                if (sessionId !== tree) return;
                 const request = await store.getRequest(event.data.requestId);
                 const tokenExpiresAt = Date.now() + 3_600_000;
                 const envelope = await sealFor(request, tokenExpiresAt);
@@ -254,11 +255,12 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         expect(String(token)).toBe("[REDACTED]");
         expect(JSON.stringify({ token })).not.toContain(CANARY);
         expect(token.reveal()).toBe(CANARY);
-        expect(events.map((e) => e.eventType)).toEqual(["identity.token_approval_requested"]);
+        expect(events.map((e) => e.eventType)).toEqual(["identity.token_approval_requested", "identity.token_approval_requested"]);
+        expect(events.map((e) => e.sessionId)).toEqual([child, tree]);
         expect(JSON.stringify(events)).not.toContain(CANARY);
         // Second call hits the cache: no new event.
         expect((await broker.getToken({ sessionId: child, rootSessionId: tree, owner: OWNER, resourceKey: "ado", action: "read repo", agent: "generic" })).token.reveal()).toBe(CANARY);
-        expect(events.length).toBe(1);
+        expect(events.length).toBe(2);
 
         expect(await schemaContains(CANARY)).toEqual([]);
         expect(await schemaContains(Buffer.from(CANARY).toString("base64"))).toEqual([]);

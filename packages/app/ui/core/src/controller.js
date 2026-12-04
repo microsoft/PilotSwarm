@@ -8556,6 +8556,7 @@ export class PilotSwarmUiController {
         if (!identityTokenApprovalFresh(event)) return;
         this._identityTokenSeen.add(requestId);
         const request = { sessionId, requestId, scope: String(data.scope), resource: data.resource, action: data.action, agent: data.agent };
+        if (data.askingSessionId) request.askingSessionId = String(data.askingSessionId);
         if (data.kind === "renewal") {
             void this._renewIdentityTokenSilently(request);
             return;

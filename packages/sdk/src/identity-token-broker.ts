@@ -210,10 +210,13 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             action, agent, kind, expiresAt,
         });
         const generation = Number.isSafeInteger((created as any)?.generation) ? (created as any).generation : 0;
-        await recordEvent(req.sessionId, {
+        const event = {
             eventType: IDENTITY_TOKEN_APPROVAL_EVENT,
-            data: { requestId, resource: req.resourceKey, scope, action, agent, kind, expiresAt },
-        });
+            data: { requestId, resource: req.resourceKey, scope, action, agent, kind, expiresAt, askingSessionId: req.sessionId },
+        };
+        await recordEvent(req.sessionId, event);
+        // The owner watches the tree root; a sub-agent's request would otherwise never be shown there.
+        if (req.rootSessionId !== req.sessionId) await recordEvent(req.rootSessionId, event);
         return { requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner, action, expiresAt, generation, kind };
     }
 
