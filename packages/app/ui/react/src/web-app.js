@@ -16727,11 +16727,11 @@ function ConnectedSessionsPane({ controller, mobile = false }) {
     const busy = Boolean(state?.busy);
     const text = CONNECTED_SESSIONS_TEXT;
     const confirmRevoke = (row) => {
-        if (window.confirm(`Revoke your token for "${row.title}" (${row.shortId})? Its next ${row.service} call asks you to Allow again.`))
+        if (window.confirm(`Revoke your approval for "${row.title}" (${row.shortId})? Its next ${row.service} call asks you to Allow again.`))
             void controller.revokeConnectedSession(row.sessionId);
     };
     const confirmRevokeAll = () => {
-        if (window.confirm("Revoke your token for every connected session? Each one asks you to Allow again before it acts as you."))
+        if (window.confirm("Revoke your approval for every connected session? Each one asks you to Allow again before it acts as you."))
             void controller.revokeAllConnectedSessions();
     };
     const openLink = (row) => React.createElement("a", { href: buildSessionLinkUrl(row.sessionId) || undefined,
@@ -16748,6 +16748,13 @@ function ConnectedSessionsPane({ controller, mobile = false }) {
                 : null),
         React.createElement("p", { className: "ps-admin-console__hint" }, text.intro),
         state?.error ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" }, state.error) : null,
+        state?.revoke?.state
+            ? React.createElement("p", { className: "ps-admin-console__hint", role: "status" },
+                state.revoke.state === "revoked" ? text.revoked : text.revoking)
+            : null,
+        state?.revoke?.auditFailed
+            ? React.createElement("div", { className: "ps-admin-console__error", role: "alert" }, text.auditFailed)
+            : null,
         rows.length === 0
             ? React.createElement("p", { className: "ps-admin-console__hint" }, state?.loading && !state?.fetchedAt ? "Loading…" : text.empty)
             : mobile
@@ -16755,22 +16762,22 @@ function ConnectedSessionsPane({ controller, mobile = false }) {
                     React.createElement("details", { key: row.sessionId, className: "ps-admin-worker-card", open: true },
                         React.createElement("summary", null, React.createElement("strong", null, row.title), React.createElement("span", null, row.shortId)),
                         React.createElement("dl", null,
-                            [["Service", row.service], ["Approved", row.approvedAt], ["Token expires", row.expires], ["Last used", row.lastUsedAt]]
+                            [["Service", row.service], ["Last approved", row.lastApprovedAt], ["Token expires", row.expires], ["Last served", row.lastServedAt]]
                                 .map(([label, value]) => React.createElement(React.Fragment, { key: label },
                                     React.createElement("dt", null, label), React.createElement("dd", null, value)))),
                         React.createElement("div", { className: "ps-connected-sessions__actions" }, openLink(row), revokeButton(row)))))
                 : React.createElement("div", { className: "ps-admin-workers__scroll" },
                     React.createElement("table", { className: "ps-admin-workers__table" },
                         React.createElement("thead", null, React.createElement("tr", null,
-                            ["Session", "Service", "Approved", "Token expires", "Last used", ""]
+                            ["Session", "Service", "Last approved", "Token expires", "Last served", ""]
                                 .map((label, i) => React.createElement("th", { key: i }, label)))),
                         React.createElement("tbody", null, rows.map((row) => React.createElement("tr", { key: row.sessionId },
                             React.createElement("td", null, row.title, " ",
                                 React.createElement("span", { className: "ps-admin-workers__id" }, row.shortId), " ", openLink(row)),
                             React.createElement("td", null, row.service),
-                            React.createElement("td", null, row.approvedAt),
+                            React.createElement("td", null, row.lastApprovedAt),
                             React.createElement("td", null, row.expires),
-                            React.createElement("td", null, row.lastUsedAt),
+                            React.createElement("td", null, row.lastServedAt),
                             React.createElement("td", null, revokeButton(row))))))),
         React.createElement("p", { className: "ps-admin-console__hint" }, text.note));
 }

@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import { NodeSdkTransport } from "pilotswarm/host";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, identitySessionsEnabled } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
@@ -374,9 +373,12 @@ export class PortalRuntime {
 
     // ── Authorization (security model) ──────────────────────────────────
 
+    /** Write one audit event. Never rejects; resolves to "recorded", "failed" or "unavailable". */
     _recordAudit(entry) {
-        if (typeof this.transport.recordAuthzAudit !== "function") return;
-        this.transport.recordAuthzAudit(entry).catch(() => {});
+        if (typeof this.transport.recordAuthzAudit !== "function") return Promise.resolve("unavailable");
+        return Promise.resolve()
+            .then(() => this.transport.recordAuthzAudit(entry))
+            .then(() => "recorded", () => "failed");
     }
 
     _resourceAdmin(isAdmin, snapshot = null) {
@@ -706,24 +708,39 @@ export class PortalRuntime {
         return config;
     }
 
-    /** One audit event per revoke; its id goes back to the caller. Times, scope and counts only — no token material. */
-    _identityTokenRevoked(authContext, { scope, sessionId, resource, revokedRows }) {
-        const auditEventId = crypto.randomUUID();
-        this._recordAudit({
+    /**
+     * After the revoke marker: one awaited audit event, then the background sweep. The answer says whether the
+     * audit write succeeded ("recorded" / "failed" / "unavailable"); it carries no audit id, since an id is not
+     * proof that a record was stored. The revoke stands either way. Scope only — no token material.
+     */
+    async _identityTokenRevoked(authContext, owner, { scope, sessionId, resource }) {
+        const outcome = await this._recordAudit({
             actor: this._auditActor(authContext),
             action: "identity_token_revoked",
             sessionId,
             target: resource,
             decision: "allow",
             reason: null,
-            details: { eventId: auditEventId, scope, resource, revokedRows },
+            details: { scope, resource },
         });
-        return { revoked: true, revokedRows, sessionId, resource, auditEventId };
+        const audit = ["recorded", "failed"].includes(outcome) ? outcome : "unavailable";
+        this._sweepRevokedIdentityTokens(owner);
+        return { revoked: true, state: "revoking", sessionId, resource, audit };
+    }
+
+    /** The idempotent background sweep after a revoke; a failure is retried by the next status read or revoke. */
+    _sweepRevokedIdentityTokens(owner) {
+        if (typeof this.transport.sweepRevokedIdentityTokens !== "function") return;
+        setImmediate(() => {
+            Promise.resolve()
+                .then(() => this.transport.sweepRevokedIdentityTokens({ owner }))
+                .catch(() => {});
+        });
     }
 
     /**
      * Identity sessions, owner-wide calls: the caller's pending approval requests, the caller's connected
-     * sessions, or revoke them all. The owner is
+     * sessions, revoke them all, or the progress of the last revoke. The owner is
      * always the signed-in principal, never a parameter, so nobody (admins included) can list or revoke another
      * person's tokens through these routes.
      */
@@ -735,8 +752,17 @@ export class PortalRuntime {
             if (!owner) throw notFoundError();
             const ownerRef = { provider: owner.provider, subject: owner.subject };
             if (method === "revokeAllIdentityTokens") {
-                const { revokedRows } = await this.transport.revokeIdentityTokens({ owner: ownerRef, rootSessionId: null });
-                return this._identityTokenRevoked(authContext, { scope: "all", sessionId: null, resource: null, revokedRows });
+                await this.transport.revokeIdentityTokens({ owner: ownerRef, rootSessionId: null });
+                return this._identityTokenRevoked(authContext, ownerRef, { scope: "all", sessionId: null, resource: null });
+            }
+            if (method === "getIdentityTokenRevokeStatus") {
+                // Reading the status also finishes a sweep that a restart or an error interrupted.
+                if (typeof this.transport.sweepRevokedIdentityTokens === "function") {
+                    try { await this.transport.sweepRevokedIdentityTokens({ owner: ownerRef }); } catch { /* reported as still revoking */ }
+                }
+                const status = await this.transport.getIdentityTokenRevokeStatus({ owner: ownerRef });
+                const state = ["none", "revoking", "revoked"].includes(status?.state) ? status.state : "none";
+                return { state };
             }
             let settings = {};
             try { settings = this._identityTokenSettings() ?? {}; } catch { settings = {}; }
@@ -763,10 +789,10 @@ export class PortalRuntime {
                     sessionShortId: String(row.rootSessionId).slice(0, 8),
                     sessionTitle: row.title ?? null,
                     resourceOrganization: resources?.[row.resource]?.organization ?? null,
-                    approvedAtUtc: iso(row.approvedAt),
+                    lastApprovedAtUtc: iso(row.lastApprovedAt),
                     accessTokenExpiresAtUtc: iso(row.expiresAt),
                     accessTokenRemainingSeconds: Number.isFinite(row.expiresAt) ? Math.max(0, Math.floor((row.expiresAt - now) / 1000)) : null,
-                    lastUseAtUtc: iso(row.lastUsedAt),
+                    lastServedAtUtc: iso(row.lastServedAt),
                     consentExpiresAtUtc: null,
                     consentRemainingSeconds: null,
                     revocationScope: "session-tree",
@@ -794,15 +820,12 @@ export class PortalRuntime {
         const ownerRef = { provider: identityOwner.provider, subject: identityOwner.subject };
 
         if (method === "revokeIdentityToken") {
-            const resource = String(params.resource ?? "").trim();
-            if (!resource) {
-                // No resource: every resource this owner approved for this tree.
-                const { revokedRows } = await this.transport.revokeIdentityTokens({ owner: ownerRef, rootSessionId: tree });
-                return this._identityTokenRevoked(authContext, { scope: "session-tree", sessionId: tree, resource: null, revokedRows });
-            }
-            getIdentityTokenResource(this._identityTokenSettings().resources, resource);
-            const revoked = await this.transport.revokeIdentityTokenCache({ rootSessionId: tree, resource, owner: ownerRef });
-            return this._identityTokenRevoked(authContext, { scope: "session-tree", sessionId: tree, resource, revokedRows: revoked === true ? 1 : 0 });
+            // The marker is per tree: it stops every resource of the tree at once, cached or pending. A named
+            // resource is checked and becomes the audit target.
+            const resource = String(params.resource ?? "").trim() || null;
+            if (resource) getIdentityTokenResource(this._identityTokenSettings().resources, resource);
+            await this.transport.revokeIdentityTokens({ owner: ownerRef, rootSessionId: tree });
+            return this._identityTokenRevoked(authContext, ownerRef, { scope: "session-tree", sessionId: tree, resource });
         }
 
         if (method === "submitIdentityToken") this._assertIdentityTokenPortalConfig();
@@ -2061,6 +2084,7 @@ export class PortalRuntime {
             case "listIdentityTokens":
             case "listIdentityTokenRequests":
             case "revokeAllIdentityTokens":
+            case "getIdentityTokenRevokeStatus":
                 return this._identityTokenOwnerCall(method, owner, authContext);
             case "renameSession":
                 // The caller's own view of the agent catalog: another user's

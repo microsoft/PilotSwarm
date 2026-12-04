@@ -77,13 +77,16 @@ const identityOf = (id) => {
         : { mode: "managed", provider: null, subject: null, rootSessionId: s.root };
 };
 
-function fixture({ requests = {}, cacheRows = [], pendingRows = [] } = {}) {
+function fixture({ requests = {}, cacheRows = [], pendingRows = [], auditFails = false } = {}) {
     const handoffs = [];
     const pendingLists = [];
     const lists = [];
     const ownerRevokes = [];
     const revokes = [];
     const audits = [];
+    const sweeps = [];
+    const marked = new Set();
+    let swept = true;
     const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: false, adminScope: "unrestricted", systemVisibility: "read", defaultVisibility: "private" };
@@ -105,7 +108,7 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [] } = {}) {
         },
         getSessionIdentity: async (id) => identityOf(id),
         getSessionIdentities: async (ids) => new Map((ids || []).filter((id) => SESSIONS[id]).map((id) => [id, identityOf(id)])),
-        recordAuthzAudit: async () => {},
+        recordAuthzAudit: async () => { if (auditFails) throw new Error("audit store unavailable"); },
         getIdentityTokenRequest: async (requestId) => (requests[requestId] ? { ...requests[requestId], requestId } : null),
         writeIdentityTokenHandoff: async (row) => { handoffs.push(row); return { ok: true }; },
         revokeIdentityTokenCache: async (row) => { revokes.push(row); return true; },
@@ -116,12 +119,18 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [] } = {}) {
         },
         revokeIdentityTokens: async (input) => {
             ownerRevokes.push(input);
-            const hit = cacheRows.filter((r) => same(r.owner, input.owner) && (!input.rootSessionId || r.rootSessionId === input.rootSessionId));
-            return { revokedRows: hit.length, rootSessionIds: [...new Set(hit.map((r) => r.rootSessionId))] };
+            marked.add(`${input.owner.provider}/${input.owner.subject}`);
+            swept = false;
+            return { marked: true, rootSessionIds: input.rootSessionId ? [input.rootSessionId] : [] };
+        },
+        sweepRevokedIdentityTokens: async (input) => { sweeps.push(input); swept = true; return { requests: 0, handoffs: 0, cache: 0 }; },
+        getIdentityTokenRevokeStatus: async ({ owner }) => {
+            if (!marked.has(`${owner.provider}/${owner.subject}`)) return { state: "none" };
+            return { state: swept ? "revoked" : "revoking" };
         },
         mgmt: { getSessionIdentity: async (id) => identityOf(id) },
     };
-    return { runtime, handoffs, revokes, audits, lists, ownerRevokes, pendingLists };
+    return { runtime, handoffs, revokes, audits, lists, ownerRevokes, pendingLists, sweeps };
 }
 
 const LIVE = { action: "read repos", expiresAt: Date.now() + 600_000, generation: 0 };
@@ -266,11 +275,13 @@ test("PT-10 deny writes a denied handoff with no envelope", async () => {
     assert.ok(handoffs[0].ttlMs <= 120000);
 });
 
-test("PT-11 revoke drops the tree's cached token for that resource", async () => {
-    const { runtime, revokes } = fixture({ requests: REQ });
+test("PT-11 a one-resource revoke marks the whole tree revoked (requests and handoffs too), and says it is still revoking", async () => {
+    const { runtime, revokes, ownerRevokes } = fixture({ requests: REQ });
     const res = await runtime.call("revokeIdentityToken", { sessionId: "idc", resource: "ado" }, as(ALICE));
-    assert.deepEqual(revokes, [{ rootSessionId: "ida", resource: "ado", owner: ALICE }]);
+    assert.deepEqual(revokes, []);
+    assert.deepEqual(ownerRevokes, [{ owner: ALICE, rootSessionId: "ida" }]);
     assert.equal(res.revoked, true);
+    assert.equal(res.state, "revoking");
 });
 
 test("PT-12 the three RPCs are in the protocol as owner-only session writes", async () => {
@@ -285,8 +296,8 @@ test("PT-12 the three RPCs are in the protocol as owner-only session writes", as
 
 // Connected sessions: the owner's own view of the trees that hold their token.
 const CACHE_ROWS = [
-    { owner: ALICE, rootSessionId: "ida", title: "Work items", resource: "ado", approvedAt: NOW - 600_000, expiresAt: NOW + 3_000_000, lastUsedAt: NOW - 60_000 },
-    { owner: BOB, rootSessionId: "idb", title: "Bob's tree", resource: "ado", approvedAt: NOW - 600_000, expiresAt: NOW + 3_000_000, lastUsedAt: null },
+    { owner: ALICE, rootSessionId: "ida", title: "Work items", resource: "ado", lastApprovedAt: NOW - 600_000, expiresAt: NOW + 3_000_000, lastServedAt: NOW - 60_000 },
+    { owner: BOB, rootSessionId: "idb", title: "Bob's tree", resource: "ado", lastApprovedAt: NOW - 600_000, expiresAt: NOW + 3_000_000, lastServedAt: null },
 ];
 
 test("PT-13 the owner lists only their connected sessions: times in UTC, no token, no envelope", async () => {
@@ -297,9 +308,9 @@ test("PT-13 the owner lists only their connected sessions: times in UTC, no toke
     const [row] = res.rows;
     assert.deepEqual(row, {
         resource: "ado", sessionId: "ida", sessionShortId: "ida", sessionTitle: "Work items", resourceOrganization: null,
-        approvedAtUtc: new Date(NOW - 600_000).toISOString(),
+        lastApprovedAtUtc: new Date(NOW - 600_000).toISOString(),
         accessTokenExpiresAtUtc: new Date(NOW + 3_000_000).toISOString(), accessTokenRemainingSeconds: 3000,
-        lastUseAtUtc: new Date(NOW - 60_000).toISOString(),
+        lastServedAtUtc: new Date(NOW - 60_000).toISOString(),
         consentExpiresAtUtc: null, consentRemainingSeconds: null, revocationScope: "session-tree",
     });
     const bob = await runtime.call("listIdentityTokens", {}, as(BOB));
@@ -307,20 +318,17 @@ test("PT-13 the owner lists only their connected sessions: times in UTC, no toke
     assert.doesNotMatch(JSON.stringify(res), /envelope|token"|bearer/i);
 });
 
-test("PT-14 revoke all removes only the caller's rows and writes an identity_token_revoked audit", async () => {
-    const { runtime, ownerRevokes, audits } = fixture({ cacheRows: CACHE_ROWS });
+test("PT-14 revoke all marks only the caller revoked, answers \"revoking\", starts the sweep, and reports that the audit was recorded (no audit id)", async () => {
+    const { runtime, ownerRevokes, audits, sweeps } = fixture({ cacheRows: CACHE_ROWS });
     const res = await runtime.call("revokeAllIdentityTokens", {}, as(ALICE));
     assert.deepEqual(ownerRevokes, [{ owner: ALICE, rootSessionId: null }]);
-    assert.equal(res.revoked, true);
-    assert.equal(res.revokedRows, 1);
-    assert.equal(res.sessionId, null);
-    assert.equal(res.resource, null);
-    assert.match(res.auditEventId, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(res, { revoked: true, state: "revoking", sessionId: null, resource: null, audit: "recorded" });
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(sweeps, [{ owner: ALICE }]);
     const audit = audits.find((a) => a.action === "identity_token_revoked");
     assert.ok(audit, "audit missing");
     assert.equal(audit.decision, "allow");
     assert.equal(audit.actor.subject, ALICE.subject);
-    assert.equal(audit.details.eventId, res.auditEventId);
     assert.equal(audit.details.scope, "all");
 });
 
@@ -330,20 +338,17 @@ test("PT-15 revoke without a resource drops every resource of that tree; another
     assert.equal(ownerRevokes.length + revokes.length, 0);
     const res = await runtime.call("revokeIdentityToken", { sessionId: "idc" }, as(ALICE));
     assert.deepEqual(ownerRevokes, [{ owner: ALICE, rootSessionId: "ida" }]);
-    assert.equal(res.revoked, true);
-    assert.equal(res.revokedRows, 1);
-    assert.equal(res.sessionId, "ida");
-    assert.equal(res.resource, null);
+    assert.deepEqual(res, { revoked: true, state: "revoking", sessionId: "ida", resource: null, audit: "recorded" });
     const audit = audits.find((a) => a.action === "identity_token_revoked");
     assert.equal(audit.sessionId, "ida");
-    assert.equal(audit.details.eventId, res.auditEventId);
 });
 
 test("PT-16 a one-resource revoke is audited too; list and revoke-all are refused when identity sessions are off", async () => {
     const { runtime, audits } = fixture({ requests: REQ, cacheRows: CACHE_ROWS });
     const res = await runtime.call("revokeIdentityToken", { sessionId: "idc", resource: "ado" }, as(ALICE));
     assert.equal(res.resource, "ado");
-    assert.ok(audits.some((a) => a.action === "identity_token_revoked" && a.details?.eventId === res.auditEventId));
+    assert.ok(audits.some((a) => a.action === "identity_token_revoked" && a.target === "ado"));
+    assert.equal(res.audit, "recorded");
     const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
     process.env.PILOTSWARM_IDENTITY_SESSIONS = "0";
     try {
@@ -424,4 +429,34 @@ test("PT-21 the approval queue lists each request once, even when the store retu
     const { runtime } = fixture({ pendingRows: [PENDING_ROWS[0], PENDING_ROWS[1], { ...PENDING_ROWS[0] }] });
     const res = await runtime.call("listIdentityTokenRequests", {}, as(ALICE));
     assert.deepEqual(res.requests.map((r) => r.requestId), ["q-root", "q-child"]);
+});
+
+test("PT-22 a failed audit write is reported to the caller; the revoke itself still stands", async () => {
+    const { runtime, ownerRevokes } = fixture({ cacheRows: CACHE_ROWS, auditFails: true });
+    const res = await runtime.call("revokeAllIdentityTokens", {}, as(ALICE));
+    assert.equal(ownerRevokes.length, 1);
+    assert.equal(res.revoked, true);
+    assert.equal(res.audit, "failed");
+    assert.equal("auditEventId" in res, false);
+});
+
+test("PT-23 revoke status is an authenticated owner-scoped GET: revoking until the sweep finishes, then revoked", async () => {
+    const { getOperation } = await import("pilotswarm-sdk/api");
+    const op = getOperation("getIdentityTokenRevokeStatus");
+    assert.deepEqual(op && [op.access, op.method, op.path], ["authed", "GET", "/identity-sessions/tokens/revoke-status"]);
+    const { runtime, sweeps } = fixture({ cacheRows: CACHE_ROWS });
+    assert.deepEqual(await runtime.call("getIdentityTokenRevokeStatus", {}, as(ALICE)), { state: "none" });
+    await runtime.call("revokeAllIdentityTokens", {}, as(ALICE));
+    await new Promise((r) => setImmediate(r));
+    const status = await runtime.call("getIdentityTokenRevokeStatus", {}, as(ALICE));
+    assert.equal(status.state, "revoked");
+    assert.ok(sweeps.length >= 1);
+    assert.deepEqual(await runtime.call("getIdentityTokenRevokeStatus", {}, as(BOB)), { state: "none" });
+    const saved = process.env.PILOTSWARM_IDENTITY_SESSIONS;
+    process.env.PILOTSWARM_IDENTITY_SESSIONS = "0";
+    try {
+        await rejectsWith(runtime.call("getIdentityTokenRevokeStatus", {}, as(ALICE)), { code: "IDENTITY_SESSIONS_DISABLED" });
+    } finally {
+        process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
+    }
 });

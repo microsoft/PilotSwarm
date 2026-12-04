@@ -162,7 +162,7 @@ function fixture({ settings = {}, writeFails = null } = {}) {
             handoffs.push(row);
             return { ok: true };
         },
-        revokeIdentityTokenCache: async () => true,
+        revokeIdentityTokens: async () => ({ marked: true, rootSessionIds: [] }),
         mgmt: { getSessionIdentity: async (id) => (id === "ida" ? { mode: "user", provider: "entra", subject: ALICE.subject, rootSessionId: "ida" } : null) },
     };
     return { runtime, handoffs, audits };

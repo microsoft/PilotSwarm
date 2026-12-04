@@ -62,19 +62,25 @@ export interface IdentityTokenHandoff {
     /** The tree generation the handoff was written under, and the tree's generation now. */
     generation?: number;
     currentGeneration?: number;
+    /** The owner generation the handoff was written under, and the owner's generation now ("revoke all" bumps it). */
+    ownerGeneration?: number;
+    currentOwnerGeneration?: number;
 }
 
 export interface IdentityTokenStore {
     getCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<{ envelope: IdentityTokenEnvelope; expiresAt: number } | null>;
     /** Writes only while the tree is still at `generation`; answers false when it moved on (revoked). */
-    putCache(row: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; envelope: IdentityTokenEnvelope; expiresAt: number; generation?: number }): Promise<boolean | void>;
+    /** Writes only while the tree and the owner are still at `generation` and `ownerGeneration`; false after a revoke. */
+    putCache(row: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; envelope: IdentityTokenEnvelope; expiresAt: number; generation?: number; ownerGeneration?: number }): Promise<boolean | void>;
+    /** Stamp "last served"; called only after a live cached token was served. */
+    markCacheServed?(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<void>;
     revokeCache?(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<boolean>;
     createRequest(row: {
         requestId: string; sessionId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner;
         action: string; agent: string; kind: "approval" | "renewal"; expiresAt: number;
         /** What the request is for, for the owner's approval queue: plain strings, never a token, body or header. */
         context?: Record<string, string>;
-    }): Promise<{ generation: number } | void>;
+    }): Promise<{ generation: number; ownerGeneration?: number } | void>;
     /** Single use: the handoff of this request only, deleted by the read. */
     takeHandoff(requestId: string, nowMs: number): Promise<IdentityTokenHandoff | null>;
     /** The request, while it is still pending or answered; null once revoke, cancel or delete dropped it. */
@@ -173,6 +179,7 @@ interface PendingRequest {
     action: string;
     expiresAt: number;
     generation: number;
+    ownerGeneration?: number;
     kind: "approval" | "renewal";
 }
 
@@ -228,6 +235,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         ...(typeof rawStore.getRequest === "function"
             ? { getRequest: (id: string) => guarded(() => rawStore.getRequest!(id)) }
             : {}),
+        ...(typeof rawStore.markCacheServed === "function"
+            ? { markCacheServed: (r: string, res: string, o: IdentityTokenOwner) => guarded(() => rawStore.markCacheServed!(r, res, o)) }
+            : {}),
     };
     const recordEvent: IdentityTokenBrokerOptions["recordEvent"] = (sessionId, event) => guarded(() => options.recordEvent(sessionId, event));
     const now = options.now ?? (() => Date.now());
@@ -262,6 +272,12 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             || (handoff.currentGeneration !== undefined && handoff.currentGeneration !== pending.generation)) {
             throw revoked();
         }
+        // The owner's revoke marker: a handoff from before it is never used, swept or not.
+        if (pending.ownerGeneration !== undefined
+            && ((handoff.ownerGeneration !== undefined && handoff.ownerGeneration !== pending.ownerGeneration)
+                || (handoff.currentOwnerGeneration !== undefined && handoff.currentOwnerGeneration !== pending.ownerGeneration))) {
+            throw revoked();
+        }
         const tokenExpiresAt = handoff.tokenExpiresAt as number;
         const token = await openIdentityToken(keyProvider!, identityTokenHandoffBinding(pending, tokenExpiresAt), handoff.envelope);
         // The deadline and the token lifetime are checked again after decryption.
@@ -272,6 +288,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         const written = await store.putCache({
             rootSessionId: pending.rootSessionId, resource: pending.resource, owner: pending.owner,
             envelope, expiresAt: cacheUntil, generation: pending.generation,
+            ...(pending.ownerGeneration !== undefined ? { ownerGeneration: pending.ownerGeneration } : {}),
         });
         if (written === false) throw revoked();
         return { token: identitySecret(token), expiresAt: tokenExpiresAt };
@@ -288,6 +305,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             action, agent, kind, expiresAt, context,
         });
         const generation = Number.isSafeInteger((created as any)?.generation) ? (created as any).generation : 0;
+        const ownerGeneration = Number.isSafeInteger((created as any)?.ownerGeneration) ? (created as any).ownerGeneration as number : undefined;
         const event = {
             eventType: IDENTITY_TOKEN_APPROVAL_EVENT,
             data: {
@@ -298,7 +316,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         await recordEvent(req.sessionId, event);
         // The owner watches the tree root; a sub-agent's request would otherwise never be shown there.
         if (req.rootSessionId !== req.sessionId) await recordEvent(req.rootSessionId, event);
-        return { requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner, action, expiresAt, generation, kind };
+        return { requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner, action, expiresAt, generation, ownerGeneration, kind };
     }
 
     async function waitForHandoff(pending: PendingRequest, late: () => IdentitySessionError) {
@@ -308,7 +326,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             await sleep(Math.min(pollMs, remaining));
             const handoff = await store.takeHandoff(pending.requestId, now());
             if (!handoff) {
-                // Revoke, cancel and tree delete drop the request: stop waiting at once.
+                // A revoke marker, cancel or tree delete hides the request: stop waiting at once.
                 if (store.getRequest && now() < pending.expiresAt
                     && !(await store.getRequest(pending.requestId))) throw revoked();
                 continue;
@@ -352,6 +370,8 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             const cached = await store.getCache(req.rootSessionId, req.resourceKey, req.owner);
             if (cached && cached.expiresAt > now()) {
                 const token = await openIdentityToken(keyProvider, cacheBinding(req.rootSessionId, req.resourceKey, req.owner), cached.envelope);
+                // "Last served" is bookkeeping: a failed stamp never blocks a live token.
+                await store.markCacheServed?.(req.rootSessionId, req.resourceKey, req.owner).catch(() => {});
                 if (cached.expiresAt - now() <= IDENTITY_TOKEN_RENEW_WINDOW_MS && !pendingRenewals.has(renewalKey)) {
                     pendingRenewals.set(renewalKey, await requestToken(req, resource.scope, "renewal"));
                 }

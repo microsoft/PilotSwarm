@@ -15,14 +15,15 @@ const ALICE = { provider: "entra", subject: "oid-alice", displayName: "Alice" };
 const NOW = Date.UTC(2026, 11, 3, 17, 0, 0);
 const ROW = {
     resource: "ado", sessionId: "11111111-2222-3333-4444-555555555555", sessionShortId: "11111111", sessionTitle: "Work items",
-    resourceOrganization: null, approvedAtUtc: new Date(NOW - 600_000).toISOString(),
+    resourceOrganization: null, lastApprovedAtUtc: new Date(NOW - 600_000).toISOString(),
     accessTokenExpiresAtUtc: new Date(NOW + 3_000_000).toISOString(), accessTokenRemainingSeconds: 3000,
-    lastUseAtUtc: new Date(NOW - 60_000).toISOString(), consentExpiresAtUtc: null, consentRemainingSeconds: null,
+    lastServedAtUtc: new Date(NOW - 60_000).toISOString(), consentExpiresAtUtc: null, consentRemainingSeconds: null,
     revocationScope: "session-tree", envelope: "must-not-survive",
 };
 
-function makeController({ capability = "available", rows = [ROW] } = {}) {
-    const calls = { list: 0, revoke: [], revokeAll: 0 };
+function makeController({ capability = "available", rows = [ROW], audit = "recorded", revokingPolls = 1 } = {}) {
+    const calls = { list: 0, revoke: [], revokeAll: 0, status: 0 };
+    let polls = 0;
     let current = rows.map((r) => ({ ...r }));
     const transport = {
         listSessions: async () => [],
@@ -34,13 +35,16 @@ function makeController({ capability = "available", rows = [ROW] } = {}) {
         revokeIdentityToken: async (sessionId, resource) => {
             calls.revoke.push({ sessionId, resource });
             current = current.filter((r) => r.sessionId !== sessionId);
-            return { revoked: true, revokedRows: 1, sessionId, resource: null };
+            polls = 0;
+            return { revoked: true, state: "revoking", sessionId, resource: null, audit };
         },
-        revokeAllIdentityTokens: async () => { calls.revokeAll += 1; current = []; return { revoked: true, revokedRows: 1 }; },
+        revokeAllIdentityTokens: async () => { calls.revokeAll += 1; current = []; polls = 0; return { revoked: true, state: "revoking", sessionId: null, resource: null, audit }; },
+        getIdentityTokenRevokeStatus: async () => { calls.status += 1; polls += 1; return { state: polls > revokingPolls ? "revoked" : "revoking" }; },
     };
     const store = createStore(appReducer, createInitialState({ mode: "remote" }));
     store.dispatch({ type: "auth/context", principal: ALICE, authorization: { role: "user" } });
     const controller = new PilotSwarmUiController({ store, transport });
+    controller._connectedSessionsRevokePollMs = 0;
     return { controller, store, calls };
 }
 
@@ -70,10 +74,10 @@ test("CS-03 the view shows Eastern times, remaining minutes, and the plain revok
     assert.equal(row.title, "Work items");
     assert.equal(row.shortId, "11111111");
     assert.equal(row.service, "Azure DevOps");
-    assert.equal(row.approvedAt, "Dec 3, 11:50 AM EST");
-    assert.equal(row.lastUsedAt, "Dec 3, 11:59 AM EST");
+    assert.equal(row.lastApprovedAt, "Dec 3, 11:50 AM EST");
+    assert.equal(row.lastServedAt, "Dec 3, 11:59 AM EST");
     assert.equal(row.expires, "Dec 3, 12:50 PM EST (in 50 min)");
-    assert.equal(connectedSessionsView([{ ...ROW, lastUseAtUtc: null }], NOW)[0].lastUsedAt, "Not used yet");
+    assert.equal(connectedSessionsView([{ ...ROW, lastServedAtUtc: null }], NOW)[0].lastServedAt, "Not used yet");
     assert.equal(CONNECTED_SESSIONS_TEXT.title, "Connected sessions");
     assert.equal(CONNECTED_SESSIONS_TEXT.empty, "You have no connected sessions.");
     assert.match(CONNECTED_SESSIONS_TEXT.note, /does not remove app consent in Entra/);
@@ -90,4 +94,33 @@ test("CS-04 Revoke drops one session tree and removes its row; Revoke all emptie
     await controller.revokeAllConnectedSessions();
     assert.equal(calls.revokeAll, 1);
     assert.deepEqual(store.getState().admin.connectedSessions.rows, []);
+});
+
+test("CS-05 revoke shows Revoking… until the server's sweep finishes, then Revoked; nothing promises to recall a sent token", async () => {
+    const seen = [];
+    const { controller, store, calls } = makeController({ revokingPolls: 2 });
+    store.subscribe?.(() => { const s = store.getState().admin.connectedSessions?.revoke?.state; if (s && seen.at(-1) !== s) seen.push(s); });
+    await controller.openAdminConsole();
+    await controller.refreshConnectedSessions();
+    await controller.revokeAllConnectedSessions();
+    const state = store.getState().admin.connectedSessions;
+    assert.equal(state.revoke.state, "revoked");
+    assert.ok(calls.status >= 3);
+    if (store.subscribe) assert.deepEqual(seen, ["revoking", "revoked"]);
+    assert.equal(CONNECTED_SESSIONS_TEXT.revoking, "Revoking…");
+    assert.equal(CONNECTED_SESSIONS_TEXT.revoked, "Revoked");
+    const all = JSON.stringify(CONNECTED_SESSIONS_TEXT);
+    assert.doesNotMatch(all, /\brecall(s|ed)? (the|your|any) token|pulls? back/i);
+    assert.match(CONNECTED_SESSIONS_TEXT.note, /already sent .* is not recalled/i);
+});
+
+test("CS-06 a failed audit write is shown to the owner; no audit id is shown as proof", async () => {
+    const { controller, store } = makeController({ audit: "failed" });
+    await controller.openAdminConsole();
+    await controller.refreshConnectedSessions();
+    await controller.revokeConnectedSession(ROW.sessionId);
+    const state = store.getState().admin.connectedSessions;
+    assert.equal(state.revoke.auditFailed, true);
+    assert.match(CONNECTED_SESSIONS_TEXT.auditFailed, /audit record could not be written/i);
+    assert.doesNotMatch(JSON.stringify(state), /auditEventId/);
 });

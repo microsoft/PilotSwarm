@@ -162,7 +162,7 @@ function transport() {
             state.handoffs.set(row.requestId, { status: row.status });
             return { ok: true };
         },
-        revokeIdentityTokenCache: async () => true,
+        revokeIdentityTokens: async () => ({ marked: true, rootSessionIds: [] }),
         mgmt: { getSessionIdentity: async (id) => (id === "ida" ? { ...IDENTITY } : null) },
     };
 }

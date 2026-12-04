@@ -2,10 +2,10 @@
  * Migration 0111 — what a pending token request is for.
  *
  * The owner's approval queue lists every pending request of the signed-in
- * owner, from any tree, so the prompt can show the session, the prompt that
- * started it and the tool call even when that session is not open. The
- * broker writes a small allowlisted object of plain strings; it never holds
- * a token, a body or a header.
+ * owner, from any tree, so the prompt can show the tool call (as a route
+ * template) even when that session is not open. The broker writes a small
+ * allowlisted object of plain strings; it never holds a token, a body, a
+ * header, a session title or prompt text.
  *
  * Every statement is idempotent.
  */
