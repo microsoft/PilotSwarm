@@ -25,6 +25,23 @@ Not covered: a shell started just before the exit, a daemon whose shell had
 already ended, a child that a kept process starts after the first kill, and a
 child left out of a partial process table at the last kill. POSIX only.
 
+### The OOM killer can prefer the Copilot runtime
+
+New opt-in worker option `copilotRuntimeOomScoreAdj` (env
+`PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ`), a whole number from -999 to 1000
+(#441). On Linux, the worker writes it to each Copilot runtime's
+`oom_score_adj` as the runtime starts; tools the runtime starts inherit it.
+With `1000`, an out-of-memory kill usually takes a runtime, which the worker
+replaces (#329), rather than the worker, which drops every session. It does
+not help where the kernel kills the container's processes together, and then
+a node-wide shortage can take the whole worker container. A value below the
+worker's own score is not written; when the worker cannot read its own score,
+only 0 or more is written. Unset changes nothing. The worker tries to kill the
+tool shells it last listed for a killed runtime (#385, above), with the limits
+that entry lists, and a runtime killed again and again can repeat a turn
+(#384). See [configuration](docs/developer/reference/configuration.md) for the
+limits.
+
 ## 0.8.22 — 2026-12-01
 
 **Upgrade: rolling deploy from 0.8.21 works.** No migration and no
