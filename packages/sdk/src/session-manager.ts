@@ -32,7 +32,7 @@ import {
     type AnyCopilotSession as CopilotSession,
     type BuiltCopilotSessionModelConfig,
 } from "./copilot-client.js";
-import { resolveCopilotSdkVersion, type CopilotSdkVersion } from "./copilot-sdk-version.js";
+import { parseCopilotSdkVersionEnv, resolveCopilotSdkVersion, type CopilotSdkVersion } from "./copilot-sdk-version.js";
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
@@ -925,6 +925,9 @@ function folderReleaseRequest(
  * a NUL, so the separator cannot occur inside one.
  */
 const WORKSPACE_ROOT_CLIENT_SEPARATOR = "\0workspace-root:";
+
+/** How long a one-shot activity (title, distillation) waits for the session's owner before using the cluster setting. */
+const ACTIVITY_OWNER_LOOKUP_TIMEOUT_MS = 5_000;
 
 /**
  * Session workspaces: how long a release may spend cancelling tasks and
@@ -1932,13 +1935,23 @@ export class SessionManager {
             }
             const known = this.sessionSdkVersions.get(sessionId);
             let owner: FeatureOwner | null = cfg?.sessionOwner ?? null;
-            if (!owner && this.sessionCatalog) {
+            // The owner matters only to the flag. Without a flag cache, or with
+            // the worker's env override in force, no catalog read happens (as
+            // before the flag), and the read never holds a one-shot past 5 s.
+            const envOverride = cfg?.ignoreCopilotSdkEnvOverride === true ? undefined : parseCopilotSdkVersionEnv();
+            if (!owner && this.sessionCatalog && this.featureFlags && !envOverride) {
+                let timer: ReturnType<typeof setTimeout> | undefined;
                 try {
-                    const row = await this.sessionCatalog.getSession(sessionId);
+                    const row: any = await Promise.race([
+                        this.sessionCatalog.getSession(sessionId),
+                        new Promise(resolve => { timer = setTimeout(() => resolve(null), ACTIVITY_OWNER_LOOKUP_TIMEOUT_MS); }),
+                    ]);
                     if (row?.owner?.provider && row?.owner?.subject) {
                         owner = { provider: row.owner.provider, subject: row.owner.subject };
                     }
-                } catch { /* best-effort */ }
+                } catch { /* best-effort */ } finally {
+                    if (timer) clearTimeout(timer);
+                }
             }
             if (owner || this.featureFlags) {
                 return this.resolveSdkVersion({
@@ -3774,7 +3787,10 @@ export class SessionManager {
         // whose handlers are registered per turn. Replace those stubs with the
         // catalog-backed tools, while retaining every other system tool group.
         const systemDeclarations = replaceRuntimeToolDeclarations(systemTools, providerTools);
-        const effectiveNativeTaskTools = boundAgentCopy?.nativeTaskTools ?? (config as any).nativeTaskTools;
+        // A config-level grant is honored only on SDK 2; SDK 1 admits native
+        // tasks from the bound agent alone, as before the flag.
+        const effectiveNativeTaskTools = boundAgentCopy?.nativeTaskTools
+            ?? (sdkVersion === "v2" ? (config as any).nativeTaskTools : undefined);
         const allTools = assertUniqueRuntimeTools([
             ...persistentSessionTools.filter((t: any) => !SYSTEM_TOOL_NAMES.has(t.name)),
             ...unlessService(systemDeclarations),

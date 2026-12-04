@@ -51,6 +51,8 @@ interface Options {
     repoAgents?: { repo?: string; names: readonly string[] };
     /** The agents from the person's own folder, and those loaded by path (sections 4.11, 4.12). */
     loadedAgents?: { personal?: readonly string[]; path?: readonly string[] };
+    /** Maps a model the runtime reports (an SDK 2 runtime id) to the catalog name; identity when absent. */
+    catalogModel?: (model: string) => string;
 }
 
 const terminal = (status: string) => !["running", "waiting"].includes(status);
@@ -277,7 +279,8 @@ export class NativeTaskObserver {
                     this.agents.set(row.id, task.id);
                     if (row.status === "idle" || row.status === "running") task.status = row.status === "idle" ? "waiting" : "running";
                     // row.model is the requested override, not execution proof.
-                    task.model = text(row.resolvedModel) ?? task.model;
+                    const resolvedModel = text(row.resolvedModel);
+                    task.model = (resolvedModel && this.options.catalogModel ? this.options.catalogModel(resolvedModel) : resolvedModel) ?? task.model;
                 }
                 task.result ??= text(row.result, 4_096);
                 if (terminal(task.status)) { this.persistBoundary(task); return; }

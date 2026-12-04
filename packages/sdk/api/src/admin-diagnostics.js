@@ -55,6 +55,7 @@ export function projectFeatureWorkerState(state) {
         if (state[field] === null || isTimestamp(state[field])) result[field] = state[field];
     }
     if (state.nativeCapability === "sync" || state.nativeCapability === "off") result.nativeCapability = state.nativeCapability;
+    if (state.copilotSdkOverride === "v1" || state.copilotSdkOverride === "v2") result.copilotSdkOverride = state.copilotSdkOverride;
     if (state.lastError === null || typeof state.lastError === "string") {
         result.hasRefreshError = Boolean(state.lastError);
     } else if (typeof state.hasRefreshError === "boolean") {

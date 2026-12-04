@@ -7,6 +7,7 @@ import { skillsIndexLine, skillsIndexSection, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { AGENT_HANDOFF_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
 import { resolveNativeSubagents } from "./native-subagents.js";
+import { parseCopilotSdkVersionEnv } from "./copilot-sdk-version.js";
 import { FeatureFlagCache } from "./feature-flag-cache.js";
 import { SessionManager, packageAgentKey, agentOwnerKey, DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS, type AgentCopyEntry, type AgentPromptEntry } from "./session-manager.js";
 import { loadAdminScope, ADMIN_SCOPE_POLICY_VERSION } from "../api/src/admin-scope.js";
@@ -2009,7 +2010,9 @@ export class PilotSwarmWorker {
                 health: this._collectWorkerHealth(),
                 state: {
                     "feature-flags": { ...this._featureFlags?.state,
-                        nativeCapability: resolveNativeSubagents(this.config.nativeSubagents) },
+                        nativeCapability: resolveNativeSubagents(this.config.nativeSubagents),
+                        // PILOTSWARM_COPILOT_SDK_V2 beats copilot.sdk_v2 on this worker.
+                        copilotSdkOverride: parseCopilotSdkVersionEnv() ?? null },
                     "agent-packages": {
                         epoch: this._agentPackagesEpoch,
                         installed: this._agentPackagesInstalled,

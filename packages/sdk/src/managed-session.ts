@@ -27,6 +27,7 @@ import { INTAKE_ENDED_BEFORE_SEND_MESSAGE } from "./types.js";
 import type { MessageAgentDelivery } from "./parent-turn-control.js";
 import type { ReasoningEffort, ContextTier } from "./model-providers.js";
 import { LiveTurnCoalescer } from "./live-turn.js";
+import { ShellOutputCoalescer } from "./shell-output-coalescer.js";
 import { STREAMING_EVENT_TYPES, TURN_RESULT_EXCLUDED_EVENT_TYPES } from "./turn-result-events.js";
 import { mergeWorkspaceChange, sameWorkspace, validateWorkspaceText } from "./workspace-check.js";
 import { attachedFoldersOf, parseSkillFile, readLoadFiles, resolveLoadPath } from "./workspace-loads.js";
@@ -4282,10 +4283,32 @@ export class ManagedSession {
                 // Which agent a task runs: a repo agent, or a loaded one (the
                 // person's own, or loaded by path), so a viewer can name it.
                 ...nativeTaskAgentMarks(this.config.workspaceAdoption),
+                ...(this.config.activeCopilotSdkVersion === "v2"
+                    && this.config.canonicalSdkModel
+                    && this.config.sdkModelName
+                    && this.config.canonicalSdkModel !== this.config.sdkModelName
+                    ? {
+                        catalogModel: (model: string) => model === this.config.canonicalSdkModel ? this.config.sdkModelName! : model,
+                    }
+                    : {}),
                 emit: (event) => {
                     if (event.eventType !== "session.native_tasks_tick") collectedEvents.push(event);
                     try { opts?.onEvent?.(event); } catch {}
                 },
+            })
+            : null;
+        // SDK 2 has no tool.execution_partial_result: live shell output comes
+        // as transient tool.shell_output chunks, which are never recorded. They
+        // are coalesced per tool call into the partial-result events SDK 1
+        // records (shell-output-coalescer.ts), so the activity view shows shell
+        // output on both SDKs. Only live consumers and the CMS see them; they
+        // carry no copied tool name or arguments (issue #121).
+        const shellOutput = this.config.activeCopilotSdkVersion === "v2"
+            ? new ShellOutputCoalescer(({ toolCallId, agentId, partialOutput }) => {
+                const captured: CapturedEvent = agentId
+                    ? { eventType: "native.tool.execution_partial_result", data: { toolCallId, partialOutput, durableSessionId, nativeAgentId: agentId } }
+                    : { eventType: "tool.execution_partial_result", data: { toolCallId, partialOutput, durableSessionId } };
+                try { opts?.onEvent?.(captured); } catch {}
             })
             : null;
         // Note: we used to emit a synthetic `assistant.streaming_progress`
@@ -4408,6 +4431,19 @@ export class ManagedSession {
                 (this.copilotSession as any).on((event: any) => {
                     lastEventAt = Date.now();
                     const eventType = event.type ?? event.eventType ?? "unknown";
+                    // A call's waiting shell output is recorded before its completion.
+                    if (shellOutput && (eventType === "tool.shell_output" || eventType === "tool.execution_complete")) {
+                        const data = event.data;
+                        const toolCallId = data && typeof data === "object" && typeof data.toolCallId === "string" ? data.toolCallId : null;
+                        const nativeAgentId = isNativeChildEvent(event)
+                            ? String(event.agentId ?? data?.nativeAgentId ?? data?.parentToolCallId)
+                            : undefined;
+                        if (toolCallId && eventType === "tool.shell_output") {
+                            if (typeof data.text === "string") shellOutput.push(toolCallId, data.text, nativeAgentId);
+                        } else if (toolCallId) {
+                            shellOutput.flush(toolCallId, nativeAgentId);
+                        }
+                    }
                     if (isStaleIdle(eventType, event)) return;
                     const rawEventData = event.data ?? event;
                     if (
@@ -4473,24 +4509,29 @@ export class ManagedSession {
                             eventData.durableSessionId = durableSessionId;
                         }
                         if (
-                            isNativeChildEvent(event)
+                            (this.config as any).activeCopilotSdkVersion === "v2"
+                            && isNativeChildEvent(event)
                             && eventData.parentToolCallId == null
                             && typeof event.agentId === "string"
                         ) {
                             const mappedCallId = nativeSubagentToolCalls.get(event.agentId);
                             if (mappedCallId) eventData.parentToolCallId = mappedCallId;
                         }
+                        // SDK 2 reports a BYOK model by its runtime id. Every model
+                        // field that names this session's runtime id (usage,
+                        // sub-agent and native-task events alike) gets the catalog
+                        // name, so metrics and task rows read as on SDK 1. SDK 1
+                        // reports the catalog name itself; nothing changes there.
                         if (
-                            eventType.startsWith("subagent.")
+                            this.config.activeCopilotSdkVersion === "v2"
                             && this.config.canonicalSdkModel
                             && this.config.sdkModelName
                             && this.config.canonicalSdkModel !== this.config.sdkModelName
                         ) {
-                            if (eventData.model === this.config.canonicalSdkModel) {
-                                eventData.model = this.config.sdkModelName;
-                            }
-                            if (eventData.firstDispatchedModel === this.config.canonicalSdkModel) {
-                                eventData.firstDispatchedModel = this.config.sdkModelName;
+                            for (const field of Object.keys(eventData)) {
+                                if ((field === "model" || field.endsWith("Model")) && eventData[field] === this.config.canonicalSdkModel) {
+                                    eventData[field] = this.config.sdkModelName;
+                                }
                             }
                         }
                     }
@@ -5333,6 +5374,9 @@ export class ManagedSession {
             this.activeTurnWorkflowStopGate = null;
             // Always clean up subscriptions
             for (const unsub of unsubscribers) unsub();
+            // The output tail of a call that never completed (an abort, an
+            // error, a timeout) is recorded too, and no flush timer survives.
+            shellOutput?.flushAll();
             reportLateToolCallPieces();
             // F-C3: a turn that did not run to its end (a failure, a timeout) records the held error as before.
             if (quietedEmptyAnswer !== null && !turnRanToEnd) {
