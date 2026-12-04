@@ -17,7 +17,7 @@ import { parseAgentSourceLink } from "./repo-links.js";
 import { importPackageFilesFromLink, readImportedPackageName } from "./repo-import.js";
 import { randomUuid } from "./random-id.js";
 import {
-    IDENTITY_TOKEN_APPROVAL_EVENT, IDENTITY_TOKEN_APPROVAL_TITLE, IDENTITY_TOKEN_CONTEXT_FIELDS, identityTokenApprovalDetails,
+    IDENTITY_TOKEN_APPROVAL_EVENT, IDENTITY_TOKEN_APPROVAL_TITLE, IDENTITY_TOKEN_APPROVAL_WINDOW_MS, IDENTITY_TOKEN_CONTEXT_FIELDS, identityTokenApprovalDetails,
     identityTokenApprovalFresh, identityTokenApprovalMessage, identityTokenQueueRequest, identityTokenServiceLabel, identityTokenSignInFailure, identityTokenRefusalText, sanitizeIdentityTokenApprovalEvent,
 } from "./identity-token-prompt.js";
 import { MOTD_REFRESH_MS, canReadMotd, motdPrincipal, duplicateMotdDraft, motdDraftWindow, createMotdDraft, motdLocalParts, isMotdMessage, motdRequestId } from "./motd.js";
@@ -88,6 +88,10 @@ import { sessionDefinitionFailure, sessionDefinitionReadKey } from "./workflow-s
 import { workflowRerunPlanQuery, workflowRerunStartProblems } from "./workflow-rerun.js";
 import { getTheme, listThemes } from "./themes/index.js";
 import { IDENTITY_SHARE_REFUSED, identityRefusalText, pickConnectedSessionRow, runAsMeForSelection, sessionAllowsSharing } from "./identity-ui.js";
+
+/** The owner's approval queue is read on its own timer, never behind the session catalog read. */
+const IDENTITY_APPROVAL_POLL_MS = 4000;
+export const IDENTITY_TOKEN_EXPIRED_STATUS = "A sign-in request expired before you answered. The call did not run and nothing was sent. Ask the session to try again.";
 
 /** A queued token request is live until its answer window ends; one without an end time stays until the server drops it. */
 function identityTokenRequestLive(request, now = Date.now()) {
@@ -3024,6 +3028,7 @@ export class PilotSwarmUiController {
         if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
             this._visibilityChangeHandler = () => {
                 if (document.visibilityState !== "visible") return;
+                void this.refreshIdentityTokenRequests();
                 if (this.catalogPollInFlight || this._catalogBackfillPromise) return;
                 this.catalogPollInFlight = true;
                 const mode = this.getState().sessions.listingSeen ? "delta" : "full";
@@ -3042,6 +3047,22 @@ export class PilotSwarmUiController {
                 });
             });
         }, 4000);
+        this.startIdentityApprovalPolling();
+        void this.refreshIdentityTokenRequests();
+    }
+
+    /** Poll the owner's pending approval requests, whatever page is open and whatever the catalog read is doing. */
+    startIdentityApprovalPolling() {
+        if (this.identityApprovalTimer) return;
+        this.identityApprovalTimer = setInterval(() => {
+            if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+            void this.refreshIdentityTokenRequests();
+        }, IDENTITY_APPROVAL_POLL_MS);
+    }
+
+    stopIdentityApprovalPolling() {
+        if (this.identityApprovalTimer) clearInterval(this.identityApprovalTimer);
+        this.identityApprovalTimer = null;
     }
 
     async stop() {
@@ -3056,6 +3077,7 @@ export class PilotSwarmUiController {
         this._outboxRecheckTimers?.clear();
         if (this.catalogTimer) clearInterval(this.catalogTimer);
         this.catalogTimer = null;
+        this.stopIdentityApprovalPolling();
         if (this._visibilityChangeHandler && typeof document !== "undefined" && typeof document.removeEventListener === "function") {
             document.removeEventListener("visibilitychange", this._visibilityChangeHandler);
         }
@@ -3164,7 +3186,6 @@ export class PilotSwarmUiController {
         // in-flight cold-boot background backfill.
         if (this.catalogPollInFlight || this._catalogBackfillPromise) return;
         this.catalogPollInFlight = true;
-        void this.refreshIdentityTokenRequests();
         try {
             this.catalogPollTickCount = (this.catalogPollTickCount || 0) + 1;
             const mode = this.catalogPollTickCount % 6 === 0 ? "full" : "delta";
@@ -8600,10 +8621,9 @@ export class PilotSwarmUiController {
         if (!requestId || !data.scope) return;
         const session = this.getState().sessions.byId?.[sessionId];
         if (session?.identityMode !== "user") return;
-        if (!this._identityTokenSeen) this._identityTokenSeen = new Set();
-        if (this._identityTokenSeen.has(requestId)) return;
+        if (this._identityTokenSeenHas(requestId)) return;
         if (!identityTokenApprovalFresh(event)) return;
-        this._identityTokenSeen.add(requestId);
+        this._markIdentityTokenSeen(requestId, Number(data.expiresAt));
         const request = { sessionId, requestId, scope: String(data.scope), resource: data.resource, action: data.action, agent: data.agent };
         if (data.askingSessionId) request.askingSessionId = String(data.askingSessionId);
         const expiresAt = Number(data.expiresAt);
@@ -8639,15 +8659,15 @@ export class PilotSwarmUiController {
         } finally {
             this._identityQueueInFlight = false;
         }
-        if (!this._identityTokenSeen) this._identityTokenSeen = new Set();
+        this._pruneIdentityTokenSeen();
         const listed = new Set();
         for (const item of items) {
             const request = identityTokenQueueRequest(item);
             if (!request) continue;
             listed.add(request.requestId);
-            if (this._identityTokenSeen.has(request.requestId)) continue;
+            if (this._identityTokenSeenHas(request.requestId)) continue;
             if (!identityTokenRequestLive(request)) continue;
-            this._identityTokenSeen.add(request.requestId);
+            this._markIdentityTokenSeen(request.requestId, Number(request.expiresAt));
             if (request.kind === "renewal") {
                 void this._renewIdentityTokenSilently(request);
                 continue;
@@ -8656,8 +8676,26 @@ export class PilotSwarmUiController {
         }
         // Only requests queued before this read started can be missing from it for a reason.
         const gone = this._identityApprovalQueue().filter((r) => !listed.has(r.requestId) && r.queuedSeq <= startedSeq);
-        for (const request of gone) this._dequeueIdentityTokenRequest(request.requestId);
+        for (const request of gone) this._dequeueIdentityTokenRequest(request.requestId, { expired: !identityTokenRequestLive(request) });
         this._showNextIdentityTokenRequest();
+    }
+
+    /** Requests this tab has seen, kept only until their expiry plus one approval window, so the set stays small. */
+    _identityTokenSeenHas(requestId) {
+        return this._identityTokenSeen instanceof Map && this._identityTokenSeen.has(requestId);
+    }
+
+    _markIdentityTokenSeen(requestId, expiresAt, now = Date.now()) {
+        if (!(this._identityTokenSeen instanceof Map)) this._identityTokenSeen = new Map();
+        const until = Number.isFinite(expiresAt) && expiresAt > 0 ? expiresAt : now + IDENTITY_TOKEN_APPROVAL_WINDOW_MS;
+        this._identityTokenSeen.set(requestId, until);
+    }
+
+    _pruneIdentityTokenSeen(now = Date.now()) {
+        if (!(this._identityTokenSeen instanceof Map)) return;
+        for (const [requestId, until] of this._identityTokenSeen) {
+            if (until + IDENTITY_TOKEN_APPROVAL_WINDOW_MS < now) this._identityTokenSeen.delete(requestId);
+        }
     }
 
     _identityApprovalQueue() {
@@ -8671,21 +8709,23 @@ export class PilotSwarmUiController {
         this.dispatch({ type: "identityApprovals/queue", queue: [...queue, { ...request, queuedSeq: this._identityQueueSeq }] });
     }
 
-    _dequeueIdentityTokenRequest(requestId) {
+    _dequeueIdentityTokenRequest(requestId, { expired = false } = {}) {
         const queue = this._identityApprovalQueue();
         if (!queue.some((r) => r.requestId === requestId)) return;
         this.dispatch({ type: "identityApprovals/queue", queue: queue.filter((r) => r.requestId !== requestId) });
         const modal = this.getState().ui.modal;
-        // Answered elsewhere while shown here: close it without denying.
+        // Answered elsewhere, or expired, while shown here: close it without answering.
         if (modal?.action === "identityTokenApproval" && modal.requestId === requestId) {
             this.dispatch({ type: "ui/modal", modal: null });
         }
+        // Unanswered past its expiry: the tool already failed closed; say what to do next.
+        if (expired) this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_EXPIRED_STATUS });
     }
 
     /** Show the oldest live queued request, unless another dialog is open; keep a shown prompt's count current. */
     _showNextIdentityTokenRequest() {
         const expired = this._identityApprovalQueue().filter((r) => !identityTokenRequestLive(r));
-        for (const request of expired) this._dequeueIdentityTokenRequest(request.requestId);
+        for (const request of expired) this._dequeueIdentityTokenRequest(request.requestId, { expired: true });
         const queue = this._identityApprovalQueue();
         const modal = this.getState().ui.modal;
         if (modal?.action === "identityTokenApproval") {

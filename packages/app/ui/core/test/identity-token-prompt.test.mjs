@@ -369,3 +369,62 @@ test("TP-18 a session waiting for the owner's approval, and its root, show a bad
     await settle();
     assert.deepEqual(badged(), []);
 });
+
+// B5: the queue has its own poll, so the Allow prompt shows on any page for any of the owner's sessions,
+// including a timer session that wakes unattended, even while the session catalog read is slow.
+test("TP-19 the approval queue polls on its own timer: a slow catalog read does not hold back the prompt, with no session selected", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    const { controller, store, calls } = makeController({ pending: [childOfUnselectedRoot()] });
+    store.dispatch({ type: "sessions/selected", sessionId: null });
+    assert.equal(store.getState().sessions.activeSessionId ?? null, null, "no session is selected");
+    controller.catalogPollInFlight = true;
+    controller._catalogBackfillPromise = new Promise(() => {});
+    controller.startIdentityApprovalPolling();
+    t.mock.timers.tick(4000);
+    await settle();
+    assert.equal(calls.list, 1, "the queue read runs although the catalog read is still in flight");
+    assert.equal(modalOf(store)?.requestId, "q-2", "a timer session's child in an unselected tree prompts");
+    controller.stopIdentityApprovalPolling();
+    t.mock.timers.tick(8000);
+    await settle();
+    assert.equal(calls.list, 1, "stopped polling makes no more reads");
+});
+
+test("TP-20 a shown request that expires unanswered closes with a plain fail-closed next step and shows the next request", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: NOW });
+    let pending = [queued({ expiresAt: NOW + 5_000 }), childOfUnselectedRoot()];
+    const { controller, store, calls } = makeController({ pending: () => pending });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store)?.requestId, "q-1");
+    t.mock.timers.tick(6_000);
+    pending = [childOfUnselectedRoot()];
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(store.getState().ui.statusText,
+        "A sign-in request expired before you answered. The call did not run and nothing was sent. Ask the session to try again.");
+    assert.equal(modalOf(store)?.requestId, "q-2", "the next request is shown");
+    assert.deepEqual(calls.deny, [], "an expired request is not answered");
+    assert.deepEqual(calls.submit, []);
+});
+
+test("TP-21 the list of answered requests forgets a request once it is past its expiry and the approval window", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: NOW });
+    let pending = [queued()];
+    const { controller, store } = makeController({ pending: () => pending });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    await controller.confirmModal();
+    await settle();
+    assert.equal(controller._identityTokenSeen.size, 1);
+    t.mock.timers.tick(90_000);
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store), null, "an answered request still listed does not prompt again");
+    assert.equal(controller._identityTokenSeen.size, 1);
+    pending = [];
+    t.mock.timers.tick(120_001);
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(controller._identityTokenSeen.size, 0, "the answered-request list stays bounded");
+});
