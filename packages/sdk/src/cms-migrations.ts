@@ -12,6 +12,7 @@ import type { MigrationEntry } from "./pg-migrator.js";
 import { featureFlagsMigration } from "./migrations/feature-flags-0077.js";
 import { nativeTasksDefaultPolicyMigration } from "./migrations/native-tasks-default-policy-0078.js";
 import { modelEventLoggingFlagMigration } from "./migrations/model-event-logging-flag-0081.js";
+import { copilotSdkV2FlagMigration } from "./migrations/copilot-sdk-v2-flag-0106.js";
 import { turnControlMigration } from "./migrations/turn-control-0082.js";
 import { turnControlConvertMigration } from "./migrations/turn-control-0083.js";
 import { motdMigration } from "./migrations/motd-0084.js";
@@ -450,6 +451,7 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0103", name: "workflow_child_workflows", sql: workflowChildWorkflowsMigration(schema) },
         { version: "0104", name: "workflow_rerun", steps: workflowRerunMigration(schema) },
         { version: "0105", name: "session_catalog_perf_and_event_notify", sql: catalogAndEventWakeMigration(schema) },
+        { version: "0106", name: "copilot_sdk_v2_flag", sql: copilotSdkV2FlagMigration(schema) },
     ];
 }
 

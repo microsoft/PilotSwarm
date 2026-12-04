@@ -568,7 +568,10 @@ stored setting is read: worker resolution, the management client, the Web API,
 MCP, the management agents' tools, and the portal. Stored definition
 and setting rows for it are ignored and need no migration. Today
 `copilot.native_tasks`, `agents.base_v2` and `sessions.steering` are always on;
-`debug.enable_model_event_logging` is a normal flag, off by default.
+`copilot.sdk_v2` and `debug.enable_model_event_logging` are normal flags, off
+by default. `copilot.sdk_v2` puts a person's new sessions on Copilot SDK 2.x;
+the worker setting `PILOTSWARM_COPILOT_SDK_V2` (`off` by default, `flag`,
+`force`) caps it, and workers report that setting as `copilotSdkV2Capability`.
 
 - Read rows for an always-on flag carry `alwaysOn: true`, `effective: true`,
   `source: "always_on"`, `userOverrideIgnored: false`, and

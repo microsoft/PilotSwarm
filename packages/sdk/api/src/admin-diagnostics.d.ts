@@ -10,6 +10,8 @@ export interface FeatureWorkerDiagnostics {
     lastCheckedAt?: string | null;
     lastLoadedAt?: string | null;
     nativeCapability?: "off" | "sync";
+    /** The worker's PILOTSWARM_COPILOT_SDK_V2 setting. */
+    copilotSdkV2Capability?: "off" | "flag" | "force";
     hasRefreshError?: boolean;
 }
 export function projectFeatureWorkerState(state: unknown): FeatureWorkerDiagnostics | undefined;

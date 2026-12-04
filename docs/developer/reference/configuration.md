@@ -47,6 +47,7 @@ AZURE_STORAGE_CONTAINER=copilot-sessions
 # PILOTSWARM_WORKER_CONCURRENCY=2
 # PILOTSWARM_TURN_TIMEOUT_MS=1200000
 # PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS=30000
+# PILOTSWARM_COPILOT_SDK_V2=off
 ```
 
 > **Provider types and models** are declared in `.model_providers.json`, usually
@@ -322,6 +323,15 @@ Duroxide runtime concurrency, and process-wide worker limits.
   Sets the wall-clock cap for one Copilot turn across the worker deployment.
   Default: `1200000` (20 minutes). Set `0` to disable the cap. An explicit
   `PilotSwarmWorker({ turnTimeoutMs })` option takes precedence over the env var.
+- `PILOTSWARM_COPILOT_SDK_V2`
+  Chooses the Copilot SDK for new sessions while SDK 1.x and 2.x run side by
+  side. `off` (default): every new session uses SDK 1.x. `flag`: the
+  `copilot.sdk_v2` feature flag decides for each session owner. `force`: every
+  new session uses SDK 2.x. Set `flag` or `force` only after every worker runs
+  a build with both SDKs. A session keeps the SDK it was created on in every
+  mode, so `off` does not move an SDK 2 session back. The explicit
+  `PilotSwarmWorker({ copilotSdkV2 })` option takes precedence. See
+  `docs/developer/contributing/copilot-sdk-migration-2.0.3.md`.
 - `PILOTSWARM_COPILOT_CLIENT_IDLE_STOP_MS`
   Stops a pooled Copilot runtime (one `copilot` process per credential,
   transport and workspace root) after it has had no session and no

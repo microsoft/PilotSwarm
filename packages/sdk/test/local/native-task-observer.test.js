@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NativeTaskObserver } from "../../src/native-task-observer.ts";
+import { byokSessionOptions } from "../../src/copilot-client.ts";
 
 function harness(overrides = {}, options = {}) {
     const events = [];
@@ -92,6 +93,8 @@ describe("native task observation", () => {
 
     it("keeps encoded BYOK runtime ids as catalog names during task-list refreshes", async () => {
         vi.useFakeTimers();
+        // The SDK 2 session registered the model, as every create and resume does.
+        byokSessionOptions({ type: "openai" }, "org/model");
         const row = {
             type: "agent", id: "agent", toolCallId: "call", status: "running",
             resolvedModel: "pilotswarm/m_b3JnL21vZGVs",

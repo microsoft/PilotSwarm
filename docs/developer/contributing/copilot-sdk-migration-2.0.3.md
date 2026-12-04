@@ -1,9 +1,118 @@
 # Copilot SDK 2.0.3 / runtime 1.0.116 migration
 
 Validation date: 2026-12-02. This upgrade does not change a model catalog,
-session orchestration version, database schema or Workflow controller version.
+session orchestration version or Workflow controller version. Its only
+database change is migration 0106: two `sessions` columns for the SDK claim
+(below) and the `copilot.sdk_v2` flag.
 It moves to the newest stable 2.x release on the configured package feed.
 `2.0.4-preview.1` is present, but no stable 2.0.4 is available.
+
+## Side by side behind `copilot.sdk_v2`
+
+SDK 2 is a major version, so it rolls out behind a feature flag, like native
+Copilot tasks did. Both SDKs are installed, and each session runs on one:
+
+| Setting | New sessions | Existing sessions |
+|---|---|---|
+| `PILOTSWARM_COPILOT_SDK_V2=off` (default) | SDK 1.0.34 / runtime 1.0.112, whatever the flag says | Their own SDK |
+| `=flag`, `copilot.sdk_v2` off for the owner | SDK 1 | Their own SDK |
+| `=flag`, `copilot.sdk_v2` on for the owner | SDK 2.0.3 / runtime 1.0.116 | Their own SDK |
+| `=force` | SDK 2 whatever the flag says | Their own SDK |
+| A registered worker without this build | SDK 1 whatever the flag or setting says | Their own SDK |
+
+- The worker setting `PILOTSWARM_COPILOT_SDK_V2` (`copilotSdkV2` on
+  `PilotSwarmWorker`) is the operator's switch, and it is `off` by default:
+  deploying this build changes nothing until an operator sets `flag` (or
+  `force`). One worker set to `flag` already admits SDK 2 for new sessions,
+  so set it only after every worker runs this build (see the fleet check).
+  Workers report it as `copilotSdkV2Capability` in their feature-flag state.
+- The flag is a normal feature flag: off for the cluster, and each person may
+  turn it on for their own sessions. It has an effect only under `flag`.
+- **A transcript keeps its SDK.** A session's transcript generation (the
+  original, or one made by context regeneration) runs on one SDK for its
+  life. Runtime 1.0.112 is not validated on state that runtime 1.0.116 wrote,
+  and SDK 2 is not tested on the reverse.
+  - A new generation (turn 0, or the first turn of a regeneration) decides
+    from the worker setting, the owner's flag and the fleet check below, then
+    **claims** the SDK in the catalog (`sessions.copilot_sdk`,
+    `copilot_sdk_epoch`; `claimSessionCopilotSdk`). The first claim for a
+    generation wins; every attempt, on any worker, runs on the winner, even
+    one that wanted the other SDK. A claim never replaces a newer
+    generation's.
+  - Every turn reads the claim from the catalog row it already reads; no
+    worker caches a session's SDK. A turn that does not name its generation
+    (the recovery paths) reads the claim of the catalog row's live
+    generation. A generation with no claim, or only an older generation's,
+    was made before the upgrade or by a worker without this build: SDK 1.
+  - If a claim's answer is lost and cannot be read back, the turn fails and
+    retries. A resume whose catalog read fails runs the state it has on disk
+    on the SDK that wrote it (its marker below), and with no local state fails
+    and retries. It never guesses.
+  - The claim has its own columns, so no writer of `creation_config`, old or
+    new, can erase it.
+  - An SDK 2 create first writes `.ps-copilot-sdk` (SDK and generation)
+    into the session's state, which travels with its snapshots, so no SDK 2
+    state exists without its marker. SDK 1 state is not marked: with SDK 2
+    off, a session's files, snapshots and recovery are exactly as before.
+    Each resume refuses state whose marker names another SDK or generation,
+    and unmarked state for an SDK 2 session; an unreadable marker fails the
+    turn. A create never stamps over another SDK's or generation's marker.
+    An SDK 2 session is created only at the start of a generation (turn 0
+    or an epoch start, which reset the directory first), never by the
+    fallback of a call without a turn index, and a failed SDK 2 create
+    removes its marker when nothing else was written. Only workers with
+    this build check the marker.
+  - This change does not alter which snapshot chain a call reads, resets or
+    writes. The recovery paths (lossy replay, a lost live session,
+    transcript corruption) pass no generation and use the generation-0
+    chain, as they did before; that is a separate, existing issue.
+  - Without a claiming catalog (a standalone `SessionManager`), the marker is
+    the record; such a manager uses SDK 2 only when it has no session store,
+    and a resume that names no generation takes the marker's.
+- **Fleet check.** A worker without this build would resume an SDK 2
+  session on SDK 1, and a rollout or a rollback mixes builds. So no new
+  generation is put on SDK 2, under the flag or `force`, while any worker
+  row in the registry, however old its heartbeat, does not report
+  `copilotSdkV2Capability`. Workers recheck at every configuration poll
+  (20 s by default) and log when the answer changes.
+  A worker with this build counts as able whatever its own setting, `off`
+  included.
+  **The check is a guard, not a routing fence.** A worker without this build
+  that starts later, or whose row was pruned, can still take an SDK 2
+  session's turn, and it does not know the marker: it would run SDK 2 state
+  on SDK 1. The `off` default is the barrier. **Before any worker is set to
+  `flag` or `force`, drain every worker without this build and keep them
+  out; never start one while SDK 2 transcripts can still resume.** Then set
+  `flag` on every worker, so all of them admit new sessions the same way.
+  Roll back with the setting, not by redeploying an older image. A real
+  fence would route SDK 2 turns by an activity tag, which needs a new
+  session orchestration version; this change does not add one.
+- A session's title and its context distillation run on the SDK a resume
+  would use; when it cannot be read in time, they use their deterministic
+  fallback.
+  Model listing, which belongs to no session, runs on SDK 2 only under `force`.
+- Each SDK has its own pooled clients (`SessionManager` keys SDK 2 clients
+  with a `copilot-sdk-2` prefix), so one runtime process never serves both.
+- PilotSwarm builds every client and session option in the SDK 2 shape.
+  `createCopilotClient({ copilotSdk: 1, ... })` returns an SDK 1 client
+  (`src/copilot-sdk-legacy.ts`) that translates those options back to the
+  flat SDK 1 names with SDK 2's own option-compatibility table, and turns the
+  `byokSessionOptions` routing back into SDK 1's singular `provider`, the
+  catalog model name and `modelCapabilities`. An SDK 1 session therefore sends
+  the runtime the same options it did before the upgrade. An option SDK 1 has
+  no name for fails loudly instead of being dropped. An SDK 1 client an
+  embedder builds directly and gives `SessionManager` is adopted the same way
+  (`adoptCopilotSdk1Client`), keeping its own transport and settings.
+- On SDK 1 a BYOK session's runtime model is its catalog name, as before;
+  on SDK 2 it is the encoded provider-local id (see below). Native workers and
+  adopted agents are pinned to the matching id.
+
+The real-runtime suites (`copilot-runtime-migration`,
+`copilot-provider-compatibility`) run every case on both SDKs.
+`live-copilot-providers.mjs --copilot-sdk 1` runs the live gate on SDK 1.
+
+To finish the rollout, mark `copilot.sdk_v2` `alwaysOn`, then remove
+`src/copilot-sdk-legacy.ts`, the 1.x packages and the worker setting.
 
 ## Packaging boundary
 
@@ -15,17 +124,18 @@ the runtime in exact-pinned optional platform packages
 (`@microsoft/copilot-sdk-<platform>` 2.0.3: `copilot-runtime` launcher plus the
 native `runtime.node`). All eight platform packages stay in the lockfile.
 
-The `@github/copilot` 1.0.112 pin is removed. SDK 2 never resolves or spawns
-that package: a spawned connection runs the platform package's launcher unless
-`COPILOT_CLI_PATH` overrides it. Keeping the old pin would ship a second,
-unused runtime of a different version, which is the misalignment the pin used
-to prevent. The SDK version alone now fixes the runtime version.
+While both SDKs run side by side, the SDK manifest also keeps
+`@github/copilot-sdk` 1.0.34 and its `@github/copilot` 1.0.112 runtime pin.
+SDK 2 never resolves or spawns `@github/copilot`: a spawned connection runs
+the platform package's launcher unless `COPILOT_CLI_PATH` overrides it. Do not
+set `COPILOT_CLI_PATH` on a worker that runs both SDKs: SDK 1 honors it too,
+so it would point both at one runtime.
 
 The new lockfile entries were resolved through the configured package feed and
 are recorded with their public `registry.npmjs.org` tarball URLs and the same
 integrity hashes, like every other entry. SDK 2.0.3 also moves its `koffi`
-FFI dependency from 3.3.6 to 3.3.7; every optional Koffi platform package moves
-with it.
+FFI dependency from 3.3.6 to 3.3.7. While SDK 1 stays installed, npm nests
+its `koffi` 3.3.6 (and Koffi platform packages) under `@github/copilot-sdk`.
 
 ## Runtime connection
 
@@ -118,13 +228,17 @@ An event carries only `toolCallId`, `partialOutput` and `durableSessionId`
 nothing reads it from. The runTurn activity writes these records one at a
 time, so their CMS `seq` follows the output order the transcript and activity
 views join them in. Sub-agent attribution
-uses the envelope `agentId`, which PilotSwarm already read first.
+uses the envelope `agentId`, which PilotSwarm already read first. While the
+durable event writes of an SDK 2 turn are backlogged, at most 4 MiB of
+partial output waits; beyond that one notice replaces it. An SDK 1 turn
+records its partial results as before.
 
 The runtime reports a registered BYOK model by its canonical selection id
 (`pilotswarm/<id>`) in event fields such as `assistant.usage.model` and
 `subagent.started.model`. ManagedSession maps those back to the catalog model
 name (`catalogModelName`), so turn metrics, per-model token statistics and
-native task rows keep the names they had with SDK 1.x.
+native task rows keep the names they had with SDK 1.x. Only ids an SDK 2
+session registered are mapped; with SDK 2 off no name is rewritten.
 
 The runtime's default tool catalog is unchanged from 1.0.112 (on Windows the
 shell family is `powershell`, as before). The tool-collision list adds the SDK
@@ -205,6 +319,14 @@ GitHub Copilot token. These remain release-gate evidence to collect.
 No session data is rewritten; the option restructuring does not change the
 persisted session format. Sessions that ran with the old singular provider
 resume with an explicit model and the registered connection. Frozen session
-orchestration versions and Workflow controller trees are unchanged. A rollback
-to SDK 1.0.34 needs the old `@github/copilot-sdk` and `@github/copilot` pins
-back; sessions written by runtime 1.0.116 are not validated on runtime 1.0.112.
+orchestration versions and Workflow controller trees are unchanged.
+
+Deploying this build alone puts no session on SDK 2: the worker setting is
+`off` until an operator sets `flag`. To stop new SDK 2 sessions later, set
+`PILOTSWARM_COPILOT_SDK_V2=off` on every worker. That is the only switch that also overrides people who turned the
+flag on for themselves. Turning the cluster setting of `copilot.sdk_v2` off
+is not enough while user overrides are allowed: also turn user overrides
+off, and remove `force`. Workers adopt a flag change within one poll
+interval. Transcripts already on SDK 2 stay on it, so keep running workers
+with this build (both SDKs) until those sessions end. Never redeploy an older
+image while SDK 2 sessions exist.

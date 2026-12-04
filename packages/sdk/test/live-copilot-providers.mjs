@@ -4,7 +4,8 @@
  * Example (repo root, after build):
  * node --env-file=.env packages/sdk/test/live-copilot-providers.mjs \
  *   --config .model_providers.json --models github-copilot:gpt-6-astra,azure-openai:gpt-5.4 \
- *   --require-types github,openai
+ *   --require-types github,openai [--copilot-sdk 1]
+ * --copilot-sdk picks the Copilot SDK (2, the default, or 1) while both run side by side.
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -20,8 +21,12 @@ const { values } = parseArgs({ options: {
     config: { type: "string" }, models: { type: "string" },
     "require-types": { type: "string", default: "github,azure,openai,openai-proxy,anthropic,anthropic-wif" },
     output: { type: "string" },
+    "copilot-sdk": { type: "string", default: "2" },
 } });
 assert.ok(values.config, "--config must name an explicit test catalog");
+const copilotSdk = Number(values["copilot-sdk"]);
+assert.ok(copilotSdk === 1 || copilotSdk === 2, "--copilot-sdk must be 1 or 2");
+const expectedRuntime = copilotSdk === 2 ? { version: "1.0.116", protocolVersion: 4 } : { version: "1.0.112", protocolVersion: 3 };
 const registry = loadModelProviders(resolve(values.config));
 assert.ok(registry, "test catalog must load");
 const models = values.models?.split(",") ?? registry.getModelsByProvider().map(p => p.models[0].qualifiedName);
@@ -38,7 +43,7 @@ await Promise.all(models.map(async ref => {
     results.push(row);
     try {
         const provider = resolved.sdkProvider ? attachWorkloadIdentity(resolved) : undefined;
-        const options = { github: { useLoggedInUser: false, ...(resolved.githubToken ? { token: resolved.githubToken } : {}) }, runtimeProcess: { env: { ...process.env, COPILOT_HOME: home } }, observability: { logLevel: "error" } };
+        const options = { copilotSdk, github: { useLoggedInUser: false, ...(resolved.githubToken ? { token: resolved.githubToken } : {}) }, runtimeProcess: { env: { ...process.env, COPILOT_HOME: home } }, observability: { logLevel: "error" } };
         const token = randomUUID();
         let calls = 0;
         const config = { ...(provider ? byokSessionOptions(provider, resolved.modelName) : { model: resolved.modelName }), events: { streaming: true },
@@ -52,8 +57,8 @@ await Promise.all(models.map(async ref => {
         clients.push(client);
         let session = await client.createSession(config);
         row.runtime = await client.getStatus();
-        assert.equal(row.runtime.version, "1.0.116", "actual runtime must match the one SDK 2.0.3 ships");
-        assert.equal(row.runtime.protocolVersion, 4, "actual protocol must match SDK 2.0.3");
+        assert.equal(row.runtime.version, expectedRuntime.version, `actual runtime must match the one SDK ${copilotSdk} ships`);
+        assert.equal(row.runtime.protocolVersion, expectedRuntime.protocolVersion, `actual protocol must match SDK ${copilotSdk}`);
         async function turn(prompt, label) {
             const start = performance.now();
             const usage = [];

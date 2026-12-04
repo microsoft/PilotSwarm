@@ -1078,6 +1078,12 @@ export class ManagedSession {
     setWorkflowUnavailableTools(messages: Map<string, string>): void {
         this.workflowUnavailableTools = messages;
     }
+    /** The Copilot SDK major this session's runtime handle runs on; set by the manager at each open. */
+    copilotSdk: 1 | 2 = 1;
+    /** @internal */
+    setCopilotSdk(sdk: 1 | 2): void {
+        this.copilotSdk = sdk;
+    }
     /** @internal Refreshed by the manager at each open; never serialized as authority. */
     setWorkflowDelegationRefusal(reason: string | null): void {
         this.workflowDelegationRefusal = reason;

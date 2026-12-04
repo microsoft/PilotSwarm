@@ -16,6 +16,7 @@ import { existsSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CopilotClient } from "@microsoft/copilot-sdk";
+import { CopilotClient as LegacyCopilotClient } from "@github/copilot-sdk";
 import { SessionManager } from "../../dist/session-manager.js";
 import { createCopilotClient, sendCopilotPrompt, stopCopilotClient } from "../../dist/copilot-client.js";
 import { registerActivities, SUMMARIZE_SESSION_TIMEOUT_MS } from "../../dist/session-proxy.js";
@@ -165,6 +166,10 @@ function mockRuntimes(t) {
         const models = hooks.listModels ? await hooks.listModels() : undefined;
         return models ?? [VISION_MODEL];
     });
+    // SDK 1 clients (new sessions while copilot.sdk_v2 is off) run the same mocked runtime.
+    for (const name of ["start", "stop", "forceStop", "createSession", "resumeSession", "deleteSession", "listModels"]) {
+        t.mock.method(LegacyCopilotClient.prototype, name, CopilotClient.prototype[name]);
+    }
     return { runtimes, log, info, hooks, handles, bound, setHome: (dir) => { home = dir; } };
 }
 
@@ -279,7 +284,8 @@ test("the idle stop is off at 0, and a caller-supplied client is never stopped f
     assert.equal(off.manager.clients.size, 1);
 
     const pinned = fixture(t);
-    const supplied = createCopilotClient({ useLoggedInUser: false });
+    // A standalone manager puts the new session on SDK 1; the supplied client serves its own SDK only.
+    const supplied = createCopilotClient({ copilotSdk: 1, useLoggedInUser: false });
     pinned.manager.client = supplied;
     await pinned.manager.getOrCreate("s2", {}, { turnIndex: 0 });
     assert.equal(pinned.runtimeOf("s2").client, supplied);

@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { BYOK_PROVIDER_NAME, ByokRequestCompatibility, byokModelId, byokSessionOptions, capiSessionOptions, catalogModelName, createCopilotClient, needsByokRequestCompatibility, textOnlyCopilotSessionOptions } from "../../dist/copilot-client.js";
+import { BYOK_PROVIDER_NAME, ByokRequestCompatibility, byokModelId, byokSessionOptions, capiSessionOptions, catalogModelName, copilotClientSdk, createCopilotClient, needsByokRequestCompatibility, textOnlyCopilotSessionOptions } from "../../dist/copilot-client.js";
+import { toLegacySessionOptions } from "../../dist/copilot-sdk-legacy.js";
 import { ModelProviderRegistry } from "../../dist/model-providers.js";
 import { assertUniqueRuntimeTools, replaceRuntimeToolDeclarations, resolveCopilotContextTier, resolveCopilotReasoningEffort, SessionManager, validateCopilotRuntimeSessionInput } from "../../dist/session-manager.js";
 import { createCopilotProviderServer } from "../helpers/copilot-provider-server.mjs";
@@ -25,9 +26,15 @@ test("auxiliary Copilot sessions are created without runtime tools", () => {
 });
 
 test("explicit overflow opt-in is rejected on incompatible native provider paths", () => {
-    for (const provider of [{ type: "github" }, { type: "anthropic" }, { type: "openai", wireApi: "responses" }]) {
-        assert.throws(() => createCopilotClient({ github: { useLoggedInUser: false } }, provider, TOOL_CATALOG), /requires an OpenAI-compatible Chat Completions/);
+    for (const copilotSdk of [1, 2]) {
+        for (const provider of [{ type: "github" }, { type: "anthropic" }, { type: "openai", wireApi: "responses" }]) {
+            assert.throws(() => createCopilotClient({ copilotSdk, github: { useLoggedInUser: false } }, provider, TOOL_CATALOG), /requires an OpenAI-compatible Chat Completions/);
+        }
     }
+});
+
+test("a client needs an explicit Copilot SDK", () => {
+    assert.throws(() => createCopilotClient({ github: { useLoggedInUser: false } }), /needs copilotSdk 1 or 2/);
 });
 
 test("tool catalog opt-in is validated and stays outside native SDK provider configuration", () => {
@@ -55,19 +62,74 @@ test("tool catalog opt-in is validated and stays outside native SDK provider con
     }
 });
 
-test("published dependencies pin the tested SDK, whose platform packages carry the runtime", () => {
+test("published dependencies pin both tested SDKs while copilot.sdk_v2 rolls SDK 2 out", () => {
     const { dependencies } = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
     assert.equal(dependencies["@microsoft/copilot-sdk"], "2.0.3");
-    assert.equal(dependencies["@github/copilot-sdk"], undefined);
-    assert.equal(dependencies["@github/copilot"], undefined, "SDK 2 never runs the separate CLI package");
+    assert.equal(dependencies["@github/copilot-sdk"], "1.0.34");
+    assert.equal(dependencies["@github/copilot"], "1.0.112", "SDK 1's runtime pin; SDK 2 never runs this package");
 });
 
 test("the runtime always runs in a spawned child process with the caller environment", () => {
     const env = { PATH: process.env.PATH ?? "", COPILOT_HOME: "/state/home" };
-    const client = createCopilotClient({ github: { useLoggedInUser: false }, runtimeProcess: { env } });
+    const client = createCopilotClient({ copilotSdk: 2, github: { useLoggedInUser: false }, runtimeProcess: { env } });
+    assert.equal(copilotClientSdk(client), 2);
     assert.equal(client.connectionConfig.kind, "spawned-stdio");
     assert.equal(client.connectionConfig.env, env);
     assert.equal(client.options.mode, "coding-agent");
+});
+
+test("an SDK 1 client takes SDK 2 client options as the flat SDK 1 options it had before", () => {
+    const env = { PATH: process.env.PATH ?? "", COPILOT_HOME: "/state/home" };
+    const client = createCopilotClient({ copilotSdk: 1, github: { token: "synthetic-token" }, observability: { logLevel: "error" }, runtimeProcess: { env } });
+    assert.equal(copilotClientSdk(client), 1);
+    assert.equal(client.connectionConfig.kind, "stdio", "SDK 1 also runs its runtime as a child process");
+    assert.equal(client.options.gitHubToken, "synthetic-token");
+    assert.equal(client.options.logLevel, "error");
+    assert.equal(client.resolvedEnv.COPILOT_HOME, "/state/home");
+});
+
+test("SDK 2 session options reach SDK 1 under their flat names", () => {
+    const provider = { type: "openai", baseUrl: "https://example.invalid/v1", apiKey: "synthetic-key" };
+    const capabilities = { limits: { max_prompt_tokens: 1000 } };
+    const tools = [{ name: "probe" }];
+    const onRequest = () => ({ kind: "approved" });
+    const onPreToolUse = async () => ({});
+    const byok = byokSessionOptions(provider, "org/model", capabilities);
+    assert.deepEqual(toLegacySessionOptions({
+        sessionId: "s1",
+        workingDirectory: "/w",
+        ...byok,
+        inference: { ...byok.inference, reasoningEffort: "high", contextTier: "long_context" },
+        tools: { definitions: tools, availableTools: ["view"], excludedTools: ["bash"] },
+        permissions: { onRequest },
+        hooks: { enableRepositoryHooks: false, handlers: { onPreToolUse } },
+        agents: { definitions: [], localDiscoveryOnly: true, excludedBuiltinAgents: ["explore"] },
+        events: { streaming: true },
+        state: { infiniteSessions: { enabled: false } },
+    }), {
+        sessionId: "s1",
+        workingDirectory: "/w",
+        model: "org/model",
+        provider,
+        modelCapabilities: capabilities,
+        reasoningEffort: "high",
+        contextTier: "long_context",
+        tools,
+        availableTools: ["view"],
+        excludedTools: ["bash"],
+        onPermissionRequest: onRequest,
+        enableFileHooks: false,
+        hooks: { onPreToolUse },
+        customAgents: [],
+        customAgentsLocalOnly: true,
+        excludedBuiltinAgents: ["explore"],
+        streaming: true,
+        infiniteSessions: { enabled: false },
+    });
+    assert.deepEqual(toLegacySessionOptions({ model: "gpt-5.6-sol", ...capiSessionOptions(), ...textOnlyCopilotSessionOptions() }, "s2"),
+        { sessionId: "s2", model: "gpt-5.6-sol", availableTools: [] }, "a resume carries its id; Copilot API routing needs no options");
+    assert.throws(() => toLegacySessionOptions({ tools: { notAnOption: true } }), /no session option for tools.notAnOption/);
+    assert.throws(() => toLegacySessionOptions({ inference: { providers: [{ name: "other" }], models: [] } }), /one BYOK provider/);
 });
 
 test("a BYOK session routes its model through one registered provider connection with Copilot models off", () => {
@@ -86,6 +148,10 @@ test("a BYOK session routes its model through one registered provider connection
     assert.notEqual(byokModelId("org_model"), id, "models that normalize to the same old id stay distinct");
     assert.equal(catalogModelName(`${BYOK_PROVIDER_NAME}/${byokModelId("org_model")}`), "org_model");
     assert.equal(catalogModelName("gpt-5.6-sol"), "gpt-5.6-sol");
+    assert.equal(catalogModelName(`${BYOK_PROVIDER_NAME}/example`), `${BYOK_PROVIDER_NAME}/example`, "an SDK 1 catalog name is not rewritten");
+    assert.equal(catalogModelName(`${BYOK_PROVIDER_NAME}/m_not-an-id`), `${BYOK_PROVIDER_NAME}/m_not-an-id`);
+    const unregistered = `${BYOK_PROVIDER_NAME}/${byokModelId("never-registered")}`;
+    assert.equal(catalogModelName(unregistered), unregistered, "only ids this process registered are mapped");
     assert.deepEqual(capiSessionOptions(), { inference: { defaultProvider: null }, github: { capi: { enabled: true } } });
 });
 
@@ -171,23 +237,27 @@ test("strict runtime inputs are rejected before session create", () => {
     }, registry.getDescriptor("direct:tiered")));
 });
 
-test("only opted-in OpenAI/Azure completions clients get catalog adaptation; native transports are untouched", () => {
-    for (const provider of [undefined, null, { type: "github" }, { type: "anthropic" }, { type: "openai", wireApi: "responses" }, { type: "azure", wireApi: "responses" }]) {
-        assert.equal(needsByokRequestCompatibility(provider), false);
-        const client = createCopilotClient({ github: { useLoggedInUser: false } }, provider);
-        assert.equal(client.requestHandler, null);
-        assert.equal(client.connectionConfig.kind, "spawned-stdio");
-        assert.throws(() => createCopilotClient({ github: { useLoggedInUser: false } }, provider, TOOL_CATALOG), /requires an OpenAI-compatible Chat Completions/);
-    }
-    for (const provider of [{}, { type: "openai" }, { type: "azure" }, { type: "openai", wireApi: "completions" }]) {
-        assert.equal(needsByokRequestCompatibility(provider), true);
-        const client = createCopilotClient({ github: { useLoggedInUser: false } }, provider);
-        assert.equal(client.requestHandler, null);
-        const adapted = createCopilotClient({ github: { useLoggedInUser: false } }, provider, TOOL_CATALOG);
-        assert.ok(adapted.requestHandler instanceof ByokRequestCompatibility);
-        assert.equal(adapted.connectionConfig.kind, "spawned-stdio");
-    }
-});
+for (const [copilotSdk, kind] of [[1, "stdio"], [2, "spawned-stdio"]]) {
+    test(`only opted-in OpenAI/Azure completions clients get catalog adaptation on SDK ${copilotSdk}; native transports are untouched`, () => {
+        const options = { copilotSdk, github: { useLoggedInUser: false } };
+        for (const provider of [undefined, null, { type: "github" }, { type: "anthropic" }, { type: "openai", wireApi: "responses" }, { type: "azure", wireApi: "responses" }]) {
+            assert.equal(needsByokRequestCompatibility(provider), false);
+            const client = createCopilotClient(options, provider);
+            assert.equal(client.requestHandler, null);
+            assert.equal(client.connectionConfig.kind, kind);
+            assert.throws(() => createCopilotClient(options, provider, TOOL_CATALOG), /requires an OpenAI-compatible Chat Completions/);
+        }
+        for (const provider of [{}, { type: "openai" }, { type: "azure" }, { type: "openai", wireApi: "completions" }]) {
+            assert.equal(needsByokRequestCompatibility(provider), true);
+            const client = createCopilotClient(options, provider);
+            assert.equal(client.requestHandler, null);
+            const adapted = createCopilotClient(options, provider, TOOL_CATALOG);
+            assert.ok(adapted.requestHandler);
+            if (copilotSdk === 2) assert.ok(adapted.requestHandler instanceof ByokRequestCompatibility);
+            assert.equal(adapted.connectionConfig.kind, kind);
+        }
+    });
+}
 
 test("catalog adaptation preserves an upstream snippy field when no overflow is configured", async t => {
     const body = '{"model":"gpt-5.6-terra","snippy":{"enabled":false},"tools":[]}';

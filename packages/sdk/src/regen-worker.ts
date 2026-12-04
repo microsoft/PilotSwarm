@@ -21,7 +21,7 @@
  */
 
 import fs from "node:fs";
-import { byokSessionOptions, createCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import { byokSessionOptions, createCopilotClient, textOnlyCopilotSessionOptions, type CopilotSdkMajor } from "./copilot-client.js";
 import type { ToolCatalogCapability } from "./model-providers.js";
 import { TEXT_ARTIFACT_MAX_BYTES } from "./session-store.js";
 import { selectTranscript } from "./transcript-selection.js";
@@ -88,6 +88,8 @@ export interface RegenWorkerDeps {
     resolveModelOptions(ref?: string): { model?: string; provider?: unknown; gitHubToken?: string; toolCatalog?: ToolCatalogCapability } | null;
     /** Deployment-configured fallback distiller model (mandatory per §9). */
     fallbackDistillerModel?: string;
+    /** The Copilot SDK the distilled session runs on; the distiller uses the same. Default: SDK 1. */
+    copilotSdkForSession?(sessionId: string): Promise<CopilotSdkMajor>;
     trace(message: string): void;
 }
 
@@ -644,6 +646,20 @@ export async function runRegenDistill(
         return finish(fallbackPackage(), "(fallback:no-model)");
     }
 
+    // The distiller runs on the session's SDK. One deadline covers the lookup
+    // and the model work. The lookup is raced alone, first: a late answer has
+    // nothing chained to it, so it can never start a runtime after the fallback.
+    const deadlineAt = Date.now() + DISTILL_TIMEOUT_MS;
+    let copilotSdk: CopilotSdkMajor;
+    try {
+        copilotSdk = deps.copilotSdkForSession
+            ? await withDeadline(DISTILL_TIMEOUT_MS, () => deps.copilotSdkForSession!(sessionId))
+            : 1;
+    } catch (err: unknown) {
+        deps.trace(`distill ${sessionId}: Copilot SDK unknown (${err instanceof Error ? err.message : String(err)}) — deterministic closure package`);
+        return finish(fallbackPackage(), "(fallback:sdk-unknown)");
+    }
+
     const prompt = buildDistillerPrompt(input, tail, childRoster, artifactNames);
     const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "ps-distill-"));
     // The sdk handle and its session id are held OUTSIDE the raced fn so that
@@ -655,8 +671,9 @@ export async function runRegenDistill(
     let ephemeralSessionId: string | null = null;
     let responseText: string | null = null;
     try {
-        responseText = await withDeadline(DISTILL_TIMEOUT_MS, async () => {
+        responseText = await withDeadline(Math.max(1, deadlineAt - Date.now()), async () => {
             sdk = createCopilotClient({
+                copilotSdk,
                 ...(resolved!.gitHubToken ? { github: { token: resolved!.gitHubToken } } : {}),
                 observability: { logLevel: "error" },
                 runtimeProcess: { env: { ...process.env, COPILOT_HOME: tempHome } },
@@ -665,7 +682,7 @@ export async function runRegenDistill(
             const textOnly = textOnlyCopilotSessionOptions();
             const session: any = await sdk.createSession(resolved!.provider && resolved!.model
                 ? {
-                    ...byokSessionOptions(resolved!.provider as Record<string, unknown>, resolved!.model),
+                    ...byokSessionOptions(resolved!.provider as Record<string, unknown>, resolved!.model, undefined, copilotSdk),
                     ...textOnly,
                     permissions: { onRequest: approvePermissionForSession },
                 }

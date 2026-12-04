@@ -25,7 +25,7 @@ function sdkClient(manager, { stalled = false } = {}) {
     };
     // The happy path never awaits detach.promise.
     void detach.promise.catch(() => {});
-    const client = createCopilotClient({});
+    const client = createCopilotClient({ copilotSdk: 2 });
     const session = new CopilotSession("shutdown-fixture", connection);
     client.connection = connection;
     client.sessions.set(session.sessionId, session);

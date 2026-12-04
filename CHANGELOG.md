@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+**Upgrade: rolling deploy works.** Migration 0106 adds two nullable
+`sessions` columns (the Copilot SDK claim) and the `copilot.sdk_v2` flag, off.
+No orchestration or Workflow controller version. While SDK 2 sessions exist,
+never start a worker from an older image.
+
+### Copilot SDK 2.0.3 behind the `copilot.sdk_v2` flag
+
+- `@microsoft/copilot-sdk` 2.0.3 (runtime 1.0.116, protocol 4) now runs side
+  by side with `@github/copilot-sdk` 1.0.34 (runtime 1.0.112). Both are
+  dependencies. With the flag off, every session runs on SDK 1.x as before.
+- The new feature flag `copilot.sdk_v2` (off; users may override) puts a
+  person's new sessions on SDK 2. The worker setting
+  `PILOTSWARM_COPILOT_SDK_V2` (`copilotSdkV2`) is the operator's switch:
+  `off` (default; every new session on SDK 1), `flag` or `force`. Set `flag`
+  only after every worker runs this build.
+- A transcript keeps the SDK it was created on. Each new transcript
+  generation claims its SDK in the catalog once; every attempt, on any
+  worker, runs on the winning claim, and a turn whose SDK cannot be confirmed
+  fails and retries. An SDK 2 session's state carries a marker that each
+  resume checks; SDK 1 state is unchanged and unmarked. Turning the flag off
+  changes only new sessions. A session's title and context distillation run
+  on its SDK.
+- No new session goes on SDK 2 while any registered worker lacks this build.
+  This is a guard, not a routing fence: a worker without this build that
+  starts later can still take an SDK 2 turn and would run it on SDK 1. Drain
+  every worker without this build before setting `flag` anywhere.
+- On SDK 2, workers keep the runtime in a spawned child process, and BYOK
+  sessions route through one named provider connection with Copilot API
+  models disabled, matching SDK 1's singular `provider` option. SDK 1
+  sessions get the same options translated to SDK 1 names. See
+  `docs/developer/contributing/copilot-sdk-migration-2.0.3.md`.
+
 ## 0.8.22 — 2026-12-01
 
 **Upgrade: rolling deploy from 0.8.21 works.** No migration and no
@@ -637,18 +671,6 @@ Stop ends its turn unsaved), and a recovery that starts a fresh conversation
 - A `receive` with no `from` no longer takes the `WorkflowEnded@1` notice of a
   child Workflow started by a cut parallel branch; name the child with `from`
   or give the receive a `wait`.
-
-### Microsoft Copilot SDK 2.0.3
-
-- The SDK dependency moves from `@github/copilot-sdk` 1.0.34 to
-  `@microsoft/copilot-sdk` 2.0.3 (runtime 1.0.116, protocol 4). The runtime
-  now ships in the SDK's own platform packages, so the separate
-  `@github/copilot` dependency is removed.
-- Workers keep the runtime in a spawned child process (SDK 2 defaults to
-  hosting it in the application process). BYOK sessions route through one
-  named provider connection with Copilot API models disabled, matching the
-  old singular `provider` option. Saved sessions are not rewritten. See
-  `docs/developer/contributing/copilot-sdk-migration-2.0.3.md`.
 
 ## 0.8.19 — 2026-11-25
 

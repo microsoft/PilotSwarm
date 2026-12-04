@@ -73,6 +73,44 @@ function makeHarness(options = {}) {
     };
 }
 
+describe("session-proxy partial output budget", () => {
+    // 5 MiB of partial output while the event writes are backlogged.
+    const runWithBacklog = async (copilotSdk) => {
+        let release;
+        const backlog = new Promise((resolve) => { release = resolve; });
+        const harness = makeHarness({
+            beforeRecordEvents: async (events) => {
+                if (events.some((event) => event.eventType === "tool.execution_partial_result")) await backlog;
+            },
+        });
+        harness.session.copilotSdk = copilotSdk;
+        harness.session.runTurn = vi.fn(async (_prompt, opts) => {
+            for (let i = 0; i < 5; i++) {
+                opts.onEvent({ eventType: "tool.execution_partial_result", data: { toolCallId: "t", partialOutput: "x".repeat(1024 * 1024) } });
+            }
+            setTimeout(release, 50);
+            return { type: "completed", content: "ok", events: [] };
+        });
+        await harness.runTurn(
+            { traceInfo: () => {}, isCancelled: () => false },
+            { sessionId: `partial-${copilotSdk}`, prompt: "run", config: {}, turnIndex: 1 },
+        );
+        return harness.recordedEvents.filter((event) => event.eventType === "tool.execution_partial_result");
+    };
+
+    it("records an SDK 1 session's partial output in full, as before SDK 2", async () => {
+        const partial = await runWithBacklog(1);
+        expect(partial).toHaveLength(5);
+        expect(partial.every((event) => event.data.partialOutput.length === 1024 * 1024)).toBe(true);
+    });
+
+    it("bounds an SDK 2 session's backlogged partial output", async () => {
+        const partial = await runWithBacklog(2);
+        expect(partial.slice(0, -1).every((event) => event.data.partialOutput.length === 1024 * 1024)).toBe(true);
+        expect(partial.at(-1).data.partialOutput).toMatch(/truncated while durable event writes were backlogged/);
+    });
+});
+
 describe("session-proxy CMS prompt classification", () => {
     it("returns detached package-tool misuse as a non-retryable turn error", async () => {
         const { runTurn } = makeHarness({

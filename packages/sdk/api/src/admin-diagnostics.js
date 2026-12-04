@@ -30,7 +30,7 @@ export function projectAgentWorkerState(row) {
 
 // Keep the browser-safe API independent of the SDK runtime. The diagnostics
 // contract test checks this allowlist against the code-owned feature registry.
-const PUBLIC_FEATURE_KEYS = new Set(["copilot.native_tasks", "agents.base_v2", "sessions.steering", "debug.enable_model_event_logging"]);
+const PUBLIC_FEATURE_KEYS = new Set(["copilot.native_tasks", "agents.base_v2", "sessions.steering", "copilot.sdk_v2", "debug.enable_model_event_logging"]);
 const isRecord = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const isRevision = value => typeof value === "string" && /^[1-9]\d{0,18}$/.test(value)
     && BigInt(value) <= 9223372036854775807n;
@@ -55,6 +55,7 @@ export function projectFeatureWorkerState(state) {
         if (state[field] === null || isTimestamp(state[field])) result[field] = state[field];
     }
     if (state.nativeCapability === "sync" || state.nativeCapability === "off") result.nativeCapability = state.nativeCapability;
+    if (["off", "flag", "force"].includes(state.copilotSdkV2Capability)) result.copilotSdkV2Capability = state.copilotSdkV2Capability;
     if (state.lastError === null || typeof state.lastError === "string") {
         result.hasRefreshError = Boolean(state.lastError);
     } else if (typeof state.hasRefreshError === "boolean") {

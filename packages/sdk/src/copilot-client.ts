@@ -12,6 +12,8 @@ import type {
     SessionToolOptions,
 } from "@microsoft/copilot-sdk";
 import { createParser } from "eventsource-parser";
+import { adoptLegacyCopilotClient, createLegacyCopilotClient, type LegacyClientOptionsInput } from "./copilot-sdk-legacy.js";
+import type { CopilotClient as LegacyCopilotClientType } from "@github/copilot-sdk";
 import { normalizeToolCatalog, type ToolCatalogCapability } from "./model-providers.js";
 
 type JsonObject = Record<string, any>;
@@ -43,19 +45,15 @@ const byokModelNames = new Map<string, string>();
  * The catalog model name for a model id the runtime reports. SDK 2 reports a
  * registered BYOK model by its canonical selection id, `pilotswarm/<id>`;
  * PilotSwarm records and shows the catalog's own name, as with SDK 1.x.
+ * Only ids registered in this process by an SDK 2 session
+ * (`byokSessionOptions`, which every SDK 2 create and resume calls) are
+ * mapped; anything else, such as an SDK 1 catalog name that starts with
+ * `pilotswarm/`, is returned unchanged. With SDK 2 off nothing is registered.
  */
 export function catalogModelName(model: string): string {
     const prefix = `${BYOK_PROVIDER_NAME}/`;
     if (!model.startsWith(prefix)) return model;
-    const id = model.slice(prefix.length);
-    const mapped = byokModelNames.get(id);
-    if (mapped) return mapped;
-    if (!id.startsWith("m_")) return id;
-    try {
-        const decoded = Buffer.from(id.slice(2), "base64url").toString("utf8");
-        if (byokModelId(decoded) === id) return decoded;
-    } catch { /* fall through to the opaque SDK id */ }
-    return id;
+    return byokModelNames.get(model.slice(prefix.length)) ?? model;
 }
 
 /**
@@ -67,14 +65,20 @@ export function catalogModelName(model: string): string {
  *
  * Credentials and callbacks are not persisted by the runtime, so callers pass
  * these options on every create and resume.
+ *
+ * `copilotSdk` is the SDK the options are for. Only SDK 2 reports the
+ * encoded id, so only SDK 2 registers it for catalogModelName; an SDK 1
+ * session (whose client translates the options back) leaves model names as
+ * they were before SDK 2.
  */
 export function byokSessionOptions(
     provider: Record<string, unknown>,
     modelName: string,
     capabilities?: ModelCapabilitiesOverride,
+    copilotSdk: CopilotSdkMajor = 2,
 ): { model: string; inference: SessionInferenceOptions; github: SessionGitHubOptions } {
     const id = byokModelId(modelName);
-    byokModelNames.set(id, modelName);
+    if (copilotSdk === 2) byokModelNames.set(id, modelName);
     return {
         model: id,
         inference: {
@@ -291,41 +295,68 @@ export class ByokRequestCompatibility extends CopilotRequestHandler {
 
     constructor(toolCatalog?: ToolCatalogCapability | ToolCatalogPolicyResolver) {
         super();
-        this.toolCatalog = typeof toolCatalog === "function" ? toolCatalog : normalizeToolCatalog(toolCatalog);
+        this.toolCatalog = byokToolCatalog(toolCatalog);
     }
 
-    protected override async sendRequest(
+    protected override sendRequest(
         request: Request,
         context: CopilotRequestContext,
     ): Promise<Response> {
-        let group: ToolGroup | undefined;
-        if (request.method === "POST" && /\/chat\/completions\/?$/.test(new URL(request.url).pathname)
-            && request.headers.get("content-type")?.includes("application/json")) {
-            // Invalid/non-object JSON remains the upstream's responsibility.
-            const body = await request.clone().json().catch(() => null) as Record<string, unknown> | null;
-            if (isObject(body)) {
-                const policy = typeof this.toolCatalog === "function"
-                    ? (typeof body.model === "string" ? normalizeToolCatalog(this.toolCatalog(request, context, body.model)) : undefined)
-                    : this.toolCatalog;
-                group = groupOverflowTools(body, policy);
-                if (group) {
-                    const headers = new Headers(request.headers);
-                    headers.delete("content-length");
-                    request = new Request(request, { headers, body: JSON.stringify(group.body) });
-                }
-            }
-        }
-        const response = await super.sendRequest(request, context);
-        return group ? restoreGroupedResponse(response, group) : response;
+        return byokCompatibleRequest(this.toolCatalog, request, context, (next, nextContext) => super.sendRequest(next, nextContext));
     }
 }
+
+function byokToolCatalog(toolCatalog?: ToolCatalogCapability | ToolCatalogPolicyResolver): ToolCatalogCapability | ToolCatalogPolicyResolver | undefined {
+    return typeof toolCatalog === "function" ? toolCatalog : normalizeToolCatalog(toolCatalog);
+}
+
+/** The request adaptation of {@link ByokRequestCompatibility}, shared with the SDK 1 client. */
+async function byokCompatibleRequest(
+    toolCatalog: ToolCatalogCapability | ToolCatalogPolicyResolver | undefined,
+    request: Request,
+    context: CopilotRequestContext,
+    forward: (request: Request, context: CopilotRequestContext) => Promise<Response>,
+): Promise<Response> {
+    let group: ToolGroup | undefined;
+    if (request.method === "POST" && /\/chat\/completions\/?$/.test(new URL(request.url).pathname)
+        && request.headers.get("content-type")?.includes("application/json")) {
+        // Invalid/non-object JSON remains the upstream's responsibility.
+        const body = await request.clone().json().catch(() => null) as Record<string, unknown> | null;
+        if (isObject(body)) {
+            const policy = typeof toolCatalog === "function"
+                ? (typeof body.model === "string" ? normalizeToolCatalog(toolCatalog(request, context, body.model)) : undefined)
+                : toolCatalog;
+            group = groupOverflowTools(body, policy);
+            if (group) {
+                const headers = new Headers(request.headers);
+                headers.delete("content-length");
+                request = new Request(request, { headers, body: JSON.stringify(group.body) });
+            }
+        }
+    }
+    const response = await forward(request, context);
+    return group ? restoreGroupedResponse(response, group) : response;
+}
+
+/**
+ * The Copilot SDK major version a client runs: 1 is `@github/copilot-sdk`
+ * 1.x, 2 is `@microsoft/copilot-sdk` 2.x. Both are installed while the
+ * `copilot.sdk_v2` feature flag rolls SDK 2 out; a session keeps the SDK it
+ * was created on (see `SessionManager`).
+ */
+export type CopilotSdkMajor = 1 | 2;
 
 /**
  * Client options for {@link createCopilotClient}. The runtime connection is
  * not configurable: it is always a spawned stdio child process.
  */
 export type PilotSwarmCopilotClientOptions = Omit<CopilotClientOptions, "mode" | "runtime"> & {
-    /** Defaults to `"coding-agent"`, the SDK 1.x default capability set. */
+    /**
+     * Which SDK runs the client. Sessions on an SDK 1 client take the same
+     * SDK 2 shaped options; the client translates them.
+     */
+    copilotSdk: CopilotSdkMajor;
+    /** Defaults to `"coding-agent"` on SDK 2, the SDK 1.x default capability set. */
     mode?: CopilotClientMode;
     /**
      * The spawned runtime process. A supplied `env` replaces the inherited
@@ -334,6 +365,26 @@ export type PilotSwarmCopilotClientOptions = Omit<CopilotClientOptions, "mode" |
      */
     runtimeProcess?: ChildProcessRuntimeConnection;
 };
+
+const clientSdks = new WeakMap<object, CopilotSdkMajor>();
+
+/** The SDK of a client made by {@link createCopilotClient}; undefined for any other client. */
+export function copilotClientSdk(client: object): CopilotSdkMajor | undefined {
+    return clientSdks.get(client);
+}
+
+/**
+ * Adopts an SDK 1 client an embedder built directly: it then takes the SDK 2
+ * session options PilotSwarm builds, as a factory client does, and reports
+ * SDK 1. Idempotent. The client keeps its own transport and settings; it
+ * gets no BYOK request adaptation, as before SDK 2.
+ */
+export function adoptCopilotSdk1Client(client: LegacyCopilotClientType): CopilotClient {
+    if (clientSdks.get(client) === 1) return client as unknown as CopilotClient;
+    const adopted = adoptLegacyCopilotClient(client);
+    clientSdks.set(adopted, 1);
+    return adopted;
+}
 
 /** Shared by durable sessions and the short-lived title/distillation clients. */
 export function createCopilotClient(
@@ -344,11 +395,19 @@ export function createCopilotClient(
     if (toolCatalog && !needsByokRequestCompatibility(provider)) {
         throw new Error("toolCatalog requires an OpenAI-compatible Chat Completions provider.");
     }
-    const { mode = "coding-agent", runtimeProcess, models, ...rest } = options;
-    const requestHandler = toolCatalog && needsByokRequestCompatibility(provider)
-        ? new ByokRequestCompatibility(toolCatalog)
-        : undefined;
-    return new CopilotClient({
+    const { copilotSdk, ...sdkOptions } = options;
+    if (copilotSdk !== 1 && copilotSdk !== 2) throw new Error("createCopilotClient needs copilotSdk 1 or 2.");
+    const adaptRequests = Boolean(toolCatalog && needsByokRequestCompatibility(provider));
+    if (copilotSdk === 1) {
+        const catalog = byokToolCatalog(toolCatalog);
+        const legacy = createLegacyCopilotClient(sdkOptions as LegacyClientOptionsInput,
+            adaptRequests ? (request, context, forward) => byokCompatibleRequest(catalog, request, context, forward) : undefined);
+        clientSdks.set(legacy, 1);
+        return legacy;
+    }
+    const { mode = "coding-agent", runtimeProcess, models, ...rest } = sdkOptions;
+    const requestHandler = adaptRequests ? new ByokRequestCompatibility(toolCatalog) : undefined;
+    const client = new CopilotClient({
         ...rest,
         mode,
         // SDK 2 hosts the runtime in this process by default. A worker keeps it
@@ -361,6 +420,8 @@ export function createCopilotClient(
         runtime: RuntimeConnection.forSpawnedStdio(runtimeProcess),
         ...(models || requestHandler ? { models: { ...models, ...(requestHandler ? { requestHandler } : {}) } } : {}),
     });
+    clientSdks.set(client, 2);
+    return client;
 }
 
 // A separate pool slot keeps the shim off native GHCP/Anthropic clients.

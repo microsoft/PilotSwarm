@@ -8,11 +8,19 @@
 //                                 is always on too. An older env file's "off"
 //                                 is accepted and deployed as sync (the worker
 //                                 would ignore it with a warning).
+//   PILOTSWARM_COPILOT_SDK_V2     off (default): every new session runs on
+//                                 Copilot SDK 1.x. flag: the `copilot.sdk_v2`
+//                                 feature flag decides per session owner.
+//                                 force: every new session runs on 2.x. Set
+//                                 flag or force only once every worker runs a
+//                                 build with both SDKs. A session keeps the
+//                                 SDK it was created on in every mode.
 //
 // No I/O; no import of common.mjs (it imports this).
 
 export const WORKER_ENV_DEFAULTS = Object.freeze({
   PILOTSWARM_NATIVE_SUBAGENTS: "sync",
+  PILOTSWARM_COPILOT_SDK_V2: "off",
   OTEL_EXPORTER_OTLP_ENDPOINT: "",
   OTEL_SDK_DISABLED: "false",
   OTEL_METRICS_EXPORTER: "otlp",
@@ -41,4 +49,12 @@ export function nativeSubagentsSetting(env) {
   // Always on: unset, off and sync all deploy sync. Other values still fail.
   if (value === "" || value === "off" || value === "sync") return "sync";
   throw new Error(`PILOTSWARM_NATIVE_SUBAGENTS must be off or sync, not '${raw}'.`);
+}
+
+export function copilotSdkV2Setting(env) {
+  const raw = env?.PILOTSWARM_COPILOT_SDK_V2;
+  const value = String(raw ?? "").trim().toLowerCase();
+  if (value === "") return "off";
+  if (value === "off" || value === "flag" || value === "force") return value;
+  throw new Error(`PILOTSWARM_COPILOT_SDK_V2 must be off, flag or force, not '${raw}'.`);
 }

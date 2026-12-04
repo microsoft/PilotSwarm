@@ -7,6 +7,7 @@ import { skillsIndexLine, skillsIndexSection, WORKFLOW_SKILLS_DIR, WORKFLOW_TEST
 import { workflowTestModeFromEnv } from "./workflow/test-mode-switch.js";
 import { AGENT_HANDOFF_CAPABILITY, TURN_CONTROL_CAPABILITY, WORKSPACE_CAPABILITY } from "./activity-routing.js";
 import { resolveNativeSubagents } from "./native-subagents.js";
+import { copilotSdkFleetReady, resolveCopilotSdkV2 } from "./copilot-sdk-flag.js";
 import { FeatureFlagCache } from "./feature-flag-cache.js";
 import { SessionManager, packageAgentKey, agentOwnerKey, DEFAULT_COPILOT_CLIENT_IDLE_STOP_MS, type AgentCopyEntry, type AgentPromptEntry } from "./session-manager.js";
 import { loadAdminScope, ADMIN_SCOPE_POLICY_VERSION } from "../api/src/admin-scope.js";
@@ -493,6 +494,7 @@ export class PilotSwarmWorker {
                 getBaseV2SkillDirectories: owner => this._getBaseV2SkillDirectories(owner),
                 customAgents: this._loadedAgents,
                 nativeSubagents: resolveNativeSubagents(options.nativeSubagents),
+                copilotSdkV2: resolveCopilotSdkV2(options.copilotSdkV2),
                 // The `load_skill` catalog, BY REFERENCE (cleared and refilled
                 // in place on reload): deployment + shared-package skills.
                 skills: this._loadableSkills,
@@ -854,6 +856,7 @@ export class PilotSwarmWorker {
             this.sessionManager.setFeatureFlagCache(this._featureFlags);
             await this._featureFlags.pollRevisionsAndRefresh();
         }
+        await this._refreshCopilotSdkFleet();
 
         // ── Provider budgets: the one-time deployment seed ──────────────
         //
@@ -1665,12 +1668,43 @@ export class PilotSwarmWorker {
         return this._agentPackagesRefreshMs > 0 ? this._agentPackagesRefreshMs : 20_000;
     }
 
+    private _copilotSdkFleetBlocking: string | null = null;
+
+    /**
+     * Copilot SDK 2 for new sessions needs every registered worker to be able to
+     * resume them (copilotSdkFleetReady). Checked from the worker registry at
+     * start and at each configuration poll; unknown is not ready.
+     */
+    private async _refreshCopilotSdkFleet(): Promise<void> {
+        let ready = false;
+        let blocking = "the worker registry could not be read";
+        try {
+            if (this._catalog?.listWorkers) {
+                const self = this._registryWorkerId;
+                const fleet = copilotSdkFleetReady((await this._catalog.listWorkers()).filter(worker => worker.workerNodeId !== self));
+                ready = fleet.ready;
+                blocking = fleet.blocking.join(", ");
+            } else {
+                blocking = "the session catalog has no worker registry";
+            }
+        } catch { /* not ready */ }
+        this.sessionManager.setCopilotSdkFleetReady(ready);
+        const state = ready ? null : blocking;
+        if (state !== this._copilotSdkFleetBlocking && resolveCopilotSdkV2(this.config.copilotSdkV2) !== "off") {
+            console.warn(ready
+                ? "[PilotSwarmWorker] Every registered worker can run Copilot SDK 2; new sessions may use it."
+                : `[PilotSwarmWorker] New sessions stay on Copilot SDK 1: not every registered worker can run SDK 2 (${blocking}).`);
+        }
+        this._copilotSdkFleetBlocking = state;
+    }
+
     async refreshWorkerConfiguration(): Promise<void> {
         await Promise.allSettled([
             (async () => {
                 await this._featureFlags?.pollRevisionsAndRefresh();
                 await this._reportAgentWorkerState();
             })(),
+            this._refreshCopilotSdkFleet(),
             this._agentPackagesRefreshMs > 0 ? this.refreshAgentPackages() : Promise.resolve(),
         ]);
     }
@@ -2009,7 +2043,8 @@ export class PilotSwarmWorker {
                 health: this._collectWorkerHealth(),
                 state: {
                     "feature-flags": { ...this._featureFlags?.state,
-                        nativeCapability: resolveNativeSubagents(this.config.nativeSubagents) },
+                        nativeCapability: resolveNativeSubagents(this.config.nativeSubagents),
+                        copilotSdkV2Capability: resolveCopilotSdkV2(this.config.copilotSdkV2) },
                     "agent-packages": {
                         epoch: this._agentPackagesEpoch,
                         installed: this._agentPackagesInstalled,

@@ -16,7 +16,9 @@ import { FeatureFlagError, isAlwaysOn, type FeatureOwner } from "./feature-flags
 import { createDecideTool, createDecisionCatalogReader, DECIDE_TOOL_NAME, type DecideToolHost, type DecisionCatalogSnapshot } from "./decision-tools.js";
 import type { FeatureViewer } from "./feature-store.js";
 import { CopilotClient, type CopilotSession, type CreateSessionOptions, type PermissionHandler, type ResumeSessionOptions, type SectionOverride, type SessionHooks, type SessionInferenceOptions, type SessionOptionsBase, type SystemMessageConfig, type Tool } from "@microsoft/copilot-sdk";
-import { BYOK_CLIENT_PREFIX, byokModelId, byokSessionOptions, capiSessionOptions, createCopilotClient, needsByokRequestCompatibility, stopCopilotClient } from "./copilot-client.js";
+import { CopilotClient as LegacyCopilotClient } from "@github/copilot-sdk";
+import { adoptCopilotSdk1Client, BYOK_CLIENT_PREFIX, byokModelId, byokSessionOptions, capiSessionOptions, copilotClientSdk, createCopilotClient, needsByokRequestCompatibility, stopCopilotClient, type CopilotSdkMajor } from "./copilot-client.js";
+import { claimedCopilotSdk, COPILOT_SDK_MARKER_FILE, COPILOT_SDK_V2_FEATURE, CopilotSdkStateError, newSessionCopilotSdk, readCopilotSdkMarker, workerCopilotSdk, writeCopilotSdkMarker, type CopilotSdkV2Setting } from "./copilot-sdk-flag.js";
 import { CopilotRuntimeMonitor, COPILOT_RUNTIME_EXIT_MARKER, describeCopilotRuntimeExit, transportLossMessage, type CopilotRuntimeExit } from "./copilot-runtime-monitor.js";
 import { runtimeMetrics } from "./runtime-metrics.js";
 import { ManagedSession, TASK_CANCEL_WAIT_MS } from "./managed-session.js";
@@ -383,6 +385,8 @@ export interface WorkerDefaults {
      * still pass "off" to run without native tasks.
      */
     nativeSubagents?: "off" | "sync";
+    /** Resolved by PilotSwarmWorker through resolveCopilotSdkV2; unset means "flag". */
+    copilotSdkV2?: CopilotSdkV2Setting;
     frameworkBasePrompt?: string;
     frameworkBaseToolNames?: string[];
     appDefaultPrompt?: string;
@@ -843,6 +847,22 @@ function folderReleaseRequest(
 const WORKSPACE_ROOT_CLIENT_SEPARATOR = "\0workspace-root:";
 
 /**
+ * The pool key of a Copilot SDK 2 client starts with this; an SDK 1 key has
+ * no prefix, as before SDK 2. Tokens never hold a NUL.
+ */
+const COPILOT_SDK2_CLIENT_PREFIX = "copilot-sdk-2\0";
+
+/** The SDK and transcript generation a getOrCreate call runs; `epochKnown` when a caller, catalog row or marker named the generation. */
+type CopilotSdkChoice = { sdk: CopilotSdkMajor; epoch: number; epochKnown: boolean };
+
+
+/** The client pool key for an SDK, a transport, a token and a workspace root. */
+function copilotClientKey(copilotSdk: CopilotSdkMajor, byokOpenAi: boolean, token: string | undefined, workspaceRoot: string | undefined): string {
+    return (copilotSdk === 2 ? COPILOT_SDK2_CLIENT_PREFIX : "") + (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (token || "")
+        + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
+}
+
+/**
  * Session workspaces: how long a release may spend cancelling tasks and
  * disconnecting before the worker stops waiting for the CLI (review R9). A
  * CLI frozen by a hung mount never answers. The orchestration stops waiting
@@ -1185,9 +1205,13 @@ export class SessionManager {
      * default `GITHUB_TOKEN` was set on the constructor.
      */
     get client(): CopilotClient | undefined {
-        return this.clients.get("") ?? this.clients.get(this.githubToken || "")
-            ?? this.clients.get(BYOK_CLIENT_PREFIX)
-            ?? this.clients.get(BYOK_CLIENT_PREFIX + (this.githubToken || ""));
+        for (const sdkPrefix of ["", COPILOT_SDK2_CLIENT_PREFIX]) {
+            const client = this.clients.get(sdkPrefix) ?? this.clients.get(sdkPrefix + (this.githubToken || ""))
+                ?? this.clients.get(sdkPrefix + BYOK_CLIENT_PREFIX)
+                ?? this.clients.get(sdkPrefix + BYOK_CLIENT_PREFIX + (this.githubToken || ""));
+            if (client) return client;
+        }
+        return undefined;
     }
     set client(value: CopilotClient | undefined) {
         const providerTokens = new Set<string>();
@@ -1198,22 +1222,31 @@ export class SessionManager {
             const token = this.workerDefaults.modelProviders?.resolve(`${provider.id}:${modelName}`)?.githubToken;
             if (token) providerTokens.add(token);
         }
+        // A real client serves only its own SDK's sessions: one made by
+        // createCopilotClient carries its SDK, and an SDK 2 client an embedder
+        // made directly is known by its class. A test double serves both.
+        // PilotSwarm builds SDK 2 options; an SDK 1 client an embedder made
+        // directly is adopted so that it translates them, as the factory's does.
+        if (value && !copilotClientSdk(value) && (value as unknown) instanceof LegacyCopilotClient) {
+            value = adoptCopilotSdk1Client(value as unknown as LegacyCopilotClient);
+        }
+        const sdk = !value ? undefined
+            : copilotClientSdk(value) ?? ((value as unknown) instanceof CopilotClient ? 2 : undefined);
+        const sdkPrefixes = sdk === 1 ? [""] : sdk === 2 ? [COPILOT_SDK2_CLIENT_PREFIX] : ["", COPILOT_SDK2_CLIENT_PREFIX];
+        const keys = ["", ...(this.githubToken ? [this.githubToken] : []), ...providerTokens]
+            .flatMap(token => [token, BYOK_CLIENT_PREFIX + token])
+            .flatMap(key => (value ? sdkPrefixes : ["", COPILOT_SDK2_CLIENT_PREFIX]).map(prefix => prefix + key));
         if (value) {
             this.pinnedClients.add(value);
-            this.clients.set("", value);
-            this.clients.set(BYOK_CLIENT_PREFIX, value);
-            if (this.githubToken) this.clients.set(this.githubToken, value);
-            if (this.githubToken) this.clients.set(BYOK_CLIENT_PREFIX + this.githubToken, value);
-            for (const token of providerTokens) this.clients.set(token, value);
-            for (const token of providerTokens) this.clients.set(BYOK_CLIENT_PREFIX + token, value);
+            for (const key of keys) this.clients.set(key, value);
         } else {
-            this.clients.delete("");
-            this.clients.delete(BYOK_CLIENT_PREFIX);
-            if (this.githubToken) this.clients.delete(this.githubToken);
-            if (this.githubToken) this.clients.delete(BYOK_CLIENT_PREFIX + this.githubToken);
-            for (const token of providerTokens) this.clients.delete(token);
-            for (const token of providerTokens) this.clients.delete(BYOK_CLIENT_PREFIX + token);
+            for (const key of keys) this.clients.delete(key);
         }
+    }
+    /** See setCopilotSdkFleetReady. */
+    private copilotSdkFleetReady = false;
+    private get copilotSdkV2Setting(): CopilotSdkV2Setting {
+        return this.workerDefaults.copilotSdkV2 ?? "off";
     }
     private sessions = new Map<string, ManagedSession>();
     /** How many times shutdown() has begun; see shutdownCount(). */
@@ -1876,7 +1909,8 @@ export class SessionManager {
      * It may not be started yet: create and resume sessions on it through
      * `_createCopilotSession` / `_resumeCopilotSession`.
      */
-    private async ensureClient(tokenOverride?: string, byokOpenAi = false, workspaceRoot?: string): Promise<CopilotClient> {
+    private async ensureClient(tokenOverride?: string, byokOpenAi = false, workspaceRoot?: string,
+        copilotSdk: CopilotSdkMajor = workerCopilotSdk(this.copilotSdkV2Setting)): Promise<CopilotClient> {
         // Resolve the effective token: explicit override > worker default >
         // first registry github provider's resolved token. The override is
         // how per-user GitHub Copilot keys (cms.users.github_copilot_key)
@@ -1894,13 +1928,13 @@ export class SessionManager {
             }
         }
 
-        const clientKey = (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (token || "")
-            + (workspaceRoot ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceRoot : "");
+        const clientKey = copilotClientKey(copilotSdk, byokOpenAi, token, workspaceRoot);
         const existing = this.clients.get(clientKey);
         if (existing && !this.runtimeMonitor.isLost(existing)) return existing;
         if (existing) this._evictClient(existing);
 
         const created = createCopilotClient({
+            copilotSdk,
             ...(token ? { github: { token } } : {}),
             observability: { logLevel: "error" },
             // The Copilot CLI honors COPILOT_HOME (and only COPILOT_HOME) to decide
@@ -2318,12 +2352,176 @@ export class SessionManager {
         const cached = this.clients.get(key);
         if (cached && !this.runtimeMonitor.isLost(cached)) return cached;
         if (cached) this._evictClient(cached);
-        const rootAt = key.indexOf(WORKSPACE_ROOT_CLIENT_SEPARATOR);
-        const workspaceRoot = rootAt >= 0 ? key.slice(rootAt + WORKSPACE_ROOT_CLIENT_SEPARATOR.length) || undefined : undefined;
-        const base = rootAt >= 0 ? key.slice(0, rootAt) : key;
+        const sdk2 = key.startsWith(COPILOT_SDK2_CLIENT_PREFIX);
+        const unprefixed = sdk2 ? key.slice(COPILOT_SDK2_CLIENT_PREFIX.length) : key;
+        const rootAt = unprefixed.indexOf(WORKSPACE_ROOT_CLIENT_SEPARATOR);
+        const workspaceRoot = rootAt >= 0 ? unprefixed.slice(rootAt + WORKSPACE_ROOT_CLIENT_SEPARATOR.length) || undefined : undefined;
+        const base = rootAt >= 0 ? unprefixed.slice(0, rootAt) : unprefixed;
+        const copilotSdk: CopilotSdkMajor = sdk2 ? 2 : 1;
         return base.startsWith(BYOK_CLIENT_PREFIX)
-            ? this.ensureClient(base.slice(BYOK_CLIENT_PREFIX.length) || undefined, true, workspaceRoot)
-            : this.ensureClient(base || undefined, false, workspaceRoot);
+            ? this.ensureClient(base.slice(BYOK_CLIENT_PREFIX.length) || undefined, true, workspaceRoot, copilotSdk)
+            : this.ensureClient(base || undefined, false, workspaceRoot, copilotSdk);
+    }
+
+    /** The Copilot SDK for work outside any session (model listing). */
+    defaultCopilotSdk(): CopilotSdkMajor {
+        return workerCopilotSdk(this.copilotSdkV2Setting);
+    }
+
+    /**
+     * Whether every live worker can run SDK 2 sessions (copilotSdkFleetReady),
+     * set by PilotSwarmWorker from the worker registry at each configuration
+     * poll. Until it is known to be true, a manager with a session catalog
+     * puts no new session on SDK 2.
+     */
+    setCopilotSdkFleetReady(ready: boolean): void {
+        this.copilotSdkFleetReady = ready === true;
+    }
+
+    /** Whether this manager's catalog can claim a session's SDK (migration 0106). */
+    private get claimsCopilotSdk(): boolean {
+        return typeof this.sessionCatalog?.claimSessionCopilotSdk === "function";
+    }
+
+    /**
+     * The Copilot SDK of a session's current transcript, for one-shot work
+     * about it (its title, a context distillation). The same source as a
+     * resume: the catalog claim, else the marker in the session's local state,
+     * else SDK 1. Throws when the catalog cannot be read; callers fall back
+     * to their deterministic result.
+     */
+    async copilotSdkForSession(sessionId: string): Promise<CopilotSdkMajor> {
+        if (this.sessionCatalog) {
+            const row = await this.sessionCatalog.getSession(sessionId);
+            if (row && this.claimsCopilotSdk) return claimedCopilotSdk(row.copilotSdkClaim, row.transcriptEpoch ?? 0, sessionId);
+        }
+        return readCopilotSdkMarker(path.join(this.sessionStateDir, sessionId))?.sdk ?? 1;
+    }
+
+    /**
+     * The Copilot SDK that runs transcript generation `epoch` of a session.
+     *
+     * A generation keeps one SDK: runtime 1.0.112 (SDK 1) is not validated on
+     * state written by runtime 1.0.116, and SDK 2 is not tested on the reverse.
+     * With a catalog that can claim (every PilotSwarmWorker), the catalog's
+     * claim is the only authority, read fresh on every turn; nothing is
+     * cached per session id, so a generation another worker created is read
+     * as it is. A new generation (turn 0, or the first turn of a regenerated
+     * transcript) decides from the worker setting, the owner's
+     * `copilot.sdk_v2` flag and the fleet check, then claims; every attempt
+     * runs on the winning claim, whichever SDK it wanted. A generation with
+     * no claim, or only an older one, was created before the upgrade or by a
+     * worker without this code: SDK 1. A claim that cannot be confirmed fails
+     * the turn, which retries; it never guesses. A resume whose catalog read
+     * failed runs local state on the SDK that wrote it (its marker, which
+     * must be for the requested generation), and with no local state fails
+     * the turn.
+     *
+     * The generation is the caller's `transcriptEpoch` when it passes one,
+     * else the live one in the catalog row: recovery paths that recreate or
+     * re-resume a session pass no epoch and mean the current generation.
+     * Only the SDK choice and the SDK 2 marker use it; which snapshot chain a
+     * call reads, resets or writes is unchanged.
+     *
+     * Without a claiming catalog, the session's own state carries the SDK
+     * (COPILOT_SDK_MARKER_FILE; unmarked state is SDK 1). Such a manager
+     * puts a new session on SDK 2 only when it has no session store to move
+     * the state elsewhere, and a resume that names no generation takes the
+     * marker's.
+     *
+     * Synchronous unless it claims: a resume adds no await before it reaches
+     * the runtime (the session-lock tests count them).
+     */
+    private _resolveSessionCopilotSdk(
+        sessionId: string,
+        requestedEpoch: number | undefined,
+        fresh: boolean,
+        catalogRow: any,
+        catalogReadFailed: boolean,
+        trace?: SessionTraceWriter,
+    ): CopilotSdkChoice | Promise<CopilotSdkChoice> {
+        const sessionDir = path.join(this.sessionStateDir, sessionId);
+        const rowEpoch = Number.isSafeInteger(catalogRow?.transcriptEpoch) ? catalogRow.transcriptEpoch as number : undefined;
+        const epochKnown = requestedEpoch !== undefined || rowEpoch !== undefined;
+        const epoch = requestedEpoch ?? rowEpoch ?? 0;
+        // A failed read leaves the claim unknown, not absent. A new generation
+        // still claims (the winner decides); a resume may only trust the SDK
+        // that wrote the state it has on disk.
+        const durable = Boolean(this.sessionCatalog && (catalogRow || catalogReadFailed) && this.claimsCopilotSdk);
+        if (!fresh) {
+            if (!catalogReadFailed && durable) {
+                return { sdk: claimedCopilotSdk(catalogRow.copilotSdkClaim, epoch, sessionId), epoch, epochKnown };
+            }
+            if (durable && !fs.existsSync(sessionDir)) {
+                throw new Error(`The Copilot SDK of session ${sessionId} could not be read from the session catalog; retry the turn.`);
+            }
+            // The local state's own marker; with no generation named, its generation.
+            const marker = readCopilotSdkMarker(sessionDir);
+            if (marker && !epochKnown) return { sdk: marker.sdk, epoch: marker.epoch, epochKnown: true };
+            return { sdk: marker?.sdk ?? 1, epoch, epochKnown };
+        }
+        const setting = this.copilotSdkV2Setting;
+        const owner = catalogRow?.owner ?? null;
+        // An unreadable owner must not get a cluster-wide ON meant for owners who did not opt out.
+        const ownerKnown = !this.sessionCatalog || Boolean(owner?.provider && owner?.subject);
+        const flagEnabled = setting === "flag" && ownerKnown
+            && (this.featureFlags?.resolve(COPILOT_SDK_V2_FEATURE, owner, { fallback: false }).enabled ?? false);
+        let sdk = newSessionCopilotSdk(setting, flagEnabled);
+        if (this.sessionCatalog) {
+            // No row: nothing can ever claim, and every reader maps no claim to SDK 1.
+            if (!durable) return { sdk: 1, epoch, epochKnown };
+            if (sdk === 2 && !this.copilotSdkFleetReady) {
+                emitSessionManagerTrace(sessionId, "Copilot SDK 2 wanted, but not every registered worker can run it; using SDK 1", { trace });
+                sdk = 1;
+            }
+            return this._claimSessionCopilotSdk(sessionId, epoch, sdk, trace).then(claimed => ({ sdk: claimed, epoch, epochKnown }));
+        }
+        return { sdk: this.sessionStore ? 1 : sdk, epoch, epochKnown };
+    }
+
+    private async _claimSessionCopilotSdk(sessionId: string, epoch: number, sdk: CopilotSdkMajor,
+        trace?: SessionTraceWriter): Promise<CopilotSdkMajor> {
+        const catalog = this.sessionCatalog!;
+        let claim: { sdk: 1 | 2; epoch: number } | null | undefined;
+        try {
+            claim = await catalog.claimSessionCopilotSdk!(sessionId, epoch, sdk);
+        } catch (error: unknown) {
+            // The claim may have committed before its answer was lost: read it back.
+            const message = normalizeError(error).message;
+            let row: Awaited<ReturnType<SessionCatalog["getSession"]>>;
+            try {
+                row = await catalog.getSession(sessionId);
+            } catch {
+                throw new Error(`Claiming the Copilot SDK of session ${sessionId} failed (${message}) and could not be read back; retry the turn.`);
+            }
+            claim = row?.copilotSdkClaim;
+            if (!claim || claim.epoch < epoch) {
+                throw new Error(`Claiming the Copilot SDK of session ${sessionId} failed (${message}); retry the turn.`);
+            }
+        }
+        const resolved = claimedCopilotSdk(claim, epoch, sessionId);
+        if (resolved !== sdk) {
+            emitSessionManagerTrace(sessionId, `Copilot SDK ${resolved} already claimed for generation ${epoch}; using it, not SDK ${sdk}`, { trace });
+        }
+        return resolved;
+    }
+
+    /**
+     * Refuse to resume state another SDK wrote. SDK 2 state always carries
+     * its marker; unmarked state is SDK 1 state from before the marker.
+     */
+    private _checkCopilotSdkMarker(sessionId: string, sessionDir: string, sdk: CopilotSdkMajor, epoch?: number): void {
+        const marker = readCopilotSdkMarker(sessionDir);
+        const written = marker?.sdk ?? 1;
+        if (written !== sdk) {
+            throw new CopilotSdkStateError(`The saved state of session ${sessionId} was written by Copilot SDK ${written}, `
+                + `but the session runs on SDK ${sdk}; it is not resumed on the other runtime.`);
+        }
+        // Only SDK 2 state is marked, so only it can be checked for its generation.
+        if (marker && epoch !== undefined && marker.epoch !== epoch) {
+            throw new CopilotSdkStateError(`The saved state of session ${sessionId} is for transcript generation ${marker.epoch}, `
+                + `not ${epoch}; it is not resumed as this generation.`);
+        }
     }
 
     private async _ensureClientForSession(sessionId: string): Promise<CopilotClient> {
@@ -2987,12 +3185,14 @@ export class SessionManager {
         // below means requiresModelRebind() also recreates a warm CLI
         // session that was frozen on the wrong model.
         let catalogRow: any = null;
+        let catalogReadFailed = false;
         if (this.sessionCatalog) {
             try {
                 catalogRow = admissionRow ?? await this.sessionCatalog.getSession(sessionId);
             } catch (error) {
                 if (spawnBinding) throw error;
                 // Root sessions retain their configured-model fallback.
+                catalogReadFailed = true;
             }
             if (spawnBinding) await this.checkSpawnBindingRow(sessionId, catalogRow, spawnBinding);
             const catalogModel = String(catalogRow?.model || "").trim();
@@ -3072,11 +3272,16 @@ export class SessionManager {
         config.providerFingerprint = createHash("sha256")
             .update(JSON.stringify(baseProviderConfig.provider ?? {}))
             .digest("hex");
-        // The model id the runtime selects. A BYOK model is registered under
-        // the session's provider connection (byokSessionOptions), whose id
-        // cannot contain `/`; native workers and adopted agents must name the
+        const resolvedSdk = this._resolveSessionCopilotSdk(sessionId, options?.transcriptEpoch,
+            options?.turnIndex === 0 || options?.epochStart === true, catalogRow, catalogReadFailed, trace);
+        const copilotSdkChoice = resolvedSdk instanceof Promise ? await resolvedSdk : resolvedSdk;
+        const { sdk: copilotSdk, epoch: copilotSdkEpoch } = copilotSdkChoice;
+        // The model id the runtime selects. On SDK 2 a BYOK model is
+        // registered under the session's provider connection
+        // (byokSessionOptions), whose id cannot contain `/`; SDK 1 selects it
+        // by its catalog name. Native workers and adopted agents must name the
         // same id as the session.
-        const runtimeModel = resolvedProviderConfig.provider ? byokModelId(sdkModelName) : sdkModelName;
+        const runtimeModel = resolvedProviderConfig.provider && copilotSdk === 2 ? byokModelId(sdkModelName) : sdkModelName;
 
         // The tier and effort were normalized above before validation so stale
         // persisted values cannot reach runtime 1.0.112. Tier-less entries stay
@@ -3105,8 +3310,7 @@ export class SessionManager {
             );
         }
         const byokOpenAi = needsByokRequestCompatibility(resolvedProviderConfig.provider);
-        const desiredClientKey = (byokOpenAi ? BYOK_CLIENT_PREFIX : "") + (userGithubToken || "")
-            + (workspaceAttach ? WORKSPACE_ROOT_CLIENT_SEPARATOR + workspaceAttach.root : "");
+        const desiredClientKey = copilotClientKey(copilotSdk, byokOpenAi, userGithubToken, workspaceAttach?.root);
         const previousClientKey = this.sessionClientKeys.get(sessionId);
         if (previousClientKey !== undefined && previousClientKey !== desiredClientKey) {
             // The credential or native/BYOK transport changed since we last
@@ -3126,10 +3330,10 @@ export class SessionManager {
                 this._forgetWarmSession(sessionId);
             }
         }
-        let client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root);
+        let client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, copilotSdk);
         // A client taken from the pool cannot be retiring, but one stopped
         // between that and this point must not be used: take a fresh one.
-        while (this.retiringClients.has(client)) client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root);
+        while (this.retiringClients.has(client)) client = await this.ensureClient(userGithubToken, byokOpenAi, workspaceAttach?.root, copilotSdk);
         leases?.push(this._leaseClient(client));
         this.sessionClientKeys.set(sessionId, desiredClientKey);
         const sessionDir = path.join(this.sessionStateDir, sessionId);
@@ -3701,7 +3905,7 @@ export class SessionManager {
         // Only for non-github providers: Copilot models have real catalog
         // data and must not be overridden by our guesses.
         const modelRouting = resolvedProviderConfig.provider
-            ? byokSessionOptions(resolvedProviderConfig.provider, sdkModelName, byokModelCapabilities)
+            ? byokSessionOptions(resolvedProviderConfig.provider, sdkModelName, byokModelCapabilities, copilotSdk)
             : { model: runtimeModel, ...capiSessionOptions() };
 
         const sessionConfig: SessionOptionsBase = {
@@ -3956,6 +4160,43 @@ export class SessionManager {
             }
         }
 
+        // Every create marks the state with its SDK; every resume checks the
+        // mark against the SDK the session runs on before the runtime reads it.
+        // An SDK 2 create marks the state before the runtime writes anything,
+        // so no SDK 2 state exists without its marker; both runtimes keep it
+        // in an existing directory. SDK 1 state stays unmarked, as before.
+        // A create never stamps over another SDK's or generation's marker
+        // (files a failed restore left behind), and a resume checks the mark
+        // against the SDK and generation the session runs on.
+        // An SDK 2 session is created only by a fresh generation (turn 0 or an
+        // epoch start), which first resets the directory: the legacy fallback
+        // below never creates an SDK 2 session over whatever a restore left.
+        // A failed SDK 2 create removes its marker when nothing else was
+        // written, so the directory is as a failed create left it before.
+        const markerEpoch = copilotSdkChoice.epochKnown ? copilotSdkEpoch : undefined;
+        const createOnSdk = async (fresh = true): Promise<CopilotSession> => {
+            if (readCopilotSdkMarker(sessionDir)) this._checkCopilotSdkMarker(sessionId, sessionDir, copilotSdk, markerEpoch);
+            if (copilotSdk === 1) return this._createCopilotSession(client, { sessionId, ...sessionConfig });
+            if (!fresh) {
+                throw new CopilotSdkStateError(`Session ${sessionId} runs on Copilot SDK 2 and has no resumable state here; `
+                    + `an SDK 2 session is created only at the start of a transcript generation.`);
+            }
+            writeCopilotSdkMarker(sessionDir, copilotSdk, copilotSdkEpoch);
+            try {
+                return await this._createCopilotSession(client, { sessionId, ...sessionConfig });
+            } catch (error: unknown) {
+                try {
+                    if (fs.readdirSync(sessionDir).every(entry => entry.startsWith(COPILOT_SDK_MARKER_FILE))) {
+                        fs.rmSync(sessionDir, { recursive: true, force: true });
+                    }
+                } catch { /* best effort: a resume refuses a marker-only directory's missing session anyway */ }
+                throw error;
+            }
+        };
+        const resumeOnSdk = (): Promise<CopilotSession> => {
+            this._checkCopilotSdkMarker(sessionId, sessionDir, copilotSdk, markerEpoch);
+            return this._resumeCopilotSession(client, sessionId, sessionConfig);
+        };
         const localExists = fs.existsSync(sessionDir);
         let storedExists = false;
         if (this.sessionStore) {
@@ -3986,7 +4227,7 @@ export class SessionManager {
                 this.sessionClientKeys.set(sessionId, desiredClientKey);
             }
 
-            copilotSession = await this._createCopilotSession(client, { sessionId, ...sessionConfig });
+            copilotSession = await createOnSdk();
         } else if (epochStart) {
             // Session regeneration: first turn of a fresh epoch whose chain is
             // empty (the caller verified via the lifecycle preamble). Epoch-
@@ -3999,7 +4240,7 @@ export class SessionManager {
             );
             await this._resetSessionStateForEpoch(sessionId, transcriptEpoch);
             this.sessionClientKeys.set(sessionId, desiredClientKey);
-            copilotSession = await this._createCopilotSession(client, { sessionId, ...sessionConfig });
+            copilotSession = await createOnSdk();
             // Birth marker: the preamble's epoch invariant refuses to trust a
             // markerless dir under epoch >= 1, so stamp the incarnation the
             // moment it exists (version 0 = no commit yet).
@@ -4011,7 +4252,7 @@ export class SessionManager {
         } else if (turnIndex != null && turnIndex > 0) {
             if (fs.existsSync(sessionDir)) {
                 emitSessionManagerTrace(sessionId, "turn>0 resuming from local session directory", { trace });
-                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig);
+                copilotSession = await resumeOnSdk();
             } else if (this.sessionStore && storedExists) {
                 emitSessionManagerTrace(sessionId, "turn>0 hydrating from session store before resume", { trace });
                 try {
@@ -4033,7 +4274,7 @@ export class SessionManager {
                     throw this._missingSessionStateError(sessionId, turnIndex, " Hydration completed but no local session directory was restored.");
                 }
                 emitSessionManagerTrace(sessionId, "turn>0 hydrate restored local session directory; resuming session", { trace });
-                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig);
+                copilotSession = await resumeOnSdk();
             } else {
                 emitSessionManagerTrace(
                     sessionId,
@@ -4045,26 +4286,30 @@ export class SessionManager {
         } else {
             // Backward-compatible permissive path for older orchestration versions.
             if (fs.existsSync(sessionDir)) {
-                copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig);
+                copilotSession = await resumeOnSdk();
             } else if (this.sessionStore) {
                 try {
                     await this.sessionStore.hydrate(sessionId);
                     if (fs.existsSync(sessionDir)) {
-                        copilotSession = await this._resumeCopilotSession(client, sessionId, sessionConfig);
+                        copilotSession = await resumeOnSdk();
                     } else {
-                        copilotSession = await this._createCopilotSession(client, { sessionId, ...sessionConfig });
+                        copilotSession = await createOnSdk(false);
                     }
-                } catch {
-                    copilotSession = await this._createCopilotSession(client, { sessionId, ...sessionConfig });
+                } catch (error: unknown) {
+                    // State another SDK wrote, or whose SDK is unknown, is
+                    // reported, never overwritten by a create.
+                    if (error instanceof CopilotSdkStateError) throw error;
+                    copilotSession = await createOnSdk(false);
                 }
             } else {
-                copilotSession = await this._createCopilotSession(client, { sessionId, ...sessionConfig });
+                copilotSession = await createOnSdk(false);
             }
         }
 
         if (nativeTaskAccess) copilotSession.on(event => nativeTaskAccess.observe(event));
         if (repoAgentAccess) copilotSession.on(event => repoAgentAccess.observe(event));
         const managed = new ManagedSession(sessionId, copilotSession, config);
+        managed.setCopilotSdk(copilotSdk);
         this._bindRuntimeWatch(managed, client);
         managed.setWorkflowDelegationRefusal(agentBindingRefusal);
         if (agentBindingRefusal) managed.closeWorkflowTools();
@@ -4353,6 +4598,8 @@ export class SessionManager {
                             releaseClient = leased.release;
                             const client = leased.client;
                             const config = this.sessionConfigs.get(sessionId) ?? {};
+                            const clientSdk = copilotClientSdk(client);
+                            if (clientSdk) this._checkCopilotSdkMarker(sessionId, sessionDir, clientSdk);
                             const copilotSession = await this._resumeCopilotSession(client, sessionId, {
                                 tools: { definitions: [...ManagedSession.systemToolDefs(), ...ManagedSession.subAgentToolDefs()] },
                                 permissions: { onRequest: approvePermissionForSession },

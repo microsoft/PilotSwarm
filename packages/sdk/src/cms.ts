@@ -122,6 +122,12 @@ export interface HourlyTokenBucketRow {
 }
 
 /** A row in the sessions table. */
+/** Which Copilot SDK major runs one transcript generation of a session. */
+export interface CopilotSdkClaim {
+    sdk: 1 | 2;
+    epoch: number;
+}
+
 export interface SessionRow {
     sessionId: string;
     sessionKind: import("./types.js").SessionKind;
@@ -159,6 +165,12 @@ export interface SessionRow {
      * Absent before migration 0082.
      */
     turnHigh?: number | null;
+    /**
+     * The session's Copilot SDK claim (`claimSessionCopilotSdk`, migration
+     * 0106): the SDK major that runs transcript generation `epoch`. null: no
+     * claim. Absent when the read did not include it. Read by `getSession` only.
+     */
+    copilotSdkClaim?: CopilotSdkClaim | null;
     /** If this session is a sub-agent, the parent session's ID. */
     parentSessionId: string | null;
     /** Whether this is a system session (e.g. Sweeper Agent). */
@@ -1005,6 +1017,14 @@ export interface FleetDirectiveRow {
 }
 
 export interface SessionCatalog {
+    /**
+     * Claim the Copilot SDK for transcript generation `epoch` of a session,
+     * once: the first claim for a generation wins, and every caller gets the
+     * winning claim back, so concurrent attempts agree. A claim for an older
+     * generation never replaces a newer one; the caller sees the newer claim.
+     * Throws when the session row is absent.
+     */
+    claimSessionCopilotSdk?(sessionId: string, epoch: number, sdk: 1 | 2): Promise<CopilotSdkClaim>;
     getSessionCapabilities?(sessionId: string): Promise<CapabilityState>;
     saveSessionCapabilities?(sessionId: string, expectedRevision: number, state: CapabilityState): Promise<boolean>;
     /**
@@ -2458,7 +2478,8 @@ export class PgSessionCatalog implements SessionCatalog {
         // the earlier migration that CREATE-OR-REPLACEs it with the old shape.
         const { rows } = await this.pool.query(
                 `SELECT g.*, s.transcript_epoch, s.last_regenerated_at, s.session_kind, s.service_kind, s.service_of,
-                    s.workflow_ref, s.context_tier, s.model_resolution_source, s.turn_high
+                    s.workflow_ref, s.context_tier, s.model_resolution_source, s.turn_high,
+                    s.copilot_sdk, s.copilot_sdk_epoch
                FROM ${this.sql.fn.getSession}($1, $2, $3) g
                JOIN "${this.sql.schema}".sessions s ON s.session_id = g.session_id`,
             [sessionId, placement?.provider ?? null, placement?.subject ?? null],
@@ -2494,6 +2515,28 @@ export class PgSessionCatalog implements SessionCatalog {
         const result = await this.pool.query(`UPDATE "${this.sql.schema}".session_capabilities SET revision=$3, state=$4::jsonb
             WHERE session_id=$1 AND revision=$2`, [sessionId, expectedRevision, normalized.revision, JSON.stringify(normalized)]);
         return result.rowCount === 1;
+    }
+
+    async claimSessionCopilotSdk(sessionId: string, epoch: number, sdk: 1 | 2): Promise<CopilotSdkClaim> {
+        if (sdk !== 1 && sdk !== 2) throw new Error("Copilot SDK must be 1 or 2");
+        if (!Number.isSafeInteger(epoch) || epoch < 0) throw new Error("Transcript epoch must be a non-negative integer");
+        // Two statements on purpose: a concurrent claim for the same
+        // generation blocks on the row lock, then matches nothing, and the
+        // read that follows runs on a new snapshot that sees the winner.
+        const updated = await this.pool.query(
+            `UPDATE "${this.sql.schema}".sessions SET copilot_sdk = $3, copilot_sdk_epoch = $2
+              WHERE session_id = $1 AND (copilot_sdk_epoch IS NULL OR copilot_sdk_epoch < $2)
+             RETURNING copilot_sdk, copilot_sdk_epoch`,
+            [sessionId, epoch, sdk],
+        );
+        const row = updated.rows[0] ?? (await this.pool.query(
+            `SELECT copilot_sdk, copilot_sdk_epoch FROM "${this.sql.schema}".sessions WHERE session_id = $1`,
+            [sessionId],
+        )).rows[0];
+        if (!row) throw new Error(`Session ${sessionId} not found; its Copilot SDK was not claimed.`);
+        const claim = rowToCopilotSdkClaim(row);
+        if (!claim) throw new Error(`Session ${sessionId} has no Copilot SDK claim after claiming it.`);
+        return claim;
     }
 
     async getSessionCreationConfig(sessionId: string): Promise<Record<string, unknown> | null> {
@@ -4479,6 +4522,14 @@ function toTurnControls(raw: unknown): TurnControl[] {
 }
 
 /** Map a PG row (snake_case) to SessionRow (camelCase). */
+function rowToCopilotSdkClaim(row: any): CopilotSdkClaim | null {
+    if (row.copilot_sdk == null || row.copilot_sdk_epoch == null) return null;
+    const sdk = Number(row.copilot_sdk);
+    const epoch = Number(row.copilot_sdk_epoch);
+    if ((sdk !== 1 && sdk !== 2) || !Number.isSafeInteger(epoch) || epoch < 0) return null;
+    return { sdk: sdk as 1 | 2, epoch };
+}
+
 function rowToSessionRow(row: any): SessionRow {
     const owner = row.owner_provider && row.owner_subject
         ? {
@@ -4512,6 +4563,7 @@ function rowToSessionRow(row: any): SessionRow {
         waitReason: row.wait_reason ?? null,
         activeTurnIndex: row.active_turn_index ?? null,
         turnHigh: row.turn_high ?? null,
+        ...(row.copilot_sdk !== undefined ? { copilotSdkClaim: rowToCopilotSdkClaim(row) } : {}),
         parentSessionId: row.parent_session_id ?? null,
         isSystem: row.is_system ?? false,
         serviceKind: row.service_kind ?? null,

@@ -1,5 +1,4 @@
 import { describe, it, expect } from "vitest";
-import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +7,7 @@ import { byokSessionOptions, createCopilotClient } from "../../src/copilot-clien
 import { pinToolsNeverDefer } from "../../src/tool-pinning.ts";
 import { ModelProviderRegistry, applyReasoningEffortToProviderConfig } from "../../src/model-providers.ts";
 import { attachWorkloadIdentity } from "../../src/wif-credentials.ts";
-import { SessionManager } from "../../src/session-manager.ts";
+import { SessionManager as BaseSessionManager } from "../../src/session-manager.ts";
 import { buildRuntimeRegistry, loadProviderTypes } from "../../src/provider-catalog.ts";
 import { createCopilotProviderServer } from "../helpers/copilot-provider-server.mjs";
 
@@ -37,12 +36,12 @@ function largeCatalogTools(handler) {
     ]);
 }
 
-async function harness(run, serverOptions) {
+async function harnessOn(copilotSdk, run, serverOptions) {
     const home = mkdtempSync(join(tmpdir(), "ps-provider-compat-"));
     const server = await createCopilotProviderServer(serverOptions);
     const clients = [];
     try {
-        await run({ home, server, clients, options: { github: { useLoggedInUser: false }, runtimeProcess: { env: { ...process.env, COPILOT_HOME: home } }, observability: { logLevel: "error" } } });
+        await run({ home, server, clients, options: { copilotSdk, github: { useLoggedInUser: false }, runtimeProcess: { env: { ...process.env, COPILOT_HOME: home } }, observability: { logLevel: "error" } } });
     } finally {
         await Promise.all(clients.map(client => client.stop()));
         await server.close();
@@ -50,7 +49,18 @@ async function harness(run, serverOptions) {
     }
 }
 
-describe.concurrent("Copilot provider wire compatibility (real SDK/CLI, synthetic HTTP)", () => {
+// Both SDKs run side by side behind the copilot.sdk_v2 flag; every case runs on each.
+const SDKS = [{ copilotSdk: 1, runtime: "1.0.112", protocolVersion: 3 }, { copilotSdk: 2, runtime: "1.0.116", protocolVersion: 4 }];
+
+describe.concurrent.each(SDKS)("Copilot provider wire compatibility on SDK $copilotSdk (real SDK/CLI, synthetic HTTP)", ({ copilotSdk, runtime, protocolVersion }) => {
+    const harness = (run, serverOptions) => harnessOn(copilotSdk, run, serverOptions);
+    // Managers without a session catalog put every session on the worker setting's SDK.
+    const SessionManager = class extends BaseSessionManager {
+        constructor(token, cms, defaults, stateDir) {
+            super(token, cms, { ...defaults, copilotSdkV2: copilotSdk === 2 ? "force" : "off" }, stateDir);
+        }
+    };
+
     it("a shared BYOK client applies catalog opt-in to a primitive model across model switches", { timeout: 60_000 }, async () => {
         await harness(async ({ server, clients, options }) => {
             const provider = { type: "openai", wireApi: "completions", baseUrl: server.baseUrl + "/v1", apiKey: "synthetic-key" };
@@ -118,8 +128,8 @@ describe.concurrent("Copilot provider wire compatibility (real SDK/CLI, syntheti
             };
             let session = await client.createSession(config);
             const status = await client.getStatus();
-            expect(status.version).toBe("1.0.116");
-            expect(status.protocolVersion).toBe(4);
+            expect(status.version).toBe(runtime);
+            expect(status.protocolVersion).toBe(protocolVersion);
             const events = [];
             session.on(event => events.push(event));
             expect((await session.sendAndWait({ prompt: "call compat_echo with value violet-739" }, 20_000)).data.content).toContain("violet-739");
@@ -233,8 +243,7 @@ describe.concurrent("Copilot provider wire compatibility (real SDK/CLI, syntheti
 
     it("the unmodified runtime no longer sends the rejected snippy field", { timeout: 30_000 }, async () => {
         await harness(async ({ server, clients, options }) => {
-            const { runtimeProcess, ...clientOptions } = options;
-            const client = new CopilotClient({ ...clientOptions, mode: "coding-agent", runtime: RuntimeConnection.forSpawnedStdio(runtimeProcess) });
+            const client = createCopilotClient(options);
             clients.push(client);
             const session = await client.createSession({ ...byokSessionOptions({ type: "openai", baseUrl: server.baseUrl + "/v1", apiKey: "synthetic-key" }, MODEL), permissions: { onRequest: () => ({ kind: "approved" }) } });
             const result = await session.sendAndWait({ prompt: "Say hello" }, 20_000);
@@ -269,7 +278,7 @@ describe.concurrent("Copilot provider wire compatibility (real SDK/CLI, syntheti
                         handler: async args => { toolCalls.push(args); return args.value; },
                     }] } };
                     let session = await client.createSession(config);
-                    expect((await client.getStatus()).version).toBe("1.0.116");
+                    expect((await client.getStatus()).version).toBe(runtime);
                     const events = [];
                     session.on(event => events.push(event));
                     const first = await session.sendAndWait({ prompt: "call compat_echo with value violet-739" }, 20_000);

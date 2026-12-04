@@ -1750,6 +1750,14 @@ export interface PilotSwarmWorkerOptions {
      * Default: PILOTSWARM_NATIVE_SUBAGENTS, then sync.
      */
     nativeSubagents?: "off" | "sync";
+    /**
+     * The worker's cap on Copilot SDK 2 for new sessions: "off" (SDK 1),
+     * "flag" (the `copilot.sdk_v2` feature flag decides per session owner) or
+     * "force" (SDK 2). A session keeps the SDK it was created on.
+     * Default: PILOTSWARM_COPILOT_SDK_V2, then "off". Set "flag" or "force"
+     * only once every worker runs a build with both SDKs.
+     */
+    copilotSdkV2?: "off" | "flag" | "force";
 
     /**
      * Session workspaces: the application's provider. Takes precedence over

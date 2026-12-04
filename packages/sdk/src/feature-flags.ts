@@ -33,6 +33,13 @@ export const FEATURE_FLAGS = {
         requiredCapability: null,
         alwaysOn: true,
     },
+    "copilot.sdk_v2": {
+        displayName: "Copilot SDK 2",
+        description: "Run new sessions on the Copilot SDK 2.x runtime instead of 1.x. A session keeps the SDK it was created on, so turning this off changes only new sessions. Takes effect only where the operator sets the worker setting PILOTSWARM_COPILOT_SDK_V2 to flag (default off).",
+        defaultEnabled: false,
+        defaultAllowUserOverride: true,
+        requiredCapability: "copilot.sdk_v2",
+    },
     "debug.enable_model_event_logging": {
         displayName: "Model event logging",
         description: "Record the Copilot CLI's model trace events (model.message, model.messages_snapshot, model.tool_execution, model.model_call_success) in the session event log. They repeat the whole conversation on every turn and are large; turn on only for debugging.",

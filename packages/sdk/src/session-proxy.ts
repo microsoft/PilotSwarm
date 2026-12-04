@@ -3,7 +3,7 @@ import { agentSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
 import { sessionTitleChangedForRecord } from "./session-title.js";
 import type { CreateSessionOptions } from "@microsoft/copilot-sdk";
-import { byokSessionOptions, createCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import { byokSessionOptions, createCopilotClient, textOnlyCopilotSessionOptions, type CopilotSdkMajor } from "./copilot-client.js";
 import { sessionSummaryTitlePrompt } from "./session-title.js";
 import { sendCopilotPrompt, stopCopilotClient } from "./copilot-client.js";
 import { isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
@@ -4925,6 +4925,9 @@ export function registerActivities(
                     windowMs: TURN_EVENT_BATCH_WINDOW_MS,
                     maxBatchSize: TURN_EVENT_BATCH_MAX_SIZE,
                     maxWriteSliceSize: TURN_EVENT_BATCH_MAX_SLICE_SIZE,
+                    // The backlog budget is for SDK 2's coalesced shell output;
+                    // an SDK 1 session records its partial results as before.
+                    ...(session?.copilotSdk === 2 ? {} : { maxPartialOutputBytes: Number.POSITIVE_INFINITY }),
                     writeBatch: async (events) => {
                         let lastErr: unknown = null;
                         const ok = await cmsRetryBestEffort(
@@ -6754,7 +6757,7 @@ export function registerActivities(
     ): Promise<string> => {
         activityCtx.traceInfo("[listModels] fetching");
         if (githubToken) {
-            const sdk = createCopilotClient({ github: { token: githubToken } });
+            const sdk = createCopilotClient({ copilotSdk: sessionManager.defaultCopilotSdk?.() ?? 1, github: { token: githubToken } });
             try {
                 await sdk.start();
                 const models = await sdk.listModels();
@@ -6890,13 +6893,37 @@ export function registerActivities(
             // Use a one-shot CopilotSession to generate the title.
             // Prefer the default provider from the registry (works without GitHub token).
             const defaultProvider = sessionManager.resolveDefaultProvider();
-            const sdk = createCopilotClient({ ...(githubToken ? { github: { token: githubToken } } : {}) }, defaultProvider?.sdkProvider, defaultProvider?.toolCatalog);
-            let title = "";
-            let source: "llm" | "fallback" = "llm";
-            // One budget for the whole one-shot: a runtime that stays alive but
-            // stops answering must not hold the start, the create or the prompt.
+            // One budget for the whole one-shot: the SDK lookup, the start, the
+            // create and the prompt. A runtime that stays alive but stops
+            // answering must not hold any of them.
             const deadlineAt = Date.now() + SUMMARIZE_SESSION_TIMEOUT_MS;
             const remainingMs = () => Math.max(0, deadlineAt - Date.now());
+            // The title runs on the session's own SDK; unknown or slow, the
+            // fallback title. A late answer has nothing chained to it.
+            let copilotSdk: CopilotSdkMajor;
+            try {
+                let lookupTimer: ReturnType<typeof setTimeout> | undefined;
+                try {
+                    copilotSdk = await Promise.race([
+                        Promise.resolve(sessionManager.copilotSdkForSession?.(input.sessionId) ?? 1),
+                        new Promise<never>((_, reject) => {
+                            lookupTimer = setTimeout(() => reject(new Error("the Copilot SDK lookup timed out")), remainingMs());
+                        }),
+                    ]);
+                } finally {
+                    if (lookupTimer) clearTimeout(lookupTimer);
+                }
+                if (remainingMs() === 0) throw new Error("the Copilot SDK lookup used the whole title budget");
+            } catch (err: any) {
+                activityCtx.traceInfo(`[summarizeSession] Copilot SDK unknown: ${err?.message ?? err}`);
+                return await persistSummaryTitle(buildFallbackSummaryTitle(), "fallback") ?? "";
+            }
+            const sdk = createCopilotClient({
+                copilotSdk,
+                ...(githubToken ? { github: { token: githubToken } } : {}),
+            }, defaultProvider?.sdkProvider, defaultProvider?.toolCatalog);
+            let title = "";
+            let source: "llm" | "fallback" = "llm";
             const withinBudget = <T>(work: Promise<T>, what: string): Promise<T> => {
                 let timer: ReturnType<typeof setTimeout> | undefined;
                 work.catch(() => {});
@@ -6913,7 +6940,7 @@ export function registerActivities(
                 const textOnly = { ...textOnlyCopilotSessionOptions(), permissions: { onRequest: approvePermissionForSession } };
                 let sessionOpts: CreateSessionOptions;
                 if (defaultProvider) {
-                    sessionOpts = { ...byokSessionOptions(defaultProvider.sdkProvider, defaultProvider.modelName), ...textOnly };
+                    sessionOpts = { ...byokSessionOptions(defaultProvider.sdkProvider, defaultProvider.modelName, undefined, copilotSdk), ...textOnly };
                 } else if (githubToken) {
                     sessionOpts = { ...textOnly, model: "gpt-4o-mini" };
                 } else {
@@ -7719,6 +7746,7 @@ export function registerActivities(
             catalog,
             artifactStore: artifactStore ?? null,
             resolveModelOptions: (ref?: string) => sessionManager.resolveModelSessionOptions(ref),
+            copilotSdkForSession: async (sessionId: string): Promise<CopilotSdkMajor> => await sessionManager.copilotSdkForSession?.(sessionId) ?? 1,
             fallbackDistillerModel: process.env.PILOTSWARM_DISTILLER_FALLBACK_MODEL || undefined,
             trace: (message: string) => activityCtx.traceInfo(`[regen] ${message}`),
         };

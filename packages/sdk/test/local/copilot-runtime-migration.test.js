@@ -1,5 +1,4 @@
 import { describe, it, expect } from "vitest";
-import { CopilotClient, RuntimeConnection } from "@microsoft/copilot-sdk";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -28,12 +27,19 @@ const UNCLEAN_OWNER = fileURLToPath(new URL("../helpers/copilot-runtime-unclean-
 const LEGACY_FIXTURE = fileURLToPath(new URL("../fixtures/copilot-runtime-1.0.83-session/", import.meta.url));
 const LEGACY_TOOL_FIXTURE = fileURLToPath(new URL("../fixtures/copilot-runtime-1.0.83-tool-session/", import.meta.url));
 
-async function withRuntime(run) {
+// Both SDKs run side by side behind the copilot.sdk_v2 flag; every case runs on each. SDK 1 clients take the
+// same SDK 2 shaped options (src/copilot-sdk-legacy.ts).
+const SDKS = [
+    { copilotSdk: 1, runtime: "1.0.112", protocolVersion: 3 },
+    { copilotSdk: 2, runtime: "1.0.116", protocolVersion: 4 },
+];
+
+async function withRuntimeOn(copilotSdk, run) {
     const home = mkdtempSync(join(tmpdir(), "ps-runtime-migration-"));
     const server = await createCopilotProviderServer();
     const clients = [];
     const provider = { type: "openai", wireApi: "completions", baseUrl: server.baseUrl + "/v1", apiKey: "synthetic-key" };
-    const options = { github: { useLoggedInUser: false }, runtimeProcess: { env: { ...process.env, COPILOT_HOME: home } }, observability: { logLevel: "error" } };
+    const options = { copilotSdk, github: { useLoggedInUser: false }, runtimeProcess: { env: { ...process.env, COPILOT_HOME: home } }, observability: { logLevel: "error" } };
     const routing = byokSessionOptions(provider, MODEL);
     try {
         await run({ home, server, clients, provider, options, routing });
@@ -53,15 +59,16 @@ function installLegacyFixture(home, sessionId, fixture = LEGACY_FIXTURE) {
     }
 }
 
-describe("Copilot runtime 1.0.116 (SDK 2.0.3) migration", () => {
+describe.each(SDKS)("Copilot runtime $runtime (SDK $copilotSdk) migration", ({ copilotSdk, runtime, protocolVersion }) => {
+    const withRuntime = run => withRuntimeOn(copilotSdk, run);
+
     it("reports the bundled runtime and protocol versions", { timeout: 30_000 }, async () => {
         await withRuntime(async ({ clients, provider, options, routing }) => {
-            const { runtimeProcess, ...clientOptions } = options;
-            const client = new CopilotClient({ ...clientOptions, mode: "coding-agent", runtime: RuntimeConnection.forSpawnedStdio(runtimeProcess) });
+            const client = createCopilotClient(options, provider);
             clients.push(client);
             await client.start();
             const status = await client.getStatus();
-            expect(status).toMatchObject({ version: "1.0.116", protocolVersion: 4 });
+            expect(status).toMatchObject({ version: runtime, protocolVersion });
             const session = await client.createSession({ ...routing, permissions: { onRequest: () => ({ kind: "approved" }) } });
             expect(session.sessionId).toBeTruthy();
         });
@@ -285,7 +292,7 @@ describe("Copilot runtime 1.0.116 (SDK 2.0.3) migration", () => {
         });
         await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
         const provider = { type: "openai", wireApi: "completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "synthetic-key" };
-        const options = { github: { useLoggedInUser: false }, runtimeProcess: { env: { ...process.env, COPILOT_HOME: home } }, observability: { logLevel: "error" } };
+        const options = { copilotSdk, github: { useLoggedInUser: false }, runtimeProcess: { env: { ...process.env, COPILOT_HOME: home } }, observability: { logLevel: "error" } };
         const routing = byokSessionOptions(provider, MODEL);
         const first = createCopilotClient(options, provider);
         const second = createCopilotClient(options, provider);
@@ -319,7 +326,7 @@ describe("Copilot runtime 1.0.116 (SDK 2.0.3) migration", () => {
     it("recovers a persisted session after an unclean worker process stop", { timeout: 45_000 }, async () => {
         await withRuntime(async ({ home, server, clients, provider, options, routing }) => {
             const sessionId = randomUUID();
-            const owner = spawn(process.execPath, [UNCLEAN_OWNER, home, sessionId, WORKSPACE], {
+            const owner = spawn(process.execPath, [UNCLEAN_OWNER, home, sessionId, WORKSPACE, String(copilotSdk)], {
                 stdio: ["ignore", "pipe", "inherit"],
                 env: process.env,
             });
