@@ -18,6 +18,14 @@ Connect-MgGraph -Scopes User.RevokeSessions.All
 Revoke-MgUserSignInSession -UserId me
 ```
 
+This calls the Microsoft Graph API `POST /users/{id}/revokeSignInSessions`.
+You or your Entra admin run it. PilotSwarm never calls it for you.
+
+- It ends your refresh tokens and sign-in sessions.
+- It does not end access tokens that were already issued. See step 4.
+- It signs you out of every app and device, not only PilotSwarm.
+- It needs the extra Graph permission `User.RevokeSessions.All`.
+
 ## 3. Remove the app's consent
 
 1. Open My Apps: <https://myapps.microsoft.com>.
