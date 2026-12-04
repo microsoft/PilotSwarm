@@ -1,5 +1,5 @@
 /**
- * The PG store behind the user token broker (migrations 0108 to 0112).
+ * The PG store behind the user token broker (migrations 0108 to 0113).
  *
  * A handoff answers exactly one request and is taken by that
  * request id only. Every tree has a generation; cancel and delete bump it and
@@ -97,6 +97,15 @@ export interface IdentityTokenHandoff {
     currentOwnerGeneration: number;
 }
 
+/** A session the owner's unanswered sign-in request left "waiting on your approval". Ids, resource and time only. */
+export interface IdentityTokenWaitingRow {
+    sessionId: string;
+    rootSessionId: string;
+    resource: string;
+    /** When the request expired unanswered (epoch ms). */
+    since: number;
+}
+
 /** An owner's revoke: "revoking" until the sweep has removed every row the last revoke refused. */
 export interface IdentityTokenRevokeStatus { state: "none" | "revoking" | "revoked" }
 
@@ -152,11 +161,26 @@ export interface IdentityTokenStore {
     /** Delete the owner's requests, handoffs and cache rows that a revoke refused. Idempotent; a second run deletes nothing. */
     sweepRevoked(owner: IdentityTokenOwner): Promise<{ requests: number; handoffs: number; cache: number }>;
     getRevokeStatus(owner: IdentityTokenOwner): Promise<IdentityTokenRevokeStatus>;
+    /**
+     * Flag a session "waiting on your approval": its sign-in request expired unanswered. One row per session, in a
+     * live identity tree under its bound owner; a second mark restarts the time.
+     */
+    markWaiting?(input: { sessionId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner }): Promise<void>;
+    /** The owner's waiting sessions, oldest first; a revoke marker hides them at once, and a flag lapses after 24 hours. */
+    listOwnerWaiting?(owner: IdentityTokenOwner): Promise<IdentityTokenWaitingRow[]>;
+    /**
+     * Clear a session's flag: by its owner (a wake), or for a turn that began after the flag was set
+     * (`before` = that turn's start, epoch ms). True when a row was removed.
+     */
+    clearWaiting?(sessionId: string, opts?: { owner?: IdentityTokenOwner; before?: number }): Promise<boolean>;
     /** Revoke everything in flight for a tree: bump its generation, drop requests, handoffs and cache. Answers the new generation. */
     bumpGeneration(rootSessionId: string): Promise<number>;
     getGeneration(rootSessionId: string): Promise<number>;
     purgeExpired(nowMs?: number): Promise<{ requests: number; handoffs: number; cache: number }>;
 }
+
+/** How long a session stays flagged "waiting on your approval" with no wake, revoke or later turn. */
+export const IDENTITY_TOKEN_WAITING_MAX_MS = 24 * 60 * 60 * 1000;
 
 const GEN = (schema: string, root: string) => `COALESCE((SELECT generation FROM ${schema}.identity_token_generations WHERE root_session_id = ${root}), 0)`;
 const OGEN = (schema: string, provider: string, subject: string) =>
@@ -490,12 +514,63 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
             const handoffs = await query(stale("identity_token_handoffs"), params);
             const requests = await query(stale("identity_token_requests"), params);
             const cache = await query(stale("identity_token_cache"), params);
+            await query(stale("identity_token_waiting"), params);
             await query(
                 `UPDATE ${s}.identity_token_owner_generations SET swept_seq = GREATEST(swept_seq, $3::bigint), swept_at = now()
                   WHERE owner_provider = $1 AND owner_subject = $2`,
                 [...params, seq],
             );
             return { requests: requests.rowCount ?? 0, handoffs: handoffs.rowCount ?? 0, cache: cache.rowCount ?? 0 };
+        },
+
+        async markWaiting(input) {
+            const owner = requireOwner(input?.owner);
+            if (typeof input.sessionId !== "string" || !input.sessionId || typeof input.rootSessionId !== "string" || !input.rootSessionId) {
+                throw new IdentitySessionError("A waiting flag needs the session and its tree root.", "IDENTITY_TOKEN_NOT_IDENTITY_TREE", 400);
+            }
+            await query(
+                `INSERT INTO ${s}.identity_token_waiting
+                    (session_id, root_session_id, resource, owner_provider, owner_subject, generation, owner_generation, waiting_since)
+                 VALUES ($1, $2, $3, $4, $5, ${GEN(s, "$2")}, ${OGEN(s, "$4", "$5")}, clock_timestamp())
+                 ON CONFLICT (session_id) DO UPDATE SET
+                    root_session_id = EXCLUDED.root_session_id, resource = EXCLUDED.resource,
+                    owner_provider = EXCLUDED.owner_provider, owner_subject = EXCLUDED.owner_subject,
+                    generation = EXCLUDED.generation, owner_generation = EXCLUDED.owner_generation,
+                    waiting_since = EXCLUDED.waiting_since`,
+                [input.sessionId, input.rootSessionId, String(input.resource ?? "").slice(0, 64), owner.provider, owner.subject],
+            );
+        },
+
+        async listOwnerWaiting(ownerIn) {
+            const owner = requireOwner(ownerIn);
+            const { rows } = await query(
+                `SELECT w.session_id, w.root_session_id, w.resource, ${MS("w.waiting_since")} AS since_ms
+                   FROM ${s}.identity_token_waiting w
+                  WHERE w.owner_provider = $1 AND w.owner_subject = $2 AND ${CURRENT(s, "w")}
+                    AND w.waiting_since > now() - ($3::float8 * interval '1 millisecond')
+                  ORDER BY w.waiting_since, w.session_id`,
+                [owner.provider, owner.subject, IDENTITY_TOKEN_WAITING_MAX_MS],
+            );
+            return rows.map((r: any) => ({
+                sessionId: r.session_id,
+                rootSessionId: r.root_session_id,
+                resource: r.resource,
+                since: Math.round(Number(r.since_ms)),
+            }));
+        },
+
+        async clearWaiting(sessionId, opts = {}) {
+            if (typeof sessionId !== "string" || !sessionId) return false;
+            const owner = opts.owner ? requireOwner(opts.owner) : null;
+            const before = Number.isFinite(opts.before) ? Number(opts.before) : null;
+            const result = await query(
+                `DELETE FROM ${s}.identity_token_waiting w
+                  WHERE w.session_id = $1
+                    AND ($2::text IS NULL OR (w.owner_provider = $2 AND w.owner_subject = $3))
+                    AND ($4::float8 IS NULL OR w.waiting_since < ${TS("$4")})`,
+                [sessionId, owner?.provider ?? null, owner?.subject ?? null, before],
+            );
+            return (result.rowCount ?? 0) > 0;
         },
 
         async getRevokeStatus(ownerIn) {
@@ -530,6 +605,7 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
                     await client.query(`DELETE FROM ${s}.identity_token_handoffs WHERE root_session_id = $1`, [rootSessionId]);
                     await client.query(`DELETE FROM ${s}.identity_token_requests WHERE root_session_id = $1`, [rootSessionId]);
                     await client.query(`DELETE FROM ${s}.identity_token_cache WHERE root_session_id = $1`, [rootSessionId]);
+                    await client.query(`DELETE FROM ${s}.identity_token_waiting WHERE root_session_id = $1`, [rootSessionId]);
                 } catch (err) {
                     await client.query("ROLLBACK").catch(() => {});
                     return mapDbError(err);
@@ -550,6 +626,8 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
             const at = [nowMs];
             const requests = await query(`DELETE FROM ${s}.identity_token_requests WHERE expires_at <= GREATEST(now(), ${TS("$1")})`, at);
             const handoffs = await query(`DELETE FROM ${s}.identity_token_handoffs WHERE expires_at <= GREATEST(now(), ${TS("$1")})`, at);
+            await query(`DELETE FROM ${s}.identity_token_waiting WHERE waiting_since <= now() - ($1::float8 * interval '1 millisecond')`,
+                [IDENTITY_TOKEN_WAITING_MAX_MS]);
             const cache = await query(`DELETE FROM ${s}.identity_token_cache WHERE expires_at <= GREATEST(now(), ${TS("$1")})`, at);
             return { requests: requests.rowCount ?? 0, handoffs: handoffs.rowCount ?? 0, cache: cache.rowCount ?? 0 };
         },

@@ -871,7 +871,7 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
         motd: createMotdState(),
         // Identity sessions: the owner's pending token approval requests from every session they own,
         // oldest first. The head is the one the Allow prompt shows. Display fields only, never a token.
-        identityApprovals: { queue: [] },
+        identityApprovals: { queue: [], waiting: [] },
         admin: {
             // Whether the Admin Console is taking over the workspace and
             // hiding the session/chat panes. Persisted only in-memory.

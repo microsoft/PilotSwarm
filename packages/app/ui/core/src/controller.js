@@ -91,7 +91,9 @@ import { IDENTITY_SHARE_REFUSED, identityRefusalText, pickConnectedSessionRow, r
 
 /** The owner's approval queue is read on its own timer, never behind the session catalog read. */
 const IDENTITY_APPROVAL_POLL_MS = 4000;
-export const IDENTITY_TOKEN_EXPIRED_STATUS = "A sign-in request expired before you answered. The call did not run and nothing was sent. Ask the session to try again.";
+export const IDENTITY_TOKEN_EXPIRED_STATUS = "A sign-in request expired before you answered. The call did not run and nothing was sent. The session is waiting on your approval: open it and click \"Retry and ask me\", or send it any message.";
+/** The wake sent by "Retry and ask me". It carries nothing from the expired request: the session asks again from scratch. */
+export const IDENTITY_WAKE_PROMPT = "Please retry the last step that needed my sign-in, and ask me to approve it again.";
 
 /** A queued token request is live until its answer window ends; one without an end time stays until the server drops it. */
 function identityTokenRequestLive(request, now = Date.now()) {
@@ -8677,6 +8679,7 @@ export class PilotSwarmUiController {
         try {
             const response = await this.transport.listIdentityTokenRequests();
             items = Array.isArray(response?.requests) ? response.requests : [];
+            if (Array.isArray(response?.waiting)) this._setIdentityWaiting(response.waiting);
         } catch {
             return;
         } finally {
@@ -8701,6 +8704,51 @@ export class PilotSwarmUiController {
         const gone = this._identityApprovalQueue().filter((r) => !listed.has(r.requestId) && r.queuedSeq <= startedSeq);
         for (const request of gone) this._dequeueIdentityTokenRequest(request.requestId, { expired: !identityTokenRequestLive(request) });
         this._showNextIdentityTokenRequest();
+    }
+
+    /**
+     * Sessions waiting on the owner's approval, from the server list. A session this tab just woke stays hidden while
+     * the server still lists the flag it woke (same server time); a new flag, or none, ends that.
+     */
+    _setIdentityWaiting(rows) {
+        const woken = this._identityWoken instanceof Map ? this._identityWoken : new Map();
+        const waiting = [];
+        const seen = new Set();
+        const listedIds = new Set(rows.map((row) => row?.sessionId));
+        for (const id of [...woken.keys()]) if (!listedIds.has(id)) woken.delete(id);
+        for (const row of rows) {
+            const sessionId = typeof row?.sessionId === "string" ? row.sessionId : "";
+            if (!sessionId || seen.has(sessionId)) continue;
+            const since = Number(row.since) || 0;
+            const wokeAt = woken.get(sessionId);
+            if (wokeAt !== undefined && since <= wokeAt) continue;
+            if (wokeAt !== undefined) woken.delete(sessionId);
+            seen.add(sessionId);
+            waiting.push({ sessionId, rootSessionId: typeof row.rootSessionId === "string" ? row.rootSessionId : sessionId, since });
+        }
+        this.dispatch({ type: "identityApprovals/waiting", waiting });
+    }
+
+    /**
+     * "Retry and ask me": wake a session waiting on the owner's approval. One message, from the owner, with nothing of
+     * the expired request; the server clears the flag on it, and the session's fresh request prompts as usual.
+     */
+    async wakeIdentityWaitingSession(sessionId) {
+        const waiting = this.getState().identityApprovals?.waiting ?? [];
+        const row = waiting.find((w) => w.sessionId === sessionId);
+        if (!row || typeof this.transport.sendMessage !== "function") return { ok: false };
+        if (!(this._identityWoken instanceof Map)) this._identityWoken = new Map();
+        this._identityWoken.set(sessionId, row.since || 0);
+        this.dispatch({ type: "identityApprovals/waiting", waiting: waiting.filter((w) => w.sessionId !== sessionId) });
+        try {
+            await this.transport.sendMessage(sessionId, IDENTITY_WAKE_PROMPT, { enqueueOnly: true });
+        } catch {
+            this._identityWoken.delete(sessionId);
+            this.dispatch({ type: "ui/status", text: "Could not reach the session. Send it any message to retry." });
+            return { ok: false };
+        }
+        if (typeof this.syncSessionEvents === "function") this.syncSessionEvents(sessionId).catch(() => {});
+        return { ok: true };
     }
 
     /** Requests this tab has seen, kept only until their expiry plus one approval window, so the set stays small. */

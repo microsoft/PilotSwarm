@@ -1319,6 +1319,7 @@ export class PilotSwarmWorker {
             catalog: this._catalog as any,
             brokerOptions: {
                 onSignInExpired: (sessionId: string) => this.sessionManager.abortWarmSessionTurn(sessionId, { reason: "identity sign-in expired" }),
+                onApprovalWaiting: (sessionId: string) => this.sessionManager.abortWarmSessionTurn(sessionId, { reason: "identity approval waiting" }),
             },
         });
         if (this._identityAdoDelegation && attachIdentityToolDelegates(this.toolRegistry.values(), this._identityAdoDelegation)) {

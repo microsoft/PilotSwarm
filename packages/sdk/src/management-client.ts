@@ -1530,6 +1530,18 @@ export class PilotSwarmManagementClient {
         return this._identityTokenStore().listOwnerPendingRequests(input.owner);
     }
 
+    /** Identity sessions: the owner's sessions waiting on their approval (an unanswered request expired). Ids, resource and time only. */
+    async listOwnerIdentityTokenWaiting(input: { owner: { provider: string; subject: string } }) {
+        const store = this._identityTokenStore();
+        return typeof store.listOwnerWaiting === "function" ? store.listOwnerWaiting(input.owner) : [];
+    }
+
+    /** Identity sessions: the owner's wake clears one session's waiting flag. True when a flag was removed. */
+    async clearIdentityTokenWaiting(input: { sessionId: string; owner: { provider: string; subject: string } }) {
+        const store = this._identityTokenStore();
+        return typeof store.clearWaiting === "function" ? store.clearWaiting(input.sessionId, { owner: input.owner }) : false;
+    }
+
     /**
      * Identity sessions: the owner's revoke marker for one tree (rootSessionId) or all of them (null). Takes effect
      * at once, also on trees with no cache row: nothing made before it is released, approved or used again.

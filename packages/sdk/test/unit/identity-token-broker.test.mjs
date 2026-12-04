@@ -77,6 +77,8 @@ function memoryStore() {
         bump(root) { generations.set(root, gen(root) + 1); },
         /** The owner's revoke marker (no rows are deleted until the sweep). */
         markOwnerRevoked() { ownerGeneration += 1; },
+        waiting: new Map(),
+        async markWaiting(row) { this.waiting.set(row.sessionId, { ...row }); },
     };
 }
 
@@ -452,4 +454,53 @@ test("F2 last served is stamped only when a live cached token is served, never f
     await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: sealed, expiresAt: ctx.now() - 1_000 });
     await assert.rejects(() => ctx.broker.getToken(REQ));
     assert.equal(ctx.store.served.length, 1);
+});
+
+test("durable wait: no answer in 2 minutes marks the asking session waiting, ends its turn, and fails closed with a plain next step", async () => {
+    const ended = [];
+    const ctx = await setup({ options: { onApprovalWaiting: (sessionId) => { ended.push(sessionId); } } });
+    const err = await ctx.broker.getToken(REQ).then(() => null, (e) => e);
+    assert.equal(err?.code, "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
+    assert.match(err.message, /waiting on your approval/i);
+    assert.match(err.message, /Retry and ask me/);
+    assert.deepEqual([...ctx.store.waiting.values()].map((w) => [w.sessionId, w.rootSessionId, w.resource, w.owner.subject]),
+        [["child-1", TREE, "ado", OWNER.subject]]);
+    assert.deepEqual(ended, ["child-1"], "the asking session's turn is ended, so no worker is held");
+});
+
+test("durable wait: a failed flag write still fails closed; a renewal timeout is sign-in expired, not waiting", async () => {
+    const ctx = await setup();
+    ctx.store.markWaiting = async () => { throw new Error("db down"); };
+    await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
+    const ctx2 = await setup();
+    const old = await ctx2.seal("cache", CANARY);
+    await ctx2.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: old, expiresAt: ctx2.now() - 1_000 });
+    await assert.rejects(() => ctx2.broker.getToken(REQ), (err) => err?.code === "IDENTITY_SIGNIN_EXPIRED");
+    assert.equal(ctx2.store.waiting.size, 0);
+});
+
+test("durable wait: a late Allow of the expired request runs nothing; a wake asks again with a fresh request", async () => {
+    let expiredId = null;
+    const ctx = await setup({
+        onSleep: async (c, clock) => {
+            const request = [...c.store.requests.values()].at(-1);
+            if (!expiredId || !request || request.requestId === expiredId || c.store.handoffs.has(request.requestId)) return;
+            await c.handOff(CANARY, clock + 3_600_000);
+        },
+    });
+    await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
+    const expired = [...ctx.store.requests.values()].at(-1);
+    // The owner clicks Allow on the expired request: nothing is waiting on it, nothing is cached or run.
+    await ctx.handOff(CANARY, ctx.now() + 3_600_000);
+    ctx.advance(5_000);
+    assert.equal(ctx.store.cache.size, 0, "a late Allow caches nothing");
+    // The wake: a fresh call makes a new request with a new id, answered on its own.
+    expiredId = expired.requestId;
+    const got = await ctx.broker.getToken(REQ);
+    assert.equal(got.token.reveal(), CANARY);
+    const next = [...ctx.store.requests.values()].at(-1);
+    assert.notEqual(next.requestId, expired.requestId);
+    assert.equal(ctx.events.filter((e) => e.data.kind === "approval").length, 2);
+    // The stale handoff of the expired request was never taken by the fresh call.
+    assert.ok(ctx.store.handoffs.has(expired.requestId));
 });
