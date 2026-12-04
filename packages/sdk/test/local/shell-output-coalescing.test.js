@@ -105,6 +105,17 @@ describe("SDK 2 shell output coalescing", () => {
         expect(partials(events)).toEqual([]);
     });
 
+    it("replaces NUL, which PostgreSQL JSONB refuses, and keeps the printable output", async () => {
+        const { events } = await run(fake => {
+            emitShell(fake, "call-1", ["a.txt\u0000", "b.txt\u0000"]);
+            fake.emit("tool.execution_complete", { toolCallId: "call-1", success: true });
+            fake.emit("session.idle", {});
+        });
+        const output = partials(events).map(event => event.data.partialOutput).join("");
+        expect(output).toBe("a.txt\uFFFDb.txt\uFFFD");
+        expect(() => JSON.parse(JSON.stringify({ output }))).not.toThrow();
+    });
+
     it("keeps each call's chunks in order when two calls interleave", async () => {
         const first = chunks(40).map(part => `A${part}`);
         const second = chunks(40).map(part => `B${part}`);

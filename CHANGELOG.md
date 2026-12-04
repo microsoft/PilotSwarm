@@ -17,7 +17,8 @@ controller version changes.
   to SDK 1 at its next turn.
 - A worker's `PILOTSWARM_COPILOT_SDK_V2` (`v1` or `v2`) overrides the flag on
   that worker. The deploy scripts carry it (empty by default) and refuse other
-  values. The portal's feature settings say when workers override the switch.
+  values. For administrators, the portal's feature settings say when workers
+  override the switch.
 - On SDK 2, live shell output is coalesced per tool call into
   `tool.execution_partial_result` events, as SDK 1 records it, and the
   runtime's BYOK model ids are recorded under their catalog names.

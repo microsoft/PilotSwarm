@@ -88,7 +88,9 @@ export class ShellOutputCoalescer {
         this.emit({
             toolCallId: entry.toolCallId,
             ...(entry.agentId ? { agentId: entry.agentId } : {}),
-            partialOutput: entry.parts.join(""),
+            // PostgreSQL JSONB rejects U+0000, which would drop the whole
+            // event from the CMS; NUL-separated output shows as U+FFFD instead.
+            partialOutput: entry.parts.join("").replaceAll("\u0000", "\uFFFD"),
         });
     }
 }

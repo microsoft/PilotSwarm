@@ -279,8 +279,10 @@ export class NativeTaskObserver {
                     this.agents.set(row.id, task.id);
                     if (row.status === "idle" || row.status === "running") task.status = row.status === "idle" ? "waiting" : "running";
                     // row.model is the requested override, not execution proof.
-                    const resolvedModel = text(row.resolvedModel);
-                    task.model = (resolvedModel && this.options.catalogModel ? this.options.catalogModel(resolvedModel) : resolvedModel) ?? task.model;
+                    // Map the full runtime id first; the display limit applies after.
+                    const resolvedModel = typeof row.resolvedModel === "string" && this.options.catalogModel
+                        ? this.options.catalogModel(row.resolvedModel) : row.resolvedModel;
+                    task.model = text(resolvedModel) ?? task.model;
                 }
                 task.result ??= text(row.result, 4_096);
                 if (terminal(task.status)) { this.persistBoundary(task); return; }
