@@ -28,8 +28,9 @@ function runtimeWith({ enforce }) {
     const visibility = { wf: "shared_read", wfw: "shared_write", mine: "private", s1: "private" };
     const files = new Map([["wf", [NAME, "notes.md"]], ["wfw", [NAME]], ["mine", ["notes.md"]], ["s1", [NAME]]]);
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => (!visibility[sessionId] ? null : {
-            rootSessionId: sessionId,
+            identityMode: "managed", rootSessionId: sessionId,
             isSystem: false,
             visibility: visibility[sessionId],
             owner: { ...ownerOf(sessionId), displayName: ownerOf(sessionId).subject },

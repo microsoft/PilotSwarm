@@ -2,6 +2,26 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { ServerContext } from "../context.js";
 
+/**
+ * Whether a session id names an identity session, per the management
+ * client. A failed lookup counts as identity (fail closed); a missing session or
+ * no lookup at all does not (the store still enforces identity ownership).
+ */
+function identitySessionCheck(ctx: ServerContext): (sessionId: string) => Promise<boolean> {
+    const mgmt = (ctx as any).mgmt;
+    const getSession = typeof mgmt?.getSession === "function" ? mgmt.getSession.bind(mgmt) : null;
+    return async (sessionId: string) => {
+        if (!getSession || !sessionId) return false;
+        try {
+            const view = await getSession(sessionId);
+            return view?.identityMode === "user";
+        } catch (err: any) {
+            if (err?.status === 404 || err?.statusCode === 404 || err?.code === "NOT_FOUND") return false;
+            return true;
+        }
+    };
+}
+
 export function registerFactsTools(server: McpServer, ctx: ServerContext) {
     // 1. store_fact — Store a fact in the knowledge store
     server.registerTool(
@@ -98,9 +118,24 @@ export function registerFactsTools(server: McpServer, ctx: ServerContext) {
                 if (session_id !== undefined) query.sessionId = session_id;
                 if (limit !== undefined) query.limit = limit;
 
+                // Without a per-user caller, an identity session is never
+                // forwarded as the reader or a grant (it would read as that tree), and
+                // no principal is ever sent — a service has none. The store keeps
+                // identity-session facts with their owner whatever the access.
+                let readerSessionId = reader_session_id;
+                let grantedSessionIds = granted_session_ids;
+                if (ctx.identityCaller !== true && (readerSessionId !== undefined || grantedSessionIds !== undefined)) {
+                    const isIdentity = identitySessionCheck(ctx);
+                    if (readerSessionId !== undefined && await isIdentity(readerSessionId)) readerSessionId = undefined;
+                    if (grantedSessionIds !== undefined) {
+                        const kept: string[] = [];
+                        for (const id of grantedSessionIds) if (!(await isIdentity(id))) kept.push(id);
+                        grantedSessionIds = kept;
+                    }
+                }
                 const access =
-                    reader_session_id !== undefined || granted_session_ids !== undefined
-                        ? { readerSessionId: reader_session_id, grantedSessionIds: granted_session_ids }
+                    readerSessionId !== undefined || grantedSessionIds !== undefined
+                        ? { readerSessionId, grantedSessionIds }
                         : undefined;
 
                 const result = await ctx.facts.readFacts(query, access);

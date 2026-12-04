@@ -1030,5 +1030,31 @@ is not enough.
 |---|---|---|
 | `PILOTSWARM_WORKFLOW_SCRIPTS` | on | An opt-out. Unset or empty: script states run on this worker. `0`, `false`, `no` or `off` turns them off; `1`, `true` or `yes` keeps them on; any other value keeps them on, with one startup warning. The `workflowScripts.enabled` option wins. Off, a definition with a script node is refused at save and Start (`WORKFLOW_SCRIPTS_DISABLED`). Set the same value on the portal and the MCP server, so a person's save or Start is checked there. |
 | `PILOTSWARM_WORKFLOW_TEST_MODE` | off | Exactly `on` turns test mode on: the `update_workflow` operations `test`, `test_respond` and `test_advance`, test runs in reads, and test controls in the portal. Unset, empty or any other value: off. A session's Workflow Definition tests (`workflow_definition` `test`) run on every deployment without it. See [Durable workflows](../building/workflow-sessions.md). |
+| `PILOTSWARM_IDENTITY_SESSIONS` | off | `1` or `true` lets an authenticated person create identity sessions (`createSession` with `identityMode: "user"`): bound to the creator's identity for good, always private, never shared, reachable only by their owner and from their own session tree. Off: creating one is refused (`IDENTITY_SESSIONS_DISABLED`) and existing identity sessions do not run; their isolation applies either way. The fact store is off in identity sessions: facts, graph and `search_skills` tools refuse with `IDENTITY_FACTS_DISABLED`. |
+| `PILOTSWARM_IDENTITY_TOKEN_TENANT_ID` | none (required for user tokens) | The Entra tenant whose access tokens an identity session's owner may hand over, as a lowercase GUID (for example `00000000-0000-0000-0000-000000000000`). Read by the portal's token validator. Missing or malformed: every token route answers `503 IDENTITY_TOKEN_PROFILE_UNCONFIGURED` ("User tokens are not configured."). |
+| `PILOTSWARM_IDENTITY_TOKEN_CLIENT_ID` | none (required for user tokens) | The full client ID of the app registration that requests the owner's token, as a lowercase GUID. A token issued to any other client is refused. Missing or malformed: as for the tenant. |
+| `PILOTSWARM_IDENTITY_ADO_ORGANIZATION` | none (required for the ADO tool) | The one Azure DevOps organization the owner-token tool may call, as a bare name (for example `contoso`), on `https://dev.azure.com`. Missing or malformed: the worker does not offer the tool, and a call refuses with `IDENTITY_ADO_ORGANIZATION_INVALID`. |
+| `PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER` | none | The data-key wrapper for user tokens. Only `key-vault` is accepted; any other value refuses with `IDENTITY_TOKEN_KEY_PROVIDER_REFUSED`. Unset: no key provider, so no token is stored or handed over. |
+| `PILOTSWARM_IDENTITY_TOKEN_LIVE` | off | The live switch. Only exactly `1` lets the `key-vault` provider seal or open a token; otherwise it refuses with `IDENTITY_TOKEN_LIVE_DISABLED`. Leave it unset until the deployment is approved for live user tokens. |
+| `PILOTSWARM_IDENTITY_TOKEN_KEY_VAULT_HOST` | none (required for `key-vault`) | The Key Vault host of the wrapping key, for example `<vault-name>.vault.azure.net`. |
+| `PILOTSWARM_IDENTITY_TOKEN_KEY_NAME` | none (required for `key-vault`) | The wrapping key's name in that vault, for example `<key-name>`. |
+| `PILOTSWARM_IDENTITY_TOKEN_KEY_VERSIONS` | none (required for `key-vault`) | A comma-separated allowlist of the key versions (32 lowercase hex characters each) that may wrap or unwrap. Every entry must be a valid version: an empty entry (for example a trailing comma) or any other malformed entry refuses the whole setting. Keep a retired version listed until no stored token uses it. |
+| `PILOTSWARM_IDENTITY_TOKEN_KEY_ID` | none (required for `key-vault`) | The active key, as `https://<vault-name>.vault.azure.net/keys/<key-name>/<version>`. Its host, name and version must match the three settings above. An unwrap answer for another key is refused. |
+| `PILOTSWARM_IDENTITY_PORTAL_VAULT_CLIENT_ID` | none (required for `key-vault`) | The client ID (lowercase GUID) of the portal's dedicated vault identity. Set it on the portal and the workers. |
+| `PILOTSWARM_IDENTITY_WORKER_VAULT_CLIENT_ID` | none (required for `key-vault`) | The client ID (lowercase GUID) of the workers' dedicated vault identity. Set it on the portal and the workers. |
+| `PILOTSWARM_IDENTITY_VAULT_CLIENT_ID` | none (required for `key-vault`) | This process's own vault identity: the portal's or the worker's client ID from the two settings above. It must equal the projected workload identity (`AZURE_CLIENT_ID`); the provider never falls back to another identity. The projected tenant (`AZURE_TENANT_ID`) must be a canonical GUID (`8-4-4-4-12` hex). |
 | `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS` | `15000` | A worker's shutdown waits for its runtime to drain (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS`, 60 s by default), then this long for the release of its sessions and the closes; a step still waiting then is left behind and the process exits. |
 | `PILOTSWARM_PORTAL_SHUTDOWN_TIMEOUT_MS` | `20000` | The portal's whole shutdown ends within this. Unset with embedded workers: their own budget (`PILOTSWARM_WORKER_SHUTDOWN_TIMEOUT_MS` plus `PILOTSWARM_WORKER_SHUTDOWN_GRACE_MS`) plus 5 s. |
+
+The user-token settings are checked as one profile wherever a token is used:
+the live switch, the key provider, the tenant and client, the Azure DevOps
+organization, the key pins and this process's vault identity. The portal
+checks them on every token submit, before it reads the request, calls the
+vault or writes a handoff. The worker checks them when it registers the ADO
+tool, on every tool call, and on every broker request, also when a cached
+token would answer it. Any missing or invalid setting refuses with no seal,
+unwrap or call to Azure DevOps. The portal also requires its Entra sign-in
+tenant (`PORTAL_AUTH_ENTRA_TENANT_ID`) to equal
+`PILOTSWARM_IDENTITY_TOKEN_TENANT_ID`; otherwise a submit refuses with
+`503 IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH` ("User tokens are not
+configured.").

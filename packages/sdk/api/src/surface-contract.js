@@ -30,6 +30,10 @@ export const NON_MANAGEMENT_OPERATION_OWNERS = Object.freeze({
     setCurrentUserGitHubCopilotKey: { owner: "WebPilotSwarmManagementClient", file: "packages/sdk/src/web/web-management-client.ts", className: "WebPilotSwarmManagementClient", method: "setUserGitHubCopilotKey", reason: "request principal is server-derived" },
     getLogConfig: { owner: "NodeSdkTransport", file: "packages/app/host/src/node-sdk-transport.js", className: "NodeSdkTransport", method: "getLogConfig", reason: "deployment log integration" },
     getWorkerCount: { owner: "NodeSdkTransport", file: "packages/app/host/src/node-sdk-transport.js", className: "NodeSdkTransport", method: "getWorkerCount", reason: "embedded host process count" },
+
+    submitIdentityToken: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenCall", reason: "the portal validates and seals the owner's token server-side; no client method may carry it" },
+    denyIdentityToken: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenCall", reason: "owner-tab approval answer, principal-bound in the portal" },
+    revokeIdentityToken: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenCall", reason: "owner-bound cache revoke, principal-bound in the portal" },
 });
 
 export const WEB_MODE_UNSUPPORTED_OPERATION_METHODS = Object.freeze({

@@ -28,7 +28,8 @@ function record(name, ok, detail = "") {
 function baseMgmt() {
     return {
         async listSessions() { return []; },
-        async getSession() { return null; },
+        // An ordinary (managed) session for any id: the identity guard answers a missing id itself.
+        async getSession(id) { return id ? { sessionId: id, identityMode: "managed" } : null; },
         async getDefaultModel() { return "mock:model"; },
     };
 }

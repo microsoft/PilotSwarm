@@ -32,6 +32,7 @@ import { SESSION_STATE_MISSING_PREFIX, type AbortTurnResult, type ManagedSession
 import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } from "./model-providers.js";
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
 import { clipDescription } from "./skills.js";
+import { IDENTITY_OWNER_TOKEN_TOOLS } from "./identity-sessions.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
 import { createScriptSessionTools } from "./workflow/session-tools.js";
@@ -82,6 +83,12 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
+import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, isIdentityFactsDisabledTool, isIdentitySessionToolAllowed, IDENTITY_SESSION_CREDENTIAL_TOOLS } from "./identity-sessions.js";
+
+/** A facts-off tool an identity session is offered only so that a call refuses with IDENTITY_FACTS_DISABLED. */
+function offeredAsFactsRefusal(name: unknown): boolean {
+    return typeof name === "string" && isIdentityFactsDisabledTool(name) && !IDENTITY_SESSION_CREDENTIAL_TOOLS.includes(name);
+}
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -1338,6 +1345,8 @@ export class SessionManager {
     private sessionLocks = new Map<string, Promise<void>>();
     /** Last local activity per session — feeds the autonomous eviction clock. */
     private sessionLastTouchedAt = new Map<string, number>();
+    /** Identity sessions: a session's identity mode never changes once created, so it is read once. */
+    private sessionIdentityModes = new Map<string, "managed" | "user">();
     private readonly adminScope: AdminScope;
 
     constructor(
@@ -2732,6 +2741,46 @@ export class SessionManager {
         return open();
     }
 
+    /**
+     * Identity sessions: the immutable identity mode of a session (cached), or
+     * null with no catalog or no row. A catalog that cannot report identity
+     * (legacy double) or a failed lookup throws, so the turn fails closed.
+     */
+    private async _identityModeOf(sessionId: string): Promise<"managed" | "user" | null> {
+        const cached = this.sessionIdentityModes.get(sessionId);
+        if (cached) return cached;
+        if (!this.sessionCatalog) return null;
+        if (typeof this.sessionCatalog.getSessionIdentity !== "function") {
+            throw new IdentitySessionError(
+                `Session ${sessionId}: the session catalog cannot report identity sessions, so the turn is refused.`,
+                IDENTITY_TRANSPORT_INCOMPATIBLE, 503);
+        }
+        const identity = await this.sessionCatalog.getSessionIdentity(sessionId);
+        if (!identity) return null;
+        this.sessionIdentityModes.set(sessionId, identity.mode);
+        return identity.mode;
+    }
+
+    /**
+     * Identity sessions: with PILOTSWARM_IDENTITY_SESSIONS off, an existing
+     * identity session does not run. Nor does it run when the
+     * platform uses managed identity (Entra) database auth (env, or as the
+     * catalog reports it).
+     * Returns true for an identity session (which then runs only the identity
+     * tool allowlist).
+     */
+    private async _identityRestrictedSession(sessionId: string): Promise<boolean> {
+        const mode = await this._identityModeOf(sessionId);
+        if (mode !== "user") return false;
+        const disabled = identitySessionsDisabledReason(process.env, { catalog: this.sessionCatalog });
+        if (disabled) {
+            throw new IdentitySessionError(
+                `Session ${sessionId} is an identity session and ${disabled}.`,
+                IDENTITY_SESSIONS_DISABLED, 403);
+        }
+        return true;
+    }
+
     private async _getOrCreateUnlocked(
         sessionId: string,
         serializableConfig: SerializableSessionConfig,
@@ -2740,6 +2789,15 @@ export class SessionManager {
         leases?: Array<() => void>,
     ): Promise<ManagedSession> {
         this.sessionLastTouchedAt.set(sessionId, Date.now());
+        // No catalog and no cached mode: no identity row can exist, and skipping
+        // the await keeps resume ordering as it was before identity sessions.
+        const identityRestricted = this.sessionCatalog || this.sessionIdentityModes.has(sessionId)
+            ? await this._identityRestrictedSession(sessionId)
+            : false;
+        if (identityRestricted && (options?.workflowTools || options?.workflowAgentTools || readWorkflowToolBinding(serializableConfig.toolGrant))) {
+            throw new IdentitySessionError(
+                `Session ${sessionId} is an identity session; workflow tool bindings are not available to identity sessions.`);
+        }
         let agentBinding: WorkflowToolBinding | null = null;
         let agentBindingRefusal: string | null = null;
         const spawnBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
@@ -2802,6 +2860,9 @@ export class SessionManager {
             ...(this.workerDefaults.frameworkBaseToolNames ?? []),
             ...(this.workerDefaults.appDefaultToolNames ?? []),
             ...(serializableConfig.toolNames ?? []),
+            // An identity session gets the owner-token tools this worker registered (deployment tools only).
+            ...(identityRestricted ? IDENTITY_OWNER_TOKEN_TOOLS.filter(name => this.staticToolNames
+                ? this.staticToolNames.has(name) : this.toolRegistry.has(name) && !this.packageToolNames.has(name)) : []),
         ]));
         let effectiveSerializableConfig: SerializableSessionConfig = inheritedToolNames.length > 0
             ? { ...serializableConfig, toolNames: inheritedToolNames }
@@ -3206,9 +3267,12 @@ export class SessionManager {
             // Workflows are always on (owner 2026-11-08T08:03Z): every other session is declared the workflow tools. Script nodes
             // are refused at save and Start where this worker runs no scripts.
             .filter((tool: any) => !isTunerSession || readOnlyTunerSubAgentToolNames.has(tool.name));
+        // In an identity session tree the fact and graph tools are declared, but each one refuses with
+        // IDENTITY_FACTS_DISABLED and never reaches a store (the fact store is off for identity sessions in the MVP).
         const factTools = this._createSessionFactTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
+            factsDisabled: identityRestricted,
         }).filter((tool: any) => !isTunerSession || tool.name === "read_facts" || tool.name === "facts_search" || tool.name === "facts_similar" || tool.name === "search_skills");
         // Graph tools (07 P4) — registered ONLY when a graph store is configured.
         // Reader tools AND graph write/delete go to every session (so any agent
@@ -3218,6 +3282,7 @@ export class SessionManager {
         const graphTools = this._createSessionGraphTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
+            factsDisabled: identityRestricted,
         });
         const inspectTools = this.sessionCatalog
             ? createInspectTools({
@@ -3303,9 +3368,10 @@ export class SessionManager {
         config.nativeFeatureAllowed = () => isAlwaysOn("copilot.native_tasks") || (nativeOwnerKnown
             && (this.featureFlags?.resolve("copilot.native_tasks", nativeOwner, { fallback: false }).enabled ?? false));
         const nativeEnabled = this.workerDefaults.nativeSubagents === "sync" && config.nativeFeatureAllowed()
-            && !catalogRow?.isSystem && !isServiceSession && !isTunerSession
+            && !catalogRow?.isSystem && !isServiceSession && !isTunerSession && !identityRestricted
             && config.promptLayering?.kind !== "pilotswarm-system-agent";
         config.nativeSubagents = nativeEnabled ? "sync" : "off";
+        config.identityRestricted = identityRestricted;
         config.baseAgentPolicy = resolveBaseAgentPolicy(this.featureFlags, nativeOwnerKnown ? nativeOwner : null, nativeEnabled);
         const unlessService = <T,>(tools: T[]): T[] => (isServiceSession ? [] : tools);
         // The agent decide tool (docs/proposals/agent-decide-tool.md): every session with the system tool layer, on a worker
@@ -3351,6 +3417,10 @@ export class SessionManager {
             }
             effectiveMcpServers[server] = { ...serverConfig };
         }
+        // An identity session gets no MCP server and no capability attachment.
+        if (identityRestricted) {
+            for (const server of Object.keys(effectiveMcpServers)) delete effectiveMcpServers[server];
+        }
         const originalMcp = { ...effectiveMcpServers };
         const originalTools = [...userTools, ...systemTools, ...subAgentTools, ...factTools, ...inspectTools, ...graphTools, ...providerTools, ...featureTools, ...motdTools,
             ...decideTools];
@@ -3370,7 +3440,7 @@ export class SessionManager {
         }
         const selections = agentBinding ? workflowAgentSelections(agentBinding, getSources(), originalTools, originalMcp, capabilityAgent,
             config.workflowToolLimit, agentGranted) : workflowBinding ? workflowSelections(workflowBinding) : desiredCapabilities.selections;
-        const attached = isServiceSession || isTunerSession ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
+        const attached = isServiceSession || isTunerSession || identityRestricted ? { tools: [], mcpServers: {}, unavailable: [], fingerprint: "" }
             : bindCapabilities(getSources(), capabilityOwner, selections, originalTools, originalMcp, capabilityAgent);
         if (agentBinding) {
             for (const [server, mcp] of Object.entries(attached.mcpServers)) {
@@ -3640,7 +3710,16 @@ export class SessionManager {
         const v2InventoryFingerprint = v2Inventory ? capabilityHash(v2Inventory) : undefined;
         // FU-17: an agent state that limits its tools offers this session only those (the state's own session also keeps
         // complete_workflow_node, how it finishes the state).
-        const agentToolAllowlist = workflowAgentToolAllowlist(config);
+        // An identity session offers only the identity tool allowlist (cut further by any workflow limit).
+        const workflowToolAllowlist = workflowAgentToolAllowlist(config);
+        const agentToolAllowlist = identityRestricted
+            ? (workflowToolAllowlist
+                ? workflowToolAllowlist.filter(name => isIdentitySessionToolAllowed(name))
+                // The declared facts-off tools are offered so a call gets IDENTITY_FACTS_DISABLED
+                // (a stamp-credential tool, such as bulk_store_facts, is never offered).
+                : [...IDENTITY_SESSION_TOOL_ALLOWLIST,
+                    ...allTools.map((tool: any) => tool?.name).filter((name: any) => offeredAsFactsRefusal(name))])
+            : workflowToolAllowlist;
         const nativeLimit = nativeWorkflowToolLimit(config.workflowToolLimit);
         const bindingFingerprint = bindingFingerprintDigest(buildBindingFingerprintInput({
             capabilityFingerprint: config.capabilityFingerprint,
@@ -3846,6 +3925,22 @@ export class SessionManager {
                 onPermissionRequest: workflowToolPermission,
             } : {}),
         };
+        if (identityRestricted) {
+            // An identity session gets no MCP server, no custom agent, no file hook, and its
+            // permission requests are refused unless they name an allowlisted PilotSwarm tool. Anything else is denied.
+            delete sessionConfig.mcpServers;
+            sessionConfig.customAgents = [];
+            sessionConfig.enableFileHooks = false;
+            const identityInner = typeof sessionConfig.onPermissionRequest === "function"
+                ? sessionConfig.onPermissionRequest : approvePermissionForSession;
+            sessionConfig.onPermissionRequest = async (request: any, invocation: any) => {
+                if (request?.kind === "custom-tool"
+                    && (isIdentitySessionToolAllowed(request.toolName) || offeredAsFactsRefusal(request.toolName))) {
+                    return identityInner(request, invocation);
+                }
+                return { kind: "reject", feedback: "Identity sessions can only use their own session-tree tools." };
+            };
+        }
         // What a workflow this session starts inherits (captureWorkflowToolBinding). Recorded here for the warm path and
         // again once a new ManagedSession is stored below: the turn-0 reset, the epoch start and a rebind (a model or
         // effort switch, a capability selection such as use_package) forget the warm session and this record with it.
@@ -4059,6 +4154,7 @@ export class SessionManager {
             durableSessionId: sessionId,
             rootSessionId: catalogRow?.rootSessionId ?? null,
             agentId: effectiveSerializableConfig.agentIdentity ?? null,
+            factsDisabled: identityRestricted,
         }));
         this._setWarmSession(sessionId, managed, client);
         if (bindingRecord) this.workflowBindingRecords.set(sessionId, bindingRecord);
@@ -4346,6 +4442,9 @@ export class SessionManager {
                                     durableSessionId: sessionId,
                                     rootSessionId: (resumedRow as any)?.rootSessionId ?? null,
                                     agentId: config.agentIdentity ?? null,
+                                    // Fail closed when the identity mode cannot be read.
+                                    factsDisabled: await this._identityModeOf(sessionId)
+                                        .then(mode => mode === "user", () => true),
                                 }));
                             }
                             this._setWarmSession(sessionId, managed, client);
@@ -4751,6 +4850,7 @@ export class SessionManager {
      * client's own config and tools are kept (clientSessionConfigs, sessionApplicationTools) until the session ends.
      */
     private _forgetTurnState(sessionId: string): void {
+        this.sessionIdentityModes.delete(sessionId);
         this.sessions.get(sessionId)?.closeWorkflowTools();
         this.workflowBindingRecords.delete(sessionId);
         this.workflowSnapshots.delete(sessionId);
@@ -5897,11 +5997,12 @@ export class SessionManager {
     }
 
     /** The fact tools a session gets. */
-    private _createSessionFactTools(opts: { agentIdentity?: string; isCrawler: boolean }): Tool<any>[] {
+    private _createSessionFactTools(opts: { agentIdentity?: string; isCrawler: boolean; factsDisabled?: boolean }): Tool<any>[] {
         const factStore = this.factStore;
         if (!factStore) return [];
         return createFactTools({
             factStore,
+            factsDisabled: opts.factsDisabled === true,
             reservedFactPrefixes: this.workerDefaults?.reservedFactPrefixes ?? null,
             getLineageSessionIds: this._getLineageSessionIds ?? undefined,
             agentIdentity: opts.agentIdentity,
@@ -5909,6 +6010,8 @@ export class SessionManager {
             // artifact to) the artifact store, so fact bytes never ride the
             // model's context.
             artifactStore: this.artifactStore ?? null,
+            // Identity sessions: tree checks on foreign session ids and identity facts.
+            catalog: this.sessionCatalog ?? null,
             isCrawler: opts.isCrawler,
             // Enhanced tools light up only when the store is an EnhancedFactStore.
             // Pass it when EITHER capability is present: search powers
@@ -5956,12 +6059,13 @@ export class SessionManager {
     }
 
     /** The graph tools a session gets, or none without a graph store. Shared like the fact tools. */
-    private _createSessionGraphTools(opts: { agentIdentity?: string; isCrawler: boolean }): Tool<any>[] {
+    private _createSessionGraphTools(opts: { agentIdentity?: string; isCrawler: boolean; factsDisabled?: boolean }): Tool<any>[] {
         const factStore = this.factStore;
         if (!this.graphStore || !factStore) return [];
         return createGraphTools({
             graphStore: this.graphStore,
             factStore,
+            factsDisabled: opts.factsDisabled === true,
             reservedFactPrefixes: this.workerDefaults?.reservedFactPrefixes ?? null,
             agentIdentity: opts.agentIdentity,
             isCrawler: opts.isCrawler,
@@ -6141,8 +6245,11 @@ export class SessionManager {
         return content;
     }
 
-    private _buildKnowledgeToolInstructionsSection(sessionId: string, agentIdentity?: string): SectionOverride | undefined {
+    private _buildKnowledgeToolInstructionsSection(sessionId: string, agentIdentity?: string,
+        config?: { identityRestricted?: boolean }): SectionOverride | undefined {
         if (!this.factStore || agentIdentity === "facts-manager") return undefined;
+        // The fact store is off in identity sessions, so their prompt names no knowledge tool.
+        if (config?.identityRestricted === true) return undefined;
 
         // Capability-aware knowledge block (enhancedfactstore 07 §1.5/§1.6). Three
         // independent axes drive the content: enhanced-search facts, whether an
@@ -6622,7 +6729,7 @@ export class SessionManager {
         const frameworkBase = [base, workflowText].filter(Boolean).join("\n\n");
         const boundAgentName = config.boundAgentName;
         const layerKind = config.promptLayering?.kind ?? (boundAgentName ? "app-agent" : undefined);
-        const knowledgeToolInstructions = this._buildKnowledgeToolInstructionsSection(sessionId, config.agentIdentity);
+        const knowledgeToolInstructions = this._buildKnowledgeToolInstructionsSection(sessionId, config.agentIdentity, config);
         const lastInstructions = this._buildLastInstructionsSection(sessionId, config, boundAgentCopy);
         const additionalSections = knowledgeToolInstructions
             ? { tool_instructions: knowledgeToolInstructions, last_instructions: lastInstructions }

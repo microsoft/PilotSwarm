@@ -129,6 +129,100 @@ export { PgSessionCatalog, PgSessionCatalogProvider, computeCacheHitRatio } from
 export { normalizeUserRole } from "./cms.js";
 export type { SessionCatalog, SessionCatalogProvider, SessionRow, SessionRowUpdates, SessionEvent, PlacementViewer, SessionPlacementResult, TopEventEmitterRow, InsertTurnMetricInput, CompleteTurnWritebackInput, TurnMetricRow, HourlyTokenBucketRow, TokensByModelRow, SessionMetricSummary, SessionMetricSummaryUpsert, FleetStats, UserStats, UserStatsBucket, UserStatsModelBucket, UserStatsOwnerKind, SessionTreeStats, SkillKind, SkillUsageRow, SessionTreeSkillUsage, FleetSkillUsageRow, FleetSkillUsage, RetrievalSurface, RetrievalOperation, RetrievalUsageRow, SessionTreeRetrievalUsage, FleetRetrievalUsageRow, FleetRetrievalUsage, GraphNodeUsageKind, GraphNodeUsageRow, FleetGraphNodeUsageRow, FleetGraphNodeUsage, GraphEdgeSearchUsageRow, UserProfile, UserPrincipal, UserRoleInfo, UserRoleValue } from "./cms.js";
 export type { SessionShareAuditActor } from "./cms.js";
+export {
+    IDENTITY_SESSION_DENIED,
+    IDENTITY_SESSIONS_DISABLED,
+    IDENTITY_SESSIONS_ENV,
+    IdentitySessionError,
+    identitySessionsEnabled,
+    principalMatchesIdentity,
+    assertIdentityTreeAccess,
+    filterIdentityVisibleSessions,
+    identityDenialFor,
+    isIdentitySessionRefusal,
+    rethrowIdentityError,
+    IDENTITY_TRANSPORT_INCOMPATIBLE,
+    IDENTITY_FACTS_DISABLED,
+    IDENTITY_FACTS_DISABLED_TOOLS,
+    isIdentityFactsDisabledTool,
+    IDENTITY_SESSION_TOOL_ALLOWLIST,
+    IDENTITY_SESSION_CREDENTIAL_TOOLS,
+    guardIdentitySessionToolHandlers,
+    isIdentitySessionToolAllowed,
+    assertIdentityTreeAccessStrict,
+    assertIdentityContactAllowed,
+} from "./identity-sessions.js";
+export type { SessionIdentity, SessionIdentityMode, SessionIdentityCatalog, IdentityAccess } from "./identity-sessions.js";
+export {
+    sealIdentityToken,
+    openIdentityToken,
+    keyProviderFromEnv,
+    identityTokenConfigFromEnv,
+    identityTokenHandoffBinding,
+    isAuthenticIdentityTokenKeyProvider,
+    IDENTITY_TOKEN_DECRYPT_FAILED,
+    IDENTITY_TOKEN_KEY_PROVIDER_REFUSED,
+    IDENTITY_TOKEN_KEY_PROVIDER_MISSING,
+    IDENTITY_TOKEN_KEY_PROVIDER_UNAVAILABLE,
+    IDENTITY_TOKEN_BINDING_INVALID,
+    IDENTITY_TOKEN_KEY_PROVIDER_ENV,
+    IDENTITY_TOKEN_KEY_ID_ENV,
+    IDENTITY_TOKEN_KEY_VAULT_HOST_ENV,
+    IDENTITY_TOKEN_KEY_NAME_ENV,
+    IDENTITY_TOKEN_KEY_VERSIONS_ENV,
+    IDENTITY_TOKEN_LIVE_ENV,
+    IDENTITY_TOKEN_LIVE_DISABLED,
+    IDENTITY_TOKEN_VAULT_CLIENT_ID_ENV,
+    IDENTITY_TOKEN_PORTAL_VAULT_CLIENT_ID_ENV,
+    IDENTITY_TOKEN_WORKER_VAULT_CLIENT_ID_ENV,
+} from "./identity-token-crypto.js";
+export {
+    identityTokenProfile,
+    identityAdoOrganization,
+    IDENTITY_ADO_PROFILE,
+    IDENTITY_TOKEN_TENANT_ID_ENV,
+    IDENTITY_TOKEN_CLIENT_ID_ENV,
+    IDENTITY_TOKEN_PROFILE_MISMATCH,
+    IDENTITY_TOKEN_PROFILE_UNCONFIGURED,
+} from "./identity-token-profile.js";
+export {
+    createIdentityTokenBroker,
+    IDENTITY_TOKEN_APPROVAL_EVENT,
+    IDENTITY_TOKEN_NOT_IDENTITY_TREE,
+    IDENTITY_TOKEN_APPROVAL_TIMEOUT,
+    IDENTITY_TOKEN_APPROVAL_DENIED,
+    IDENTITY_SIGNIN_EXPIRED,
+    IDENTITY_TOKEN_STORE_UNAVAILABLE,
+    IDENTITY_TOKEN_REVOKED,
+} from "./identity-token-broker.js";
+export { resolveIdentityTokenResources, getIdentityTokenResource, IDENTITY_TOKEN_RESOURCE_INVALID, IDENTITY_TOKEN_RESOURCE_UNKNOWN } from "./identity-token-resources.js";
+export { createPgIdentityTokenStore, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS } from "./identity-token-store.js";
+export {
+    ADO_REST_TOOL, IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_TOOL_NOT_SUPPORTED, IDENTITY_TOOL_CONTEXT_SYMBOL,
+    createIdentityAdoFetch,
+    IDENTITY_ADO_ORGANIZATION_ENV, IDENTITY_ADO_ORGANIZATION_INVALID,
+} from "./identity-ado-tools.js";
+export {
+    REDACTED,
+    IdentitySecret,
+    identitySecret,
+    redactIdentitySecrets,
+    redactErrorMessage,
+    registerSensitiveKey,
+    installIdentityRedaction,
+    maybeInstallIdentityRedaction,
+    createRedactingSpanExporter,
+    createRedactingSpanProcessor,
+    RETIRED_KEY_MS,
+} from "./identity-secret-redaction.js";
+export {
+    USER_AUTH_NOT_IMPLEMENTED,
+    USER_AUTH_NOT_IMPLEMENTED_MESSAGE,
+    UserAuthNotImplementedError,
+    authenticateIdentityUser,
+    userAuthNotImplemented,
+} from "./identity-user-auth.js";
+export type { UserAuthRequest, UserAuthResult, UserAuthPrincipal, UserAuthSurface } from "./identity-user-auth.js";
 export type {
     FactStore,
     FactRecord,

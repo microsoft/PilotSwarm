@@ -11,7 +11,7 @@ test("person dispatch refuses a non-person actor, answers through an agent sessi
     const calls = [];
     const command = { operation: "approval_respond", operation_id: "answer", run_id: "run", approval_id: "visit",
         context_sha256: "a".repeat(64), decision: "approved" };
-    const host = { catalog: { getSession: async () => ({ sessionKind: "workflow", deletedAt: null }) },
+    const host = { catalog: { getSession: async () => ({ sessionKind: "workflow", deletedAt: null }), getSessionIdentity: async () => null },
         store: { readDefinition: async () => ({}), readWorkflowLineage: async () => null,
             approvals: { respond: async () => { calls.push("committed"); return { accepted: true }; } },
             readRun: async () => { calls.push("read"); return { runId: "run", status: "running", stop: null, controllerInstanceId: "controller" }; } },

@@ -16,10 +16,11 @@ function fixture() {
     runtime.start = async () => {};
     runtime.authz = { ...runtime.authz, enforce: true, systemVisibility: "read" };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (id) => {
             reads.push(id);
             return id === "missing" ? null : {
-                rootSessionId: id === "child" ? "system" : id,
+                identityMode: "managed", rootSessionId: id === "child" ? "system" : id,
                 isSystem: id !== "ordinary",
                 systemVisibility: "read",
                 visibility: "private",

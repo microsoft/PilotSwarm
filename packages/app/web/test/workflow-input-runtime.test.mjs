@@ -28,8 +28,9 @@ function runtimeWith() {
     runtime.authz = { ...runtime.authz, enforce: true };
     const owner = { provider: "dev", subject: "alice" };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            rootSessionId: "P", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "managed", rootSessionId: "P", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         getWorkflowInputPolicy: async (sessionId) => (sessionId === "child"
@@ -104,8 +105,9 @@ function inputRuntimeWith() {
         return { ok: true, method };
     };
     runtime.transport = {
+        getSessionIdentities: async () => new Map(),
         getSessionAccess: async (sessionId, viewer) => ({
-            rootSessionId: "root-1", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
+            identityMode: "managed", rootSessionId: "root-1", isSystem: false, visibility: "private", owner: { ...owner, displayName: "Alice" },
             viewerIsOwner: viewer.provider === owner.provider && viewer.subject === owner.subject, viewerShareAccess: null,
         }),
         getWorkflowInputPolicy: async (sessionId) => { policyReads.push(sessionId); return sessionId === "child" ? SECRET_DENIED : SECRET_OPEN; },
@@ -142,7 +144,8 @@ test("answer, steer and event to an agent state's subtree keep the SDK refusal; 
     const [, , answer, answerOptions] = calls.find(([m, s]) => m === "sendAnswer" && s === "plain");
     assert.equal(answer, "yes");
     assert.equal(answerOptions.expectedQuestion, "q-1");
-    assert.deepEqual(Object.keys(answerOptions).sort(), ["expectedQuestion", "sender"], "only expectedQuestion and the stamped sender reach the transport");
+    assert.deepEqual(Object.keys(answerOptions).sort(), ["expectedQuestion", "identityAccess", "sender"], "only expectedQuestion, the server identity context and the stamped sender reach the transport");
+    assert.deepEqual(answerOptions.identityAccess, { owner: { provider: "dev", subject: "alice" } });
     assert.equal(answerOptions.sender.kind, "user");
     assert.equal(answerOptions.sender.provider, "dev");
     assert.equal(answerOptions.sender.subject, "alice");
@@ -164,7 +167,8 @@ test("answer, steer and event to an agent state's subtree keep the SDK refusal; 
     const event = calls.find(([m, s]) => m === "sendSessionEvent" && s === "plain");
     assert.deepEqual(event.slice(0, 4), ["sendSessionEvent", "plain", "nudge", { a: 1 }]);
     // F-FU9-2: the event carries the server-stamped person (client.ts sendEvent drops any sender inside its data).
-    assert.deepEqual(Object.keys(event[4]), ["sender"]);
+    assert.deepEqual(Object.keys(event[4]).sort(), ["identityAccess", "sender"]);
+    assert.deepEqual(event[4].identityAccess, { owner: { provider: "dev", subject: "alice" } });
     assert.equal(event[4].sender.kind, "user");
     assert.equal(event[4].sender.subject, "alice");
 });

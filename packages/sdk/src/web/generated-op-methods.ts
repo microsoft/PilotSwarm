@@ -38,6 +38,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "deleteSession",
     "deleteSessionGroup",
     "deleteSessionWorkflowDefinition",
+    "denyIdentityToken",
     "dismissMotd",
     "downloadArtifact",
     "exportExecutionHistory",
@@ -153,6 +154,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "restartSystemSession",
     "retrySessionWorkspace",
     "revokeAgentPackageEditor",
+    "revokeIdentityToken",
     "revokeSessionShare",
     "saveSessionWorkflowDefinition",
     "searchFacts",
@@ -192,6 +194,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "stopFactsEmbedder",
     "stopSessionTurn",
     "storeFact",
+    "submitIdentityToken",
     "unsetMyFeatureFlag",
     "unsetUserFeatureFlag",
     "updateMyProviderCredential",
@@ -370,7 +373,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Create a session. Owner is the authenticated principal; visibility defaults to the deployment default. workspace { root, folder? } sets its working folder.
+     * Create a session. Owner is the authenticated principal; visibility defaults to the deployment default. workspace { root, folder? } sets its working folder. identityMode "user" binds it to the caller's identity for good (private, never shared; PILOTSWARM_IDENTITY_SESSIONS).
      * @remarks `POST /sessions` — access: `session:create`
      */
     createSession(params: {
@@ -380,6 +383,7 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         workspace?: any;
+        identityMode?: any;
     }): Promise<any>;
 
     /**
@@ -398,6 +402,7 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         workspace?: any;
+        identityMode?: any;
     }): Promise<any>;
 
     /**
@@ -412,6 +417,7 @@ export interface ManagementOps {
         groupId?: any;
         visibility?: any;
         originatingSessionId?: any;
+        identityMode?: any;
     }): Promise<any>;
 
     /**
@@ -528,6 +534,16 @@ export interface ManagementOps {
         name?: any;
         operationId?: any;
         originatingSessionId?: any;
+    }): Promise<any>;
+
+    /**
+     * Identity sessions: deny a pending token approval request for exactly that action.
+     * @remarks `POST /sessions/:sessionId/identity-token/deny` — access: `session:write`
+     */
+    denyIdentityToken(params: {
+        sessionId: string;
+        requestId?: any;
+        action?: any;
     }): Promise<any>;
 
     /**
@@ -1510,6 +1526,15 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Identity sessions: drop the tree's cached token for a resource.
+     * @remarks `POST /sessions/:sessionId/identity-token/revoke` — access: `session:write`
+     */
+    revokeIdentityToken(params: {
+        sessionId: string;
+        resource?: any;
+    }): Promise<any>;
+
+    /**
      * Revoke a targeted share ({ user: { provider, subject } }), including a stored grant on a system tree. Owner or admin.
      * @remarks `POST /sessions/:sessionId/shares/revoke` — access: `session:share`
      */
@@ -1915,6 +1940,17 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Identity sessions: hand the owner's resource access token to the pending approval request for exactly that action (validated, sealed, single use, TTL <= 2 min). The response never carries the token.
+     * @remarks `POST /sessions/:sessionId/identity-token/submit` — access: `session:write`
+     */
+    submitIdentityToken(params: {
+        sessionId: string;
+        requestId?: any;
+        action?: any;
+        token?: any;
+    }): Promise<any>;
+
+    /**
      * Remove my preference and inherit cluster policy.
      * @remarks `DELETE /management/users/me/features/:featureKey` — access: `authed`
      */
@@ -2099,6 +2135,7 @@ export function createManagementOps(
         deleteSession: (params: Record<string, unknown> = {}) => callOp("deleteSession", params),
         deleteSessionGroup: (params: Record<string, unknown> = {}) => callOp("deleteSessionGroup", params),
         deleteSessionWorkflowDefinition: (params: Record<string, unknown> = {}) => callOp("deleteSessionWorkflowDefinition", params),
+        denyIdentityToken: (params: Record<string, unknown> = {}) => callOp("denyIdentityToken", params),
         dismissMotd: (params: Record<string, unknown> = {}) => callOp("dismissMotd", params),
         downloadArtifact: (params: Record<string, unknown> = {}) => callOp("downloadArtifact", params),
         exportExecutionHistory: (params: Record<string, unknown> = {}) => callOp("exportExecutionHistory", params),
@@ -2214,6 +2251,7 @@ export function createManagementOps(
         restartSystemSession: (params: Record<string, unknown> = {}) => callOp("restartSystemSession", params),
         retrySessionWorkspace: (params: Record<string, unknown> = {}) => callOp("retrySessionWorkspace", params),
         revokeAgentPackageEditor: (params: Record<string, unknown> = {}) => callOp("revokeAgentPackageEditor", params),
+        revokeIdentityToken: (params: Record<string, unknown> = {}) => callOp("revokeIdentityToken", params),
         revokeSessionShare: (params: Record<string, unknown> = {}) => callOp("revokeSessionShare", params),
         saveSessionWorkflowDefinition: (params: Record<string, unknown> = {}) => callOp("saveSessionWorkflowDefinition", params),
         searchFacts: (params: Record<string, unknown> = {}) => callOp("searchFacts", params),
@@ -2253,6 +2291,7 @@ export function createManagementOps(
         stopFactsEmbedder: (params: Record<string, unknown> = {}) => callOp("stopFactsEmbedder", params),
         stopSessionTurn: (params: Record<string, unknown> = {}) => callOp("stopSessionTurn", params),
         storeFact: (params: Record<string, unknown> = {}) => callOp("storeFact", params),
+        submitIdentityToken: (params: Record<string, unknown> = {}) => callOp("submitIdentityToken", params),
         unsetMyFeatureFlag: (params: Record<string, unknown> = {}) => callOp("unsetMyFeatureFlag", params),
         unsetUserFeatureFlag: (params: Record<string, unknown> = {}) => callOp("unsetUserFeatureFlag", params),
         updateMyProviderCredential: (params: Record<string, unknown> = {}) => callOp("updateMyProviderCredential", params),

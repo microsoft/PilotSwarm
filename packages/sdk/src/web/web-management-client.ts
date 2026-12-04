@@ -285,6 +285,27 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("resolveCanvasShareTokenHash", "the share-token resolve is a server-internal door; tokens are validated only where the doors live");
     }
 
+    /** Identity bindings are a server-internal authz input — never a wire operation. */
+    getSessionIdentity(): never {
+        throw webModeUnsupported("getSessionIdentity", "identity bindings are checked server-side by the session access gate");
+    }
+
+    getSessionIdentities(): never {
+        throw webModeUnsupported("getSessionIdentities", "identity bindings are checked server-side by the session access gate");
+    }
+
+    getIdentityTokenRequest(): never {
+        throw webModeUnsupported("getIdentityTokenRequest", "token approval requests are read server-side by the portal (submitIdentityToken)");
+    }
+
+    writeIdentityTokenHandoff(): never {
+        throw webModeUnsupported("writeIdentityTokenHandoff", "the portal validates and seals the token server-side (submitIdentityToken)");
+    }
+
+    revokeIdentityTokenCache(): never {
+        throw webModeUnsupported("revokeIdentityTokenCache", "use the revokeIdentityToken operation");
+    }
+
     async getTopEventEmitters(opts: { since: Date; limit?: number }): Promise<any[]> {
         return this._api.call("getTopEventEmitters", { since: toIso(opts.since), limit: opts.limit });
     }

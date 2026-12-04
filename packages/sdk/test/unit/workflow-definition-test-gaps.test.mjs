@@ -500,6 +500,7 @@ test("RLR-F6: a test bench's expect (and revision) is part of its creation: a re
             },
             getSession: async id => ({ sessionId: id, sessionKind: "workflow", parentSessionId: "chat", deletedAt: null, owner: null }),
             getSessionCreationConfig: async () => claimed,
+            getSessionIdentity: async () => null,
         },
         store: { readDefinition: async () => null,
             createDefinition: async input => { reached.push(input.operationId); return { receipt: { run: null }, replayed: reached.length > 1 }; } },

@@ -61,8 +61,9 @@ before(async () => {
         io.starts++;
         this.started = true;
         this.transport = {
+            getSessionIdentities: async () => new Map(),
             getSessionAccess: async (sessionId, owner) => ({
-                rootSessionId: sessionId, isSystem: false, visibility: sessionId === "shared" ? "shared_read" : "private",
+                identityMode: "managed", rootSessionId: sessionId, isSystem: false, visibility: sessionId === "shared" ? "shared_read" : "private",
                 owner: { provider: "dev", subject: "alice", displayName: "Alice" },
                 viewerIsOwner: owner.subject === "alice", viewerShareAccess: sessionId === "shared" ? "read" : null,
             }),

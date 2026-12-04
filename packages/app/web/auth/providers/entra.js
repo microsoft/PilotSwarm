@@ -1,5 +1,6 @@
 import * as jose from "jose";
 import { normalizeEntraPrincipal } from "../normalize/entra.js";
+import { authErrorClass } from "../error-class.js";
 
 const JWKS_CACHE = new Map();
 
@@ -47,7 +48,8 @@ export function createEntraAuthProvider({ pluginAuthConfig } = {}) {
             try {
                 return await validateToken(token, config);
             } catch (error) {
-                console.error("[portal-auth:entra] Token validation failed:", error?.message || String(error));
+                // Only a fixed error class is logged, never the message (it can echo the token).
+                console.error("[portal-auth:entra] Token validation failed:", authErrorClass(error));
                 return null;
             }
         },

@@ -1,4 +1,5 @@
 import { CAPABILITY_TOOL_SPECS, capabilityToolDeclarations } from "./capability-runtime.js";
+import { guardIdentitySessionToolHandlers, IDENTITY_SESSION_DENIED, identityLoadSkillRefusal } from "./identity-sessions.js";
 import { DURABLE_COMPOSITION_SPAWN_DESCRIPTION, DURABLE_SPAWN_DESCRIPTION } from "./base-agent-policy.js";
 import { isCapabilityToolGrant, isToolCeiling, TOOL_CEILING_PARAMETER, TOOL_GRANT_PARAMETER, type CapabilityToolGrant, type ToolCeiling } from "./tool-grant.js";
 import { isNativeChildEvent, settleNativeSubagents, guardNativeExternalTools } from "./native-subagents.js";
@@ -2825,6 +2826,15 @@ export class ManagedSession {
         const loadSkillTool = defineTool("load_skill", {
             ...(this.config.workspaceTools ? LOAD_SKILL_WITH_PATH_TOOL_SPEC : LOAD_SKILL_TOOL_SPEC),
             handler: async (args: { name?: string; path?: string; unload?: string }) => {
+                // An identity session loads static and published skills by name only. A curated skill lives in
+                // the fact store (IDENTITY_FACTS_DISABLED); paths and other capability references are refused too.
+                if (this.config.identityRestricted === true) {
+                    if (args?.path !== undefined || args?.unload !== undefined) {
+                        return failureToolResult(`${IDENTITY_SESSION_DENIED}: load_skill in an identity session loads skills by name only.`);
+                    }
+                    const refusal = identityLoadSkillRefusal(String(args?.name ?? "").trim());
+                    if (refusal) return failureToolResult(refusal.message);
+                }
                 // Section 4.12: a skill from a file, or dropping one.
                 if (this.config.workspaceTools && (args?.path !== undefined || args?.unload !== undefined)) {
                     if (args.unload !== undefined) {
@@ -4143,8 +4153,11 @@ export class ManagedSession {
         // registerTools from the public types (it was always @internal) but
         // ships it unchanged in dist/session.js — cast until a public
         // handler-refresh API exists.
+        // An identity session dispatches only allowlisted tools, whatever was declared.
+        // Owner hard rule: any other tool's handler refuses at execution time, so no stamp-credential tool runs.
+        const turnTools = this.config.identityRestricted === true ? guardIdentitySessionToolHandlers(allTools, { durableSessionId: this.sessionId }) : allTools;
         (this.copilotSession as any).registerTools(this.config.nativeSubagents === "sync"
-            ? guardNativeExternalTools(allTools, this.copilotSession.sessionId, this.config.nativeTaskAccess) : allTools);
+            ? guardNativeExternalTools(turnTools, this.copilotSession.sessionId, this.config.nativeTaskAccess) : turnTools);
 
         // Collect the final assistant content and all events via on()
         let finalContent: string | undefined;
