@@ -355,8 +355,12 @@ Duroxide runtime concurrency, and process-wide worker limits.
     written. At startup the worker warns when the value is not above its own
     score, if it can read that score.
   - A killed runtime's turn is retried. A runtime killed again and again can
-    repeat a turn and its side effects. Tool processes of a killed runtime can
-    outlive it and run alongside the retry.
+    repeat a turn and its side effects. The worker tries to kill the tool
+    shells it last listed for a killed runtime, and the daemons in a shell's
+    own process session or group when it can bind them. Some can still
+    outlive it and run alongside the retry, for example a shell started just
+    before the exit; see
+    [the design](../../architecture/orchestration/design.md).
   - It does not cover the short runtimes that list models or write title
     summaries, tool handlers that run in the worker, workflow scripts the
     worker starts, or the optional regen distiller: they keep the worker's
