@@ -32,3 +32,60 @@ export function runAsMeForSelection(runAsMe, selectedItem) {
 export function sessionAllowsSharing(session) {
     return session?.identityMode !== "user";
 }
+
+/** Plain text for the Settings "Connected sessions" pane. */
+export const CONNECTED_SESSIONS_TEXT = Object.freeze({
+    title: "Connected sessions",
+    intro: "These Run as me sessions hold your sign-in token. Revoke stops a session from acting as you.",
+    empty: "You have no connected sessions.",
+    note: "This revoke removes PilotSwarm's stored access. It does not remove app consent in Entra.",
+    revoke: "Revoke",
+    revokeAll: "Revoke all",
+    open: "Open session",
+});
+
+const CONNECTED_SERVICE_NAMES = { ado: "Azure DevOps" };
+
+function easternTime(iso) {
+    const ms = Date.parse(iso ?? "");
+    if (!Number.isFinite(ms)) return null;
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true, timeZoneName: "short",
+    }).formatToParts(new Date(ms)).map((p) => [p.type, p.value]));
+    return `${parts.month} ${parts.day}, ${parts.hour}:${parts.minute} ${parts.dayPeriod} ${parts.timeZoneName}`;
+}
+
+function remainingText(iso, now) {
+    const ms = Date.parse(iso ?? "") - now;
+    if (!Number.isFinite(ms)) return null;
+    if (ms <= 0) return "expired";
+    const minutes = Math.round(ms / 60_000);
+    return minutes < 120 ? `in ${minutes} min` : `in ${Math.round(minutes / 60)} h`;
+}
+
+/**
+ * Display rows for the owner's connected sessions. Only the listed display fields are kept, so nothing else
+ * from the server row can reach the page.
+ */
+export function connectedSessionsView(rows, now = Date.now()) {
+    return (Array.isArray(rows) ? rows : []).map((row) => {
+        const sessionId = String(row?.sessionId ?? "");
+        const expiresAt = easternTime(row?.accessTokenExpiresAtUtc);
+        const remaining = remainingText(row?.accessTokenExpiresAtUtc, now);
+        return {
+            sessionId,
+            shortId: String(row?.sessionShortId || sessionId.slice(0, 8)),
+            title: row?.sessionTitle || "Untitled session",
+            service: CONNECTED_SERVICE_NAMES[row?.resource] ?? String(row?.resource ?? ""),
+            approvedAt: easternTime(row?.approvedAtUtc) ?? "Unknown",
+            lastUsedAt: easternTime(row?.lastUseAtUtc) ?? "Not used yet",
+            expires: expiresAt ? `${expiresAt}${remaining ? ` (${remaining})` : ""}` : "Unknown",
+        };
+    });
+}
+
+/** Keep only the non-secret fields of a connected-session row in UI state. */
+export function pickConnectedSessionRow(row) {
+    const keep = ["resource", "sessionId", "sessionShortId", "sessionTitle", "approvedAtUtc", "accessTokenExpiresAtUtc", "lastUseAtUtc"];
+    return Object.fromEntries(keep.map((k) => [k, row?.[k] ?? null]));
+}

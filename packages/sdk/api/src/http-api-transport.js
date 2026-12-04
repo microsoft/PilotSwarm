@@ -409,7 +409,16 @@ export class HttpApiTransport {
     }
 
     async revokeIdentityToken(sessionId, resource) {
-        return this.api.call("revokeIdentityToken", { sessionId, resource });
+        return this.api.call("revokeIdentityToken", resource ? { sessionId, resource } : { sessionId });
+    }
+
+    /** Identity sessions: the caller's connected sessions (no token material). */
+    async listIdentityTokens() {
+        return this.api.call("listIdentityTokens", {});
+    }
+
+    async revokeAllIdentityTokens() {
+        return this.api.call("revokeAllIdentityTokens", {});
     }
 
     // ── Session groups ──────────────────────────────────────────────────

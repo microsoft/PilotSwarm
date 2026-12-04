@@ -87,7 +87,7 @@ import {
 import { sessionDefinitionFailure, sessionDefinitionReadKey } from "./workflow-session-definitions.js";
 import { workflowRerunPlanQuery, workflowRerunStartProblems } from "./workflow-rerun.js";
 import { getTheme, listThemes } from "./themes/index.js";
-import { IDENTITY_SHARE_REFUSED, identityRefusalText, runAsMeForSelection, sessionAllowsSharing } from "./identity-ui.js";
+import { IDENTITY_SHARE_REFUSED, identityRefusalText, pickConnectedSessionRow, runAsMeForSelection, sessionAllowsSharing } from "./identity-ui.js";
 
 function preserveNativeTaskProgress(history, current, sessionId) {
     const retained = current?.nativeTaskSnapshot;
@@ -4106,6 +4106,8 @@ export class PilotSwarmUiController {
         // One MODE at a time — see openBudget.
         if (this.getState().ui?.budgetOpen) this.closeBudget();
         this.dispatch({ type: "admin/visibility", visible: true });
+        this.dispatch({ type: "admin/connectedSessions", patch: { available: this._runAsMeAvailability().enabled === true
+            && typeof this.transport.listIdentityTokens === "function" } });
         await this.refreshAdminProfile().catch(() => {});
         if (this.getState().admin?.section === "features") void this.refreshFeatureFlags();
         if (this.getState().admin?.section === "motd") void this.refreshAdminMotds();
@@ -4612,6 +4614,7 @@ export class PilotSwarmUiController {
         this.dispatch({ type: "admin/section", section });
         if (section === "features") void this.refreshFeatureFlags();
         if (section === "motd") void this.refreshAdminMotds();
+        if (section === "connected") void this.refreshConnectedSessions();
         if (section === "providers") {
             const providers = this.getState().admin?.modelProviders;
             if (!providers?.fetchedAt) void this.refreshAdminModelProviders().catch(() => {});
@@ -4624,6 +4627,45 @@ export class PilotSwarmUiController {
             // Always refetch on entry: liveness is heartbeat recency, so rows
             // fetched minutes ago render as a dead fleet ("0 live").
             void this.refreshAdminWorkers().catch(() => {});
+        }
+    }
+
+    /** Settings "Connected sessions": load the owner's session trees that hold their token. */
+    async refreshConnectedSessions() {
+        if (this.getState().admin?.connectedSessions?.available !== true) return;
+        this.dispatch({ type: "admin/connectedSessions", patch: { loading: true, error: null } });
+        try {
+            const result = await this.transport.listIdentityTokens();
+            this.dispatch({ type: "admin/connectedSessions", patch: { loading: false, fetchedAt: Date.now(),
+                rows: (Array.isArray(result?.rows) ? result.rows : []).map(pickConnectedSessionRow) } });
+        } catch (error) {
+            this.dispatch({ type: "admin/connectedSessions", patch: { loading: false,
+                error: identityRefusalText(error) ?? "Could not load your connected sessions. Try again." } });
+        }
+    }
+
+    /** Revoke the owner's token for one session tree, then drop its row. */
+    async revokeConnectedSession(sessionId) {
+        const id = String(sessionId ?? "");
+        if (!id || this.getState().admin?.connectedSessions?.busy) return;
+        await this._connectedSessionsRevoke(() => this.transport.revokeIdentityToken(id), (rows) => rows.filter((row) => row.sessionId !== id));
+    }
+
+    /** Revoke the owner's token for every session tree. */
+    async revokeAllConnectedSessions() {
+        if (this.getState().admin?.connectedSessions?.busy) return;
+        await this._connectedSessionsRevoke(() => this.transport.revokeAllIdentityTokens(), () => []);
+    }
+
+    async _connectedSessionsRevoke(call, keep) {
+        this.dispatch({ type: "admin/connectedSessions", patch: { busy: true, error: null } });
+        try {
+            await call();
+            const rows = keep(this.getState().admin?.connectedSessions?.rows ?? []);
+            this.dispatch({ type: "admin/connectedSessions", patch: { busy: false, rows } });
+        } catch (error) {
+            this.dispatch({ type: "admin/connectedSessions", patch: { busy: false,
+                error: identityRefusalText(error) ?? "The revoke did not finish. Try again." } });
         }
     }
 

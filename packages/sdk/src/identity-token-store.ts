@@ -54,6 +54,16 @@ export interface IdentityTokenHandoff {
     currentGeneration: number;
 }
 
+/** One row of the owner's "Connected sessions" view. Times are epoch ms; no token material. */
+export interface IdentityTokenConnectedRow {
+    rootSessionId: string;
+    title: string | null;
+    resource: string;
+    approvedAt: number;
+    expiresAt: number;
+    lastUsedAt: number | null;
+}
+
 export interface IdentityTokenStore {
     createRequest(row: IdentityTokenRequestRow): Promise<{ generation: number }>;
     getRequest(requestId: string): Promise<IdentityTokenRequestRecord | null>;
@@ -70,6 +80,13 @@ export interface IdentityTokenStore {
     putCache(input: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; envelope: IdentityTokenEnvelope; expiresAt: number; generation?: number }): Promise<boolean>;
     getCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner, nowMs?: number): Promise<{ envelope: IdentityTokenEnvelope; expiresAt: number } | null>;
     revokeCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<boolean>;
+    /** The owner's live cache rows, one per tree and resource. Never returns the envelope. */
+    listOwnerCache(owner: IdentityTokenOwner, nowMs?: number): Promise<IdentityTokenConnectedRow[]>;
+    /**
+     * Drop the owner's cache rows (one tree, or all of them) and bump the generation of every tree that
+     * lost a row, so its pending requests and handoffs die too. Never touches another owner's rows.
+     */
+    revokeOwnerCache(owner: IdentityTokenOwner, filter: { rootSessionId?: string }): Promise<{ revokedRows: number; rootSessionIds: string[] }>;
     /** Revoke everything in flight for a tree: bump its generation, drop requests, handoffs and cache. Answers the new generation. */
     bumpGeneration(rootSessionId: string): Promise<number>;
     getGeneration(rootSessionId: string): Promise<number>;
@@ -231,8 +248,9 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
         async getCache(rootSessionId, resource, ownerIn) {
             const owner = requireOwner(ownerIn);
             const { rows } = await query(
-                `SELECT envelope, ${MS("expires_at")} AS expires_ms FROM ${s}.identity_token_cache
-                  WHERE root_session_id = $1 AND resource = $2 AND owner_provider = $3 AND owner_subject = $4`,
+                `UPDATE ${s}.identity_token_cache SET last_used_at = now()
+                  WHERE root_session_id = $1 AND resource = $2 AND owner_provider = $3 AND owner_subject = $4
+                  RETURNING envelope, ${MS("expires_at")} AS expires_ms`,
                 [rootSessionId, resource, owner.provider, owner.subject],
             );
             const r = rows[0];
@@ -248,6 +266,66 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
                 [rootSessionId, resource, owner.provider, owner.subject],
             );
             return (result.rowCount ?? 0) > 0;
+        },
+
+        async listOwnerCache(ownerIn, nowMs = Date.now()) {
+            const owner = requireOwner(ownerIn);
+            const { rows } = await query(
+                `SELECT c.root_session_id, sess.title, c.resource, ${MS("c.created_at")} AS approved_ms,
+                        ${MS("c.expires_at")} AS expires_ms, ${MS("c.last_used_at")} AS used_ms
+                   FROM ${s}.identity_token_cache c
+                   JOIN ${s}.sessions sess ON sess.session_id = c.root_session_id AND sess.deleted_at IS NULL
+                  WHERE c.owner_provider = $1 AND c.owner_subject = $2 AND c.expires_at > GREATEST(now(), ${TS("$3")})
+                  ORDER BY c.created_at DESC, c.root_session_id, c.resource`,
+                [owner.provider, owner.subject, nowMs],
+            );
+            return rows.map((r: any) => ({
+                rootSessionId: String(r.root_session_id),
+                title: r.title == null ? null : String(r.title),
+                resource: String(r.resource),
+                approvedAt: Math.round(Number(r.approved_ms)),
+                expiresAt: Math.round(Number(r.expires_ms)),
+                lastUsedAt: r.used_ms == null ? null : Math.round(Number(r.used_ms)),
+            }));
+        },
+
+        async revokeOwnerCache(ownerIn, filter) {
+            const owner = requireOwner(ownerIn);
+            const root = typeof filter?.rootSessionId === "string" && filter.rootSessionId ? filter.rootSessionId : null;
+            const client = await pool.connect();
+            try {
+                await client.query("BEGIN");
+                let revokedRows = 0;
+                let rootSessionIds: string[] = [];
+                try {
+                    const deleted = await client.query(
+                        `DELETE FROM ${s}.identity_token_cache
+                          WHERE owner_provider = $1 AND owner_subject = $2 AND ($3::text IS NULL OR root_session_id = $3)
+                          RETURNING root_session_id`,
+                        [owner.provider, owner.subject, root],
+                    );
+                    revokedRows = deleted.rowCount ?? 0;
+                    rootSessionIds = [...new Set<string>(deleted.rows.map((r: any) => String(r.root_session_id)))].sort();
+                    for (const tree of rootSessionIds) {
+                        await client.query(
+                            `INSERT INTO ${s}.identity_token_generations (root_session_id, generation, updated_at)
+                             VALUES ($1, 1, now())
+                             ON CONFLICT (root_session_id) DO UPDATE
+                                SET generation = ${s}.identity_token_generations.generation + 1, updated_at = now()`,
+                            [tree],
+                        );
+                        await client.query(`DELETE FROM ${s}.identity_token_handoffs WHERE root_session_id = $1`, [tree]);
+                        await client.query(`DELETE FROM ${s}.identity_token_requests WHERE root_session_id = $1`, [tree]);
+                    }
+                } catch (err) {
+                    await client.query("ROLLBACK").catch(() => {});
+                    return mapDbError(err);
+                }
+                await client.query("COMMIT");
+                return { revokedRows, rootSessionIds };
+            } finally {
+                client.release();
+            }
         },
 
         async bumpGeneration(rootSessionId) {

@@ -875,6 +875,9 @@ export function createInitialState({ mode = "local", branding = null, docs = nul
             visible: false,
             loading: false,
             loadError: null,
+            // Settings "Connected sessions": the owner's Run as me session trees
+            // holding their token. Display fields only, never a token.
+            connectedSessions: { available: false, rows: [], loading: false, error: null, busy: false, fetchedAt: 0 },
             // Public profile snapshot from the management API. Never holds
             // the raw GitHub Copilot key — only the `githubCopilotKeySet`
             // boolean flag.

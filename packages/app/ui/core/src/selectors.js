@@ -5468,9 +5468,11 @@ export function selectAdminConsole(state) {
     // hosts; `kind` drives affordances (section rows switch panes, package
     // rows select a package).
     const motdReadable = canReadMotd(state);
-    const section = ["providers", "packages", "workers", "features", "appearance", ...(motdReadable ? ["motd"] : [])].includes(admin.section) ? admin.section : "providers";
+    const connectedAvailable = admin.connectedSessions?.available === true;
+    const section = ["providers", "packages", "workers", "features", "appearance", ...(motdReadable ? ["motd"] : []), ...(connectedAvailable ? ["connected"] : [])].includes(admin.section) ? admin.section : "providers";
     const settingsTree = [
         { id: "appearance", kind: "section", depth: 0, label: "Appearance", selected: section === "appearance" },
+        ...(connectedAvailable ? [{ id: "connected", kind: "section", depth: 0, label: "Connected sessions", selected: section === "connected" }] : []),
         { id: "providers", kind: "section", depth: 0, label: "Model Providers", selected: false },
         { id: "myProviders", kind: "subsection", depth: 1, label: "My Providers", selected: section === "providers" && providerPage === "mine" },
         ...(isAdmin ? [{ id: "sharedProviders", kind: "subsection", depth: 1, label: "Shared Providers", selected: section === "providers" && providerPage === "shared" }] : []),

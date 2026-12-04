@@ -306,6 +306,14 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("revokeIdentityTokenCache", "use the revokeIdentityToken operation");
     }
 
+    listOwnerIdentityTokens(): never {
+        throw webModeUnsupported("listOwnerIdentityTokens", "use the listIdentityTokens operation; the portal binds it to the signed-in owner");
+    }
+
+    revokeIdentityTokens(): never {
+        throw webModeUnsupported("revokeIdentityTokens", "use the revokeIdentityToken or revokeAllIdentityTokens operation");
+    }
+
     async getTopEventEmitters(opts: { since: Date; limit?: number }): Promise<any[]> {
         return this._api.call("getTopEventEmitters", { since: toIso(opts.since), limit: opts.limit });
     }
