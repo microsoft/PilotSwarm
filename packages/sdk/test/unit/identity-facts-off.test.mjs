@@ -234,3 +234,23 @@ test("OFF-11 an identity session's prompt carries no knowledge-tool section", as
     assert.equal(section, undefined);
     assert.notEqual(manager._buildKnowledgeToolInstructionsSection("m-alice", undefined, { identityRestricted: false }), undefined);
 });
+
+test("an identity session's instructions say plainly that canvas, Workflows and facts are unavailable, and do not teach them", () => {
+    const legacy = fs.readFileSync(new URL("../../plugins/system/agents/default.agent.md", import.meta.url), "utf8")
+        .replace(/^---[\s\S]*?\n---\n/, "");
+    const manager = new SessionManager(undefined, null, { frameworkBasePrompt: legacy });
+    for (const version of ["v1", "v2"]) {
+        const policy = { version, fingerprint: "test", revision: null };
+        const identity = JSON.stringify(manager._buildSystemMessage(`ida-${version}`, { baseAgentPolicy: policy, identityRestricted: true }));
+        const managed = JSON.stringify(manager._buildSystemMessage(`m-${version}`, { baseAgentPolicy: policy }));
+        for (const heading of ["## Visuals and the Canvas", "## Facts Table", "## Shared Knowledge Pipeline", "## Workflows"]) {
+            assert.ok(managed.includes(heading), `${version} managed keeps ${heading}`);
+            assert.ok(!identity.includes(heading), `${version} identity drops ${heading}`);
+        }
+        for (const taught of ["draw_canvas(html", "enable_workflows", "store_fact(\\n"]) {
+            assert.ok(!identity.includes(taught), `${version} identity does not teach ${taught}`);
+        }
+        assert.match(identity, /Canvas, Workflows and facts are not available in this Run-as-me session/, version);
+        assert.match(identity, /Do not offer, promise or plan to use them/, version);
+    }
+});

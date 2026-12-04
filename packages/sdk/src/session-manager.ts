@@ -83,7 +83,7 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
-import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, isIdentityFactsDisabledTool, isIdentitySessionToolAllowed, IDENTITY_SESSION_CREDENTIAL_TOOLS } from "./identity-sessions.js";
+import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, identitySessionBasePrompt, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, isIdentityFactsDisabledTool, isIdentitySessionToolAllowed, IDENTITY_SESSION_CREDENTIAL_TOOLS } from "./identity-sessions.js";
 
 /** A facts-off tool an identity session is offered only so that a call refuses with IDENTITY_FACTS_DISABLED. */
 function offeredAsFactsRefusal(name: unknown): boolean {
@@ -3211,7 +3211,8 @@ export class SessionManager {
             : { revision: 0, selections: [] });
         const desiredCapabilities = agentBinding ? { ...ownCapabilities, selections: agentBinding.capabilities.selections } : ownCapabilities;
         const workflowFlags = {
-            restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller",
+            // A Run-as-me session gets no Workflow tools, guidance, skills or scheduling hint.
+            restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller" || identityRestricted,
             manager: holdsManagerBundle(effectiveSerializableConfig.agentIdentity),
             workflowTools: Boolean(options?.workflowTools),
             ownsCheck: workflowContextOwnsCheck,
@@ -6726,7 +6727,10 @@ export class SessionManager {
             ? workflowSessionGuidance(testMode, { scripts: this.workflowScriptsEnabled, clockWaits: requestTurn, requests: requestTurn,
                 insideWorkflow: config.workflowInsideWorkflow === true })
             : workflowContext === "off" ? WORKFLOW_CONTEXT_STUB : null;
-        const frameworkBase = [base, workflowText].filter(Boolean).join("\n\n");
+        // A Run-as-me session has no canvas, Workflow or fact tools: its base drops their sections and says so plainly.
+        const frameworkBase = config.identityRestricted === true
+            ? identitySessionBasePrompt([base, workflowText].filter(Boolean).join("\n\n"))
+            : [base, workflowText].filter(Boolean).join("\n\n");
         const boundAgentName = config.boundAgentName;
         const layerKind = config.promptLayering?.kind ?? (boundAgentName ? "app-agent" : undefined);
         const knowledgeToolInstructions = this._buildKnowledgeToolInstructionsSection(sessionId, config.agentIdentity, config);
