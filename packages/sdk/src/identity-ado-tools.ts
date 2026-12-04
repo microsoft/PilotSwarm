@@ -236,8 +236,9 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
             init.signal?.removeEventListener("abort", onCallerAbort);
         };
         // The last step before dispatch: a revoke that committed while the token was read or decrypted stops the call.
-        // Accepted best effort: revoke blocks every call that passes the check after the revoke commits; a call
-        // already past the check (sub-millisecond window) may still go out.
+        // Accepted best effort: a call is refused if its generation check sees the committed revoke. A call whose
+        // check used an earlier snapshot may still be sent after the revoke commits. The window has no guaranteed
+        // duration.
         try {
             if (typeof options.broker.assertCurrent !== "function") {
                 throw Object.assign(new Error("no dispatch check"), { code: IDENTITY_TOKEN_UNAVAILABLE });

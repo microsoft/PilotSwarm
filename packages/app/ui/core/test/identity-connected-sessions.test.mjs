@@ -80,7 +80,7 @@ test("CS-03 the view shows Eastern times, remaining minutes, and the plain revok
     assert.equal(connectedSessionsView([{ ...ROW, lastServedAtUtc: null }], NOW)[0].lastServedAt, "Not used yet");
     assert.equal(CONNECTED_SESSIONS_TEXT.title, "Connected sessions");
     assert.equal(CONNECTED_SESSIONS_TEXT.empty, "You have no connected sessions.");
-    assert.match(CONNECTED_SESSIONS_TEXT.note, /does not remove app consent in Entra/);
+    assert.equal(CONNECTED_SESSIONS_TEXT.note, "Revoke stops this cluster from using your token. For an emergency, use 'Sign out everywhere' in My Account. A token already issued can stay valid at Microsoft until it expires.");
 });
 
 test("CS-04 Revoke drops one session tree and removes its row; Revoke all empties the list", async () => {
@@ -111,7 +111,7 @@ test("CS-05 revoke shows Revoking… until the server's sweep finishes, then Rev
     assert.equal(CONNECTED_SESSIONS_TEXT.revoked, "Revoked");
     const all = JSON.stringify(CONNECTED_SESSIONS_TEXT);
     assert.doesNotMatch(all, /\brecall(s|ed)? (the|your|any) token|pulls? back/i);
-    assert.match(CONNECTED_SESSIONS_TEXT.note, /already sent .* is not recalled/i);
+    assert.match(CONNECTED_SESSIONS_TEXT.note, /already issued can stay valid at Microsoft until it expires/);
 });
 
 test("CS-06 a failed audit write is shown to the owner; no audit id is shown as proof", async () => {
@@ -123,4 +123,19 @@ test("CS-06 a failed audit write is shown to the owner; no audit id is shown as 
     assert.equal(state.revoke.auditFailed, true);
     assert.match(CONNECTED_SESSIONS_TEXT.auditFailed, /audit record could not be written/i);
     assert.doesNotMatch(JSON.stringify(state), /auditEventId/);
+});
+
+test("CS-07 the view links an emergency help page; the page lists the Entra steps and the limit", async () => {
+    const { readFile } = await import("node:fs/promises");
+    assert.equal(CONNECTED_SESSIONS_TEXT.emergencyHelp, "Emergency? How to revoke at Entra");
+    assert.match(CONNECTED_SESSIONS_TEXT.emergencyHelpUrl, /^https:\/\/[^\s]+\/docs\/identity-sessions-emergency-revocation\.md$/);
+    const page = await readFile(new URL("../../../../../docs/identity-sessions-emergency-revocation.md", import.meta.url), "utf8");
+    assert.match(page, /Sign out everywhere/);
+    assert.match(page, /https:\/\/myaccount\.microsoft\.com/);
+    assert.match(page, /Connect-MgGraph -Scopes User\.RevokeSessions\.All/);
+    assert.match(page, /Revoke-MgUserSignInSession -UserId me/);
+    assert.match(page, /https:\/\/myapps\.microsoft\.com/);
+    assert.match(page, /until (they|it) expires?/);
+    assert.match(page, /Continuous Access Evaluation/);
+    assert.match(page, /Entra admin/);
 });
