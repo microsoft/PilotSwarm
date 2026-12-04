@@ -422,6 +422,10 @@ export class HttpApiTransport {
         return this.api.call("listIdentityTokenRequests", {});
     }
 
+    async getIdentityTokenRevokeStatus() {
+        return this.api.call("getIdentityTokenRevokeStatus", {});
+    }
+
     async revokeAllIdentityTokens() {
         return this.api.call("revokeAllIdentityTokens", {});
     }

@@ -4687,13 +4687,35 @@ export class PilotSwarmUiController {
 
     async _connectedSessionsRevoke(call, keep) {
         this.dispatch({ type: "admin/connectedSessions", patch: { busy: true, error: null } });
+        let result;
         try {
-            await call();
-            const rows = keep(this.getState().admin?.connectedSessions?.rows ?? []);
-            this.dispatch({ type: "admin/connectedSessions", patch: { busy: false, rows } });
+            result = await call();
         } catch (error) {
             this.dispatch({ type: "admin/connectedSessions", patch: { busy: false,
                 error: identityRefusalText(error) ?? "The revoke did not finish. Try again." } });
+            return;
+        }
+        // The revoke takes effect at once; the server then removes the rows in the background.
+        const rows = keep(this.getState().admin?.connectedSessions?.rows ?? []);
+        this.dispatch({ type: "admin/connectedSessions", patch: { busy: false, rows,
+            revoke: { state: "revoking", auditFailed: result?.audit === "failed" } } });
+        await this._connectedSessionsAwaitSweep();
+    }
+
+    /** Poll the owner's revoke status until the server's sweep finishes ("Revoking…" → "Revoked"). */
+    async _connectedSessionsAwaitSweep() {
+        if (typeof this.transport.getIdentityTokenRevokeStatus !== "function") return;
+        const pollMs = Number.isFinite(this._connectedSessionsRevokePollMs) ? this._connectedSessionsRevokePollMs : 1_000;
+        for (let attempt = 0; attempt < 60; attempt += 1) {
+            if (pollMs > 0) await new Promise((resolve) => setTimeout(resolve, pollMs));
+            else await Promise.resolve();
+            let status;
+            try { status = await this.transport.getIdentityTokenRevokeStatus(); } catch { continue; }
+            if (status?.state === "revoked" || status?.state === "none") {
+                const current = this.getState().admin?.connectedSessions?.revoke ?? {};
+                this.dispatch({ type: "admin/connectedSessions", patch: { revoke: { ...current, state: "revoked" } } });
+                return;
+            }
         }
     }
 

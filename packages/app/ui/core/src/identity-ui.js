@@ -38,7 +38,10 @@ export const CONNECTED_SESSIONS_TEXT = Object.freeze({
     title: "Connected sessions",
     intro: "These Run as me sessions hold your sign-in token. Revoke stops a session from acting as you.",
     empty: "You have no connected sessions.",
-    note: "This revoke removes PilotSwarm's stored access. It does not remove app consent in Entra.",
+    note: "Revoke stops PilotSwarm from using your approval at once. It does not remove app consent in Entra. A token already sent to a service is not recalled; it stops working when it expires.",
+    revoking: "Revoking…",
+    revoked: "Revoked",
+    auditFailed: "The revoke took effect, but its audit record could not be written.",
     revoke: "Revoke",
     revokeAll: "Revoke all",
     open: "Open session",
@@ -77,8 +80,8 @@ export function connectedSessionsView(rows, now = Date.now()) {
             shortId: String(row?.sessionShortId || sessionId.slice(0, 8)),
             title: row?.sessionTitle || "Untitled session",
             service: CONNECTED_SERVICE_NAMES[row?.resource] ?? String(row?.resource ?? ""),
-            approvedAt: easternTime(row?.approvedAtUtc) ?? "Unknown",
-            lastUsedAt: easternTime(row?.lastUseAtUtc) ?? "Not used yet",
+            lastApprovedAt: easternTime(row?.lastApprovedAtUtc) ?? "Unknown",
+            lastServedAt: easternTime(row?.lastServedAtUtc) ?? "Not used yet",
             expires: expiresAt ? `${expiresAt}${remaining ? ` (${remaining})` : ""}` : "Unknown",
         };
     });
@@ -86,6 +89,6 @@ export function connectedSessionsView(rows, now = Date.now()) {
 
 /** Keep only the non-secret fields of a connected-session row in UI state. */
 export function pickConnectedSessionRow(row) {
-    const keep = ["resource", "sessionId", "sessionShortId", "sessionTitle", "approvedAtUtc", "accessTokenExpiresAtUtc", "lastUseAtUtc"];
+    const keep = ["resource", "sessionId", "sessionShortId", "sessionTitle", "lastApprovedAtUtc", "accessTokenExpiresAtUtc", "lastServedAtUtc"];
     return Object.fromEntries(keep.map((k) => [k, row?.[k] ?? null]));
 }

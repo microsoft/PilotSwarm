@@ -111,7 +111,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         const { rows } = await q(
             `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name LIKE 'identity_token_%' ORDER BY 1`,
             [SCHEMA]);
-        expect(rows.map((r) => r.table_name)).toEqual(["identity_token_cache", "identity_token_generations", "identity_token_handoffs", "identity_token_requests"]);
+        expect(rows.map((r) => r.table_name)).toEqual(["identity_token_cache", "identity_token_generations", "identity_token_handoffs", "identity_token_owner_generations", "identity_token_requests"]);
         const { rows: v } = await q(`SELECT version FROM ${S}.schema_migrations WHERE version IN ('0108', '0109') ORDER BY 1`);
         expect(v.map((r) => r.version)).toEqual(["0108", "0109"]);
         // A handoff answers exactly one request: it is keyed by the request id.
@@ -359,7 +359,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         await catalog.softDeleteSession(t3);
         expect(await store.getGeneration(t3)).toBe(before + 2);
     });
-    it("TS11 connected sessions: the owner lists only their own cache rows (no envelope), a read records last use, and an owner revoke never reaches another owner's tree", async () => {
+    it("TS11 connected sessions: the owner lists only their own live rows (no envelope); a revoke is a marker that hides rows at once and never reaches another owner's tree", async () => {
         const mine = sid("ts11-mine");
         const theirs = sid("ts11-theirs");
         await catalog.createSession(mine, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
@@ -371,35 +371,40 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
 
         const listed = (await store.listOwnerCache(OWNER)).filter((r) => r.rootSessionId === mine || r.rootSessionId === theirs);
         expect(listed).toHaveLength(1);
-        expect(listed[0]).toMatchObject({ rootSessionId: mine, title: "My work items", resource: "ado", expiresAt, lastUsedAt: null });
-        expect(Number.isFinite(listed[0].approvedAt)).toBe(true);
-        expect(Object.keys(listed[0]).sort()).toEqual(["approvedAt", "expiresAt", "lastUsedAt", "resource", "rootSessionId", "title"]);
+        expect(listed[0]).toMatchObject({ rootSessionId: mine, title: "My work items", resource: "ado", expiresAt, lastServedAt: null });
+        expect(Number.isFinite(listed[0].lastApprovedAt)).toBe(true);
+        expect(Object.keys(listed[0]).sort()).toEqual(["expiresAt", "lastApprovedAt", "lastServedAt", "resource", "rootSessionId", "title"]);
         expect(JSON.stringify(listed)).not.toContain(CANARY);
 
         expect(await store.getCache(mine, "ado", OWNER)).not.toBeNull();
         const [used] = (await store.listOwnerCache(OWNER)).filter((r) => r.rootSessionId === mine);
-        expect(Number.isFinite(used.lastUsedAt)).toBe(true);
+        expect(Number.isFinite(used.lastServedAt)).toBe(true);
 
-        // Another owner cannot revoke my tree; the call answers zero rows and nothing moves.
+        // Another owner cannot mark my tree; nothing moves.
         const genBefore = await store.getGeneration(mine);
-        expect(await store.revokeOwnerCache(OTHER, { rootSessionId: mine })).toEqual({ revokedRows: 0, rootSessionIds: [] });
+        expect(await store.markRevoked(OTHER, { rootSessionId: mine })).toMatchObject({ rootSessionIds: [] });
         expect(await store.getGeneration(mine)).toBe(genBefore);
         expect(await store.getCache(mine, "ado", OWNER)).not.toBeNull();
 
-        // My revoke of one tree drops its rows and bumps its generation only.
+        // My revoke of one tree is a marker: the row is refused at once, and stays until the sweep.
         const pending = await newRequest(mine);
-        expect(await store.revokeOwnerCache(OWNER, { rootSessionId: mine })).toEqual({ revokedRows: 1, rootSessionIds: [mine] });
+        expect(await store.markRevoked(OWNER, { rootSessionId: mine })).toMatchObject({ rootSessionIds: [mine] });
         expect(await store.getGeneration(mine)).toBe(genBefore + 1);
         expect(await store.getRequest(pending.requestId)).toBeNull();
+        expect(await store.getCache(mine, "ado", OWNER)).toBeNull();
+        expect((await store.listOwnerCache(OWNER)).some((r) => r.rootSessionId === mine)).toBe(false);
+        const { rows: kept } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [mine]);
+        expect(kept[0].n).toBe(1);
         expect(await store.getCache(theirs, "ado", OTHER)).not.toBeNull();
 
         // Revoke all: every row of mine, none of theirs.
         await store.putCache({ rootSessionId: mine, resource: "ado", owner: OWNER, envelope: await sealIdentityToken(keyProvider, binding("cache", mine), CANARY), expiresAt });
-        const all = await store.revokeOwnerCache(OWNER, {});
-        expect(all.rootSessionIds).toContain(mine);
-        expect(all.rootSessionIds).not.toContain(theirs);
+        expect(await store.getCache(mine, "ado", OWNER)).not.toBeNull();
+        await store.markRevoked(OWNER, {});
         expect((await store.listOwnerCache(OWNER)).length).toBe(0);
+        expect(await store.getCache(mine, "ado", OWNER)).toBeNull();
         expect(await store.getCache(theirs, "ado", OTHER)).not.toBeNull();
+        await store.sweepRevoked(OWNER);
     });
 
     it("TS12 the owner's pending requests across every tree: live, current-generation and own rows only, with the tool call only (no title, no prompt text)", async () => {
@@ -460,5 +465,120 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         await catalog.softDeleteSession(rootA);
         const after = (await store.listOwnerPendingRequests(OWNER)).filter((r) => [rootA, rootB].includes(r.rootSessionId));
         expect(after).toEqual([]);
+    });
+
+    it("TS13 F2 High: a pending approval on a cold tree (no cache row) is refused after revoke, before the sweep runs", async () => {
+        for (const filter of ["all", "tree"]) {
+            const cold = sid(`ts13-${filter}`);
+            await catalog.createSession(cold, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+            const request = await newRequest(cold);
+            expect(request).not.toBeNull();
+            const { rows: none } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [cold]);
+            expect(none[0].n).toBe(0);
+            await store.markRevoked(OWNER, filter === "all" ? {} : { rootSessionId: cold });
+            // Refused at once: not listed, not readable, cannot be answered.
+            expect(await store.getRequest(request.requestId)).toBeNull();
+            expect((await store.listOwnerPendingRequests(OWNER)).some((r) => r.requestId === request.requestId)).toBe(false);
+            const late = await caught(store.writeHandoff({ requestId: request.requestId, status: "denied", generation: request.generation }));
+            expect(late?.code).toBe("IDENTITY_TOKEN_REQUEST_NOT_FOUND");
+            // The sweep has not run: the row is still there, and the owner's revoke is still in progress.
+            const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_requests WHERE request_id = $1`, [request.requestId]);
+            expect(rows[0].n).toBe(1);
+            expect((await store.getRevokeStatus(OWNER)).state).toBe("revoking");
+            await store.sweepRevoked(OWNER);
+            expect((await store.getRevokeStatus(OWNER)).state).toBe("revoked");
+        }
+    });
+
+    it("TS14 F2 High: a handoff created before the revoke is refused, by the store and by the real broker", async () => {
+        const t = sid("ts14");
+        await catalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        // Store level: the handoff carries the owner generation it was written under.
+        const request = await newRequest(t);
+        const tokenExpiresAt = Date.now() + 60 * 60_000;
+        await store.writeHandoff({ requestId: request.requestId, status: "approved", envelope: await sealFor(request, tokenExpiresAt), tokenExpiresAt, generation: request.generation });
+        await store.markRevoked(OWNER, {});
+        const taken = await store.takeHandoff(request.requestId);
+        expect(taken.ownerGeneration).toBe(request.ownerGeneration);
+        expect(taken.currentOwnerGeneration).toBe(request.ownerGeneration + 1);
+        // A cache write under the old owner generation is refused.
+        const envelope = await sealIdentityToken(keyProvider, binding("cache", t), CANARY);
+        expect(await store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 60_000, generation: request.generation, ownerGeneration: request.ownerGeneration })).toBe(false);
+
+        // Broker level: the owner approves, then revokes before the worker takes the handoff.
+        let step = 0;
+        const broker = createIdentityTokenBroker({
+            store, keyProvider, resources: resolveIdentityTokenResources({}), recordEvent: async () => {}, pollMs: 1, env: fixtureKeyProviderEnv(),
+            sleep: async () => {
+                if (step++ !== 0) return;
+                const { rows } = await q(`SELECT request_id FROM ${S}.identity_token_requests WHERE root_session_id = $1 AND status = 'pending' ORDER BY created_at DESC LIMIT 1`, [t]);
+                const live = await store.getRequest(rows[0].request_id);
+                await store.writeHandoff({ requestId: live.requestId, status: "approved", envelope: await sealFor(live, tokenExpiresAt), tokenExpiresAt, generation: live.generation });
+                await store.markRevoked(OWNER, {});
+            },
+        });
+        const err = await caught(broker.getToken({ sessionId: t, rootSessionId: t, owner: OWNER, resourceKey: "ado", action: "x", agent: "generic" }));
+        expect(err?.code).toBe("IDENTITY_TOKEN_REVOKED");
+        expect(await store.getCache(t, "ado", OWNER)).toBeNull();
+        const { rows: cached } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [t]);
+        expect(cached[0].n).toBe(0);
+        await store.sweepRevoked(OWNER);
+    });
+
+    it("TS15 F2: the sweep is idempotent; running it twice gives the same state, and it never touches another owner", async () => {
+        const a = sid("ts15-a");
+        const b = sid("ts15-b");
+        const theirs = sid("ts15-theirs");
+        await catalog.createSession(a, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        await catalog.createSession(b, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        await catalog.createSession(theirs, { model: "m", owner: ownerInfo(OTHER), identityMode: "user" });
+        const expiresAt = Date.now() + 50 * 60_000;
+        await store.putCache({ rootSessionId: a, resource: "ado", owner: OWNER, envelope: await sealIdentityToken(keyProvider, binding("cache", a), CANARY), expiresAt });
+        await store.putCache({ rootSessionId: theirs, resource: "ado", owner: OTHER, envelope: await sealIdentityToken(keyProvider, binding("cache", theirs, OTHER), CANARY), expiresAt });
+        await newRequest(b);
+        const answered = await newRequest(a);
+        await store.writeHandoff({ requestId: answered.requestId, status: "denied", generation: answered.generation });
+        const theirRequestId = crypto.randomUUID();
+        await store.createRequest({ requestId: theirRequestId, sessionId: theirs, rootSessionId: theirs, resource: "ado", owner: OTHER, action: "x", agent: "g", kind: "approval", expiresAt: Date.now() + 120_000 });
+
+        await store.markRevoked(OWNER, {});
+        expect((await store.getRevokeStatus(OWNER)).state).toBe("revoking");
+        const snapshot = async () => {
+            const out = {};
+            for (const t of ["identity_token_requests", "identity_token_handoffs", "identity_token_cache"]) {
+                const { rows } = await q(`SELECT root_session_id, resource FROM ${S}.${t} WHERE root_session_id = ANY($1) ORDER BY 1, 2`, [[a, b, theirs]]);
+                out[t] = rows;
+            }
+            return out;
+        };
+        const first = await store.sweepRevoked(OWNER);
+        expect(first.requests + first.handoffs + first.cache).toBeGreaterThanOrEqual(4);
+        const afterFirst = await snapshot();
+        const second = await store.sweepRevoked(OWNER);
+        expect(second).toEqual({ requests: 0, handoffs: 0, cache: 0 });
+        expect(await snapshot()).toEqual(afterFirst);
+        expect(afterFirst.identity_token_cache.map((r) => r.root_session_id)).toEqual([theirs]);
+        expect(afterFirst.identity_token_requests.map((r) => r.root_session_id)).toEqual([theirs]);
+        expect(afterFirst.identity_token_handoffs).toEqual([]);
+        expect((await store.getRevokeStatus(OWNER)).state).toBe("revoked");
+        expect(await store.getRequest(theirRequestId)).not.toBeNull();
+        expect(await store.getCache(theirs, "ado", OTHER)).not.toBeNull();
+    });
+
+    it("TS16 F2 Low: last served is stamped only when a live token is read; last approved moves on each new approval", async () => {
+        const t = sid("ts16");
+        await catalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        const envelope = await sealIdentityToken(keyProvider, binding("cache", t), CANARY);
+        await store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 50 * 60_000 });
+        const { rows: first } = await q(`SELECT updated_at FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [t]);
+        await q(`UPDATE ${S}.identity_token_cache SET created_at = now() - interval '1 hour', updated_at = now() - interval '1 hour' WHERE root_session_id = $1`, [t]);
+        await store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 55 * 60_000 });
+        const [row] = (await store.listOwnerCache(OWNER)).filter((r) => r.rootSessionId === t);
+        expect(row.lastApprovedAt).toBeGreaterThanOrEqual(new Date(first[0].updated_at).getTime() - 1000);
+        // An expired row is still returned to the broker (to renew), but is not "served".
+        await q(`UPDATE ${S}.identity_token_cache SET expires_at = now() - interval '1 second', last_used_at = NULL WHERE root_session_id = $1`, [t]);
+        expect(await store.getCache(t, "ado", OWNER)).not.toBeNull();
+        const { rows } = await q(`SELECT last_used_at FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [t]);
+        expect(rows[0].last_used_at).toBeNull();
     });
 });

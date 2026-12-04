@@ -302,10 +302,6 @@ export class WebPilotSwarmManagementClient {
         throw webModeUnsupported("writeIdentityTokenHandoff", "the portal validates and seals the token server-side (submitIdentityToken)");
     }
 
-    revokeIdentityTokenCache(): never {
-        throw webModeUnsupported("revokeIdentityTokenCache", "use the revokeIdentityToken operation");
-    }
-
     listOwnerIdentityTokens(): never {
         throw webModeUnsupported("listOwnerIdentityTokens", "use the listIdentityTokens operation; the portal binds it to the signed-in owner");
     }
@@ -316,6 +312,14 @@ export class WebPilotSwarmManagementClient {
 
     revokeIdentityTokens(): never {
         throw webModeUnsupported("revokeIdentityTokens", "use the revokeIdentityToken or revokeAllIdentityTokens operation");
+    }
+
+    sweepRevokedIdentityTokens(): never {
+        throw webModeUnsupported("sweepRevokedIdentityTokens", "the portal sweeps after a revoke");
+    }
+
+    getIdentityTokenRevokeStatus(): never {
+        throw webModeUnsupported("getIdentityTokenRevokeStatus", "use the getIdentityTokenRevokeStatus operation; the portal binds it to the signed-in owner");
     }
 
     async getTopEventEmitters(opts: { since: Date; limit?: number }): Promise<any[]> {

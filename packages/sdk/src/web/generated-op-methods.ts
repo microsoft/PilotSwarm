@@ -64,6 +64,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "getFleetSkillUsage",
     "getFleetStats",
     "getGraphNamespace",
+    "getIdentityTokenRevokeStatus",
     "getLatestResponse",
     "getLegacyProviderMigrationStatus",
     "getLive",
@@ -759,6 +760,12 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Identity sessions: the caller's last revoke: "none", "revoking" (the sweep is still removing rows) or "revoked".
+     * @remarks `GET /identity-sessions/tokens/revoke-status` — access: `authed`
+     */
+    getIdentityTokenRevokeStatus(params?: Record<string, never>): Promise<any>;
+
+    /**
      * Latest turn response payload, if any.
      * @remarks `GET /management/sessions/:sessionId/latest-response` — access: `session:read`
      */
@@ -1216,7 +1223,7 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Identity sessions: the caller's pending token approval requests from every session they own, including sub-agents and timer sessions, oldest first. Each names the session, its root and parent, the prompt excerpt and the tool call. Never returns token material.
+     * Identity sessions: the caller's pending token approval requests from every session they own, including sub-agents and timer sessions, oldest first. Each names the session, its root and parent and the tool call (route template only). Never returns token material, prompt text or titles.
      * @remarks `GET /identity-sessions/token-requests` — access: `authed`
      */
     listIdentityTokenRequests(params?: Record<string, never>): Promise<any>;
@@ -1541,13 +1548,13 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Identity sessions: drop every cached token of the caller, in every tree. Audited as identity_token_revoked.
+     * Identity sessions: revoke every token approval of the caller, in every tree. Takes effect at once (nothing approved before it is used again); a background sweep then removes the rows. Answers state "revoking". A token already sent to a service is not recalled. Audited as identity_token_revoked.
      * @remarks `POST /identity-sessions/tokens/revoke-all` — access: `authed`
      */
     revokeAllIdentityTokens(params?: Record<string, never>): Promise<any>;
 
     /**
-     * Identity sessions: drop the tree's cached token for a resource (omit resource = every resource of the tree). Audited as identity_token_revoked.
+     * Identity sessions: revoke the tree's token approvals (every resource of the tree; resource names the audit target). Takes effect at once; a background sweep then removes the rows. Answers state "revoking". Audited as identity_token_revoked.
      * @remarks `POST /sessions/:sessionId/identity-token/revoke` — access: `session:write`
      */
     revokeIdentityToken(params: {
@@ -2182,6 +2189,7 @@ export function createManagementOps(
         getFleetSkillUsage: (params: Record<string, unknown> = {}) => callOp("getFleetSkillUsage", params),
         getFleetStats: (params: Record<string, unknown> = {}) => callOp("getFleetStats", params),
         getGraphNamespace: (params: Record<string, unknown> = {}) => callOp("getGraphNamespace", params),
+        getIdentityTokenRevokeStatus: (params: Record<string, unknown> = {}) => callOp("getIdentityTokenRevokeStatus", params),
         getLatestResponse: (params: Record<string, unknown> = {}) => callOp("getLatestResponse", params),
         getLegacyProviderMigrationStatus: (params: Record<string, unknown> = {}) => callOp("getLegacyProviderMigrationStatus", params),
         getLive: (params: Record<string, unknown> = {}) => callOp("getLive", params),

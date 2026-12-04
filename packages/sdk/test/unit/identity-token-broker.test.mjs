@@ -31,15 +31,21 @@ function memoryStore() {
     const requests = new Map();
     const handoffs = new Map();
     const generations = new Map();
+    const served = [];
+    let ownerGeneration = 0;
     const k = (root, resource, p, s) => JSON.stringify([root, resource, p, s]);
     const gen = (root) => generations.get(root) ?? 0;
     return {
-        cache, requests, handoffs, generations,
+        cache, requests, handoffs, generations, served,
         async getCache(root, resource, owner) {
             return cache.get(k(root, resource, owner.provider, owner.subject)) ?? null;
         },
+        async markCacheServed(root, resource, owner) {
+            served.push(k(root, resource, owner.provider, owner.subject));
+        },
         async putCache(row) {
             if (row.generation !== undefined && row.generation !== gen(row.rootSessionId)) return false;
+            if (row.ownerGeneration !== undefined && row.ownerGeneration !== ownerGeneration) return false;
             cache.set(k(row.rootSessionId, row.resource, row.owner.provider, row.owner.subject), { envelope: row.envelope, expiresAt: row.expiresAt });
             return true;
         },
@@ -48,21 +54,23 @@ function memoryStore() {
         },
         async createRequest(row) {
             const generation = gen(row.rootSessionId);
-            requests.set(row.requestId, { ...row, status: "pending", generation });
-            return { generation };
+            requests.set(row.requestId, { ...row, status: "pending", generation, ownerGeneration });
+            return { generation, ownerGeneration };
         },
         async takeHandoff(requestId, nowMs) {
             const h = handoffs.get(requestId);
             if (!h) return null;
             handoffs.delete(requestId);
             if (h.expiresAt <= nowMs) return null;
-            return { ...h, currentGeneration: gen(requests.get(requestId)?.rootSessionId) };
+            return { ...h, currentGeneration: gen(requests.get(requestId)?.rootSessionId), currentOwnerGeneration: ownerGeneration };
         },
         /** What the portal does at step 10 (test helper): the handoff for one request. */
         putHandoff(requestId, h) {
             handoffs.set(requestId, h);
         },
         bump(root) { generations.set(root, gen(root) + 1); },
+        /** The owner's revoke marker (no rows are deleted until the sweep). */
+        markOwnerRevoked() { ownerGeneration += 1; },
     };
 }
 
@@ -94,7 +102,7 @@ async function setup(overrides = {}) {
         const request = [...store.requests.values()].at(-1);
         const envelope = await sealIdentityToken(keyProvider, identityTokenHandoffBinding(request, tokenExpiresAt), token);
         store.putHandoff(request.requestId, {
-            status: "approved", envelope, tokenExpiresAt, expiresAt: request.expiresAt, generation: request.generation, ...extra,
+            status: "approved", envelope, tokenExpiresAt, expiresAt: request.expiresAt, generation: request.generation, ownerGeneration: request.ownerGeneration, ...extra,
         });
         return request;
     };
@@ -343,3 +351,27 @@ test("F1 user path values become placeholders; only fixed API words, the organiz
     assert.equal(JSON.stringify(ctx.allEvents).includes("987654"), false, "the work item number is not persisted");
 });
 
+
+test("F2 a handoff created before the owner's revoke is refused; nothing is cached", async () => {
+    let step = 0;
+    const ctx = await setup({
+        onSleep: async (c, clock) => {
+            if (step++ !== 0) return;
+            await c.handOff(CANARY, clock + 60 * 60_000);
+            c.store.markOwnerRevoked();
+        },
+    });
+    await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_REVOKED" && !String(err.message).includes(CANARY));
+    assert.equal(ctx.store.cache.size, 0);
+});
+
+test("F2 last served is stamped only when a live cached token is served, never for an expired row", async () => {
+    const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
+    const sealed = await ctx.seal("cache", CANARY);
+    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: sealed, expiresAt: ctx.now() + 3_600_000 });
+    await ctx.broker.getToken(REQ);
+    assert.equal(ctx.store.served.length, 1);
+    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: sealed, expiresAt: ctx.now() - 1_000 });
+    await assert.rejects(() => ctx.broker.getToken(REQ));
+    assert.equal(ctx.store.served.length, 1);
+});

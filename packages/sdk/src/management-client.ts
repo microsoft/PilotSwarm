@@ -1520,17 +1520,6 @@ export class PilotSwarmManagementClient {
         return { ok: true };
     }
 
-    /**
-     * Identity sessions: drop a tree's cached token for one resource. A revoke also bumps the
-     * tree's generation, so every pending request and in-flight handoff of the tree dies with it.
-     */
-    async revokeIdentityTokenCache(input: { rootSessionId: string; resource: string; owner: { provider: string; subject: string } }) {
-        const store = this._identityTokenStore();
-        const revoked = await store.revokeCache(input.rootSessionId, input.resource, input.owner);
-        await store.bumpGeneration(input.rootSessionId);
-        return revoked;
-    }
-
     /** Identity sessions: the owner's live cached-token rows, one per tree and resource. Never returns token material. */
     async listOwnerIdentityTokens(input: { owner: { provider: string; subject: string } }) {
         return this._identityTokenStore().listOwnerCache(input.owner);
@@ -1542,11 +1531,22 @@ export class PilotSwarmManagementClient {
     }
 
     /**
-     * Identity sessions: drop the owner's cached tokens in one tree (rootSessionId) or in all of them (null).
-     * Each tree that lost a row gets a new generation, so its pending requests and handoffs die too.
+     * Identity sessions: the owner's revoke marker for one tree (rootSessionId) or all of them (null). Takes effect
+     * at once, also on trees with no cache row: nothing made before it is released, approved or used again.
+     * Deletes nothing; sweepRevokedIdentityTokens removes the rows later.
      */
     async revokeIdentityTokens(input: { owner: { provider: string; subject: string }; rootSessionId?: string | null }) {
-        return this._identityTokenStore().revokeOwnerCache(input.owner, { rootSessionId: input.rootSessionId ?? undefined });
+        return this._identityTokenStore().markRevoked(input.owner, { rootSessionId: input.rootSessionId ?? undefined });
+    }
+
+    /** Identity sessions: remove the owner's rows that a revoke refused. Idempotent. */
+    async sweepRevokedIdentityTokens(input: { owner: { provider: string; subject: string } }) {
+        return this._identityTokenStore().sweepRevoked(input.owner);
+    }
+
+    /** Identity sessions: the owner's last revoke — "none", "revoking" (sweep pending) or "revoked". */
+    async getIdentityTokenRevokeStatus(input: { owner: { provider: string; subject: string } }) {
+        return this._identityTokenStore().getRevokeStatus(input.owner);
     }
 
     /** Cancel of a session in an identity tree: bump the tree's token generation. Best effort; never blocks the cancel. */
