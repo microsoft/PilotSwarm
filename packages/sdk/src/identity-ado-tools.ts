@@ -226,29 +226,41 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
         if (init.signal?.aborted) {
             throw new IdentityAdoError(IDENTITY_ADO_REQUEST_FAILED, "The Azure DevOps request was cancelled; nothing was sent.");
         }
+        // Register the abort listener and the timeout before the awaited check, so an abort during the check is seen.
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const onCallerAbort = () => controller.abort();
+        init.signal?.addEventListener("abort", onCallerAbort, { once: true });
+        const release = () => {
+            clearTimeout(timer);
+            init.signal?.removeEventListener("abort", onCallerAbort);
+        };
         // The last step before dispatch: a revoke that committed while the token was read or decrypted stops the call.
+        // Accepted best effort: revoke blocks every call that passes the check after the revoke commits; a call
+        // already past the check (sub-millisecond window) may still go out.
         try {
             if (typeof options.broker.assertCurrent !== "function") {
                 throw Object.assign(new Error("no dispatch check"), { code: IDENTITY_TOKEN_UNAVAILABLE });
             }
             await options.broker.assertCurrent(lease);
         } catch (err: any) {
+            release();
             const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE;
             throw new IdentityAdoError(code,
                 `Your Azure DevOps token is not available, and a Run-as-me session never uses the cluster identity; nothing was sent. ${identityTokenNextStep(code)}`);
         }
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        const onCallerAbort = () => controller.abort();
-        init.signal?.addEventListener("abort", onCallerAbort, { once: true });
+        // An abort or timeout during the check: nothing is sent.
+        if (controller.signal.aborted) {
+            release();
+            throw new IdentityAdoError(IDENTITY_ADO_REQUEST_FAILED, "The Azure DevOps request was cancelled; nothing was sent.");
+        }
         let res: Response;
         try {
             res = await fetchImpl(url.toString(), { method: "GET", headers, signal: controller.signal, redirect: "error" });
         } catch {
             throw new IdentityAdoError(IDENTITY_ADO_REQUEST_FAILED, "The Azure DevOps request did not complete.");
         } finally {
-            clearTimeout(timer);
-            init.signal?.removeEventListener("abort", onCallerAbort);
+            release();
         }
         // Audit, server side only: which identity answered. Never in the tool result.
         log(`[identity] ado_rest identity=user-delegated session=${sessionId.replace(/[^A-Za-z0-9-]/g, "").slice(0, 64)} status=${res.status}`);

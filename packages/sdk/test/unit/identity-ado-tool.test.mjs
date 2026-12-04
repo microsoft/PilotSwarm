@@ -532,3 +532,17 @@ test("ADO-RACE the generation check is the last step before dispatch: a revoke i
     await rejectsWith((await makeFetch(noCheck))({ durableSessionId: "child-1" })(CONN_URL), "IDENTITY_TOKEN_UNAVAILABLE");
     assert.equal(noCheck.calls.fetch.length, 0);
 });
+
+test("ADO-ABORT-CHECK an abort while the generation check is awaited sends nothing", async () => {
+    const s = setup();
+    const ac = new AbortController();
+    s.fakeBroker = {
+        async getToken() { return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "L" } }; },
+        // The check still reports the lease current; the caller aborts while it runs.
+        async assertCurrent() { await new Promise((r) => setTimeout(r, 5)); ac.abort(); await new Promise((r) => setTimeout(r, 5)); },
+    };
+    const err = await rejectsWith((await makeFetch(s))({ durableSessionId: "child-1" })(CONN_URL, { signal: ac.signal }), "IDENTITY_ADO_REQUEST_FAILED");
+    assert.match(err.message, /cancelled; nothing was sent/);
+    assert.equal(s.calls.fetch.length, 0, "no fetch after an abort during the check");
+    assert.ok(!err.message.includes(CANARY));
+});
