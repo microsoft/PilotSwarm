@@ -131,12 +131,19 @@ export function createEntraBrowserAuthProvider() {
          * Identity sessions: an access token for one delegated scope (e.g.
          * "499b84ac-.../vso.code"), handed to the portal for an identity
          * session after the owner allows it. Silent first; the popup only when
-         * interactive (an explicit Allow). Only the access token leaves MSAL.
+         * interactive (an explicit Allow). forceRefresh (after the portal
+         * refused a cached token) skips the cache and signs in in a popup.
+         * Only the access token leaves MSAL.
          */
-        async getScopedToken(scope, { interactive = false } = {}) {
+        async getScopedToken(scope, { interactive = false, forceRefresh = false } = {}) {
             if (!msal || !account) throw Object.assign(new Error("not signed in"), { errorCode: "no_account" });
             const scopes = [String(scope || "").trim()];
             if (!scopes[0]) throw Object.assign(new Error("no scope"), { errorCode: "no_scope" });
+            if (forceRefresh && interactive) {
+                const response = await msal.acquireTokenPopup({ scopes, account, prompt: "select_account" });
+                if (!response.accessToken) throw Object.assign(new Error("no access token"), { errorCode: "no_access_token" });
+                return response.accessToken;
+            }
             try {
                 const response = await msal.acquireTokenSilent({ scopes, account });
                 if (response.accessToken) return response.accessToken;

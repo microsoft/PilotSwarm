@@ -546,3 +546,27 @@ test("PT-26 revoke clears the waiting flag for the owner at once", async () => {
     assert.deepEqual((await runtime.call("listIdentityTokenRequests", {}, as(ALICE))).waiting, []);
     assert.deepEqual((await runtime.call("listIdentityTokenRequests", {}, as(BOB))).waiting.map((w) => w.sessionId), ["m9"]);
 });
+
+test("PT-28 a failed submit or deny writes one warn line and one audit row: code, ids and reason, never the token", async () => {
+    const { runtime, handoffs, audits } = fixture({ requests: REQ });
+    const token = await mint({ scp: "user_impersonation" });
+    const con = captureConsole();
+    try {
+        await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token }, as(ALICE)), { status: 400, code: "IDENTITY_TOKEN_INVALID" });
+        await rejectsWith(runtime.call("denyIdentityToken", { sessionId: "idc", requestId: "r-gone", action: "read repos" }, as(ALICE)), { status: 404, code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND" });
+    } finally { con.restore(); }
+    assert.equal(handoffs.length, 0);
+    const warns = con.lines.filter((line) => line.includes("identity_token_handoff_failed")).map((line) => JSON.parse(line));
+    assert.deepEqual(warns, [
+        { event: "identity_token_handoff_failed", method: "submitIdentityToken", code: "IDENTITY_TOKEN_INVALID", reason: "scope", requestId: "r-1", sessionId: "idc" },
+        { event: "identity_token_handoff_failed", method: "denyIdentityToken", code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND", reason: null, requestId: "r-gone", sessionId: "idc" },
+    ]);
+    const rows = audits.filter((a) => a.action === "identity_token_handoff_failed");
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows.map((r) => [r.sessionId, r.decision, r.reason, r.details.requestId, r.details.method]), [
+        ["idc", "deny", "IDENTITY_TOKEN_INVALID", "r-1", "submitIdentityToken"],
+        ["idc", "deny", "IDENTITY_TOKEN_REQUEST_NOT_FOUND", "r-gone", "denyIdentityToken"],
+    ]);
+    assert.equal(rows[0].actor.subject, ALICE.subject);
+    for (const sink of [JSON.stringify(audits), con.lines.join("\n")]) assert.ok(!sink.includes(token), "token leaked to a sink");
+});

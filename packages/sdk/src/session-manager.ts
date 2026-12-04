@@ -83,7 +83,7 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
-import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, identitySessionBasePrompt, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, isIdentityFactsDisabledTool, isIdentitySessionToolAllowed, IDENTITY_SESSION_CREDENTIAL_TOOLS } from "./identity-sessions.js";
+import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, isIdentityFactsDisabledTool, isIdentitySessionToolAllowed, IDENTITY_SESSION_CREDENTIAL_TOOLS } from "./identity-sessions.js";
 
 /** A facts-off tool an identity session is offered only so that a call refuses with IDENTITY_FACTS_DISABLED. */
 function offeredAsFactsRefusal(name: unknown): boolean {
@@ -3458,6 +3458,14 @@ export class SessionManager {
             && config.promptLayering?.kind !== "pilotswarm-system-agent";
         config.nativeSubagents = nativeEnabled ? "sync" : "off";
         config.identityRestricted = identityRestricted;
+        if (identityRestricted) {
+            // Display name and UPN only, for the session notice: the tree's owner when this row has none.
+            const principal = catalogRow?.owner?.subject ? catalogRow.owner
+                : this.sessionCatalog ? await resolveEffectiveSpawnOwner(id => this.sessionCatalog!.getSession(id), sessionId).catch(() => null) : null;
+            config.identityPrincipal = { displayName: principal?.displayName ?? null, email: principal?.email ?? null };
+        } else {
+            delete config.identityPrincipal;
+        }
         config.baseAgentPolicy = resolveBaseAgentPolicy(this.featureFlags, nativeOwnerKnown ? nativeOwner : null, nativeEnabled);
         const unlessService = <T,>(tools: T[]): T[] => (isServiceSession ? [] : tools);
         // The agent decide tool (docs/proposals/agent-decide-tool.md): every session with the system tool layer, on a worker
@@ -3837,9 +3845,13 @@ export class SessionManager {
             // cannot defer PilotSwarm tools out of the prompt — see
             // tool-pinning.ts for the why and the phase-2 opt-out path.
             // FU-17: under an agent state's limit, only the PilotSwarm tools it names (availableTools does not cut them).
-            tools: pinToolsNeverDefer(nativeEnabled
-                ? guardNativeExternalTools(workflowLimitedSdkTools(allTools, agentToolAllowlist), sessionId, nativeTaskAccess)
-                : workflowLimitedSdkTools(allTools, agentToolAllowlist)),
+            // A Run-as-me session declares no cluster, managed or workload identity wording; user-delegated tools name the signed-in user.
+            tools: pinToolsNeverDefer((() => {
+                const declared = nativeEnabled
+                    ? guardNativeExternalTools(workflowLimitedSdkTools(allTools, agentToolAllowlist), sessionId, nativeTaskAccess)
+                    : workflowLimitedSdkTools(allTools, agentToolAllowlist);
+                return identityRestricted ? identitySessionToolDeclarations(declared as any[]) : declared;
+            })()),
             model: sdkModelName,
             // Tell the runtime what a BYOK model can do.
             //
@@ -6899,7 +6911,7 @@ export class SessionManager {
             : workflowContext === "off" ? WORKFLOW_CONTEXT_STUB : null;
         // A Run-as-me session has no canvas, Workflow or fact tools: its base drops their sections and says so plainly.
         const frameworkBase = config.identityRestricted === true
-            ? identitySessionBasePrompt([base, workflowText].filter(Boolean).join("\n\n"))
+            ? identitySessionBasePrompt([base, workflowText].filter(Boolean).join("\n\n"), config.identityPrincipal)
             : [base, workflowText].filter(Boolean).join("\n\n");
         const boundAgentName = config.boundAgentName;
         const layerKind = config.promptLayering?.kind ?? (boundAgentName ? "app-agent" : undefined);

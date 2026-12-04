@@ -10611,7 +10611,20 @@ export function selectConfirmModal(state) {
         queueText: modal.identityTokenQueue?.total > 1
             ? `Request ${modal.identityTokenQueue.position} of ${modal.identityTokenQueue.total} waiting for you`
             : null,
+        countdownText: modal.action === "identityTokenApproval" ? identityTokenCountdownText(modal.identityTokenRequest?.expiresAt) : null,
+        expiresAt: modal.action === "identityTokenApproval" ? (modal.identityTokenRequest?.expiresAt ?? null) : null,
+        errorText: modal.action === "identityTokenApproval" && typeof modal.identityTokenRequest?.retryError === "string"
+            ? modal.identityTokenRequest.retryError
+            : null,
     };
+}
+
+/** Time left to answer a sign-in request, as "Expires in m:ss"; null when the request has no end time. */
+export function identityTokenCountdownText(expiresAt, now = Date.now()) {
+    const end = Number(expiresAt);
+    if (!Number.isFinite(end) || end <= 0) return null;
+    const seconds = Math.max(0, Math.ceil((end - now) / 1000));
+    return `Expires in ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 export const COMPOSER_UPLOAD_INTENT_SESSION_ID = "__composer_default_session__";
 

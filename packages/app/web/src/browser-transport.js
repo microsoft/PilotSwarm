@@ -102,11 +102,11 @@ export class BrowserPortalTransport extends HttpApiTransport {
     }
 
     /** Identity sessions: the signed-in user's access token for one scope (silent, popup when interactive). */
-    async acquireIdentityToken({ scope, interactive = false } = {}) {
+    async acquireIdentityToken({ scope, interactive = false, forceRefresh = false } = {}) {
         if (typeof this.getScopedTokenImpl !== "function") {
             throw Object.assign(new Error("Entra sign-in is not enabled on this portal"), { errorCode: "sign_in_unavailable" });
         }
-        return this.getScopedTokenImpl(scope, { interactive: interactive === true });
+        return this.getScopedTokenImpl(scope, { interactive: interactive === true, forceRefresh: forceRefresh === true });
     }
 
     /**

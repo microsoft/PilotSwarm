@@ -680,8 +680,34 @@ export class PortalRuntime {
         try {
             return await this._identityTokenCallInner(method, params, owner, authContext);
         } catch (error) {
-            throw this._identityTokenFailure(error);
+            const clean = this._identityTokenFailure(error);
+            if (method === "submitIdentityToken" || method === "denyIdentityToken") {
+                await this._identityTokenHandoffFailed(method, params, clean, error, authContext);
+            }
+            throw clean;
         }
+    }
+
+    /**
+     * A failed answer to a token request: one structured warn line and one audit row, so an Allow or Deny that
+     * did not land is visible. Only the request and session ids, the method, the allowlisted code and the fixed
+     * validation reason are written: never the token, its claims or an upstream message.
+     */
+    async _identityTokenHandoffFailed(method, params, clean, error, authContext) {
+        const requestId = typeof params?.requestId === "string" ? params.requestId.slice(0, 128) : null;
+        const sessionId = typeof params?.sessionId === "string" ? params.sessionId.slice(0, 128) : null;
+        const reason = clean.code === "IDENTITY_TOKEN_INVALID" && typeof error?.reason === "string" ? error.reason : null;
+        try {
+            console.warn(JSON.stringify({ event: "identity_token_handoff_failed", method, code: clean.code, reason, requestId, sessionId }));
+        } catch { /* logging never fails the request */ }
+        await this._recordAudit({
+            actor: this._auditActor(authContext),
+            action: "identity_token_handoff_failed",
+            sessionId,
+            decision: "deny",
+            reason: clean.code,
+            details: { method, requestId, reason },
+        });
     }
 
     /**

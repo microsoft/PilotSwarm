@@ -584,6 +584,7 @@ test("WIQL-01 POST to the organization or one project's wit/wiql sends one reque
         assert.match(sent.headers.get("content-type"), /^application\/json; charset=utf-8$/);
         assert.equal(s.calls.broker.length, 1);
         assert.equal(s.calls.broker[0].call.httpMethod, "POST");
+        assert.equal(s.calls.broker[0].action, "Run a work-item query (WIQL) as you (ado_rest POST)", "the prompt names the real method");
         assert.equal(s.calls.checks.length, 1, "the dispatch check runs for POST too");
         assert.ok(!JSON.stringify(s.calls.broker[0]).includes("System.CreatedBy"), "the query never reaches the broker");
     }

@@ -26,14 +26,14 @@ import {
     IDENTITY_TOKEN_PROFILE_UNCONFIGURED, identityAdoOrganization,
 } from "./identity-token-profile.js";
 import { resolveIdentityTokenResources } from "./identity-token-resources.js";
-import { identitySessionsEnabled, trustIdentityToolDelegate } from "./identity-sessions.js";
+import { IDENTITY_ADO_FETCH_DELEGATION, identitySessionsEnabled, trustIdentityToolDelegate } from "./identity-sessions.js";
 import type { IdentitySecret } from "./identity-secret-redaction.js";
 
 
 /** The application tool that acts as the session owner in a Run-as-me session (same name and parameters everywhere). */
 export const ADO_REST_TOOL = "ado_rest";
 /** A registered tool that sets `identityDelegation` to this value runs its Azure DevOps calls through `adoFetch`. */
-export const IDENTITY_ADO_FETCH_DELEGATION = "ado-fetch-v1";
+export { IDENTITY_ADO_FETCH_DELEGATION };
 export { IDENTITY_ADO_ORGANIZATION_ENV, IDENTITY_ADO_ORGANIZATION_INVALID };
 export const IDENTITY_TOKEN_UNAVAILABLE = "IDENTITY_TOKEN_UNAVAILABLE";
 export const IDENTITY_ADO_REQUEST_FAILED = "IDENTITY_ADO_REQUEST_FAILED";
@@ -73,6 +73,8 @@ export function identityTokenNextStep(code: string): string {
 
 /** The approval text the owner sees the first time (fixed: no tool argument reaches the prompt). */
 export const IDENTITY_ADO_ACTION = "Read Azure DevOps as you (ado_rest GET)";
+/** The approval text for the one allowed POST: a read-only work-item query. */
+export const IDENTITY_ADO_WIQL_ACTION = "Run a work-item query (WIQL) as you (ado_rest POST)";
 
 export function identityAdoConnectionDataUrl(organization: string): string {
     return `${IDENTITY_ADO_PROFILE.adoOrigin}/${organization}/_apis/connectionData`;
@@ -338,7 +340,7 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
                 rootSessionId: identity.rootSessionId,
                 owner: { provider: identity.provider, subject: identity.subject },
                 resourceKey: "ado",
-                action: IDENTITY_ADO_ACTION,
+                action: method === "POST" ? IDENTITY_ADO_WIQL_ACTION : IDENTITY_ADO_ACTION,
                 agent: typeof invocation?.agent === "string" ? invocation.agent : "",
                 call: { toolName: ADO_REST_TOOL, httpMethod: method, httpPath: url.pathname },
             }));
