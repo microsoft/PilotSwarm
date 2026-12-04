@@ -291,3 +291,51 @@ test("no token reaches logs or events on any path", async () => {
     }
     assert.equal(seen.join("\n").includes(CANARY), false, "no canary in console output");
 });
+
+test("the approval event says which session, prompt and call it is for, with no body, header or token", async () => {
+    const long = `Please list   my\nwork items ${"x".repeat(300)}`;
+    const sessions = {
+        "child-1": { title: "Work item helper", parentSessionId: TREE, promptExcerpt: long },
+        [TREE]: { title: "Owner root", parentSessionId: null, promptExcerpt: "root prompt" },
+    };
+    const ctx = await setup({
+        options: {
+            approvalTimeoutMs: 3_000,
+            describeSession: async (id) => sessions[id] ?? null,
+        },
+    });
+    const req = {
+        ...REQ,
+        call: {
+            toolName: "ado_rest", httpMethod: "get", httpPath: "/org/_apis/connectionData?token=leak#frag",
+            resourceOrganization: "org", authorization: `Bearer ${CANARY}`, body: CANARY,
+        },
+    };
+    await assert.rejects(() => ctx.broker.getToken(req), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
+    const [event] = ctx.events;
+    assert.equal(event.data.toolName, "ado_rest");
+    assert.equal(event.data.httpMethod, "GET");
+    assert.equal(event.data.httpPath, "/org/_apis/connectionData", "no query string or fragment");
+    assert.equal(event.data.resourceOrganization, "org");
+    assert.equal(event.data.askingSessionTitle, "Work item helper");
+    assert.equal(event.data.promptExcerpt.length, 160);
+    assert.ok(event.data.promptExcerpt.startsWith("Please list my work items x"), "whitespace collapsed");
+    assert.ok(event.data.promptExcerpt.endsWith("…"));
+    assert.equal(event.data.parentSessionId, TREE);
+    assert.equal(event.data.parentSessionTitle, "Owner root");
+    const dump = JSON.stringify(ctx.allEvents);
+    assert.equal(dump.includes(CANARY), false);
+    assert.equal(dump.includes("leak"), false);
+    assert.equal(dump.includes("authorization"), false);
+});
+
+test("the approval event is still posted when the session details cannot be read", async () => {
+    const ctx = await setup({
+        options: { approvalTimeoutMs: 3_000, describeSession: async () => { throw new Error(`db down ${CANARY}`); } },
+    });
+    await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
+    assert.equal(ctx.events.length, 1);
+    assert.equal(ctx.events[0].data.askingSessionTitle, undefined);
+    assert.equal(ctx.events[0].data.parentSessionId, undefined);
+    assert.equal(JSON.stringify(ctx.allEvents).includes(CANARY), false);
+});
