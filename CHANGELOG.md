@@ -47,10 +47,11 @@ limits.
 A teardown's cancel and a worker shutdown's shell list now start no
 process-table or process read after their deadline (#456). Before, the reads
 that bind each shell and check that it still runs had none, so on a slow host
-they could run past it. A shutdown list that reaches its deadline uses the
-shells listed earlier, as when its timer fires. A shell not bound in time is
-not signalled by the pid it listed, though a shutdown can still use an
-identity it verified earlier; a teardown still asks the runtime to cancel it.
+they could run past it. A shutdown list whose process table is not read in
+full by its deadline uses the shells listed earlier, as when its timer fires.
+A shell not bound in time is not signalled by the pid it listed, though a
+shutdown can still use an identity it verified earlier; a teardown still asks
+the runtime to cancel it.
 
 ## 0.8.22 — 2026-12-01
 

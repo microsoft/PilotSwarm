@@ -531,8 +531,8 @@ reading and reads no more; rows left unread leave the kill unconfirmed. The
 reads that bind a teardown's shells and a shutdown's listed shells, and the
 checks that each still runs, have the same deadline. A shell is bound only
 from a table whose read started in time, and a task that reports a new pid
-loses its old binding until one is read. A shutdown list that reaches its
-deadline uses the shells listed earlier. A
+loses its old binding until one is read. A shutdown list whose table is not
+read in full by its deadline uses the shells listed earlier. A
 teardown's kill has the teardown's deadline, shared with its cancel, and a
 kill at the handle's close has its caller's deadline when there is one; the
 kill at the exit has none. A teardown is the session's last kill: it signals

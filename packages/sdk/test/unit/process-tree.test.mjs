@@ -589,10 +589,20 @@ test("#456: a teardown's cancel and a shutdown's list read the process table wit
     answerAt(late, 100);
     await assert.rejects(listShells(late.session, 100), /deadline/);
     assert.deepEqual([late.host.reads, late.host.pidReads], [[], []]);
-    // A table read that starts in time but ends at the deadline with no table throws the same way (review COR-7).
+    // A table read that starts in time but ends at the deadline with no table, or cut short, throws the same way (review COR-7, EDG-2r).
     const timedOut = twoShells();
     timedOut.host.snapshot = () => { timedOut.host.setClock(100); return undefined; };
     await assert.rejects(listShells(timedOut.session, 100), /deadline/);
+    const cut = twoShells();
+    const cutRead = cut.host.snapshot;
+    cut.host.snapshot = (deadline) => {
+        const table = cutRead(deadline);
+        table.delete(301);
+        table.partial = true;
+        cut.host.setClock(100);
+        return table;
+    };
+    await assert.rejects(listShells(cut.session, 100), /deadline/);
 
     const lateCancel = twoShells();
     answerAt(lateCancel, 100);

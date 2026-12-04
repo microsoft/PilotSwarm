@@ -5808,8 +5808,8 @@ export class ManagedSession {
      * (same pid and start) keeps its binding, so the process table is read only for new shells (#385), and for a known
      * shell bound without its scope, which is tried again a few times while the runtime runs (review C-1). A list
      * answered after the runtime exited throws: nothing is bound then (review T3a). With a `deadline` (host.now() ms),
-     * no process read starts after it: a list whose table is not read by then throws, as at its caller's timer, and a
-     * new shell is listed unbound when the table read fails before it (#456).
+     * no process read starts after it: a list whose table is not read in full by then throws, as at its caller's timer,
+     * and a new shell is listed unbound when the table read fails before it (#456).
      */
     async listBackgroundShells(known: ReadonlyArray<ListedShell> = [], opts: { deadline?: number } = {}): Promise<ListedShell[]> {
         const host = this.processHost ?? defaultProcessHost();
@@ -5825,8 +5825,9 @@ export class ManagedSession {
         const rescope = (shell: ListedShell) => !shell.scope && (shell.scopeTries ?? 0) < SCOPE_REBIND_TRIES;
         const needsTable = tasks.some((task) => { const shell = earlier(task); return !shell || rescope(shell); });
         const snapshot = needsTable && host.now() < deadline ? host.snapshot(deadline) : undefined;
-        // A table not read by the deadline throws, as at the caller's timer: its caller uses the shells listed earlier.
-        if (needsTable && !snapshot && !(host.now() < deadline)) throw new Error("the shell list passed its deadline");
+        // A table not read in full by the deadline throws, as at the caller's timer: its caller uses the shells listed
+        // earlier. On Linux a read cut at the deadline returns the rows it read, marked partial.
+        if (needsTable && (!snapshot || snapshot.partial) && !(host.now() < deadline)) throw new Error("the shell list passed its deadline");
         return tasks.map((task) => {
             const pid = pidOf(task);
             const shell = earlier(task);
