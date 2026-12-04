@@ -17,7 +17,7 @@ import { findCanvasApp } from "./canvas-app-catalog.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
-import { assertIdentityTreeAccessStrict, filterIdentityVisibleSessions } from "./identity-sessions.js";
+import { assertIdentityTreeAccessStrict, filterIdentityVisibleSessions, IdentitySessionError } from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
@@ -6294,9 +6294,10 @@ export function registerActivities(
             }
             return finalTurnResult;
         } catch (err: any) {
-            if (err instanceof PackageToolBindingError || err instanceof BoundAgentPackageUnavailableError) {
+            // A Run-as-me refusal does not change on retry: the parent gets the message as a failed child update.
+            if (err instanceof PackageToolBindingError || err instanceof BoundAgentPackageUnavailableError || err instanceof IdentitySessionError) {
                 const message = err.message || String(err);
-                activityCtx.traceInfo(`[runTurn] deterministic package-tool binding failure: ${message}`);
+                activityCtx.traceInfo(`[runTurn] deterministic ${err instanceof IdentitySessionError ? "Run-as-me" : "package-tool binding"} failure: ${message}`);
                 finalTurnResult = withIntakeWitness({ type: "error", message, retryable: false } as TurnResult);
                 return finalTurnResult;
             }

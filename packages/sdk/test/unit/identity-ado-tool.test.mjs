@@ -44,7 +44,7 @@ function setup({ broker, response } = {}) {
         async assertCurrent(lease) { calls.checks.push(lease); },
     };
     const fakeFetch = async (url, init) => {
-        calls.fetch.push({ url: String(url), headers: init?.headers });
+        calls.fetch.push({ url: String(url), headers: init?.headers, method: init?.method, body: init?.body, redirect: init?.redirect });
         const r = response ?? { status: 200, body: { authenticatedUser: ALICE_ADO, authorizedUser: ALICE_ADO, instanceId: "i-1" } };
         return new Response(JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } });
     };
@@ -545,4 +545,164 @@ test("ADO-ABORT-CHECK an abort while the generation check is awaited sends nothi
     assert.match(err.message, /cancelled; nothing was sent/);
     assert.equal(s.calls.fetch.length, 0, "no fetch after an abort during the check");
     assert.ok(!err.message.includes(CANARY));
+});
+
+// ---- WIQL: the one POST a Run-as-me session may send ----------------------------------------------------------------
+
+const WIQL_URL = `https://dev.azure.com/${ORG}/_apis/wit/wiql?api-version=7.1`;
+const WIQL_PROJECT_URL = `https://dev.azure.com/${ORG}/Fabrikam%20Fiber/_apis/wit/wiql?api-version=7.1&$top=10&timePrecision=true`;
+const QUERY = "SELECT [System.Id] FROM WorkItems WHERE [System.CreatedBy] = @Me ORDER BY [System.CreatedDate] DESC";
+const JSON_HEADERS = { "Content-Type": "application/json", Accept: "application/json" };
+const wiql = (body, extra = {}) => ({ method: "POST", headers: JSON_HEADERS, body, ...extra });
+const NOTHING = (s, what) => assert.equal(s.calls.broker.length + s.calls.fetch.length, 0, `${what}: nothing asked or sent`);
+
+async function refusedBeforeToken(url, init, what) {
+    const s = setup();
+    const fetchFor = await makeFetch(s);
+    let err;
+    try { await fetchFor({ durableSessionId: "child-1" })(url, init); } catch (e) { err = e; }
+    assert.ok(err, `${what}: refused`);
+    assert.ok(["IDENTITY_TOOL_NOT_SUPPORTED", "IDENTITY_ADO_ORGANIZATION_INVALID"].includes(err.code), `${what}: ${err.code}`);
+    NOTHING(s, what);
+    return err;
+}
+
+test("WIQL-01 POST to the organization or one project's wit/wiql sends one request with the owner's token and the reserialized query", async () => {
+    for (const url of [WIQL_URL, WIQL_PROJECT_URL]) {
+        const s = setup({ response: { status: 200, body: { workItems: [{ id: 1 }] } } });
+        const fetchFor = await makeFetch(s);
+        const raw = `  {\n "query" :  ${JSON.stringify(QUERY)} \n}  `;
+        const res = await fetchFor({ durableSessionId: "child-1" })(url, wiql(raw));
+        assert.equal(res.status, 200);
+        assert.equal(s.calls.fetch.length, 1);
+        const sent = s.calls.fetch[0];
+        assert.equal(sent.url, url);
+        assert.equal(sent.method, "POST");
+        assert.equal(sent.redirect, "error");
+        assert.equal(sent.body, JSON.stringify({ query: QUERY }));
+        assert.equal(sent.headers.get("authorization"), `Bearer ${CANARY}`);
+        assert.match(sent.headers.get("content-type"), /^application\/json; charset=utf-8$/);
+        assert.equal(s.calls.broker.length, 1);
+        assert.equal(s.calls.broker[0].call.httpMethod, "POST");
+        assert.equal(s.calls.checks.length, 1, "the dispatch check runs for POST too");
+        assert.ok(!JSON.stringify(s.calls.broker[0]).includes("System.CreatedBy"), "the query never reaches the broker");
+    }
+});
+
+test("WIQL-02 other POST routes, lookalikes and bad query parameters are refused before the token is asked", async () => {
+    const base = `https://dev.azure.com/${ORG}`;
+    const urls = [
+        `${base}/_apis/wit/wiql/0a1b2c3d?api-version=7.1`, `${base}/_apis/wit/wiql/?api-version=7.1`,
+        `${base}/P/_apis/wit/workitems/$Bug?api-version=7.1`, `${base}/_apis/wit/workitemsbatch?api-version=7.1`,
+        `${base}/P/_apis/wit/queries/Shared%20Queries?api-version=7.1`, `${base}/P/T/_apis/wit/wiql?api-version=7.1`,
+        `${base}/_apis/wit/WIQL?api-version=7.1`, `${base}/P%2FQ/_apis/wit/wiql?api-version=7.1`,
+        `${base}/P%5CQ/_apis/wit/wiql?api-version=7.1`, `${base}/%2E%2E/_apis/wit/wiql?api-version=7.1`,
+        `${base}/./_apis/wit/wiql?api-version=7.1`, `${base}/P%00/_apis/wit/wiql?api-version=7.1`, `${base}/P%20Q/_apis/wit/wiql?api-version=7.1`.replace("%20", " "),
+        `${base}/_apis/wit/wiql?api-version=7.1#frag`, `${base}/_apis/wit/wiql`, `${base}/_apis/wit/wiql?api-version=7.0`,
+        `${base}/_apis/wit/wiql?api-version=7.1&api-version=7.1`, `${base}/_apis/wit/wiql?api-version=7.1&$expand=all`,
+        `${base}/_apis/wit/wiql?api-version=7.1&$top=0`, `${base}/_apis/wit/wiql?api-version=7.1&$top=1001`,
+        `${base}/_apis/wit/wiql?api-version=7.1&$top=1e3`, `${base}/_apis/wit/wiql?api-version=7.1&timePrecision=yes`,
+        `${base}/_apis/connectionData?api-version=7.1`, `https://dev.azure.com.evil.test/${ORG}/_apis/wit/wiql?api-version=7.1`,
+        `https://u:p@dev.azure.com/${ORG}/_apis/wit/wiql?api-version=7.1`, `http://dev.azure.com/${ORG}/_apis/wit/wiql?api-version=7.1`,
+        `${base}/${"p".repeat(65)}/_apis/wit/wiql?api-version=7.1`,
+    ];
+    for (const url of urls) await refusedBeforeToken(url, wiql(JSON.stringify({ query: QUERY })), url);
+});
+
+test("WIQL-03 a body other than one JSON {query} SELECT within 64 KiB is refused before the token is asked", async () => {
+    const bodies = [undefined, null, { query: QUERY }, "", "{}", '{"query":""}', '{"query":"   "}', '{"query":"UPDATE x"}',
+        `{"query":${JSON.stringify(QUERY)},"x":1}`, `{"query":"a","query":${JSON.stringify(QUERY)}}`, `[${JSON.stringify({ query: QUERY })}]`,
+        JSON.stringify(QUERY), `{query:${JSON.stringify(QUERY)}}`, `{"query":${JSON.stringify(QUERY)}`, `{"query":42}`,
+        JSON.stringify({ query: `${QUERY} ${"x".repeat(65_536)}` }),
+        // Fewer than 65,536 characters, more than 65,536 bytes.
+        JSON.stringify({ query: `${QUERY} ${"é".repeat(33_000)}` })];
+    for (const body of bodies) await refusedBeforeToken(WIQL_URL, wiql(body), `body ${String(body).slice(0, 40)}`);
+    for (const headers of [{}, { "Content-Type": "text/plain" }, { "Content-Type": "application/json; charset=latin1" },
+        { "Content-Type": "application/json", "Content-Encoding": "gzip" }]) {
+        await refusedBeforeToken(WIQL_URL, { method: "POST", headers, body: JSON.stringify({ query: QUERY }) }, JSON.stringify(headers));
+    }
+    // The limit is on the bytes sent: exactly 65,536 is allowed.
+    const s = setup();
+    const fetchFor = await makeFetch(s);
+    const at = JSON.stringify({ query: `${QUERY} ` }).length;
+    const body = JSON.stringify({ query: `${QUERY} ${"x".repeat(65_536 - at)}` });
+    assert.equal(Buffer.byteLength(body), 65_536);
+    await fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(body));
+    assert.equal(s.calls.fetch.length, 1);
+});
+
+test("WIQL-04 method overrides, a GET with a body and other methods to wit/wiql are refused before the token is asked", async () => {
+    const body = JSON.stringify({ query: QUERY });
+    for (const name of ["X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"]) {
+        await refusedBeforeToken(WIQL_URL, wiql(body, { headers: { ...JSON_HEADERS, [name]: "PATCH" } }), `POST ${name}`);
+        await refusedBeforeToken(CONN_URL, { method: "GET", headers: { [name]: "DELETE" } }, `GET ${name}`);
+    }
+    await refusedBeforeToken(CONN_URL, { method: "GET", body: "{}" }, "GET with a body");
+    for (const method of ["PATCH", "PUT", "DELETE"]) await refusedBeforeToken(WIQL_URL, wiql(body, { method }), method);
+});
+
+test("WIQL-05 on POST a revoke, a broker refusal or an abort sends nothing and never falls back", async () => {
+    const body = JSON.stringify({ query: QUERY });
+    {
+        const s = setup();
+        s.fakeBroker.assertCurrent = async () => { throw Object.assign(new Error("revoked"), { code: "IDENTITY_TOKEN_REVOKED" }); };
+        const fetchFor = await makeFetch(s);
+        await rejectsWith(fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(body)), "IDENTITY_TOKEN_REVOKED");
+        assert.equal(s.calls.fetch.length, 0);
+    }
+    {
+        const s = setup({ broker: { async getToken() { throw Object.assign(new Error("x"), { code: "IDENTITY_TOKEN_REVOKED" }); }, async assertCurrent() {} } });
+        const fetchFor = await makeFetch(s);
+        await rejectsWith(fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(body)), "IDENTITY_TOKEN_REVOKED");
+        assert.equal(s.calls.fetch.length, 0);
+    }
+    {
+        const s = setup();
+        const fetchFor = await makeFetch(s);
+        const controller = new AbortController();
+        controller.abort();
+        await rejectsWith(fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(body, { signal: controller.signal })), "IDENTITY_ADO_REQUEST_FAILED");
+        NOTHING(s, "aborted");
+    }
+    {
+        const s = setup();
+        const fetchFor = await makeFetch(s);
+        await rejectsWith(fetchFor({ durableSessionId: "managed-1" })(WIQL_URL, wiql(body)), "IDENTITY_TOKEN_NOT_IDENTITY_TREE");
+        NOTHING(s, "managed");
+    }
+});
+
+test("WIQL-06 the query text and a credential-like string in it never reach logs, the broker request or an error", async () => {
+    const secret = "pat=abcd1234SECRETxyz";
+    const query = `${QUERY} AND [System.Title] = '${secret}'`;
+    const lines = [];
+    const con = captureConsole();
+    try {
+        const s = setup();
+        const fetchFor = await makeFetch(s, { log: (m) => lines.push(m) });
+        await fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(JSON.stringify({ query })));
+        assert.equal(s.calls.fetch.length, 1);
+        assert.ok(!JSON.stringify(s.calls.broker).includes(secret), "not in the broker request");
+        const bad = setup();
+        const badFetch = await makeFetch(bad, { log: (m) => lines.push(m) });
+        let err;
+        try { await badFetch({ durableSessionId: "child-1" })(WIQL_URL, wiql(`{"query":"${secret}","x":1}`)); } catch (e) { err = e; }
+        assert.ok(err && !err.message.includes(secret), "not in a refusal");
+    } finally { con.restore(); }
+    const all = [...lines, ...con.lines].join("\n");
+    assert.ok(lines.length > 0);
+    assert.ok(!all.includes(secret) && !all.includes("System.CreatedBy"), "not in logs");
+});
+
+test("WIQL-07 WIQL calls are rate limited per session; the limit refuses before the token is asked", async () => {
+    const s = setup();
+    const fetchFor = await makeFetch(s);
+    const body = JSON.stringify({ query: QUERY });
+    for (let i = 0; i < 30; i++) await fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(body));
+    assert.equal(s.calls.fetch.length, 30);
+    await rejectsWith(fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(body)), "IDENTITY_TOOL_NOT_SUPPORTED");
+    assert.equal(s.calls.broker.length, 30);
+    // GET is not counted.
+    await fetchFor({ durableSessionId: "child-1" })(CONN_URL);
+    assert.equal(s.calls.fetch.length, 31);
 });

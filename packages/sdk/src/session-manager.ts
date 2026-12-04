@@ -2874,13 +2874,18 @@ export class SessionManager {
         const identityRestricted = this.sessionCatalog || this.sessionIdentityModes.has(sessionId)
             ? await this._identityRestrictedSession(sessionId)
             : false;
-        if (identityRestricted && (options?.workflowTools || options?.workflowAgentTools || readWorkflowToolBinding(serializableConfig.toolGrant))) {
+        const storedBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
+        // An ordinary spawn in an identity tree carries no Workflow binding (captureSpawnTools). A child created before
+        // that carries the spawn binding; it is dropped, and the child's tools follow the identity allowlist.
+        const droppedSpawnBinding = identityRestricted && storedBinding?.agentStepStateId === "spawn"
+            && !options?.workflowTools && !options?.workflowAgentTools;
+        if (identityRestricted && !droppedSpawnBinding && (options?.workflowTools || options?.workflowAgentTools || storedBinding)) {
             throw new IdentitySessionError(
-                `Session ${sessionId} is an identity session; workflow tool bindings are not available to identity sessions.`);
+                `Session ${sessionId} is a Run-as-me session; a Workflow cannot run in a Run-as-me session. Nothing was run.`);
         }
         let agentBinding: WorkflowToolBinding | null = null;
         let agentBindingRefusal: string | null = null;
-        const spawnBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
+        const spawnBinding = droppedSpawnBinding ? null : storedBinding;
         let admissionRow: Awaited<ReturnType<SessionCatalog["getSession"]>> | undefined;
         if (options?.workflowAgentTools) {
             try {
@@ -5381,6 +5386,14 @@ export class SessionManager {
         const effectiveCeiling = Array.isArray(parentCeiling) ? (ownCeiling ?? parentCeiling).filter(name =>
             parentCeiling.includes(name) || parentCeiling.includes(`custom:${name}`)) : ownCeiling;
         if (legacyToolNames) return effectiveCeiling ? { toolCeiling: [...effectiveCeiling] } : {};
+        // A child in a Run-as-me tree gets no Workflow binding: its tools are the identity allowlist (cut by the ceiling).
+        if (await this._identityRestrictedSession(parentSessionId)) {
+            if (agent?.initialRequiredTool && effectiveCeiling
+                && !effectiveCeiling.includes(agent.initialRequiredTool) && !effectiveCeiling.includes(`custom:${agent.initialRequiredTool}`)) {
+                throw new WorkflowToolAuthorityError(`tools leaves out required tool '${agent.initialRequiredTool}'. No child was created.`);
+            }
+            return effectiveCeiling ? { toolCeiling: [...effectiveCeiling] } : {};
+        }
         const authority = captured ?? await this.readSpawnToolAuthority(parentSessionId);
         const { parent, owner } = authority;
         if (parent && (parent.isSystem || !owner)) {
