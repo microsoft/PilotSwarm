@@ -671,10 +671,15 @@ test("#385 (review C12-1): a workspace release after the runtime exited runs the
             clock.tick(DEADLINE_MS - 1);
             return { tracked: 0, ended: 0 };
         };
-        s.managed.destroy = () => new Promise(() => {});
+        let destroyDeadline;
+        s.managed.destroy = (opts) => {
+            destroyDeadline = opts?.deadline;
+            return new Promise(() => {});
+        };
         const release = track(s.h.manager.releaseWorkspace(s.id, { reason: "test", workerNodeId: "w" }));
         await flush();
         assert.equal(deadline, start + DEADLINE_MS, "the kill gets the release's deadline");
+        assert.equal(destroyDeadline, start + DEADLINE_MS, "the disconnect gets the same deadline");
         assert.equal(s.h.manager.sessions.has(s.id), true, "the release still waits");
         clock.tick(1);
         await flush();

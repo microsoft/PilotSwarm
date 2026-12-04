@@ -13,14 +13,14 @@ shells while the runtime runs, and kills the ones still running at the last
 listing. A kill counts as done only when every process it had to check was
 signalled or proven gone; otherwise the session's next teardown tries again
 within its own deadline, also on the processes below the shell that the first
-kill could not signal. When the session is still open and the exit's first
-read of the process table is incomplete, the exit signals nothing for the
-shells a later kill will try in full, and leaves them to that kill: the
+kill could not signal. When the session is still open and the exit cannot
+read the process table in full before it signals anything, it signals nothing
+for the shells a later kill will try in full, and leaves them to that kill: the
 session's teardown or its close. During a worker shutdown, those are only the
 shells the shutdown's own list found with the handle's scope, if it has one,
-and with the handle's process or none; the exit kills the others as far as
-the table shows. Except at a worker shutdown, what the last kill cannot
-confirm is logged as a warning.
+and bound either to the handle's process or to no process; the exit kills the
+others as far as the table shows. Except at a worker shutdown, what the last
+kill cannot confirm is logged as a warning.
 Not covered: a shell started just before the exit, a daemon whose shell had
 already ended, a child that a kept process starts after the first kill, and a
 child left out of a partial process table at the last kill. POSIX only.

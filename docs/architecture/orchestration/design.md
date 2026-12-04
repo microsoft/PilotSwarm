@@ -513,10 +513,10 @@ and leaves every bound shell to the next kill: the teardown, or the handle's
 close when the teardown ran no kill after the exit. During a worker shutdown's
 stop, it leaves the shutdown's kill only the shells that kill tries in full:
 those the shutdown's list found with the handle's scope, when the handle has
-one, and with the handle's process or none (the shutdown's kill then uses the
-handle's). It kills the others as far as the table can be read. A child
-left out of the table would otherwise be lost once its shell died and it was
-re-parented.
+one, and bound either to the handle's process or to no process (the
+shutdown's kill then uses the handle's). It kills the others as far as the
+table can be read. A child left out of the table would otherwise be lost once
+its shell died and it was re-parented.
 The shell also keeps the processes below it that the
 kill could not read or signal; the next kill tries each by its own pid and
 start time, so it is still reached after the shell died and it was
