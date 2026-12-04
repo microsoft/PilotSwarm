@@ -233,6 +233,21 @@ test("#385 (PR review): when a later kill follows, a partial process table signa
     assert.deepEqual(failed.kills, []);
 });
 
+test("#385 (review C10-1): when a later kill follows only some shells, a partial table defers only those; the others are killed as far as it shows", () => {
+    const host = cliLayout({ unknown: [555] });
+    host.add({ pid: 555, ppid: 1, start: T });
+    // A second shell still in the CLI's session, with a child the table shows.
+    host.add({ pid: 301, ppid: 100, pgid: 1000, sid: 1000, start: T + 6 });
+    host.add({ pid: 310, ppid: 301, pgid: 1000, sid: 1000, start: T + 200 });
+    const first = { pid: 201, ...bindShellProcess(201, T, { host }) };
+    const second = { pid: 301, ...bindShellProcess(301, T + 10, { host }) };
+    assert.ok(first.identity && second.identity);
+    assert.deepEqual(killListedShellsEach([first, second], { host, retryLater: (shell) => shell.pid === 201 }),
+        [{ killed: false, confirmed: false, deferred: true }, { killed: true, confirmed: false }]);
+    assert.deepEqual(host.kills, [301, 310]);
+    assert.ok(host.table.has(201) && host.table.has(210), "the deferred shell and its child are left for the next kill");
+});
+
 test("#385 (review C4-2): kept processes nested in one another are each walked once, and once the deadline has passed they are kept without a walk", () => {
     // A chain below the shell whose rows cannot be read: 210 -> 211 -> 212.
     const host = cliLayout({ unknownReads: [210, 211, 212] });

@@ -3,8 +3,8 @@ import { DURABLE_COMPOSITION_SPAWN_DESCRIPTION, DURABLE_SPAWN_DESCRIPTION } from
 import { isCapabilityToolGrant, isToolCeiling, TOOL_CEILING_PARAMETER, TOOL_GRANT_PARAMETER, type CapabilityToolGrant, type ToolCeiling } from "./tool-grant.js";
 import { isNativeChildEvent, settleNativeSubagents, guardNativeExternalTools } from "./native-subagents.js";
 import {
-    bindShellProcess, defaultProcessHost, killListedShellsEach, killProcessTree, killShellProcessScopes, shellProcessScope, taskProcessAlive,
-    type ListedShell, type ProcessHost, type ProcessIdentity, type ShellProcessScope,
+    bindShellProcess, defaultProcessHost, killListedShellsEach, killProcessTree, killShellProcessScopes, listedShellTask, shellProcessScope,
+    taskProcessAlive, type ListedShell, type ListedShellsKillOptions, type ProcessHost, type ProcessIdentity, type ShellProcessScope,
 } from "./process-tree.js";
 import { fenceControlBridge } from "./control-bridge-fence.js";
 import { COPILOT_RUNTIME_EXIT_MARKER, copilotRuntimeExitMessage, isCopilotTransportLossMessage, type CopilotRuntimeExit, type CopilotRuntimeWatch } from "./copilot-runtime-monitor.js";
@@ -823,7 +823,7 @@ export interface LostRuntimeShells {
 /**
  * Issue 385: when a lost runtime's shells were killed. `atExit`: at the exit itself, else when the handle closed
  * (ManagedSession.destroy) because no teardown killed them after the exit. `retryLater`: the handle was still open, so
- * its teardown (or a worker shutdown) kills what this kill left.
+ * its teardown (or a worker shutdown, for the shells its own list found) kills what this kill left.
  */
 export interface LostRuntimeShellsKill {
     atExit: boolean;
@@ -1170,6 +1170,11 @@ export class ManagedSession {
     private onLostRuntimeShells: ((shells: LostRuntimeShells, exit: CopilotRuntimeExit, kill: LostRuntimeShellsKill) => void) | undefined;
     /** The exit's kill left shells for this handle's teardown, and no kill has run since: destroy() runs it. */
     private lostShellsLeft = false;
+    /**
+     * Review C10-1: the shells (listedShellTask) a worker shutdown's own list found. Its kill after the stop tries only
+     * those, so an exit heard before that kill leaves it only those.
+     */
+    private shutdownShells: ReadonlySet<string> | null = null;
 
     constructor(
         sessionId: string,
@@ -1960,7 +1965,8 @@ export class ManagedSession {
         // Issue 385: the CLI sends this when a shell starts (sync or background) or ends, also between turns.
         if (watch.bound && !watch.exit() && !this.stopListingShells) {
             this.stopListingShells = this.copilotSession.on("session.background_tasks_changed", () => this.listKnownShells());
-            // The shells end at the exit itself, before the manager hears of it, so no retry runs beside them.
+            // The exit kills the shells, or leaves them to this handle's next kill, before the manager hears of it, so no
+            // retry runs beside it.
             this.stopWatchingShellsExit = watch.onExit((exit) => this.endShellsOfLostRuntime(exit));
         }
     }
@@ -2009,9 +2015,10 @@ export class ManagedSession {
      * what is left of their scopes (killListedShellsEach). The CLI that would cancel them is gone. A shell whose kill
      * could not be confirmed stays listed for the next teardown, with the processes below it that could not be read or
      * signalled (ListedShell.pending). Nothing is read or signalled after `deadline` (host.now() ms). With `retryLater`
-     * (another kill follows), a process table that cannot be read in full signals nothing. Null while the runtime runs.
+     * (another kill follows, for every shell or for those it returns true for), a process table that cannot be read in
+     * full signals nothing for those shells. Null while the runtime runs.
      */
-    killShellsOfLostRuntime({ deadline, retryLater }: { deadline?: number; retryLater?: boolean } = {}): LostRuntimeShells | null {
+    killShellsOfLostRuntime({ deadline, retryLater }: Pick<ListedShellsKillOptions, "deadline" | "retryLater"> = {}): LostRuntimeShells | null {
         if (!this.runtimeLost) return null;
         this.lostShellsLeft = false;
         const shells = this.knownShells;
@@ -2037,14 +2044,20 @@ export class ManagedSession {
     /**
      * Issue 385: the runtime exited (requested or not): end its shells and report once, also when the kill threw. While
      * this handle is open, its teardown or a worker shutdown kills again, so this kill waits for a process table it can
-     * read in full (retryLater); destroy() runs that kill if no teardown did. `atExit` false: destroy() runs it.
+     * read in full (retryLater); destroy() runs that kill if no teardown did. Once a worker shutdown has listed the
+     * shells it kills after its stop, only those wait for it; any other shell is killed as far as the table can be
+     * read (review C10-1). `atExit` false: destroy() runs it, until its `deadline`.
      */
-    private endShellsOfLostRuntime(exit: CopilotRuntimeExit, atExit = true): void {
+    private endShellsOfLostRuntime(exit: CopilotRuntimeExit, { atExit = true, deadline }: { atExit?: boolean; deadline?: number } = {}): void {
         if (atExit) this.stopWatchingShellsExit = null;
-        const retryLater = this.stopListingShells !== null;
+        const open = this.stopListingShells !== null;
+        const ownedByShutdown = this.shutdownShells;
+        const retryLater = open && ownedByShutdown
+            ? (shell: ListedShell) => ownedByShutdown.has(listedShellTask(shell))
+            : open;
         let shells: LostRuntimeShells | null;
         try {
-            shells = this.killShellsOfLostRuntime({ retryLater });
+            shells = this.killShellsOfLostRuntime({ deadline, retryLater });
         } catch (error) {
             const kept = this.knownShells;
             shells = {
@@ -2058,8 +2071,16 @@ export class ManagedSession {
             };
         }
         if (!shells) return;
-        this.lostShellsLeft = retryLater && this.knownShells.length > 0;
-        try { this.onLostRuntimeShells?.(shells, exit, { atExit, retryLater }); } catch {}
+        this.lostShellsLeft = open && this.knownShells.length > 0;
+        try { this.onLostRuntimeShells?.(shells, exit, { atExit, retryLater: open }); } catch {}
+    }
+
+    /**
+     * Issue 385 (review C10-1): a worker shutdown listed these shells before its stop, and its own kill tries them after
+     * it. An exit heard before that kill leaves it only these.
+     */
+    shutdownListedShells(shells: ReadonlyArray<ListedShell>): void {
+        this.shutdownShells = new Set(shells.map(listedShellTask));
     }
 
     /** Issue 385: a teardown's cancel ended this session's shells while its runtime ran. */
@@ -5500,25 +5521,28 @@ export class ManagedSession {
     }
 
     /**
-     * Destroy the session — release resources, flush to disk.
+     * Destroy the session — release resources, flush to disk. Issue 385: a kill of shells the runtime's exit left reads
+     * and signals nothing after `deadline` (Date.now() ms), when the caller has one.
      */
-    async destroy(): Promise<void> {
+    async destroy({ deadline }: { deadline?: number } = {}): Promise<void> {
         this.closeWorkflowTools();
-        this.closeShellListing();
+        this.closeShellListing({ deadline });
         await this.copilotSession.disconnect();
     }
 
     /**
      * Issue 385: no later kill follows for this handle's shells (its destroy, or after a worker shutdown's kill): stop
-     * listing them. With `killLeft`, kill now what the runtime's exit left for a teardown that ran no kill after it.
-     * Shells still listed (their cancel failed) are killed if the runtime exits later, as far as the table can be read.
+     * listing them. With `killLeft`, kill now, until `deadline`, what the runtime's exit left for a teardown that ran
+     * no kill after it. Shells still listed (their cancel failed) are killed if the runtime exits later, as far as the
+     * table can be read.
      */
-    closeShellListing({ killLeft = true }: { killLeft?: boolean } = {}): void {
+    closeShellListing({ killLeft = true, deadline }: { killLeft?: boolean; deadline?: number } = {}): void {
         this.stopListingShells?.();
         this.stopListingShells = null;
+        this.shutdownShells = null;
         const exit = this.lostShellsLeft && killLeft ? this.runtimeWatch?.exit() : null;
         this.lostShellsLeft = false;
-        if (exit) this.endShellsOfLostRuntime(exit, false);
+        if (exit) this.endShellsOfLostRuntime(exit, { atExit: false, deadline });
         if (this.knownShells.length === 0) this.stopShellsExitWatch();
     }
 

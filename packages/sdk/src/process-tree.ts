@@ -672,11 +672,17 @@ export interface ListedShellKill {
 
 export interface ListedShellsKillOptions extends KillOptions {
     /**
-     * Another kill follows (#385). When the process table cannot be read in full, signal nothing and leave every shell
-     * unconfirmed for that kill. A process the table left out may be a shell's child: once the shell is killed, the
-     * child is re-parented, and no later table ties it to the shell.
+     * Another kill follows (#385): for every shell, or for those the function returns true for. When the process table
+     * cannot be read in full, signal nothing for those shells and leave them unconfirmed for that kill; the others are
+     * killed as far as the table can be read. A process the table left out may be a shell's child: once the shell is
+     * killed, the child is re-parented, and no later table ties it to the shell.
      */
-    retryLater?: boolean;
+    retryLater?: boolean | ((shell: ListedShell) => boolean);
+}
+
+/** The shell task a ListedShell was listed for: its pid and start, as the CLI reported them (#385). */
+export function listedShellTask(shell: ListedShell): string {
+    return `${shell.pid}|${String(shell.startedAt)}`;
 }
 
 /**
@@ -693,7 +699,7 @@ export function killListedShells(shells: ReadonlyArray<ListedShell>, opts: KillO
  * from the shell and from each process an earlier kill kept (ListedShell.pending), by identity, so a descendant that
  * could not be signalled while the shell ran is still tried once the shell is gone (#385). Each process is walked once
  * per shell. Once the deadline has passed, a kept process is kept again without being walked. With `retryLater`, a
- * table that cannot be read in full defers every shell with a process or scope to kill to the next kill.
+ * table that cannot be read in full defers each shell it covers that has a process or scope to kill to the next kill.
  */
 export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: ListedShellsKillOptions = {}): ListedShellKill[] {
     const host = opts.host ?? defaultProcessHost();
@@ -702,55 +708,64 @@ export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: L
     const signalled = new Set<string>();
     const readTable = () => (host.now() < deadline ? host.snapshot(deadline) : undefined);
     const roots = (shell: ListedShell) => [...(shell.identity ? [shell.identity] : []), ...(shell.pending ?? [])];
-    const targeted = (shell: ListedShell) => roots(shell).length > 0 || (opts.retryLater === true && shell.scope !== undefined);
+    const retryLater = opts.retryLater;
+    const retried = (shell: ListedShell) => (typeof retryLater === "function" ? retryLater(shell) : retryLater === true);
+    const targeted = (shell: ListedShell) => roots(shell).length > 0 || (retried(shell) && shell.scope !== undefined);
     const shared = shells.some(targeted) ? readTable() : undefined;
-    if (opts.retryLater && shells.some(targeted) && (!shared || shared.partial)) {
-        const inTime = host.now() < deadline;
-        return shells.map((shell): ListedShellKill => (targeted(shell)
+    const defers = shells.map((shell) => targeted(shell) && retried(shell));
+    if (defers.some(Boolean) && (!shared || shared.partial)) {
+        const now = killListedShellsNow(shells.filter((_, i) => !defers[i]), shared);
+        let next = 0;
+        return shells.map((shell, i): ListedShellKill => (defers[i]
             ? { killed: false, confirmed: false, deferred: true, ...(shell.pending?.length ? { pending: [...shell.pending] } : {}) }
-            : { killed: false, confirmed: inTime }));
+            : now[next++]));
     }
-    const indexes = new WeakMap<ProcessSnapshot, Map<number, ProcessInfo[]>>();
-    const indexOf = (snapshot: ProcessSnapshot) => {
-        let index = indexes.get(snapshot);
-        if (!index) indexes.set(snapshot, index = childIndex(snapshot));
-        return index;
-    };
-    const trees = shells.map((shell): KillResult => {
-        const targets = roots(shell);
-        if (targets.length === 0) return { killed: false, complete: true, unresolved: [] };
-        const snapshot = shared ?? readTable();
-        if (!snapshot) return { killed: false, complete: false, unresolved: targets };
-        const seen = new Set<number>();
-        const own = shell.identity ? 1 : 0;
-        // The shell's own tree is walked also after the deadline, from a table read in time, so the processes it
-        // could not signal are kept by identity. A kept process is not walked again once the deadline has passed.
-        const results = targets.map((identity, i): KillResult =>
-            i >= own && !(host.now() < deadline)
-                ? { killed: false, complete: false, unresolved: [identity] }
-                : killTree(identity.pid, { identity, deadline, host, snapshot, signalled, index: indexOf, seen }));
-        return {
-            killed: results.some((result) => result.killed),
-            complete: results.every((result) => result.complete),
-            unresolved: results.flatMap((result) => result.unresolved),
+    return killListedShellsNow(shells, shared);
+
+    function killListedShellsNow(shells: ReadonlyArray<ListedShell>, shared: ProcessSnapshot | undefined): ListedShellKill[] {
+        if (shells.length === 0) return [];
+        const indexes = new WeakMap<ProcessSnapshot, Map<number, ProcessInfo[]>>();
+        const indexOf = (snapshot: ProcessSnapshot) => {
+            let index = indexes.get(snapshot);
+            if (!index) indexes.set(snapshot, index = childIndex(snapshot));
+            return index;
         };
-    });
-    const scopes = shells.some((shell) => shell.scope)
-        ? killScopes(shells.map((shell) => shell.scope), { deadline, host, signalled })
-        : { signalled: shells.map(() => false), complete: shells.map(() => true) };
-    const inTime = host.now() < deadline;
-    return shells.map((shell, i) => {
-        // The shell keeps its own identity; keep each other process once.
-        const kept = new Map<string, ProcessIdentity>();
-        for (const identity of trees[i].unresolved) kept.set(identityKey(identity), identity);
-        if (shell.identity) kept.delete(identityKey(shell.identity));
-        const pending = [...kept.values()];
-        return {
-            killed: trees[i].killed || scopes.signalled[i],
-            confirmed: inTime && trees[i].complete && (!shell.scope || scopes.complete[i]),
-            ...(pending.length > 0 ? { pending } : {}),
-        };
-    });
+        const trees = shells.map((shell): KillResult => {
+            const targets = roots(shell);
+            if (targets.length === 0) return { killed: false, complete: true, unresolved: [] };
+            const snapshot = shared ?? readTable();
+            if (!snapshot) return { killed: false, complete: false, unresolved: targets };
+            const seen = new Set<number>();
+            const own = shell.identity ? 1 : 0;
+            // The shell's own tree is walked also after the deadline, from a table read in time, so the processes it
+            // could not signal are kept by identity. A kept process is not walked again once the deadline has passed.
+            const results = targets.map((identity, i): KillResult =>
+                i >= own && !(host.now() < deadline)
+                    ? { killed: false, complete: false, unresolved: [identity] }
+                    : killTree(identity.pid, { identity, deadline, host, snapshot, signalled, index: indexOf, seen }));
+            return {
+                killed: results.some((result) => result.killed),
+                complete: results.every((result) => result.complete),
+                unresolved: results.flatMap((result) => result.unresolved),
+            };
+        });
+        const scopes = shells.some((shell) => shell.scope)
+            ? killScopes(shells.map((shell) => shell.scope), { deadline, host, signalled })
+            : { signalled: shells.map(() => false), complete: shells.map(() => true) };
+        const inTime = host.now() < deadline;
+        return shells.map((shell, i) => {
+            // The shell keeps its own identity; keep each other process once.
+            const kept = new Map<string, ProcessIdentity>();
+            for (const identity of trees[i].unresolved) kept.set(identityKey(identity), identity);
+            if (shell.identity) kept.delete(identityKey(shell.identity));
+            const pending = [...kept.values()];
+            return {
+                killed: trees[i].killed || scopes.signalled[i],
+                confirmed: inTime && trees[i].complete && (!shell.scope || scopes.complete[i]),
+                ...(pending.length > 0 ? { pending } : {}),
+            };
+        });
+    }
 }
 
 const identityKey = (identity: ProcessIdentity) => `${identity.pid}:${identity.start}`;
