@@ -91,7 +91,12 @@ import { IDENTITY_SHARE_REFUSED, identityRefusalText, pickConnectedSessionRow, r
 
 /** The owner's approval queue is read on its own timer, never behind the session catalog read. */
 const IDENTITY_APPROVAL_POLL_MS = 4000;
-export const IDENTITY_TOKEN_EXPIRED_STATUS = "A sign-in request expired before you answered. The call did not run and nothing was sent. The session is waiting on your approval: open it and click \"Retry and ask me\", or send it any message.";
+export const IDENTITY_TOKEN_EXPIRED_STATUS = "Expired — the agent will ask again. The sign-in request expired before you answered, so the call did not run and nothing was sent. Open the session and click \"Retry and ask me\", or send it any message.";
+/** Submit refusals that a fresh Allow can fix; any other refusal means the request is closed for good. */
+const IDENTITY_TOKEN_RETRYABLE_CODES = new Set(["IDENTITY_TOKEN_INVALID", "INTERNAL_ERROR", "IDENTITY_TOKEN_STORE_UNAVAILABLE", "IDENTITY_TOKEN_KEY_PROVIDER_UNAVAILABLE"]);
+/** Sign-in library codes for a pop-up the browser blocked or the owner closed: the owner can click Allow again. */
+const IDENTITY_TOKEN_POPUP_CODES = new Set(["popup_window_error", "empty_window_error", "user_cancelled", "monitor_window_timeout", "interaction_in_progress", "block_nested_popups"]);
+const IDENTITY_TOKEN_POPUP_BLOCKED_TEXT = "The sign-in pop-up was blocked or closed. Allow pop-ups for this site, then click Allow again, or Deny.";
 /** The wake sent by "Retry and ask me". It carries nothing from the expired request: the session asks again from scratch. */
 export const IDENTITY_WAKE_PROMPT = "Please retry the last step that needed my sign-in, and ask me to approve it again.";
 
@@ -8648,8 +8653,10 @@ export class PilotSwarmUiController {
         if (this._identityTokenSeenHas(requestId)) return;
         if (!identityTokenApprovalFresh(event)) return;
         this._markIdentityTokenSeen(requestId, Number(data.expiresAt));
-        const request = { sessionId, requestId, scope: String(data.scope), resource: data.resource, action: data.action, agent: data.agent };
-        if (data.askingSessionId) request.askingSessionId = String(data.askingSessionId);
+        // The broker posts one request into the asking session and its root: answer for the asking session.
+        const askingSessionId = typeof data.askingSessionId === "string" && data.askingSessionId ? data.askingSessionId : "";
+        const request = { sessionId: askingSessionId || sessionId, requestId, scope: String(data.scope), resource: data.resource, action: data.action, agent: data.agent };
+        if (askingSessionId) request.askingSessionId = askingSessionId;
         if (data.rootSessionId) request.rootSessionId = String(data.rootSessionId);
         const expiresAt = Number(data.expiresAt);
         if (Number.isFinite(expiresAt) && expiresAt > 0) request.expiresAt = expiresAt;
@@ -8829,8 +8836,55 @@ export class PilotSwarmUiController {
             identityTokenQueue,
             previousFocus: state.ui.modal?.previousFocus ?? state.ui.focusRegion,
         } });
+        this._armIdentityTokenPromptExpiry(request);
         const sessionId = request.askingSessionId || request.sessionId;
         if (sessionId && !state.sessions.byId?.[sessionId]) void this._loadIdentityTokenSessionTitle(request.requestId, sessionId);
+    }
+
+    /** Close the shown prompt at its expiry without an answer, and say so; the next queued request is shown. */
+    _armIdentityTokenPromptExpiry(request) {
+        if (this._identityPromptTimer) clearTimeout(this._identityPromptTimer);
+        this._identityPromptTimer = null;
+        const expiresAt = Number(request?.expiresAt);
+        if (!Number.isFinite(expiresAt) || expiresAt <= 0) return;
+        const timer = setTimeout(() => {
+            if (this._identityPromptTimer === timer) this._identityPromptTimer = null;
+            this._expireIdentityTokenPrompt(request.requestId);
+        }, Math.max(0, expiresAt - Date.now()));
+        timer?.unref?.();
+        this._identityPromptTimer = timer;
+    }
+
+    _expireIdentityTokenPrompt(requestId) {
+        const modal = this.getState().ui.modal;
+        if (modal?.action !== "identityTokenApproval" || modal.requestId !== requestId) return;
+        if (identityTokenRequestLive(modal.identityTokenRequest)) {
+            this._armIdentityTokenPromptExpiry(modal.identityTokenRequest);
+            return;
+        }
+        this._dequeueIdentityTokenRequest(requestId, { expired: true });
+        this._showNextIdentityTokenRequest();
+        if (!this.getState().ui.modal) this._showIdentityTokenNotice("Sign-in request expired", IDENTITY_TOKEN_EXPIRED_STATUS);
+    }
+
+    /** A notice the owner must see, instead of a status line alone. */
+    _showIdentityTokenNotice(title, message) {
+        const state = this.getState();
+        this.dispatch({ type: "ui/modal", modal: { type: "confirm", action: "alert", alert: true, title, message, confirmLabel: "OK", previousFocus: state.ui.focusRegion } });
+    }
+
+    /** Offer a live request again, first in the queue, with the reason the last Allow failed. */
+    _reofferIdentityTokenRequest(request, errorText, { forceRefresh = true } = {}) {
+        if (!identityTokenRequestLive(request)) {
+            this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_EXPIRED_STATUS });
+            return;
+        }
+        const retry = { ...request, retryError: errorText, forceRefresh };
+        const queue = this._identityApprovalQueue().filter((r) => r.requestId !== request.requestId);
+        this._identityQueueSeq = (this._identityQueueSeq || 0) + 1;
+        this.dispatch({ type: "identityApprovals/queue", queue: [{ ...retry, queuedSeq: this._identityQueueSeq }, ...queue] });
+        const modal = this.getState().ui.modal;
+        if (!modal) this._openIdentityTokenPrompt(this._identityApprovalQueue()[0], { position: 1, total: this._identityApprovalQueue().length });
     }
 
     /** The asking session is not in the list: read its title from the server and show it if the prompt is still open. */
@@ -8868,28 +8922,53 @@ export class PilotSwarmUiController {
             this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_EXPIRED_STATUS });
             return;
         }
+        const { retryError: _retryError, forceRefresh: forced, ...clean } = request;
+        const forceRefresh = forced === true;
         let token;
         try {
-            token = await this.transport.acquireIdentityToken({ scope: request.scope, interactive: true });
+            token = await this.transport.acquireIdentityToken(forceRefresh
+                ? { scope: clean.scope, interactive: true, forceRefresh: true }
+                : { scope: clean.scope, interactive: true });
         } catch (error) {
+            const code = typeof error?.errorCode === "string" ? error.errorCode : (typeof error?.code === "string" ? error.code : "");
+            if (IDENTITY_TOKEN_POPUP_CODES.has(code)) {
+                this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_POPUP_BLOCKED_TEXT });
+                this._reofferIdentityTokenRequest(clean, IDENTITY_TOKEN_POPUP_BLOCKED_TEXT);
+                return;
+            }
             this.dispatch({ type: "ui/status", text: identityTokenSignInFailure(error) });
-            await this._denyIdentityToken(request, { quiet: true });
+            await this._denyIdentityToken(clean, { quiet: true });
             return;
         }
-        if (!identityTokenRequestLive(request)) {
+        if (!identityTokenRequestLive(clean)) {
             this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_EXPIRED_STATUS });
             return;
         }
-        await this._submitIdentityToken(request, token);
+        const result = await this._submitIdentityToken(clean, token);
+        token = null;
+        if (result.ok) return;
+        // The portal refused a token (usually a cached, silent one): sign in once more in a pop-up.
+        if (result.code === "IDENTITY_TOKEN_INVALID" && !forceRefresh) {
+            await this._allowIdentityToken({ ...clean, forceRefresh: true });
+            return;
+        }
+        if (IDENTITY_TOKEN_RETRYABLE_CODES.has(result.code)) {
+            this._reofferIdentityTokenRequest(clean, `${result.text}. Click Allow to sign in again in a pop-up, or Deny.`);
+            return;
+        }
+        this._showIdentityTokenNotice("Sign-in not completed", `${result.text}. The call did not run. The agent will ask again if it still needs access.`);
     }
 
     async _submitIdentityToken(request, token) {
         try {
             await this.transport.submitIdentityToken(request.sessionId, request.requestId, token, request.action);
             this.dispatch({ type: "ui/status", text: `${identityTokenServiceLabel(request.resource)} access allowed for this session` });
+            return { ok: true };
         } catch (error) {
             const text = identityTokenRefusalText("Token handoff refused", error);
-            this.dispatch({ type: "ui/status", text, code: text.slice("Token handoff refused: ".length) });
+            const code = text.slice("Token handoff refused: ".length);
+            this.dispatch({ type: "ui/status", text, code });
+            return { ok: false, code, text };
         }
     }
 
@@ -12224,6 +12303,8 @@ export class PilotSwarmUiController {
                 const live = identityTokenRequestLive(modal.identityTokenRequest);
                 this._dequeueIdentityTokenRequest(modal.identityTokenRequest.requestId, { expired: !live });
                 if (live) await this._allowIdentityToken(modal.identityTokenRequest);
+                this._showNextIdentityTokenRequest();
+            } else if (modal.action === "alert") {
                 this._showNextIdentityTokenRequest();
             } else if (modal.action === "workflowRunCommand") {
                 const { sessionId, ...command } = modal.workflowRunCommand || {};

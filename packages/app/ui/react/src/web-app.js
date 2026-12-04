@@ -116,6 +116,7 @@ import {
     STEER_HOLD_MS,
     SESSION_NAV_SETTLE_MS,
     selectConfirmModal,
+    identityTokenCountdownText,
     defaultOwnerFilterForPrincipal,
     normalizeStoredLayoutAdjustments,
     normalizeChatReading,
@@ -278,6 +279,17 @@ export function setPortalWorkspaceFiles(on) {
 function copySessionLinkText(url) {
     const text = formatPortalLinksForCopy(buildPortalLinks(url, portalLinkOrigins));
     if (navigator?.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
+}
+
+/** Time left on a sign-in request, refreshed every second while the prompt is open. */
+function IdentityTokenCountdown({ expiresAt }) {
+    const [now, setNow] = React.useState(() => Date.now());
+    React.useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 1000);
+        return () => clearInterval(timer);
+    }, [expiresAt]);
+    const text = identityTokenCountdownText(expiresAt, now);
+    return text ? React.createElement("p", { className: "ps-identity-countdown", role: "timer", "aria-live": "off", style: { margin: 0 } }, text) : null;
 }
 
 /**
@@ -15667,6 +15679,12 @@ export function ModalLayer({ controller }) {
                     React.createElement("p", { id: messageId, style: { color: "#94a3b8", margin: 0 } }, modalState.confirm.message),
                 modalState.confirm.queueText
                     ? React.createElement("p", { className: "ps-identity-queue", role: "status", style: { margin: 0, fontWeight: 600 } }, modalState.confirm.queueText)
+                    : null,
+                modalState.confirm.errorText
+                    ? React.createElement("p", { className: "ps-identity-error", role: "alert", style: { margin: 0, fontWeight: 600, color: "#f87171" } }, modalState.confirm.errorText)
+                    : null,
+                modalState.confirm.countdownText
+                    ? React.createElement(IdentityTokenCountdown, { expiresAt: modalState.confirm.expiresAt })
                     : null,
                 modalState.confirm.details?.length
                     ? React.createElement("dl", { className: "ps-modal-details", style: { margin: 0, display: "grid", gridTemplateColumns: "max-content 1fr", gap: "4px 12px" } },

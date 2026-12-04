@@ -305,8 +305,86 @@ export const IDENTITY_SESSION_UNAVAILABLE_NOTE = `## Not available in this sessi
 
 Canvas, Workflows and facts are not available in this Run-as-me session. Do not offer, promise or plan to use them. Show results as Markdown tables or text in your reply, and keep state in the conversation. If the user asks for a canvas, a Workflow or facts, say plainly that this session cannot use them, and that a regular session can.`;
 
-/** A Run-as-me session's base instructions: the sections for absent tools removed, and one plain note in their place. */
-export function identitySessionBasePrompt(text: string): string {
+/** The signed-in user a Run-as-me session acts as, for display only (never a subject or object id). */
+export interface IdentitySessionPrincipal {
+    displayName?: string | null;
+    email?: string | null;
+}
+
+/** Binding value of a tool that calls its provider with the session user's own delegated token. */
+export const IDENTITY_ADO_FETCH_DELEGATION = "ado-fetch-v1";
+
+/** Binding values that mark a tool as acting as the session user. A tool's description cannot claim this; only its binding. */
+const IDENTITY_USER_DELEGATIONS: ReadonlySet<string> = new Set([IDENTITY_ADO_FETCH_DELEGATION]);
+
+/** True when the tool's binding says it authenticates as the session user in a Run-as-me session. */
+export function identityToolActsAsSessionUser(tool: { name?: string; identityDelegation?: unknown } | null | undefined): boolean {
+    return typeof tool?.name === "string" && IDENTITY_OWNER_TOKEN_TOOLS.includes(tool.name)
+        && typeof tool.identityDelegation === "string" && IDENTITY_USER_DELEGATIONS.has(tool.identityDelegation);
+}
+
+const CLUSTER_IDENTITY_WORDING = /\b(?:workload|managed|cluster)[\s-]+identit(?:y|ies)(?:'s)?/i;
+const IDENTITY_TOOL_ACTS_AS_USER_LEAD = "In this Run-as-me session this tool acts as the signed-in user, after the user approves.";
+const AS_CLUSTER_IDENTITY = /\b(?:the\s+)?(?:[A-Z][\w-]*\s+)?(?:workload|managed|cluster)[\s-]+identit(?:y|ies)(?:'s)?/;
+
+/**
+ * A tool's description as declared in a Run-as-me session. A tool whose binding acts as the session user names
+ * the signed-in user in place of the identity it names in a regular session; any other sentence that names a
+ * cluster, managed or workload identity is dropped. A regular session never calls this.
+ */
+export function identitySessionToolDescription(tool: { name?: string; description?: unknown; identityDelegation?: unknown }): string {
+    const text = typeof tool?.description === "string" ? tool.description : "";
+    const actsAsUser = identityToolActsAsSessionUser(tool);
+    if (!CLUSTER_IDENTITY_WORDING.test(text)) return text;
+    let named = false;
+    const lines = text.split("\n").map((line) => (line.match(/[^.!?]*[.!?]*\s*/g) ?? []).filter(Boolean).map((sentence) => {
+        if (!CLUSTER_IDENTITY_WORDING.test(sentence)) return sentence;
+        if (actsAsUser && !named) {
+            // The first sentence that names an identity keeps its meaning, now as the signed-in user.
+            const rewritten = sentence.replace(AS_CLUSTER_IDENTITY, "the signed-in user");
+            if (!CLUSTER_IDENTITY_WORDING.test(rewritten)) {
+                named = true;
+                return rewritten;
+            }
+        }
+        return "";
+    }).join("").trimEnd());
+    const body = lines.filter((line, i) => line.length > 0 || (i > 0 && lines[i - 1].length > 0)).join("\n").trim();
+    if (!actsAsUser || named) return body;
+    return [IDENTITY_TOOL_ACTS_AS_USER_LEAD, body].filter(Boolean).join(" ");
+}
+
+/** The declarations a Run-as-me session sends to the model: descriptions per identitySessionToolDescription. */
+export function identitySessionToolDeclarations<T extends { name: string; description?: unknown }>(tools: readonly T[]): T[] {
+    return tools.map((tool) => {
+        const description = identitySessionToolDescription(tool as any);
+        return description === tool.description ? tool : { ...tool, description };
+    });
+}
+
+function principalText(value: unknown): string | null {
+    if (typeof value !== "string") return null;
+    const text = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/[#`<>]/g, "").replace(/\s+/g, " ").trim();
+    if (!text) return null;
+    return text.length > 120 ? `${text.slice(0, 117)}...` : text;
+}
+
+/**
+ * The one platform notice in every Run-as-me session (root and child). Auth only: it says who tools that
+ * authenticate act as. It holds no guidance about tool inputs and names no provider; each tool documents
+ * its own inputs.
+ */
+export function identitySessionActsAsNotice(principal: IdentitySessionPrincipal | null | undefined): string {
+    const name = principalText(principal?.displayName);
+    const email = principalText(principal?.email);
+    const who = name && email && name !== email ? `${name} (${email})` : name ?? email ?? "the signed-in user";
+    return `## Who this session acts as
+
+This is a Run-as-me session for ${who}. Tools that authenticate act as ${who}, only after the user approves each request in the portal, and never as the cluster, a managed identity or a workload identity. If a tool description says otherwise, this notice applies. If the user does not approve, the call fails: say so, and offer to ask again.`;
+}
+
+/** A Run-as-me session's base instructions: the sections for absent tools removed, one plain note in their place, and who the session acts as. */
+export function identitySessionBasePrompt(text: string, principal?: IdentitySessionPrincipal | null): string {
     const kept: string[] = [];
     let skipping = false;
     for (const line of text.split("\n")) {
@@ -315,7 +393,7 @@ export function identitySessionBasePrompt(text: string): string {
         else if (/^# /.test(line)) skipping = false;
         if (!skipping) kept.push(line);
     }
-    return `${kept.join("\n").trimEnd()}\n\n${IDENTITY_SESSION_UNAVAILABLE_NOTE}`;
+    return `${kept.join("\n").trimEnd()}\n\n${IDENTITY_SESSION_UNAVAILABLE_NOTE}\n\n${identitySessionActsAsNotice(principal)}`;
 }
 
 export function isIdentitySessionToolAllowed(toolName: string | null | undefined): boolean {

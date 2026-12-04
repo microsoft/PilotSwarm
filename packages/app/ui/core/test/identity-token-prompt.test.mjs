@@ -180,7 +180,7 @@ test("TP-10 a sub-agent's request shown in the root view opens one prompt and is
     await settle();
     await controller.confirmModal();
     await settle();
-    assert.deepEqual(calls.submit.map((c) => [c.sessionId, c.requestId]), [["ida", "r-sub"]], "one answer, from the root view");
+    assert.deepEqual(calls.submit.map((c) => [c.sessionId, c.requestId]), [["idc", "r-sub"]], "one answer, for the asking sub-agent");
     assert.equal(modalOf(store), null, "the child's copy does not prompt again");
 });
 
@@ -202,17 +202,18 @@ test("TP-09 Provider and portal error text never reaches the status line; only f
     assert.equal(signInText, "Sign-in failed. The tool call was denied.");
     assert.deepEqual(signIn.calls.deny.map((d) => d.requestId), ["r-1"], "positive control: the failure path ran");
 
-    for (const [error, shown] of [
-        [Object.assign(new Error(`upstream said ${PROVIDER}`), { code: "IDENTITY_TOKEN_INVALID" }), "Token handoff refused: IDENTITY_TOKEN_INVALID"],
-        [Object.assign(new Error(PROVIDER), { code: "AADSTS65001" }), "Token handoff refused: INTERNAL_ERROR"],
-        [new Error(PROVIDER), "Token handoff refused: INTERNAL_ERROR"],
+    // A refused token is retried once with a fresh pop-up sign-in, so INVALID submits twice.
+    for (const [error, shown, submits] of [
+        [Object.assign(new Error(`upstream said ${PROVIDER}`), { code: "IDENTITY_TOKEN_INVALID" }), "Token handoff refused: IDENTITY_TOKEN_INVALID", 2],
+        [Object.assign(new Error(PROVIDER), { code: "AADSTS65001" }), "Token handoff refused: INTERNAL_ERROR", 1],
+        [new Error(PROVIDER), "Token handoff refused: INTERNAL_ERROR", 1],
     ]) {
         const { controller, store, calls } = makeController({ submit: () => { throw error; } });
         controller.mergeSessionEvent("idc", approvalEvent());
         await settle();
         await controller.confirmModal();
         await settle();
-        assert.equal(calls.submit.length, 1, "positive control: the submit failed");
+        assert.equal(calls.submit.length, submits, "positive control: the submit failed");
         const state = JSON.stringify(store.getState(), (k, v) => (v instanceof Map ? [...v.entries()] : v));
         assert.equal(String(store.getState().ui.statusText ?? ""), shown);
         for (const needle of ["AADSTS65001", "consent_required", "provider-leak", "upstream said", CANARY]) {
@@ -420,7 +421,7 @@ test("TP-20 a shown request that expires unanswered closes with a plain fail-clo
     await controller.refreshIdentityTokenRequests();
     await settle();
     assert.equal(store.getState().ui.statusText,
-        "A sign-in request expired before you answered. The call did not run and nothing was sent. The session is waiting on your approval: open it and click \"Retry and ask me\", or send it any message.");
+        "Expired — the agent will ask again. The sign-in request expired before you answered, so the call did not run and nothing was sent. Open the session and click \"Retry and ask me\", or send it any message.");
     assert.equal(modalOf(store)?.requestId, "q-2", "the next request is shown");
     assert.deepEqual(calls.deny, [], "an expired request is not answered");
     assert.deepEqual(calls.submit, []);
@@ -459,7 +460,7 @@ test("TP-25 a stale Allow click (the shown request expired) starts no sign-in an
     assert.deepEqual(calls.acquire, [], "no Entra sign-in for an expired request");
     assert.deepEqual(calls.submit, []);
     assert.deepEqual(calls.deny, []);
-    assert.equal(store.getState().ui.statusText, "A sign-in request expired before you answered. The call did not run and nothing was sent. The session is waiting on your approval: open it and click \"Retry and ask me\", or send it any message.");
+    assert.equal(store.getState().ui.statusText, "Expired — the agent will ask again. The sign-in request expired before you answered, so the call did not run and nothing was sent. Open the session and click \"Retry and ask me\", or send it any message.");
     assert.equal(modalOf(store), null);
 });
 
@@ -554,4 +555,117 @@ test("TP-24 a late Allow of the expired request is never offered: only live requ
     assert.deepEqual(calls.acquire, []);
     assert.deepEqual(calls.submit, []);
     assert.deepEqual(calls.sent, [], "nothing wakes the session but the owner");
+});
+
+// Owner retest: Allow on a prompt led to no pop-up and no answer. The prompt answers for the asking session, closes
+// itself at its expiry, shows its own errors, and retries once in a pop-up when the portal rejects a silent token.
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("TP-28 a prompt raised from the parent's stream answers for the asking child, once, whichever stream it came from", async () => {
+    const { controller, store, calls } = makeController();
+    controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-ask", askingSessionId: "idc" }));
+    controller.mergeSessionEvent("idc", approvalEvent({ requestId: "r-ask", askingSessionId: "idc" }));
+    await settle();
+    assert.equal(modalOf(store)?.identityTokenQueue?.total, 1, "one prompt for the two copies");
+    await controller.confirmModal();
+    await settle();
+    assert.deepEqual(calls.submit.map((c) => [c.sessionId, c.requestId]), [["idc", "r-ask"]], "submitted for the asking child");
+
+    const deny = makeController();
+    deny.controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-ask", askingSessionId: "idc" }));
+    await settle();
+    deny.controller.closeModal();
+    await settle();
+    assert.deepEqual(deny.calls.deny.map((c) => [c.sessionId, c.requestId]), [["idc", "r-ask"]], "denied for the asking child");
+});
+
+test("TP-29 a shown prompt counts down and closes itself at its expiry with a clear expired message", async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+    const { controller, store, calls } = makeController({ pending: [queued({ expiresAt: NOW + 30_000 })] });
+    await controller.refreshIdentityTokenRequests();
+    await tick();
+    assert.equal(modalOf(store)?.requestId, "q-1");
+    assert.equal(selectConfirmModal(store.getState()).countdownText, "Expires in 0:30");
+    t.mock.timers.tick(12_000);
+    assert.equal(selectConfirmModal(store.getState()).countdownText, "Expires in 0:18");
+    t.mock.timers.tick(18_500);
+    await tick();
+    const modal = modalOf(store);
+    assert.notEqual(modal?.action, "identityTokenApproval", "the expired prompt is gone without any click");
+    assert.equal(modal?.alert, true, "an expired notice replaces it");
+    assert.match(String(modal?.message), /^Expired — the agent will ask again/);
+    assert.match(String(store.getState().ui.statusText), /^Expired — the agent will ask again/);
+    assert.deepEqual(calls.deny, [], "an expired request is not answered");
+    assert.deepEqual(calls.acquire, []);
+});
+
+test("TP-30 Allow whose silent token the portal rejects retries once in a pop-up; a second rejection stays in the prompt as an error", async () => {
+    let submits = 0;
+    const invalid = () => { submits += 1; throw Object.assign(new Error("scope"), { code: "IDENTITY_TOKEN_INVALID" }); };
+    const { controller, store, calls } = makeController({ submit: invalid });
+    controller.mergeSessionEvent("idc", approvalEvent());
+    await settle();
+    await controller.confirmModal();
+    await settle();
+    assert.deepEqual(calls.acquire, [{ scope: SCOPE, interactive: true }, { scope: SCOPE, interactive: true, forceRefresh: true }],
+        "one forced pop-up after the rejected silent token");
+    assert.equal(submits, 2);
+    const modal = modalOf(store);
+    assert.equal(modal?.action, "identityTokenApproval", "the prompt stays open");
+    const view = selectConfirmModal(store.getState());
+    assert.match(String(view.errorText), /IDENTITY_TOKEN_INVALID/);
+    assert.match(String(view.errorText), /pop-up/);
+    assert.deepEqual(calls.deny, [], "nothing is denied behind the owner's back");
+    noCanary(store);
+    // The owner clicks Allow again: a pop-up straight away, and success closes the prompt.
+    controller.transport.submitIdentityToken = async (sessionId, requestId, token, action) => { calls.submit.push({ sessionId, requestId, token, action }); return { ok: true }; };
+    await controller.confirmModal();
+    await settle();
+    assert.deepEqual(calls.acquire.at(-1), { scope: SCOPE, interactive: true, forceRefresh: true });
+    assert.equal(modalOf(store), null);
+    assert.equal(selectConfirmModal(store.getState()), null);
+});
+
+test("TP-31 a blocked pop-up keeps the prompt open with an error; a closed request shows a notice instead of a silent status line", async () => {
+    const blocked = makeController({ acquire: () => { throw Object.assign(new Error("popup blocked"), { errorCode: "popup_window_error" }); } });
+    blocked.controller.mergeSessionEvent("idc", approvalEvent());
+    await settle();
+    await blocked.controller.confirmModal();
+    await settle();
+    assert.equal(modalOf(blocked.store)?.action, "identityTokenApproval");
+    assert.match(String(selectConfirmModal(blocked.store.getState()).errorText), /pop-up was blocked or closed/);
+    assert.deepEqual(blocked.calls.deny, []);
+
+    const gone = makeController({ submit: () => { throw Object.assign(new Error("x"), { code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND" }); } });
+    gone.controller.mergeSessionEvent("idc", approvalEvent());
+    await settle();
+    await gone.controller.confirmModal();
+    await settle();
+    const notice = modalOf(gone.store);
+    assert.equal(notice?.alert, true);
+    assert.match(String(notice.message), /IDENTITY_TOKEN_REQUEST_NOT_FOUND/);
+    assert.equal(gone.calls.submit.length, 1, "a closed request is not retried");
+});
+
+test("TP-32 Retry and ask me re-raises a live prompt that the owner can complete", async () => {
+    let pending = [];
+    let waiting = [waitingRow()];
+    const { controller, store, calls } = makeController({ pending: () => pending, waiting: () => waiting });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    store.dispatch({ type: "sessions/selected", sessionId: "ida" });
+    const bar = selectIdentityWaitingBar(store.getState());
+    assert.equal(bar?.sessionId, "idc");
+    await controller.wakeIdentityWaitingSession(bar.sessionId);
+    // The woken child asks again: the server clears the flag and lists the new request.
+    waiting = [];
+    pending = [queued({ requestId: "r-new", sessionId: "idc", sessionShortId: "idc", rootSessionId: "ida", expiresAt: Date.now() + 120_000 })];
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store)?.requestId, "r-new", "a live prompt is shown");
+    await controller.confirmModal();
+    await settle();
+    assert.deepEqual(calls.submit.map((c) => [c.sessionId, c.requestId]), [["idc", "r-new"]]);
+    assert.equal(modalOf(store), null);
+    assert.equal(selectIdentityWaitingBar(store.getState()), null);
 });

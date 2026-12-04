@@ -911,6 +911,8 @@ export interface ManagedSessionConfig extends SerializableSessionConfig {
     nativeSubagents?: "off" | "sync";
     /** Runtime-only: an identity session, whose turn handlers are cut to the identity tool allowlist. */
     identityRestricted?: boolean;
+    /** Runtime-only: the signed-in user a Run-as-me session acts as (display name and UPN only), for its session notice. */
+    identityPrincipal?: { displayName?: string | null; email?: string | null };
     /** Runtime-only exact native child capability map. */
     nativeTaskAccess?: import("./native-task-policy.js").NativeTaskAccess;
     /** Memory-only owner policy; never serialize or reconfigure cleanup mid-turn. */
