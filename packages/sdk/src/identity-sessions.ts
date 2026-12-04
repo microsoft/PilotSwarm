@@ -410,7 +410,8 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
                 return { ...tool, handler: delegate(tool.handler, opts?.durableSessionId) };
             }
             const refusal = identityToolRefusal(IDENTITY_SESSION_DENIED,
-                `Tool ${name} cannot act as you on this worker: user tokens are not configured, and a Run-as-me session never uses the cluster identity.`);
+                `Tool ${name} cannot act as you on this worker: user tokens are not configured, and a Run-as-me session never uses the cluster identity. `
+                + "Next: ask an administrator to turn on user tokens, or use a regular session.");
             return { ...tool, handler: async () => ({ ...refusal }) };
         }
         if (isIdentitySessionToolAllowed(tool?.name)) return tool;

@@ -47,6 +47,29 @@ const BROKER_CODES: ReadonlySet<string> = new Set([
     IDENTITY_ADO_ORGANIZATION_INVALID,
 ]);
 
+const NEXT_ALLOW = "open this session in the portal, click Allow when the request appears, then ask again.";
+const NEXT_RETRY = "wait a minute, then ask again.";
+/** Asking an administrator is the only way forward when this worker has no user tokens. */
+export const IDENTITY_NEXT_ENABLE_TOKENS = "Next: ask an administrator to turn on user tokens, or use a regular session.";
+
+/** One plain next step for the user, per refusal code. */
+export function identityTokenNextStep(code: string): string {
+    switch (code) {
+        case IDENTITY_TOKEN_APPROVAL_TIMEOUT: return `Next: ${NEXT_ALLOW}`;
+        case IDENTITY_TOKEN_APPROVAL_DENIED: return "Next: ask again and click Allow if you want to continue.";
+        case IDENTITY_SIGNIN_EXPIRED: return "Next: sign in to the portal again, then ask again.";
+        case IDENTITY_TOKEN_REVOKED: return "Next: ask again and click Allow to give this session access again.";
+        case IDENTITY_TOKEN_LIVE_DISABLED:
+        case IDENTITY_TOKEN_PROFILE_UNCONFIGURED:
+        case IDENTITY_TOKEN_PROFILE_MISMATCH:
+        case IDENTITY_TOKEN_KEY_PROVIDER_MISSING:
+        case IDENTITY_TOKEN_KEY_PROVIDER_REFUSED:
+        case IDENTITY_ADO_ORGANIZATION_INVALID:
+            return IDENTITY_NEXT_ENABLE_TOKENS;
+        default: return `Next: ${NEXT_RETRY}`;
+    }
+}
+
 /** The approval text the owner sees the first time (fixed: no tool argument reaches the prompt). */
 export const IDENTITY_ADO_ACTION = "Read Azure DevOps as you (ado_rest GET)";
 
@@ -165,7 +188,7 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
         // The complete token configuration is checked again at every call, before the broker opens anything.
         try { identityTokenConfigFromEnv(env); } catch (err: any) {
             const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_KEY_PROVIDER_REFUSED;
-            throw new IdentityAdoError(code, "User tokens are not configured on this worker; nothing was sent.");
+            throw new IdentityAdoError(code, `User tokens are not configured on this worker; nothing was sent. ${IDENTITY_NEXT_ENABLE_TOKENS}`);
         }
         let token: string | IdentitySecret;
         let expiresAt: number | undefined;
@@ -180,10 +203,11 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
             }));
         } catch (err: any) {
             const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE;
-            throw new IdentityAdoError(code, "Your Azure DevOps token is not available, and a Run-as-me session never uses the cluster identity; nothing was sent.");
+            throw new IdentityAdoError(code,
+                `Your Azure DevOps token is not available, and a Run-as-me session never uses the cluster identity; nothing was sent. ${identityTokenNextStep(code)}`);
         }
         if (typeof expiresAt !== "number" || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-            throw new IdentityAdoError(IDENTITY_SIGNIN_EXPIRED, "Your Azure DevOps token has expired; nothing was sent.");
+            throw new IdentityAdoError(IDENTITY_SIGNIN_EXPIRED, `Your Azure DevOps token has expired; nothing was sent. ${identityTokenNextStep(IDENTITY_SIGNIN_EXPIRED)}`);
         }
         const headers = new Headers(init.headers as any);
         for (const name of ["authorization", "cookie", "proxy-authorization", "x-tfs-fedauthredirect"]) headers.delete(name);
