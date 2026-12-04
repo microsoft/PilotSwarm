@@ -10,6 +10,7 @@
  * revision without the fix fails on the hang itself.
  */
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useSuiteEnv } from "../helpers/local-env.js";
 import { createCatalog } from "../helpers/cms-helpers.js";
@@ -253,6 +254,41 @@ describe("issue 329: a dead Copilot runtime is not reused", () => {
                 await mgmt.stop();
                 await catalog.close();
             }
+        });
+    });
+
+    it("issue 441 (Linux): copilotRuntimeOomScoreAdj scores each runtime the worker starts, not the worker, and the exit log names it", { timeout: TIMEOUT, skip: process.platform !== "linux" }, async (ctx) => {
+        const score = (pid) => Number(readFileSync(`/proc/${pid}/oom_score_adj`, "utf8").trim());
+        const own = score("self");
+        if (own >= 1000) ctx.skip(`this process already has oom_score_adj ${own}, so no runtime can be scored above it`);
+        // Raising a score needs no privilege, and 1000 is above this process's own score.
+        const target = 1000;
+        const warnings = [];
+        const warn = console.warn;
+        vi.spyOn(console, "warn").mockImplementation((...args) => { warnings.push(args.map(String).join(" ")); warn(...args); });
+        const respond = async (_body, position) => ({ content: `answered ${position.lastUserText.match(/RTL-[A-Z0-9]+/)?.[0] ?? "?"}` });
+
+        await withScriptedModel(getEnv(), { respond, worker: { copilotRuntimeOomScoreAdj: target } }, async ({ client, qualifiedModel }) => {
+            const before = copilotRuntimeChildPids();
+            const session = await client.createSession({ sessionId: randomUUID(), model: qualifiedModel });
+            expect(await session.sendAndWait("RTL-OOM1 first turn", WAIT)).toBe("answered RTL-OOM1");
+            const [first, ...extra] = runtimesSince(before);
+            expect(extra).toEqual([]);
+            expect(score(first)).toBe(target);
+            expect(score("self")).toBe(own);
+
+            process.kill(first, "SIGKILL");
+            const exitLog = await until(() => warnings.find((line) => line.includes("Copilot runtime exited") && line.includes(`pid ${first}`)),
+                SETTLE_BUDGET_MS, `the worker did not log the runtime's exit within ${SETTLE_BUDGET_MS}ms of the kill`);
+            expect(exitLog).toMatch(new RegExp(`signal SIGKILL, oom_score_adj ${target}\\)`));
+
+            expect(await within(session.sendAndWait("RTL-OOM2 second turn", WAIT), WAIT + 5_000,
+                "the turn after the kill did not answer")).toBe("answered RTL-OOM2");
+            const [second, ...more] = runtimesSince(before);
+            expect(more).toEqual([]);
+            expect(second).not.toBe(first);
+            expect(score(second)).toBe(target);
+            expect(score("self")).toBe(own);
         });
     });
 });

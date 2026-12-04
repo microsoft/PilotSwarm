@@ -22,6 +22,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import diagnosticsChannel from "node:diagnostics_channel";
 import type { ChildProcess } from "node:child_process";
+import { errorMessage, RuntimeOomScoreSetter } from "./oom-score.js";
 
 /** Every message of a turn that ended because its runtime exited starts its explanation with this. */
 export const COPILOT_RUNTIME_EXIT_MARKER = "Copilot runtime exited";
@@ -56,6 +57,15 @@ export interface CopilotRuntimeExit {
     requested: boolean;
     /** The runtime exited before its client's start settled. */
     duringStartup: boolean;
+    /** The oom_score_adj the monitor gave this runtime (issue 441); absent when it set none. */
+    oomScoreAdj?: number;
+}
+
+export interface CopilotRuntimeMonitorOptions {
+    /** The oom_score_adj to give each runtime when it is bound (issue 441), read at each bind; undefined sets none. */
+    runtimeOomScoreAdj?: () => number | undefined;
+    /** Writes the score and returns whether it took (a RuntimeOomScoreSetter per monitor); tests replace it. */
+    setOomScoreAdj?: (pid: number | undefined, value: number) => boolean;
 }
 
 export interface CopilotRuntimeWatch {
@@ -87,6 +97,7 @@ interface RuntimeState {
 interface ChildState {
     exit: CopilotRuntimeExit | null;
     listeners: Set<(exit: CopilotRuntimeExit) => void>;
+    oomScoreAdj?: number;
 }
 
 interface SpawnClaim {
@@ -124,10 +135,12 @@ function subscribeOnce(): void {
 export class CopilotRuntimeMonitor {
     private readonly states = new WeakMap<object, RuntimeState>();
     private readonly children = new WeakMap<ChildProcess, ChildState>();
+    private oomScoreSetter: RuntimeOomScoreSetter | undefined;
 
     constructor(
         private readonly onUnexpectedExit: (client: object, exit: CopilotRuntimeExit) => void,
         private readonly onUnclaimed?: (client: object) => void,
+        private readonly options: CopilotRuntimeMonitorOptions = {},
     ) {}
 
     /**
@@ -227,6 +240,11 @@ export class CopilotRuntimeMonitor {
         }
     }
 
+    /**
+     * Bind a runtime spawn to its client. It runs a microtask after the spawn, before the client's start resolves. A
+     * process the runtime starts inherits the score only if it starts after the write; the runtime starts tools only
+     * for a turn, after that start resolves.
+     */
     private bind(client: object, state: RuntimeState, child: ChildProcess): void {
         const childState: ChildState = { exit: null, listeners: new Set() };
         this.children.set(child, childState);
@@ -238,6 +256,7 @@ export class CopilotRuntimeMonitor {
                 signal: signal ?? null,
                 requested: state.stopping,
                 duringStartup: state.startedChild !== child,
+                ...(childState.oomScoreAdj !== undefined ? { oomScoreAdj: childState.oomScoreAdj } : {}),
             };
             childState.exit = exit;
             for (const listener of [...childState.listeners]) {
@@ -251,6 +270,21 @@ export class CopilotRuntimeMonitor {
             }
             try { this.onUnexpectedExit(client, exit); } catch {}
         });
+        this.scoreRuntime(child, childState);
+    }
+
+    /** Give the runtime the configured oom_score_adj (issue 441). Its exit listener is already attached. */
+    private scoreRuntime(child: ChildProcess, childState: ChildState): void {
+        try {
+            const value = this.options.runtimeOomScoreAdj?.();
+            if (value === undefined) return;
+            const set = this.options.setOomScoreAdj
+                ?? ((pid: number | undefined, score: number) => (this.oomScoreSetter ??= new RuntimeOomScoreSetter()).set(pid, score));
+            if (set(child.pid, value)) childState.oomScoreAdj = value;
+        } catch (error: unknown) {
+            console.warn(`[SessionManager] did not set oom_score_adj on Copilot runtime pid ${child.pid ?? "unknown"} `
+                + `(${errorMessage(error)}); it keeps its current score.`);
+        }
     }
 }
 

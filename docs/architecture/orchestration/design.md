@@ -469,7 +469,8 @@ or SDK change broke the binding), the worker warns once and counts it as
 `pilotswarm.copilot_runtime.exits{outcome="unclaimed"}`: that client runs
 unwatched, as before #329. `runtime-loss.test.js` kills a runtime found by its
 process tree, not through the monitor, so it catches such a break. An exit
-after startup is logged with its pid, exit code, signal and the warm sessions
+after startup is logged with its pid, exit code, signal, the `oom_score_adj`
+the worker gave it (if `copilotRuntimeOomScoreAdj` is set) and the warm sessions
 on that runtime, and counted on `pilotswarm.copilot_runtime.exits`. An exit
 heard while the SDK is starting the same client is decided when the start
 settles: the SDK's own restart stops the previous runtime first.
