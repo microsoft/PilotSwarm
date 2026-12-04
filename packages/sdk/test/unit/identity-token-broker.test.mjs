@@ -38,7 +38,12 @@ function memoryStore() {
     return {
         cache, requests, handoffs, generations, served,
         async getCache(root, resource, owner) {
-            return cache.get(k(root, resource, owner.provider, owner.subject)) ?? null;
+            const row = cache.get(k(root, resource, owner.provider, owner.subject));
+            if (!row || row.generation !== gen(root) || row.ownerGeneration !== ownerGeneration) return null;
+            return { ...row };
+        },
+        async isCurrent({ rootSessionId, generation, ownerGeneration: og }) {
+            return generation === gen(rootSessionId) && og === ownerGeneration;
         },
         async markCacheServed(root, resource, owner) {
             served.push(k(root, resource, owner.provider, owner.subject));
@@ -46,7 +51,8 @@ function memoryStore() {
         async putCache(row) {
             if (row.generation !== undefined && row.generation !== gen(row.rootSessionId)) return false;
             if (row.ownerGeneration !== undefined && row.ownerGeneration !== ownerGeneration) return false;
-            cache.set(k(row.rootSessionId, row.resource, row.owner.provider, row.owner.subject), { envelope: row.envelope, expiresAt: row.expiresAt });
+            cache.set(k(row.rootSessionId, row.resource, row.owner.provider, row.owner.subject),
+                { envelope: row.envelope, expiresAt: row.expiresAt, generation: gen(row.rootSessionId), ownerGeneration });
             return true;
         },
         async revokeCache(root, resource, owner) {
@@ -300,55 +306,88 @@ test("no token reaches logs or events on any path", async () => {
     assert.equal(seen.join("\n").includes(CANARY), false, "no canary in console output");
 });
 
-// Security F1 (owner decision): the approval event and the request row carry the tool call as a route
-// template only. No prompt text, no session title, no query, body or header, and user path values become placeholders.
+// Security F1 (owner decisions): the approval event and the request row carry a provider-generic tool call only:
+// tool name, provider display name from the fixed registry, a target the provider derived from validated values,
+// and the masked call (method and route template). No prompt text, title, query, body, header or tool argument.
+const ORG_ENV = () => ({ ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: "contoso" });
+
 test("F1 the approval event and request row carry no prompt text and no session title", async () => {
-    const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
+    const ctx = await setup({ options: { approvalTimeoutMs: 3_000, env: ORG_ENV() } });
     const req = {
         ...REQ,
         sessionId: "child-1",
         call: {
-            toolName: "ado_rest", httpMethod: "get", httpPath: "/org/_apis/connectionData?token=leak#frag",
-            resourceOrganization: "org", authorization: `Bearer ${CANARY}`, body: CANARY,
+            toolName: "ado_rest", httpMethod: "get", httpPath: "/contoso/_apis/connectionData?token=leak#frag",
+            authorization: `Bearer ${CANARY}`, body: CANARY,
             promptExcerpt: "Please list my work items", askingSessionTitle: "Work item helper", parentSessionTitle: "Owner root",
         },
     };
     await assert.rejects(() => ctx.broker.getToken(req), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
     const [event] = ctx.events;
     assert.deepEqual(Object.keys(event.data).sort(), [
-        "action", "agent", "askingSessionId", "expiresAt", "httpMethod", "httpRoute", "kind", "requestId", "resource",
-        "resourceOrganization", "rootSessionId", "scope", "toolName",
+        "action", "agent", "askingSessionId", "expiresAt", "kind", "maskedCall", "provider", "requestId", "resource",
+        "rootSessionId", "scope", "target", "toolName",
     ]);
-    assert.equal(event.data.httpRoute, "/{organization}/_apis/connectionData");
-    assert.equal(event.data.httpMethod, "GET");
+    const expected = { toolName: "ado_rest", provider: "Azure DevOps", target: "contoso", maskedCall: "GET /{organization}/_apis/connectionData" };
+    for (const [key, value] of Object.entries(expected)) assert.equal(event.data[key], value, key);
     const [row] = [...ctx.store.requests.values()];
-    assert.deepEqual(row.context, { toolName: "ado_rest", httpMethod: "GET", httpRoute: "/{organization}/_apis/connectionData", resourceOrganization: "org" });
+    assert.deepEqual(row.context, expected);
     const dump = JSON.stringify([ctx.allEvents, [...ctx.store.requests.values()]]);
-    for (const needle of [CANARY, "leak", "authorization", "Please list", "Work item helper", "Owner root", "promptExcerpt", "Title"]) {
+    for (const needle of [CANARY, "leak", "authorization", "Please list", "Work item helper", "Owner root", "promptExcerpt", "Title", "httpRoute", "httpPath"]) {
         assert.equal(dump.includes(needle), false, `persisted ${needle}`);
     }
 });
 
-test("F1 user path values become placeholders; only fixed API words, the organization and a plain project name are kept", async () => {
+test("F1 user path values become placeholders; only fixed API words are kept, never the organization or project from the path", async () => {
     const { identityTokenRouteTemplate } = await loadBroker();
     const cases = [
-        ["/org/Fabrikam%20Web/_apis/wit/workitems/123", { route: "/{organization}/{project}/_apis/wit/workitems/{id}", organization: "org", project: "Fabrikam Web" }],
-        ["/org/proj/_apis/wit/wiql", { route: "/{organization}/{project}/_apis/wit/wiql", organization: "org", project: "proj" }],
-        ["/org/proj/team-a/_apis/work/teamsettings/iterations", { route: "/{organization}/{project}/{team}/_apis/work/teamsettings/iterations", organization: "org", project: "proj" }],
-        ["/org/proj/_apis/git/repositories/secret-repo/items", { route: "/{organization}/{project}/_apis/git/repositories/{value}/items", organization: "org", project: "proj" }],
-        ["/org/_apis/git/repositories/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/pullrequests/42/threads", { route: "/{organization}/_apis/git/repositories/{id}/pullrequests/{id}/threads", organization: "org" }],
-        ["/org/_apis/wit/queries/My%20Queries/Ship%20it%20%E2%80%AE", { route: "/{organization}/_apis/wit/queries/{value}/{value}", organization: "org" }],
-        ["/org/Proj%E2%80%AEevil/_apis/projects", { route: "/{organization}/{project}/_apis/projects", organization: "org" }],
-        ["/org/proj/notapi/stuff", { route: "/{organization}/{project}/{team}/{value}", organization: "org", project: "proj" }],
+        ["/org/Fabrikam%20Web/_apis/wit/workitems/123", "/{organization}/{project}/_apis/wit/workitems/{id}"],
+        ["/org/proj/_apis/wit/wiql", "/{organization}/{project}/_apis/wit/wiql"],
+        ["/org/proj/team-a/_apis/work/teamsettings/iterations", "/{organization}/{project}/{team}/_apis/work/teamsettings/iterations"],
+        ["/org/proj/_apis/git/repositories/secret-repo/items", "/{organization}/{project}/_apis/git/repositories/{value}/items"],
+        ["/org/_apis/git/repositories/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/pullrequests/42/threads", "/{organization}/_apis/git/repositories/{id}/pullrequests/{id}/threads"],
+        ["/org/_apis/wit/queries/My%20Queries/Ship%20it%20%E2%80%AE", "/{organization}/_apis/wit/queries/{value}/{value}"],
+        ["/org/Proj%E2%80%AEevil/_apis/projects", "/{organization}/{project}/_apis/projects"],
+        ["/org/proj/notapi/stuff", "/{organization}/{project}/{team}/{value}"],
     ];
-    for (const [path, expected] of cases) {
-        assert.deepEqual(identityTokenRouteTemplate(path), expected, path);
+    for (const [path, route] of cases) {
+        assert.deepEqual(identityTokenRouteTemplate(path), { route }, path);
     }
-    const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
-    await assert.rejects(() => ctx.broker.getToken({ ...REQ, call: { toolName: "ado_rest", httpMethod: "POST", httpPath: "/org/Secret%20Project/_apis/wit/workitems/987654", resourceOrganization: "org" } }));
-    assert.equal(ctx.events[0].data.httpRoute, "/{organization}/{project}/_apis/wit/workitems/{id}");
-    assert.equal(ctx.events[0].data.resourceProject, "Secret Project");
-    assert.equal(JSON.stringify(ctx.allEvents).includes("987654"), false, "the work item number is not persisted");
+});
+
+test("F1 the target comes only from the provider's validated values: the configured organization, never a project or a tool argument", async () => {
+    const { identityTokenCallContext, IDENTITY_TOKEN_PROVIDERS } = await loadBroker();
+    assert.deepEqual(Object.keys(IDENTITY_TOKEN_PROVIDERS).sort(), ["ado", "kusto"]);
+    const env = ORG_ENV();
+    const call = (httpPath, extra = {}) => ({ toolName: "ado_rest", httpMethod: "GET", httpPath, ...extra });
+    assert.deepEqual(identityTokenCallContext("ado", call("/contoso/Fabrikam/_apis/wit/wiql"), env),
+        { provider: "Azure DevOps", toolName: "ado_rest", target: "contoso", maskedCall: "GET /{organization}/{project}/_apis/wit/wiql" });
+    // A path under another organization, an unconfigured organization or a free-form argument gives no target.
+    assert.equal("target" in identityTokenCallContext("ado", call("/other/_apis/projects"), env), false);
+    assert.equal("target" in identityTokenCallContext("ado", call("/contoso/_apis/projects"), { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: "" }), false);
+    assert.equal("target" in identityTokenCallContext("ado", call("/x/_apis/projects", { target: "contoso", resourceOrganization: "contoso" }), env), false);
+    // Kusto has no allowlist yet: provider name only. An unknown resource has no provider.
+    assert.deepEqual(identityTokenCallContext("kusto", { toolName: "kusto_query" }, env), { provider: "Kusto", toolName: "kusto_query" });
+    assert.deepEqual(identityTokenCallContext("__proto__", { toolName: "x" }, env), { toolName: "x" });
+});
+
+test("F1 regression: a credential-like string in tool args never reaches the stored request context or the approval events", async () => {
+    const SECRET = "pat token abc123SECRETxyz";
+    const ctx = await setup({ options: { approvalTimeoutMs: 3_000, env: ORG_ENV() } });
+    await assert.rejects(() => ctx.broker.getToken({ ...REQ, sessionId: "child-1", call: {
+        toolName: "ado_rest", httpMethod: "POST",
+        httpPath: `/contoso/${encodeURIComponent(SECRET)}/_apis/wit/workitems/987654?q=${encodeURIComponent(SECRET)}`,
+        project: SECRET, resourceProject: SECRET, resourceOrganization: SECRET, target: SECRET, provider: SECRET,
+        maskedCall: SECRET, args: { query: SECRET }, body: SECRET,
+    } }));
+    const data = ctx.events[0].data;
+    assert.equal(data.maskedCall, "POST /{organization}/{project}/_apis/wit/workitems/{id}");
+    assert.equal(data.target, "contoso", "only the validated organization");
+    assert.equal(data.provider, "Azure DevOps");
+    const dump = JSON.stringify([ctx.allEvents, [...ctx.store.requests.values()]]);
+    for (const needle of ["SECRET", "abc123", "pat token", "pat%20token", "987654", "resourceProject", "project\"", "resourceOrganization"]) {
+        assert.equal(dump.includes(needle), false, `persisted ${needle}`);
+    }
 });
 
 
@@ -363,6 +402,45 @@ test("F2 a handoff created before the owner's revoke is refused; nothing is cach
     });
     await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_REVOKED" && !String(err.message).includes(CANARY));
     assert.equal(ctx.store.cache.size, 0);
+});
+
+const REVOKED = (err) => err?.code === "IDENTITY_TOKEN_REVOKED" && !String(err.message).includes(CANARY);
+
+test("F2 race regression: a warm cache read before a revoke whose decrypt finishes after it is refused at the dispatch boundary", async () => {
+    for (const revoke of [(c) => c.store.bump(TREE), (c) => c.store.markOwnerRevoked()]) {
+        const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
+        await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", CANARY), expiresAt: ctx.now() + 3_600_000 });
+        const live = await ctx.broker.getToken(REQ);
+        await ctx.broker.assertCurrent(live.lease);
+        const read = ctx.store.getCache;
+        // The row is read under the old generation; the revoke commits while the token is being decrypted.
+        ctx.store.getCache = async (...args) => { const row = await read(...args); revoke(ctx); return row; };
+        const raced = await ctx.broker.getToken(REQ);
+        await assert.rejects(() => ctx.broker.assertCurrent(raced.lease), REVOKED);
+        await assert.rejects(() => ctx.broker.assertCurrent(live.lease), REVOKED, "an earlier lease is refused too");
+    }
+});
+
+test("F2 race regression: a revoke after the handoff's last cache write is refused at the dispatch boundary", async () => {
+    let step = 0;
+    const ctx = await setup({
+        onSleep: async (c, clock) => { if (step++ === 0) await c.handOff(CANARY, clock + 60 * 60_000); },
+    });
+    const write = ctx.store.putCache;
+    ctx.store.putCache = async (row) => { const ok = await write(row); ctx.store.markOwnerRevoked(); return ok; };
+    const got = await ctx.broker.getToken(REQ);
+    await assert.rejects(() => ctx.broker.assertCurrent(got.lease), REVOKED);
+});
+
+test("F2 the dispatch check fails closed without a lease or when the store cannot answer", async () => {
+    const ctx = await setup({ options: { approvalTimeoutMs: 3_000 } });
+    for (const lease of [undefined, null, {}, { rootSessionId: TREE }]) {
+        await assert.rejects(() => ctx.broker.assertCurrent(lease), REVOKED);
+    }
+    await ctx.store.putCache({ rootSessionId: TREE, resource: "ado", owner: OWNER, envelope: await ctx.seal("cache", CANARY), expiresAt: ctx.now() + 3_600_000 });
+    const got = await ctx.broker.getToken(REQ);
+    ctx.store.isCurrent = async () => { throw new Error("db down"); };
+    await assert.rejects(() => ctx.broker.assertCurrent(got.lease), (err) => typeof err?.code === "string" && err.code !== "" && !String(err.message).includes("db down"));
 });
 
 test("F2 last served is stamped only when a live cached token is served, never for an expired row", async () => {

@@ -77,7 +77,7 @@ const identityOf = (id) => {
         : { mode: "managed", provider: null, subject: null, rootSessionId: s.root };
 };
 
-function fixture({ requests = {}, cacheRows = [], pendingRows = [], auditFails = false } = {}) {
+function fixture({ requests = {}, cacheRows = [], pendingRows = [], auditFails = false, markFails = false } = {}) {
     const handoffs = [];
     const pendingLists = [];
     const lists = [];
@@ -119,6 +119,7 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], auditFails =
         },
         revokeIdentityTokens: async (input) => {
             ownerRevokes.push(input);
+            if (markFails) return { marked: false, rootSessionIds: [] };
             marked.add(`${input.owner.provider}/${input.owner.subject}`);
             swept = false;
             return { marked: true, rootSessionIds: input.rootSessionId ? [input.rootSessionId] : [] };
@@ -379,8 +380,8 @@ const PENDING_ROWS = [
         resource: "ado", action: "Read Azure DevOps as you (ado_rest POST)", agent: "helper", kind: "approval", expiresAt: NOW + 60_000,
         context: {
             askingSessionTitle: "Query helper", parentSessionId: "cron2", parentSessionTitle: "Hourly check", promptExcerpt: "List my bugs",
-            toolName: "ado_rest", httpMethod: "POST", httpPath: "/org/Secret/_apis/wit/wiql", httpRoute: "/{organization}/{project}/_apis/wit/wiql",
-            resourceOrganization: "org", resourceProject: "Secret",
+            toolName: "ado_rest", provider: "Azure DevOps", target: "org", maskedCall: "POST /{organization}/{project}/_apis/wit/wiql",
+            httpMethod: "POST", httpPath: "/org/Secret/_apis/wit/wiql", httpRoute: "/x", resourceOrganization: "org", resourceProject: "Secret",
         },
     },
     { owner: BOB, requestId: "q-bob", sessionId: "bobroot", rootSessionId: "bobroot", rootSessionTitle: "Bob", resource: "ado", action: "x", agent: "generic", kind: "approval", expiresAt: NOW + 60_000, context: {} },
@@ -396,12 +397,11 @@ test("PT-18 the owner's approval queue lists pending requests from any of their 
         requestId: "q-child", sessionId: "cron2-child", sessionShortId: "cron2-ch", rootSessionId: "cron2",
         resource: "ado", scope: ADO_SCOPE, action: "Read Azure DevOps as you (ado_rest POST)", agent: "helper", kind: "approval",
         expiresAtUtc: new Date(NOW + 60_000).toISOString(), expiresAt: NOW + 60_000,
-        toolName: "ado_rest", httpMethod: "POST", httpRoute: "/{organization}/{project}/_apis/wit/wiql",
-        resourceOrganization: "org", resourceProject: "Secret",
+        toolName: "ado_rest", provider: "Azure DevOps", target: "org", maskedCall: "POST /{organization}/{project}/_apis/wit/wiql",
     });
     assert.doesNotMatch(JSON.stringify(res), /envelope|bearer|"token"/i);
     // Titles are read live by the page; prompt text and raw paths are never served.
-    assert.doesNotMatch(JSON.stringify(res), /Title|promptExcerpt|Nightly digest|Hourly check|Query helper|List my bugs|httpPath|\/org\/Secret/);
+    assert.doesNotMatch(JSON.stringify(res), /Title|promptExcerpt|Nightly digest|Hourly check|Query helper|List my bugs|httpPath|\/org\/Secret|Secret|resourceProject|resourceOrganization|httpRoute|httpMethod/);
 });
 
 test("PT-19 the approval queue is owner-scoped and refused when identity sessions are off", async () => {
@@ -438,6 +438,24 @@ test("PT-22 a failed audit write is reported to the caller; the revoke itself st
     assert.equal(res.revoked, true);
     assert.equal(res.audit, "failed");
     assert.equal("auditEventId" in res, false);
+});
+
+test("PT-22b F2 Medium: a revoke the store did not mark is refused, with no success and no allow audit, and no sweep", async () => {
+    for (const [method, params] of [["revokeIdentityToken", { sessionId: "idc", resource: "ado" }], ["revokeIdentityToken", { sessionId: "idc" }], ["revokeAllIdentityTokens", {}]]) {
+        const { runtime, ownerRevokes, audits, sweeps } = fixture({ requests: REQ, cacheRows: CACHE_ROWS, markFails: true });
+        let err;
+        try { await runtime.call(method, params, as(ALICE)); } catch (e) { err = e; }
+        assert.ok(err, `${method} must not report success`);
+        assert.equal(err.code, "IDENTITY_TOKEN_REVOKE_NOT_MARKED", method);
+        assert.equal(err.status, 409, method);
+        assert.equal(ownerRevokes.length, 1, method);
+        const revokeAudits = audits.filter((a) => a.action === "identity_token_revoked");
+        assert.equal(revokeAudits.some((a) => a.decision === "allow"), false, `${method}: no allow audit`);
+        assert.equal(revokeAudits.length, 1, `${method}: the refusal is audited`);
+        assert.equal(revokeAudits[0].decision, "deny");
+        await new Promise((r) => setImmediate(r));
+        assert.equal(sweeps.length, 0, `${method}: nothing to sweep`);
+    }
 });
 
 test("PT-23 revoke status is an authenticated owner-scoped GET: revoking until the sweep finishes, then revoked", async () => {

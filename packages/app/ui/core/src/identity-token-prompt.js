@@ -10,8 +10,8 @@ export const IDENTITY_TOKEN_APPROVAL_WINDOW_MS = 2 * 60 * 1000;
 
 const APPROVAL_FIELDS = [
     "requestId", "resource", "scope", "action", "agent", "kind", "expiresAt", "askingSessionId", "rootSessionId",
-    // The tool call the prompt shows. Never a title or prompt text: the title is read live when the prompt renders.
-    "toolName", "httpMethod", "httpRoute", "resourceOrganization", "resourceProject",
+    // The tool call the prompt shows, provider-generic. Never a title or prompt text: the title is read live.
+    "toolName", "provider", "target", "maskedCall",
 ];
 
 /** The request fields the prompt shows about the tool call; copied from the sanitized event. */
@@ -65,18 +65,18 @@ export function identityTokenDisplayText(value, max) {
 
 /**
  * The prompt's detail rows, exactly three: the calling session's ID (it may be a sub-agent or a timer
- * session), that session's title, and the tool call as a route template. `title` is read live from the
- * session store when the prompt renders; requests and events never carry it. Each row is plain text.
+ * session), that session's title, and the tool call: tool, provider, the provider's validated target and the
+ * masked call (method and route template). `title` is read live from the session store when the prompt renders;
+ * requests and events never carry it. Each row is plain text.
  */
 export function identityTokenApprovalDetails(request, title = "") {
     const sessionId = identityTokenDisplayText(String(request?.askingSessionId || request?.sessionId || ""), 120);
-    const where = [request?.resourceOrganization, request?.resourceProject].map((part) => identityTokenDisplayText(part, 64)).filter(Boolean).join("/");
     const call = [
         identityTokenDisplayText(request?.toolName, 64),
-        identityTokenDisplayText(request?.httpMethod, 10),
-        where,
-        identityTokenDisplayText(request?.httpRoute, 200),
-    ].filter(Boolean).join(" ");
+        identityTokenDisplayText(request?.provider, 40),
+        identityTokenDisplayText(request?.target, 80),
+        identityTokenDisplayText(request?.maskedCall, 400),
+    ].filter(Boolean).join(" · ");
     return [
         { label: "Session ID", text: sessionId || "unknown", ...(sessionId ? { sessionId } : {}) },
         { label: "Session title", text: identityTokenDisplayText(title, SESSION_TITLE_LIMIT) || "(untitled)" },

@@ -37,11 +37,12 @@ export interface IdentityTokenRequestRow {
 }
 
 /**
- * The tool call an approval is for, as a route template. Never a token, a body, a header, a raw path, a session
+ * The tool call an approval is for: tool name, provider display name, the provider's validated target and the
+ * masked call (method and route template). Never a token, a body, a header, a raw path, a tool argument, a session
  * title or prompt text; a stored row with older fields has them dropped on read.
  */
 export const IDENTITY_TOKEN_REQUEST_CONTEXT_FIELDS = [
-    "toolName", "httpMethod", "httpRoute", "resourceOrganization", "resourceProject",
+    "toolName", "provider", "target", "maskedCall",
 ] as const;
 export type IdentityTokenRequestContext = Partial<Record<(typeof IDENTITY_TOKEN_REQUEST_CONTEXT_FIELDS)[number], string>>;
 const CONTEXT_VALUE_LIMIT = 500;
@@ -126,7 +127,12 @@ export interface IdentityTokenStore {
     takeHandoff(requestId: string, nowMs?: number): Promise<IdentityTokenHandoff | null>;
     putCache(input: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; envelope: IdentityTokenEnvelope; expiresAt: number; generation?: number; ownerGeneration?: number }): Promise<boolean>;
     /** The cached row, expired or not (the broker renews an expired one); null when a revoke refused it. Stamps "last served" only on a live row. */
-    getCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner, nowMs?: number): Promise<{ envelope: IdentityTokenEnvelope; expiresAt: number } | null>;
+    getCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner, nowMs?: number): Promise<{ envelope: IdentityTokenEnvelope; expiresAt: number; generation: number; ownerGeneration: number } | null>;
+    /**
+     * The dispatch check: true only when the tree and owner revoke generations still equal the ones a token was read
+     * under. One statement, two primary-key reads; no decrypt and no vault call.
+     */
+    isCurrent(lease: { rootSessionId: string; owner: IdentityTokenOwner; generation: number; ownerGeneration: number }): Promise<boolean>;
     /** Stamp "last served": the broker calls it only after it served the live cached token. */
     markCacheServed(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<void>;
     revokeCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<boolean>;
@@ -335,12 +341,26 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
                     SET last_used_at = CASE WHEN c.expires_at > now() THEN now() ELSE c.last_used_at END
                   WHERE c.root_session_id = $1 AND c.resource = $2 AND c.owner_provider = $3 AND c.owner_subject = $4
                     AND ${CURRENT(s, "c")}
-                  RETURNING c.envelope, ${MS("c.expires_at")} AS expires_ms`,
+                  RETURNING c.envelope, ${MS("c.expires_at")} AS expires_ms, c.generation, c.owner_generation`,
                 [rootSessionId, resource, owner.provider, owner.subject],
             );
             const r = rows[0];
             if (!r) return null;
-            return { envelope: r.envelope, expiresAt: Math.round(Number(r.expires_ms)) };
+            return {
+                envelope: r.envelope, expiresAt: Math.round(Number(r.expires_ms)),
+                generation: Number(r.generation), ownerGeneration: Number(r.owner_generation),
+            };
+        },
+
+        async isCurrent(lease) {
+            const owner = requireOwner(lease?.owner);
+            if (typeof lease.rootSessionId !== "string" || !lease.rootSessionId
+                || !Number.isSafeInteger(lease.generation) || !Number.isSafeInteger(lease.ownerGeneration)) return false;
+            const { rows } = await query(
+                `SELECT (${GEN(s, "$1")} = $2::bigint AND ${OGEN(s, "$3", "$4")} = $5::bigint) AS current`,
+                [lease.rootSessionId, lease.generation, owner.provider, owner.subject, lease.ownerGeneration],
+            );
+            return rows[0]?.current === true;
         },
 
         async markCacheServed(rootSessionId, resource, ownerIn) {

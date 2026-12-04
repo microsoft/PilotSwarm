@@ -118,10 +118,11 @@ function memoryStore() {
     const k = (root, resource, owner) => JSON.stringify([root, resource, owner.provider, owner.subject]);
     return {
         cache,
-        async getCache(root, resource, owner) { return cache.get(k(root, resource, owner)) ?? null; },
+        async getCache(root, resource, owner) { const row = cache.get(k(root, resource, owner)); return row ? { ...row, generation: 0, ownerGeneration: 0 } : null; },
+        async isCurrent({ generation, ownerGeneration }) { return generation === 0 && ownerGeneration === 0; },
         async putCache(row) { cache.set(k(row.rootSessionId, row.resource, row.owner), { envelope: row.envelope, expiresAt: row.expiresAt }); return true; },
         async revokeCache(root, resource, owner) { return cache.delete(k(root, resource, owner)); },
-        async createRequest() { return { generation: 0 }; },
+        async createRequest() { return { generation: 0, ownerGeneration: 0 }; },
         async takeHandoff() { return null; },
         async getRequest() { return null; },
     };

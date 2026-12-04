@@ -67,14 +67,18 @@ function memoryStore() {
     return {
         requests, handoffs, cache,
         dump: () => JSON.stringify({ requests: [...requests], handoffs: [...handoffs], cache: [...cache] }),
-        async getCache(root, resource, owner) { return cache.get(`${root}|${resource}|${owner.subject}`) ?? null; },
+        async getCache(root, resource, owner) {
+            const row = cache.get(`${root}|${resource}|${owner.subject}`);
+            return row ? { ...row, generation: row.generation ?? 0, ownerGeneration: 0 } : null;
+        },
+        async isCurrent({ rootSessionId, generation, ownerGeneration }) { return generation === gen(rootSessionId) && ownerGeneration === 0; },
         async putCache(row) {
             if ((row.generation ?? 0) !== gen(row.rootSessionId)) return false;
             cache.set(`${row.rootSessionId}|${row.resource}|${row.owner.subject}`, row);
             return true;
         },
         async revokeCache(root, resource, owner) { return cache.delete(`${root}|${resource}|${owner.subject}`); },
-        async createRequest(row) { requests.set(row.requestId, { ...row, status: "pending", generation: gen(row.rootSessionId) }); return { generation: gen(row.rootSessionId) }; },
+        async createRequest(row) { requests.set(row.requestId, { ...row, status: "pending", generation: gen(row.rootSessionId) }); return { generation: gen(row.rootSessionId), ownerGeneration: 0 }; },
         async getRequest(id) { return requests.get(id) ?? null; },
         async takeHandoff(id) {
             const h = handoffs.get(id);
