@@ -47,15 +47,15 @@ const BROKER_CODES: ReadonlySet<string> = new Set([
     IDENTITY_ADO_ORGANIZATION_INVALID,
 ]);
 
-const NEXT_ALLOW = "open this session in the portal, click Allow when the request appears, then ask again.";
+const NEXT_REISSUE = "nothing was sent and the request was cancelled. Ask again, then click Allow when the prompt appears on any portal page.";
 const NEXT_RETRY = "wait a minute, then ask again.";
 /** Asking an administrator is the only way forward when this worker has no user tokens. */
-export const IDENTITY_NEXT_ENABLE_TOKENS = "Next: ask an administrator to turn on user tokens, or use a regular session.";
+export const IDENTITY_NEXT_ENABLE_TOKENS = "Next: ask an administrator to turn on user tokens, or use a regular session (it runs as the cluster identity, not as you).";
 
 /** One plain next step for the user, per refusal code. */
 export function identityTokenNextStep(code: string): string {
     switch (code) {
-        case IDENTITY_TOKEN_APPROVAL_TIMEOUT: return `Next: ${NEXT_ALLOW}`;
+        case IDENTITY_TOKEN_APPROVAL_TIMEOUT: return `Next: ${NEXT_REISSUE}`;
         case IDENTITY_TOKEN_APPROVAL_DENIED: return "Next: ask again and click Allow if you want to continue.";
         case IDENTITY_SIGNIN_EXPIRED: return "Next: sign in to the portal again, then ask again.";
         case IDENTITY_TOKEN_REVOKED: return "Next: ask again and click Allow to give this session access again.";

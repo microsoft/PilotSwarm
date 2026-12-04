@@ -746,7 +746,15 @@ export class PortalRuntime {
             const iso = (ms) => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null);
             if (method === "listIdentityTokenRequests") {
                 const pending = await this.transport.listOwnerIdentityTokenRequests({ owner: ownerRef });
-                return { requests: (pending ?? []).map((row) => pendingIdentityTokenRequest(row, resources, iso)) };
+                const seen = new Set();
+                const requests = [];
+                for (const row of pending ?? []) {
+                    const requestId = String(row?.requestId ?? "");
+                    if (!requestId || seen.has(requestId)) continue;
+                    seen.add(requestId);
+                    requests.push(pendingIdentityTokenRequest(row, resources, iso));
+                }
+                return { requests };
             }
             const rows = await this.transport.listOwnerIdentityTokens({ owner: ownerRef });
             return {

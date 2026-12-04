@@ -155,12 +155,12 @@ test("ADO-03 a broker refusal throws the code; no request is sent and there is n
 
 test("ADO-03f every refusal tells the user what to do next, in plain words", async () => {
     const expected = {
-        IDENTITY_TOKEN_APPROVAL_TIMEOUT: /Next: open this session in the portal, click Allow when the request appears, then ask again\.$/,
+        IDENTITY_TOKEN_APPROVAL_TIMEOUT: /Next: nothing was sent and the request was cancelled\. Ask again, then click Allow when the prompt appears on any portal page\.$/,
         IDENTITY_TOKEN_APPROVAL_DENIED: /Next: ask again and click Allow if you want to continue\.$/,
         IDENTITY_SIGNIN_EXPIRED: /Next: sign in to the portal again, then ask again\.$/,
         IDENTITY_TOKEN_REVOKED: /Next: ask again and click Allow to give this session access again\.$/,
         IDENTITY_TOKEN_STORE_UNAVAILABLE: /Next: wait a minute, then ask again\.$/,
-        IDENTITY_TOKEN_LIVE_DISABLED: /Next: ask an administrator to turn on user tokens, or use a regular session\.$/,
+        IDENTITY_TOKEN_LIVE_DISABLED: /Next: ask an administrator to turn on user tokens, or use a regular session \(it runs as the cluster identity, not as you\)\.$/,
         SOMETHING_ELSE: /Next: wait a minute, then ask again\.$/,
     };
     for (const [code, next] of Object.entries(expected)) {
@@ -176,7 +176,7 @@ test("ADO-03f every refusal tells the user what to do next, in plain words", asy
     const fetchFor = await makeFetch(s, { env: { PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG } });
     let err;
     try { await fetchFor({ durableSessionId: "child-1" })(CONN_URL); } catch (e) { err = e; }
-    assert.match(err.message, /User tokens are not configured on this worker; nothing was sent\. Next: ask an administrator to turn on user tokens, or use a regular session\.$/);
+    assert.match(err.message, /User tokens are not configured on this worker; nothing was sent\. Next: ask an administrator to turn on user tokens, or use a regular session \(it runs as the cluster identity, not as you\)\.$/);
     // An expired token handed back by the broker.
     const exp = setup({ broker: { async getToken() { return { token: CANARY, expiresAt: Date.now() - 1 }; } } });
     try { await (await makeFetch(exp))({ durableSessionId: "child-1" })(CONN_URL); } catch (e) { err = e; }
@@ -453,7 +453,7 @@ test("MODE-04 Run-as-me session without a trusted delegate: ado_rest refuses wit
         assert.equal(r.resultType, "failure");
         assert.equal(r.code, "IDENTITY_SESSION_DENIED");
         assert.match(r.textResultForLlm, /^IDENTITY_SESSION_DENIED: Tool ado_rest cannot act as you/);
-        assert.match(r.textResultForLlm, /Next: ask an administrator to turn on user tokens, or use a regular session\.$/);
+        assert.match(r.textResultForLlm, /Next: ask an administrator to turn on user tokens, or use a regular session \(it runs as the cluster identity, not as you\)\.$/);
     }
     assert.equal(calls.mi.length, 0);
 });

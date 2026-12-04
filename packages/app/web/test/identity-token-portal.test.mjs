@@ -413,3 +413,9 @@ test("PT-20 the approval queue is an authenticated GET route", async () => {
     const op = getOperation("listIdentityTokenRequests");
     assert.deepEqual(op && [op.access, op.method, op.path], ["authed", "GET", "/identity-sessions/token-requests"]);
 });
+
+test("PT-21 the approval queue lists each request once, even when the store returns it twice", async () => {
+    const { runtime } = fixture({ pendingRows: [PENDING_ROWS[0], PENDING_ROWS[1], { ...PENDING_ROWS[0] }] });
+    const res = await runtime.call("listIdentityTokenRequests", {}, as(ALICE));
+    assert.deepEqual(res.requests.map((r) => r.requestId), ["q-root", "q-child"]);
+});
