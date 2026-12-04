@@ -237,15 +237,15 @@ function isMissingDehydrateSnapshotError(error: unknown): boolean {
 /**
  * Issue 385: who tries a session's unconfirmed shells again after its runtime exit. "teardown": the manager still holds
  * the handle, so its next teardown does. "shutdown": a worker shutdown is stopping the runtime, and its own kill tries
- * the shells it listed before the stop with what the handle kept since. "none": the handle was dropped (invalidated or
- * destroyed), so nothing does.
+ * those of them that its list before the stop still found, with what the handle kept since. "none": the handle was
+ * dropped (invalidated or destroyed), so nothing does.
  */
 type LostShellRetry = "teardown" | "shutdown" | "none";
 
 /** Issue 385: what a runtime exit did to a session's listed shells, for its trace. */
 function describeLostRuntimeShells(shells: LostRuntimeShells, retry: LostShellRetry): string {
     const left = retry === "teardown" ? "kept for the next teardown"
-        : retry === "shutdown" ? "the shutdown's kill also tries them" : "not retried";
+        : retry === "shutdown" ? "the shutdown's kill tries those its own list found" : "not retried";
     if (shells.error !== undefined) {
         return `background shells not ended: ${normalizeError(shells.error).message}; ${shells.tracked} listed shell(s) ${left}`;
     }
@@ -265,22 +265,26 @@ function lostRuntimeShellsLevel(shells: LostRuntimeShells): "info" | "warn" {
 }
 
 /**
- * Issue 385 (review C4-1, C5-1): the shells a worker shutdown kills after its stop. Its own list (or, when that failed,
- * the shells listed earlier) decides which shells and scopes: a shell it did not list is not brought back, even when the
- * handle still keeps it. Each listed shell gains the processes below it that the handle kept since, for example from an
- * exit heard during the stop (ListedShell.pending). Nothing is bound here.
+ * Issue 385 (review C4-1, C5-1, C6-1): the shells a worker shutdown kills after its stop. Its own list (or, when that
+ * failed, the shells listed earlier) decides which shells: a shell it did not list is not brought back, even when the
+ * handle still keeps it. A listed shell whose task (pid and start) the handle keeps gains the processes below it that
+ * the handle kept since (ListedShell.pending), for example from an exit heard during the stop. When the list could not
+ * bind that shell again, it keeps the binding the handle verified earlier; a different binding is left as listed.
+ * Nothing is bound here.
  */
 function withKeptPending(listed: ReadonlyArray<ListedShell>, kept: ReadonlyArray<ListedShell>): ListedShell[] {
-    const keyOf = (shell: ListedShell) =>
-        `${shell.pid}|${shell.identity ? `${shell.identity.pid}:${shell.identity.start}` : "-"}|${String(shell.startedAt)}`;
-    const keptPending = new Map<string, ProcessIdentity[]>();
-    for (const shell of kept) if (shell.pending?.length) keptPending.set(keyOf(shell), shell.pending);
+    const taskOf = (shell: ListedShell) => `${shell.pid}|${String(shell.startedAt)}`;
+    const keptBound = new Map<string, ListedShell & { identity: ProcessIdentity }>();
+    for (const shell of kept) if (shell.identity) keptBound.set(taskOf(shell), shell as ListedShell & { identity: ProcessIdentity });
     return listed.map((shell) => {
-        const more = keptPending.get(keyOf(shell));
-        if (!more) return shell;
+        const earlier = keptBound.get(taskOf(shell));
+        if (!earlier) return shell;
+        if (shell.identity && (shell.identity.pid !== earlier.identity.pid || shell.identity.start !== earlier.identity.start)) return shell;
+        const bound: ListedShell = shell.identity ? shell : { ...shell, identity: earlier.identity, scope: shell.scope ?? earlier.scope };
+        if (!earlier.pending?.length) return bound;
         const pending = new Map<string, ProcessIdentity>();
-        for (const identity of [...(shell.pending ?? []), ...more]) pending.set(`${identity.pid}:${identity.start}`, identity);
-        return { ...shell, pending: [...pending.values()] };
+        for (const identity of [...(bound.pending ?? []), ...earlier.pending]) pending.set(`${identity.pid}:${identity.start}`, identity);
+        return { ...bound, pending: [...pending.values()] };
     });
 }
 

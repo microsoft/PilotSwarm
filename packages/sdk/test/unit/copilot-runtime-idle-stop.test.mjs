@@ -1059,7 +1059,7 @@ test("#385 (review V-9): a worker shutdown's shell list answered after the runti
     const exits = warn.mock.calls.map((call) => String(call.arguments[0]))
         .filter((line) => line.includes(`session=${s.id} `) && line.includes("Copilot runtime exited"));
     assert.equal(exits.length, 1);
-    assert.match(exits[0], /1 unconfirmed \(the shutdown's kill also tries them\)/, "review F-3: not reported as never retried");
+    assert.match(exits[0], /1 unconfirmed \(the shutdown's kill tries those its own list found\)/, "review F-3: not reported as never retried");
 
     s.host.add({ pid: 520, ppid: 1, start: s.startedAt - 50 });
     s.handle.tasks.set("shell-2", { id: "shell-2", type: "shell", status: "running", pid: 520, startedAt: new Date(s.startedAt).toISOString() });
@@ -1069,35 +1069,45 @@ test("#385 (review V-9): a worker shutdown's shell list answered after the runti
     assert.ok(s.host.table.has(520), "the pid named after the exit is neither bound nor killed");
 });
 
-test("#385 (review C4-1): a child the exit's kill could not signal during a worker shutdown's stop is killed by the shutdown's own kill", async (t) => {
+test("#385 (review C4-1, C6-1): a child the exit's kill could not signal during a worker shutdown's stop is killed by the shutdown's own kill, also when that list could not bind the shell again", async (t) => {
     t.mock.method(console, "warn", () => {});
     t.mock.method(console, "info", () => {});
-    const s = await listedShellFixture(t);
-    const startedAt = Date.now();
-    // A shell still in the CLI's session: bound without a scope, so only its tree reaches its child.
-    s.host.add({ pid: 531, ppid: 900, pgid: 1000, sid: 1000, start: startedAt - 100 });
-    s.host.add({ pid: 532, ppid: 531, pgid: 1000, sid: 1000, start: startedAt });
-    s.handle.tasks.set("shell-531", { id: "shell-531", type: "shell", status: "running", pid: 531, startedAt: new Date(startedAt).toISOString() });
-    await relist(s.h, s.id);
+    for (const unboundAtShutdown of [false, true]) {
+        const s = await listedShellFixture(t, { id: unboundAtShutdown ? "unbound" : "bound" });
+        const startedAt = Date.now();
+        // A shell still in the CLI's session: bound without a scope, so only its tree reaches its child.
+        s.host.add({ pid: 531, ppid: 900, pgid: 1000, sid: 1000, start: startedAt - 100 });
+        s.host.add({ pid: 532, ppid: 531, pgid: 1000, sid: 1000, start: startedAt });
+        s.handle.tasks.set("shell-531", { id: "shell-531", type: "shell", status: "running", pid: 531, startedAt: new Date(startedAt).toISOString() });
+        await relist(s.h, s.id);
 
-    // The shutdown lists the shells, then the stop ends the runtime. Its exit kills the shell but cannot read the
-    // child, which is then re-parented, out of the shell's tree.
-    let afterExit;
-    s.h.hooks.stop = () => {
-        s.die();
-        s.host.unknownReads.add(532);
-        s.fire({ requested: true });
-        afterExit = { shell: s.host.table.has(531), child: s.host.table.has(532) };
-        s.host.table.get(532).ppid = 1;
-        s.host.unknownReads.delete(532);
-        return [];
-    };
-    const lists = s.lists();
-    await s.h.manager.shutdown();
-    assert.deepEqual(afterExit, { shell: false, child: true }, "the exit killed the shell and left its child");
-    assert.equal(s.lists(), lists + 1, "the shutdown's own list ran before the stop");
-    assert.ok(s.host.kills.includes(532), "the shutdown kills the child its handle kept");
-    assert.equal(s.host.table.has(532), false);
+        // Review C6-1: the shutdown's own list still finds the shell running, but its table read misses the shell's row.
+        if (unboundAtShutdown) s.host.unknown.add(531);
+        const list = s.managed.listBackgroundShells.bind(s.managed);
+        let listedAtShutdown;
+        s.managed.listBackgroundShells = async (...args) => (listedAtShutdown = await list(...args));
+        // The shutdown lists the shells, then the stop ends the runtime. Its exit kills the shell but cannot read the
+        // child, which is then re-parented, out of the shell's tree.
+        let afterExit;
+        s.h.hooks.stop = () => {
+            s.host.unknown.delete(531);
+            s.die();
+            s.host.unknownReads.add(532);
+            s.fire({ requested: true });
+            afterExit = { shell: s.host.table.has(531), child: s.host.table.has(532) };
+            s.host.table.get(532).ppid = 1;
+            s.host.unknownReads.delete(532);
+            return [];
+        };
+        const lists = s.lists();
+        await s.h.manager.shutdown();
+        const label = unboundAtShutdown ? "unbound at the shutdown's list" : "bound at the shutdown's list";
+        assert.equal(listedAtShutdown?.find((shell) => shell.pid === 531)?.identity === undefined, unboundAtShutdown, label);
+        assert.deepEqual(afterExit, { shell: false, child: true }, `${label}: the exit killed the shell and left its child`);
+        assert.equal(s.lists(), lists + 1, `${label}: the shutdown's own list ran before the stop`);
+        assert.ok(s.host.kills.includes(532), `${label}: the shutdown kills the child its handle kept`);
+        assert.equal(s.host.table.has(532), false, label);
+    }
 });
 
 test("#385 (review C5-1): a worker shutdown whose own list no longer has a shell does not bring back its kept scope", async (t) => {

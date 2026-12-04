@@ -521,8 +521,9 @@ session's last kill: what it cannot confirm in time is logged as a warning
 and not retried. A listed shell that could not be bound is not signalled; the
 exit logs it as a warning. Shells on a handle the manager no longer holds
 (invalidated or destroyed before the exit kill ran) are logged as a warning
-and not retried. At a worker shutdown, the shutdown's own kill also tries the
-shells it listed before the stop, with the processes their handle kept since.
+and not retried. At a worker shutdown, the shutdown's own kill tries the
+shells its list before the stop found, with the processes their handle kept
+since; a shell that list could not bind again keeps its earlier binding.
 Not covered: a shell started just before the exit, a daemon whose shell had
 already ended, and a child that a kept process starts after the first kill,
 once that process dies. Ending the whole process tree on an exit belongs in
