@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+### A killed Copilot runtime takes its tool shells with it
+
+When a Copilot runtime exits, for example after an out-of-memory kill, the
+worker now kills its sessions' tool shells, sync or background, and the
+daemons left in a shell's own process session or group, when that session or
+group could be bound (#385). Before, they kept running beside the retry,
+because no runtime was left to cancel them. The worker lists each session's
+shells while the runtime runs, and kills the ones still running at the last
+listing. A kill counts as done only when every process it had to check was
+signalled or proven gone; otherwise the session's next teardown tries again
+within its own deadline, also on the processes below the shell that the first
+kill could not signal. When the session is still open and the exit cannot
+read the process table in full before it signals anything, it signals nothing
+for the shells a later kill will try in full, and leaves them to that kill: the
+session's teardown or its close. During a worker shutdown, those are only the
+shells the shutdown's own list found with the handle's scope, if it has one,
+and bound either to the handle's process or to no process; the exit kills the
+others as far as the table shows. Except at a worker shutdown, what the last
+kill cannot confirm is logged as a warning.
+Not covered: a shell started just before the exit, a daemon whose shell had
+already ended, a child that a kept process starts after the first kill, and a
+child left out of a partial process table at the last kill. POSIX only.
+
 ## 0.8.22 — 2026-12-01
 
 **Upgrade: rolling deploy from 0.8.21 works.** No migration and no
