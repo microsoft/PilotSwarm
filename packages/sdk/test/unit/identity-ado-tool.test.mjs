@@ -397,6 +397,28 @@ test("MODE-04 Run-as-me session without a trusted delegate: ado_rest refuses wit
     assert.equal(calls.mi.length, 0);
 });
 
+test("MODE-05 after Allow, ADO rejecting the owner's token (401) is returned as is: one request, no retry, never the cluster identity", async () => {
+    const mod = await loadTool();
+    const sessions = await loadSessions();
+    const rejected = { $id: "1", message: "TF400813: The user is not authorized to access this resource.", typeKey: "UnauthorizedRequestException" };
+    const s = setup({ response: { status: 401, body: rejected } });
+    const logs = [];
+    const calls = { mi: [] };
+    const tool = stubAdoRest(calls);
+    mod.attachIdentityToolDelegates([tool], await delegationFrom(s, logs));
+    const [guarded] = sessions.guardIdentitySessionToolHandlers([tool], { durableSessionId: "child-1" });
+    const r = await guarded.handler({ path: "_apis/connectionData" }, {});
+    assert.equal(r.status, 401);
+    assert.equal(r.ok, false);
+    assert.match(r.body.message, /^TF400813: /);
+    assert.equal(s.calls.broker.length, 1);
+    assert.equal(s.calls.fetch.length, 1, "one request, no retry");
+    assert.equal(new Headers(s.calls.fetch[0].headers).get("authorization"), `Bearer ${CANARY}`, "only the owner's token was sent");
+    assert.equal(calls.mi.length, 0, "never the cluster identity");
+    assert.ok(!resultText(r).includes(CANARY));
+    assert.deepEqual(logs, ["[identity] ado_rest identity=user-delegated session=child-1 status=401"]);
+});
+
 test("ADO-ABORT the caller's signal reaches the request: aborted before send means nothing is sent; abort in flight cancels it", async () => {
     const pre = setup();
     const ac = new AbortController();
