@@ -16808,7 +16808,9 @@ function ConnectedSessionsPane({ controller, mobile = false }) {
                             React.createElement("td", null, row.expires),
                             React.createElement("td", null, row.lastServedAt),
                             React.createElement("td", null, revokeButton(row))))))),
-        React.createElement("p", { className: "ps-admin-console__hint" }, text.note));
+        React.createElement("p", { className: "ps-admin-console__hint" }, text.note),
+        React.createElement("p", { className: "ps-admin-console__hint" },
+            React.createElement("a", { href: text.emergencyHelpUrl, target: "_blank", rel: "noopener noreferrer" }, text.emergencyHelp)));
 }
 
 function AdminConsolePanel({ controller, mobile = false, navigation = null }) {
