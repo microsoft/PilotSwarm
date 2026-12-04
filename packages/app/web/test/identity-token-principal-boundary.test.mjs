@@ -47,7 +47,7 @@ const keyResolver = async () => publicKey;
 
 async function mint(claims = {}) {
     const iat = Math.floor(Date.now() / 1000);
-    const body = { aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code", ver: "1.0", appid: CLIENT,
+    const body = { aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code vso.work", ver: "1.0", appid: CLIENT,
         iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + 3600, ...claims };
     for (const [k, v] of Object.entries(body)) if (v === undefined) delete body[k];
     return new jose.SignJWT(body).setProtectedHeader({ alg: "RS256", kid: "k1" }).sign(privateKey);

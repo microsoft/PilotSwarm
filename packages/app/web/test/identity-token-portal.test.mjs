@@ -35,7 +35,7 @@ import { validateIdentityToken } from "../identity-token-validate.js";
 
 const TENANT = FIXTURE_TENANT_ID;
 const ADO = "499b84ac-1321-427f-aa17-267ca6975798";
-const ADO_SCOPE = `${ADO}/vso.code`;
+const ADO_SCOPE = `${ADO}/vso.code ${ADO}/vso.work`;
 const RESOURCES = { ado: { resource: ADO, audiences: [ADO, `https://app.vssps.visualstudio.com`], scope: ADO_SCOPE } };
 const ALICE = { provider: "entra", subject: "oid-alice" };
 const BOB = { provider: "entra", subject: "oid-bob" };
@@ -53,7 +53,7 @@ const CLIENT = FIXTURE_CLIENT_ID;
 async function mint(claims = {}, { key = privateKey, expSeconds = 3600 } = {}) {
     const iat = Math.floor(NOW / 1000);
     const body = {
-        aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code", ver: "1.0",
+        aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code vso.work", ver: "1.0",
         iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + expSeconds,
         upn: "alice@contoso.test", appid: CLIENT, ...claims,
     };
@@ -547,26 +547,33 @@ test("PT-26 revoke clears the waiting flag for the owner at once", async () => {
     assert.deepEqual((await runtime.call("listIdentityTokenRequests", {}, as(BOB))).waiting.map((w) => w.sessionId), ["m9"]);
 });
 
-test("PT-28 a failed submit or deny writes one warn line and one audit row: code, ids and reason, never the token", async () => {
+test("PT-28 a failed submit or deny writes one warn line and one audit row with only server-verified ids, never the token", async () => {
     const { runtime, handoffs, audits } = fixture({ requests: REQ });
     const token = await mint({ scp: "user_impersonation" });
+    const forged = "forged-id-\u001b[31m-not-verified";
     const con = captureConsole();
     try {
         await rejectsWith(runtime.call("submitIdentityToken", { sessionId: "idc", requestId: "r-1", action: "read repos", token }, as(ALICE)), { status: 400, code: "IDENTITY_TOKEN_INVALID" });
-        await rejectsWith(runtime.call("denyIdentityToken", { sessionId: "idc", requestId: "r-gone", action: "read repos" }, as(ALICE)), { status: 404, code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND" });
+        await rejectsWith(runtime.call("denyIdentityToken", { sessionId: "idc", requestId: forged, action: "read repos" }, as(ALICE)), { status: 404, code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND" });
+        await rejectsWith(runtime.call("denyIdentityToken", { sessionId: forged, requestId: "r-1", action: "read repos" }, as(ALICE)), { status: 404 });
     } finally { con.restore(); }
     assert.equal(handoffs.length, 0);
     const warns = con.lines.filter((line) => line.includes("identity_token_handoff_failed")).map((line) => JSON.parse(line));
-    assert.deepEqual(warns, [
-        { event: "identity_token_handoff_failed", method: "submitIdentityToken", code: "IDENTITY_TOKEN_INVALID", reason: "scope", requestId: "r-1", sessionId: "idc" },
-        { event: "identity_token_handoff_failed", method: "denyIdentityToken", code: "IDENTITY_TOKEN_REQUEST_NOT_FOUND", reason: null, requestId: "r-gone", sessionId: "idc" },
+    assert.deepEqual(warns.map(({ code, ...rest }) => rest), [
+        { event: "identity_token_handoff_failed", method: "submitIdentityToken", reason: "scope", requestId: "r-1", sessionId: "idc" },
+        { event: "identity_token_handoff_failed", method: "denyIdentityToken", reason: null, requestId: null, sessionId: "idc" },
+        { event: "identity_token_handoff_failed", method: "denyIdentityToken", reason: null, requestId: null, sessionId: null },
     ]);
+    assert.deepEqual(warns.slice(0, 2).map((w) => w.code), ["IDENTITY_TOKEN_INVALID", "IDENTITY_TOKEN_REQUEST_NOT_FOUND"]);
     const rows = audits.filter((a) => a.action === "identity_token_handoff_failed");
-    assert.equal(rows.length, 2);
-    assert.deepEqual(rows.map((r) => [r.sessionId, r.decision, r.reason, r.details.requestId, r.details.method]), [
-        ["idc", "deny", "IDENTITY_TOKEN_INVALID", "r-1", "submitIdentityToken"],
-        ["idc", "deny", "IDENTITY_TOKEN_REQUEST_NOT_FOUND", "r-gone", "denyIdentityToken"],
+    assert.equal(rows.length, 3);
+    assert.deepEqual(rows.map((r) => [r.sessionId ?? null, r.decision, r.details.requestId, r.details.method]), [
+        ["idc", "deny", "r-1", "submitIdentityToken"],
+        ["idc", "deny", null, "denyIdentityToken"],
+        [null, "deny", null, "denyIdentityToken"],
     ]);
     assert.equal(rows[0].actor.subject, ALICE.subject);
     for (const sink of [JSON.stringify(audits), con.lines.join("\n")]) assert.ok(!sink.includes(token), "token leaked to a sink");
+    // The failure logger's own sinks never carry an id the server did not verify.
+    for (const sink of [JSON.stringify(rows), JSON.stringify(warns)]) assert.ok(!sink.includes("forged-id"), "an unverified id reached the failure log or audit");
 });

@@ -129,15 +129,15 @@ async function setup(overrides = {}) {
 
 const REQ = { sessionId: "child-1", rootSessionId: TREE, owner: OWNER, resourceKey: "ado", action: "read connection data", agent: "generic" };
 
-test("ADO is pinned to the vso.code scope the owner's app has consent for; configuration cannot change it", async () => {
+test("ADO is pinned to exactly the vso.code + vso.work scopes the owner's app has consent for; configuration cannot change it", async () => {
     const { resolveIdentityTokenResources } = await loadResources();
     const defaults = resolveIdentityTokenResources({});
     assert.equal(defaults.ado.resource, "499b84ac-1321-427f-aa17-267ca6975798");
-    assert.equal(defaults.ado.scope, "499b84ac-1321-427f-aa17-267ca6975798/vso.code");
+    assert.equal(defaults.ado.scope, "499b84ac-1321-427f-aa17-267ca6975798/vso.code 499b84ac-1321-427f-aa17-267ca6975798/vso.work");
     assert.ok(defaults.ado.audiences.includes("499b84ac-1321-427f-aa17-267ca6975798"));
     assert.throws(
         () => resolveIdentityTokenResources({
-            PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({ ado: { scope: "499b84ac-1321-427f-aa17-267ca6975798/vso.work" } }),
+            PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({ ado: { scope: "499b84ac-1321-427f-aa17-267ca6975798/vso.code" } }),
         }),
         (err) => err?.code === "IDENTITY_TOKEN_RESOURCE_INVALID",
         "the pinned ado scope cannot be widened",
@@ -146,6 +146,11 @@ test("ADO is pinned to the vso.code scope the owner's app has consent for; confi
         () => resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({ x: { scope: "offline_access" } }) }),
         (err) => err?.code === "IDENTITY_TOKEN_RESOURCE_INVALID",
         "offline_access (refresh tokens) is never a resource scope",
+    );
+    assert.throws(
+        () => resolveIdentityTokenResources({ PILOTSWARM_IDENTITY_TOKEN_RESOURCES: JSON.stringify({ x: { scope: "api://example/.default" } }) }),
+        (err) => err?.code === "IDENTITY_TOKEN_RESOURCE_INVALID",
+        "/.default is never requested; each scope is named",
     );
 });
 
@@ -165,7 +170,7 @@ test("cache miss: posts an approval event with no token, takes the handoff once,
     assert.equal(event.eventType, "identity.token_approval_requested");
     assert.equal(event.sessionId, "child-1");
     assert.equal(event.data.resource, "ado");
-    assert.equal(event.data.scope, "499b84ac-1321-427f-aa17-267ca6975798/vso.code");
+    assert.equal(event.data.scope, "499b84ac-1321-427f-aa17-267ca6975798/vso.code 499b84ac-1321-427f-aa17-267ca6975798/vso.work");
     assert.equal(event.data.action, "read connection data");
     assert.equal(event.data.kind, "approval");
     assert.equal(typeof event.data.requestId, "string");

@@ -3,7 +3,8 @@
  *
  * A user token is accepted only when it matches all of: the configured tenant
  * and its issuers, the full configured client id, the public Azure DevOps
- * audience, exactly the scope set ["vso.code"], and strict integer exp/nbf with
+ * audience, exactly the scope set ["vso.code", "vso.work"] (no subset, no
+ * superset, never /.default), and strict integer exp/nbf with
  * no skew (a future nbf is refused). The owner is checked by a match of the
  * token tid+oid against the authenticated portal principal and the immutable
  * identity-session binding; there is no oid allowlist. ADO egress goes only to
@@ -28,8 +29,9 @@ export const IDENTITY_ADO_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798";
 export const IDENTITY_ADO_PROFILE = Object.freeze({
     adoResource: IDENTITY_ADO_RESOURCE,
     adoAudiences: Object.freeze([IDENTITY_ADO_RESOURCE]),
-    adoScope: `${IDENTITY_ADO_RESOURCE}/vso.code`,
-    adoScopes: Object.freeze(["vso.code"]),
+    // Code read (repos, PRs) and work-item read (WIQL). Requested together, space-separated; the token must carry exactly these.
+    adoScope: `${IDENTITY_ADO_RESOURCE}/vso.code ${IDENTITY_ADO_RESOURCE}/vso.work`,
+    adoScopes: Object.freeze(["vso.code", "vso.work"]),
     adoOrigin: "https://dev.azure.com",
     // No early tolerance: a future nbf or iat is refused.
     clockSkewSeconds: 0,

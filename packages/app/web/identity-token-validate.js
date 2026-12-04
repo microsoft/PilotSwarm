@@ -5,7 +5,7 @@
  * The profile (identityTokenProfile) is the configured tenant and its issuers,
  * the full configured client id (both required settings with no default; a
  * missing one refuses with IDENTITY_TOKEN_PROFILE_UNCONFIGURED), the public ADO
- * audience, exactly the scope set ["vso.code"], and integer exp/nbf with no
+ * audience, exactly the scope set ["vso.code", "vso.work"] (no superset), and integer exp/nbf with no
  * skew (nbf required; a future nbf or iat is refused). The owner is checked by
  * matching the token's tid+oid against the authenticated Entra portal
  * principal's explicit oid and tid (no sub fallback) and the immutable session

@@ -2,7 +2,7 @@
  * Identity sessions: the resources a user token can be requested for.
  *
  * Each resource names its Entra resource (application ID URI or GUID), the
- * delegated scope the portal requests, and the audiences the portal accepts
+ * delegated scopes the portal requests (space-separated, all of that resource), and the audiences the portal accepts
  * when it validates the token. PILOTSWARM_IDENTITY_TOKEN_RESOURCES (JSON)
  * adds resources. Refresh-token scopes (offline_access) are never allowed:
  * only access tokens reach the server.
@@ -53,13 +53,14 @@ function validate(key: string, value: Omit<IdentityTokenResource, "key">): Ident
     if (!KEY_PATTERN.test(key)) throw invalid(`Identity token resource key "${key}" is not valid.`);
     const scope = String(value.scope ?? "").trim();
     const scopes = scope.split(/\s+/).filter(Boolean);
-    if (scopes.length !== 1) throw invalid(`Identity token resource "${key}" needs exactly one scope.`);
+    if (scopes.length === 0) throw invalid(`Identity token resource "${key}" needs a scope.`);
+    if (scopes.some((s) => /\/\.default$/i.test(s))) throw invalid(`Identity token resource "${key}" cannot request /.default; name each scope.`);
     if (scopes.some((s) => /^(offline_access|openid|profile|email)$/i.test(s) || /offline_access/i.test(s))) {
         throw invalid(`Identity token resource "${key}" cannot request ${scope}; only access-token scopes are allowed.`);
     }
-    const resource = String(value.resource ?? "").trim() || scopeResource(scope);
+    const resource = String(value.resource ?? "").trim() || scopeResource(scopes[0]);
     if (!resource) throw invalid(`Identity token resource "${key}" needs a resource.`);
-    if (scopeResource(scope) !== resource) throw invalid(`The scope of identity token resource "${key}" must belong to its resource.`);
+    if (scopes.some((s) => scopeResource(s) !== resource)) throw invalid(`The scope of identity token resource "${key}" must belong to its resource.`);
     const audiences = Array.isArray(value.audiences) && value.audiences.length
         ? value.audiences.map((a) => String(a)).filter(Boolean)
         : [resource];
@@ -67,7 +68,7 @@ function validate(key: string, value: Omit<IdentityTokenResource, "key">): Ident
         key,
         displayName: String(value.displayName ?? "").trim() || key,
         resource,
-        scope,
+        scope: scopes.join(" "),
         audiences,
     };
 }
