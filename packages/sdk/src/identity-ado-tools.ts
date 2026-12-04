@@ -37,6 +37,7 @@ export const IDENTITY_ADO_FETCH_DELEGATION = "ado-fetch-v1";
 export { IDENTITY_ADO_ORGANIZATION_ENV, IDENTITY_ADO_ORGANIZATION_INVALID };
 export const IDENTITY_TOKEN_UNAVAILABLE = "IDENTITY_TOKEN_UNAVAILABLE";
 export const IDENTITY_ADO_REQUEST_FAILED = "IDENTITY_ADO_REQUEST_FAILED";
+export const IDENTITY_ADO_RESPONSE_TOO_LARGE = "IDENTITY_ADO_RESPONSE_TOO_LARGE";
 export const IDENTITY_TOOL_NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";
 
 /** The only broker codes passed on; anything else is IDENTITY_TOKEN_UNAVAILABLE. */
@@ -103,6 +104,10 @@ export const IDENTITY_WIQL_MAX_BODY_BYTES = 65_536;
 export const IDENTITY_WIQL_RATE_LIMIT = Object.freeze({ calls: 30, windowMs: 60_000 });
 const WIQL_PROJECT_MAX_CHARS = 64;
 const WIQL_TOP_MAX = 1000;
+/** Sent when a WIQL query names no $top, so ADO never returns its unbounded default. */
+export const IDENTITY_WIQL_DEFAULT_TOP = 200;
+/** A WIQL response is read while streaming and stopped past this size, before it is buffered whole. */
+export const IDENTITY_WIQL_MAX_RESPONSE_BYTES = 1_048_576;
 const METHOD_OVERRIDE_HEADERS = ["x-http-method-override", "x-http-method", "x-method-override"];
 // Exactly one member, "query", whose value is a JSON string. No other key, no duplicate key, no other shape.
 const WIQL_BODY = /^\s*\{\s*"query"\s*:\s*("(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*")\s*\}\s*$/;
@@ -159,6 +164,46 @@ function validatedWiqlBody(rawUrl: string, url: URL, segments: string[], headers
         refuseUnsupported(`A WIQL query body must be a JSON string of at most ${IDENTITY_WIQL_MAX_BODY_BYTES} bytes`);
     }
     return sent;
+}
+
+function responseTooLarge(): never {
+    throw new IdentityAdoError(IDENTITY_ADO_RESPONSE_TOO_LARGE,
+        "The WIQL response is larger than 1 MiB, so it was not read. Add a narrower WHERE clause or a smaller $top, then ask again.");
+}
+
+/**
+ * Read a WIQL response with a byte cap, chunk by chunk. Past the cap the stream is cancelled and the request
+ * aborted; the oversize body is never buffered whole. The result is a new Response with the same status and headers.
+ */
+async function cappedWiqlResponse(res: Response, abort: () => void): Promise<Response> {
+    const declared = Number(res.headers.get("content-length"));
+    if (Number.isFinite(declared) && declared > IDENTITY_WIQL_MAX_RESPONSE_BYTES) {
+        abort();
+        await res.body?.cancel().catch(() => {});
+        responseTooLarge();
+    }
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    if (res.body) {
+        const reader = res.body.getReader();
+        for (;;) {
+            let step: ReadableStreamReadResult<Uint8Array>;
+            try { step = await reader.read(); } catch {
+                throw new IdentityAdoError(IDENTITY_ADO_REQUEST_FAILED, "The Azure DevOps request did not complete.");
+            }
+            if (step.done) break;
+            total += step.value.byteLength;
+            if (total > IDENTITY_WIQL_MAX_RESPONSE_BYTES) {
+                abort();
+                await reader.cancel().catch(() => {});
+                responseTooLarge();
+            }
+            chunks.push(step.value);
+        }
+    }
+    const capped = new Response(res.body ? Buffer.concat(chunks) : null, { status: res.status, statusText: res.statusText, headers: res.headers });
+    Object.defineProperty(capped, "url", { value: res.url });
+    return capped;
 }
 
 export const IDENTITY_TOOL_CONTEXT_SYMBOL = Symbol.for("pilotswarm.identityToolContext");
@@ -265,6 +310,7 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
             if (init.body !== undefined && init.body !== null) refuseUnsupported("A GET request cannot carry a body");
         } else if (method === "POST") {
             body = validatedWiqlBody(String(rawUrl), url, segments, callerHeaders, init.body);
+            if (!url.searchParams.has("$top")) url.search += `&$top=${IDENTITY_WIQL_DEFAULT_TOP}`;
         } else {
             refuseUnsupported(`${method} is not supported in a Run-as-me session (GET only, plus POST to a WIQL query)`);
         }
@@ -352,7 +398,12 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
                 ? { method: "POST", headers, body, signal: controller.signal, redirect: "error" }
                 : { method: "GET", headers, signal: controller.signal, redirect: "error" });
         } catch {
+            release();
             throw new IdentityAdoError(IDENTITY_ADO_REQUEST_FAILED, "The Azure DevOps request did not complete.");
+        }
+        // A WIQL body is read here under the cap, with the timeout and the caller's abort still in force.
+        try {
+            if (body !== undefined) res = await cappedWiqlResponse(res, () => controller.abort());
         } finally {
             release();
         }

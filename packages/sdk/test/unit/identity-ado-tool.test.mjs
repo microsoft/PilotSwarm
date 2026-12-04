@@ -576,7 +576,7 @@ test("WIQL-01 POST to the organization or one project's wit/wiql sends one reque
         assert.equal(res.status, 200);
         assert.equal(s.calls.fetch.length, 1);
         const sent = s.calls.fetch[0];
-        assert.equal(sent.url, url);
+        assert.equal(sent.url, url === WIQL_URL ? `${url}&$top=200` : url);
         assert.equal(sent.method, "POST");
         assert.equal(sent.redirect, "error");
         assert.equal(sent.body, JSON.stringify({ query: QUERY }));
@@ -705,4 +705,66 @@ test("WIQL-07 WIQL calls are rate limited per session; the limit refuses before 
     // GET is not counted.
     await fetchFor({ durableSessionId: "child-1" })(CONN_URL);
     assert.equal(s.calls.fetch.length, 31);
+});
+
+test("WIQL-08 a WIQL query without $top is sent with $top=200; a given $top (1 to 1000) is kept", async () => {
+    const s = setup({ response: { status: 200, body: { workItems: [{ id: 7 }] } } });
+    const fetchFor = await makeFetch(s);
+    const res = await fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(JSON.stringify({ query: QUERY })));
+    assert.deepEqual(await res.json(), { workItems: [{ id: 7 }] });
+    const sent = new URL(s.calls.fetch[0].url);
+    assert.equal(sent.searchParams.get("$top"), "200");
+    assert.equal(sent.searchParams.get("api-version"), "7.1");
+    await fetchFor({ durableSessionId: "child-1" })(WIQL_PROJECT_URL, wiql(JSON.stringify({ query: QUERY })));
+    assert.equal(s.calls.fetch[1].url, WIQL_PROJECT_URL);
+    // A GET is not changed.
+    await fetchFor({ durableSessionId: "child-1" })(CONN_URL);
+    assert.equal(s.calls.fetch[2].url, CONN_URL);
+});
+
+test("WIQL-09 a WIQL response over 1 MiB is stopped while streaming, before it is buffered, with a clear error", async () => {
+    const { IDENTITY_WIQL_MAX_RESPONSE_BYTES } = await loadTool();
+    assert.equal(IDENTITY_WIQL_MAX_RESPONSE_BYTES, 1_048_576);
+    const CHUNK = 64 * 1024;
+    const streamed = (headers = {}) => {
+        const state = { pulled: 0, cancelled: false };
+        const body = new ReadableStream({
+            pull(c) { state.pulled += CHUNK; c.enqueue(new Uint8Array(CHUNK).fill(0x20)); if (state.pulled >= 64 * 1024 * 1024) c.close(); },
+            cancel() { state.cancelled = true; },
+        }, { highWaterMark: 0 });
+        return { state, response: new Response(body, { status: 200, headers: { "content-type": "application/json", ...headers } }) };
+    };
+    {
+        const s = setup();
+        const { state, response } = streamed();
+        let signal;
+        s.fakeFetch = async (url, init) => { s.calls.fetch.push({ url: String(url) }); signal = init.signal; return response; };
+        const fetchFor = await makeFetch(s);
+        const err = await rejectsWith(fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(JSON.stringify({ query: QUERY }))),
+            "IDENTITY_ADO_RESPONSE_TOO_LARGE");
+        assert.match(err.message, /larger than 1 MiB/);
+        assert.ok(state.pulled <= IDENTITY_WIQL_MAX_RESPONSE_BYTES + 2 * CHUNK, `stopped early: pulled ${state.pulled}`);
+        assert.ok(state.cancelled, "the stream is cancelled");
+        assert.ok(signal.aborted, "the request is aborted");
+    }
+    {
+        // A declared length over the cap is refused without reading the body.
+        const s = setup();
+        const { state, response } = streamed({ "content-length": String(5 * 1024 * 1024) });
+        s.fakeFetch = async (url) => { s.calls.fetch.push({ url: String(url) }); return response; };
+        const fetchFor = await makeFetch(s);
+        await rejectsWith(fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(JSON.stringify({ query: QUERY }))), "IDENTITY_ADO_RESPONSE_TOO_LARGE");
+        assert.equal(state.pulled, 0);
+    }
+    {
+        // Exactly 1 MiB is returned whole, with status and headers kept.
+        const s = setup();
+        const full = "x".repeat(IDENTITY_WIQL_MAX_RESPONSE_BYTES);
+        s.fakeFetch = async (url) => { s.calls.fetch.push({ url: String(url) }); return new Response(full, { status: 200, headers: { "content-type": "application/json" } }); };
+        const fetchFor = await makeFetch(s);
+        const res = await fetchFor({ durableSessionId: "child-1" })(WIQL_URL, wiql(JSON.stringify({ query: QUERY })));
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get("content-type"), "application/json");
+        assert.equal((await res.text()).length, IDENTITY_WIQL_MAX_RESPONSE_BYTES);
+    }
 });
