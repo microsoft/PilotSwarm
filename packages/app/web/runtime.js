@@ -1979,14 +1979,16 @@ export class PortalRuntime {
                         throw forbiddenError("Canvas actions are accepted only from people who can write this session. Use the chat box, or ask the owner.");
                     }
                 }
-                // The owner's message wakes a session waiting on their approval: it asks again with a fresh request.
-                await this._clearIdentityWaitingOnWake(safeParams.sessionId, gate.snapshot, owner);
-                return this.transport.sendMessage(safeParams.sessionId, safeParams.prompt, {
+                const sent = await this.transport.sendMessage(safeParams.sessionId, safeParams.prompt, {
                     ...(safeParams.options && typeof safeParams.options === "object" ? safeParams.options : {}),
                     // Server-stamped; a client-supplied options.sender is overwritten.
                     sender: this._buildSender(authContext, gate.snapshot, { isAdmin, origin: safeParams.options?.origin }),
                     identityAccess,
                 });
+                // The owner's message wakes a session waiting on their approval: it asks again with a fresh request.
+                // Cleared only after the enqueue succeeded, so a failed send keeps the Retry bar.
+                await this._clearIdentityWaitingOnWake(safeParams.sessionId, gate.snapshot, owner);
+                return sent;
             }
             case "sendAnswer":
                 return this.transport.sendAnswer(safeParams.sessionId, safeParams.answer, {

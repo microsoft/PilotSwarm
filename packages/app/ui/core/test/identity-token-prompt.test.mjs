@@ -534,6 +534,17 @@ test("TP-23 the chat pane of a waiting session (or its root) shows the waiting b
     assert.equal(calls.sent.length, 1);
 });
 
+test("TP-27 a failed wake keeps the waiting bar so the owner can retry", async () => {
+    const { controller, store } = makeController({ waiting: [waitingRow()] });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    store.dispatch({ type: "sessions/selected", sessionId: "idc" });
+    controller.transport.sendMessage = async () => { throw new Error("enqueue failed"); };
+    const res = await controller.wakeIdentityWaitingSession("idc");
+    assert.equal(res.ok, false);
+    assert.equal(selectIdentityWaitingBar(store.getState())?.sessionId, "idc", "the Retry bar stays after a failed send");
+});
+
 test("TP-24 a late Allow of the expired request is never offered: only live requests prompt, so nothing runs on its own", async (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: NOW });
     const { controller, store, calls } = makeController({ pending: [queued({ expiresAt: NOW - 1 })], waiting: [waitingRow()] });

@@ -665,4 +665,25 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_waiting WHERE session_id = $1`, [t]);
         expect(rows[0].n).toBe(0);
     });
+
+    it("TS21 a waiting flag is written only under the expired request's generations: a revoke that raced the timeout leaves no row", async () => {
+        const t = sid("ts21");
+        await catalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        const ownerGen = async () => (await q(
+            `SELECT COALESCE((SELECT generation FROM ${S}.identity_token_owner_generations WHERE owner_provider = $1 AND owner_subject = $2), 0)::int AS g`,
+            [OWNER.provider, OWNER.subject])).rows[0].g;
+        const count = async () => (await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_waiting WHERE session_id = $1`, [t])).rows[0].n;
+        const generation = await store.getGeneration(t);
+        const ownerGeneration = await ownerGen();
+        for (const filter of ["tree", "all"]) {
+            await store.markRevoked(OWNER, filter === "all" ? {} : { rootSessionId: t });
+            expect(await store.markWaiting({ sessionId: t, rootSessionId: t, resource: "ado", owner: OWNER, generation, ownerGeneration })).toBe(false);
+            expect(await count()).toBe(0);
+        }
+        // Current generations write the flag.
+        expect(await store.markWaiting({
+            sessionId: t, rootSessionId: t, resource: "ado", owner: OWNER, generation: await store.getGeneration(t), ownerGeneration: await ownerGen(),
+        })).toBe(true);
+        expect(await count()).toBe(1);
+    });
 });
