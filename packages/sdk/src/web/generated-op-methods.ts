@@ -120,6 +120,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "listFeatureFlags",
     "listFeatureFlagUsers",
     "listGraphNamespaces",
+    "listIdentityTokens",
     "listKnownUsers",
     "listModels",
     "listMotds",
@@ -154,6 +155,7 @@ export const GENERATED_OP_NAMES: readonly string[] = [
     "restartSystemSession",
     "retrySessionWorkspace",
     "revokeAgentPackageEditor",
+    "revokeAllIdentityTokens",
     "revokeIdentityToken",
     "revokeSessionShare",
     "saveSessionWorkflowDefinition",
@@ -1213,6 +1215,12 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
+     * Identity sessions: the caller's connected sessions — each tree that holds the caller's cached token, with approval, expiry and last-use times. Never returns token material.
+     * @remarks `GET /identity-sessions/tokens` — access: `authed`
+     */
+    listIdentityTokens(params?: Record<string, never>): Promise<any>;
+
+    /**
      * Member directory (provider/subject/email/displayName) for share autocomplete; excludes synthetic principals.
      * @remarks `GET /management/users` — access: `authed`
      */
@@ -1526,7 +1534,13 @@ export interface ManagementOps {
     }): Promise<any>;
 
     /**
-     * Identity sessions: drop the tree's cached token for a resource.
+     * Identity sessions: drop every cached token of the caller, in every tree. Audited as identity_token_revoked.
+     * @remarks `POST /identity-sessions/tokens/revoke-all` — access: `authed`
+     */
+    revokeAllIdentityTokens(params?: Record<string, never>): Promise<any>;
+
+    /**
+     * Identity sessions: drop the tree's cached token for a resource (omit resource = every resource of the tree). Audited as identity_token_revoked.
      * @remarks `POST /sessions/:sessionId/identity-token/revoke` — access: `session:write`
      */
     revokeIdentityToken(params: {
@@ -2217,6 +2231,7 @@ export function createManagementOps(
         listFeatureFlags: (params: Record<string, unknown> = {}) => callOp("listFeatureFlags", params),
         listFeatureFlagUsers: (params: Record<string, unknown> = {}) => callOp("listFeatureFlagUsers", params),
         listGraphNamespaces: (params: Record<string, unknown> = {}) => callOp("listGraphNamespaces", params),
+        listIdentityTokens: (params: Record<string, unknown> = {}) => callOp("listIdentityTokens", params),
         listKnownUsers: (params: Record<string, unknown> = {}) => callOp("listKnownUsers", params),
         listModels: (params: Record<string, unknown> = {}) => callOp("listModels", params),
         listMotds: (params: Record<string, unknown> = {}) => callOp("listMotds", params),
@@ -2251,6 +2266,7 @@ export function createManagementOps(
         restartSystemSession: (params: Record<string, unknown> = {}) => callOp("restartSystemSession", params),
         retrySessionWorkspace: (params: Record<string, unknown> = {}) => callOp("retrySessionWorkspace", params),
         revokeAgentPackageEditor: (params: Record<string, unknown> = {}) => callOp("revokeAgentPackageEditor", params),
+        revokeAllIdentityTokens: (params: Record<string, unknown> = {}) => callOp("revokeAllIdentityTokens", params),
         revokeIdentityToken: (params: Record<string, unknown> = {}) => callOp("revokeIdentityToken", params),
         revokeSessionShare: (params: Record<string, unknown> = {}) => callOp("revokeSessionShare", params),
         saveSessionWorkflowDefinition: (params: Record<string, unknown> = {}) => callOp("saveSessionWorkflowDefinition", params),

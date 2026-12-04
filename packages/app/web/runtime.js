@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NodeSdkTransport } from "pilotswarm/host";
 import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, identitySessionsEnabled } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
@@ -676,6 +677,64 @@ export class PortalRuntime {
         return config;
     }
 
+    /** One audit event per revoke; its id goes back to the caller. Times, scope and counts only — no token material. */
+    _identityTokenRevoked(authContext, { scope, sessionId, resource, revokedRows }) {
+        const auditEventId = crypto.randomUUID();
+        this._recordAudit({
+            actor: this._auditActor(authContext),
+            action: "identity_token_revoked",
+            sessionId,
+            target: resource,
+            decision: "allow",
+            reason: null,
+            details: { eventId: auditEventId, scope, resource, revokedRows },
+        });
+        return { revoked: true, revokedRows, sessionId, resource, auditEventId };
+    }
+
+    /**
+     * Identity sessions, owner-wide calls: the caller's connected sessions, or revoke them all. The owner is
+     * always the signed-in principal, never a parameter, so nobody (admins included) can list or revoke another
+     * person's tokens through these routes.
+     */
+    async _identityTokenOwnerCall(method, owner, authContext) {
+        try {
+            if (!identitySessionsEnabled(process.env)) {
+                throw new IdentitySessionError("disabled", "IDENTITY_SESSIONS_DISABLED", 403);
+            }
+            if (!owner) throw notFoundError();
+            const ownerRef = { provider: owner.provider, subject: owner.subject };
+            if (method === "revokeAllIdentityTokens") {
+                const { revokedRows } = await this.transport.revokeIdentityTokens({ owner: ownerRef, rootSessionId: null });
+                return this._identityTokenRevoked(authContext, { scope: "all", sessionId: null, resource: null, revokedRows });
+            }
+            let settings = {};
+            try { settings = this._identityTokenSettings() ?? {}; } catch { settings = {}; }
+            const resources = settings.resources ?? {};
+            const now = typeof settings.now === "function" ? settings.now() : Date.now();
+            const iso = (ms) => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null);
+            const rows = await this.transport.listOwnerIdentityTokens({ owner: ownerRef });
+            return {
+                rows: (rows ?? []).map((row) => ({
+                    resource: String(row.resource),
+                    sessionId: String(row.rootSessionId),
+                    sessionShortId: String(row.rootSessionId).slice(0, 8),
+                    sessionTitle: row.title ?? null,
+                    resourceOrganization: resources?.[row.resource]?.organization ?? null,
+                    approvedAtUtc: iso(row.approvedAt),
+                    accessTokenExpiresAtUtc: iso(row.expiresAt),
+                    accessTokenRemainingSeconds: Number.isFinite(row.expiresAt) ? Math.max(0, Math.floor((row.expiresAt - now) / 1000)) : null,
+                    lastUseAtUtc: iso(row.lastUsedAt),
+                    consentExpiresAtUtc: null,
+                    consentRemainingSeconds: null,
+                    revocationScope: "session-tree",
+                })),
+            };
+        } catch (error) {
+            throw this._identityTokenFailure(error);
+        }
+    }
+
     async _identityTokenCallInner(method, params, owner, authContext) {
         if (!identitySessionsEnabled(process.env)) {
             throw new IdentitySessionError("disabled", "IDENTITY_SESSIONS_DISABLED", 403);
@@ -694,9 +753,14 @@ export class PortalRuntime {
 
         if (method === "revokeIdentityToken") {
             const resource = String(params.resource ?? "").trim();
+            if (!resource) {
+                // No resource: every resource this owner approved for this tree.
+                const { revokedRows } = await this.transport.revokeIdentityTokens({ owner: ownerRef, rootSessionId: tree });
+                return this._identityTokenRevoked(authContext, { scope: "session-tree", sessionId: tree, resource: null, revokedRows });
+            }
             getIdentityTokenResource(this._identityTokenSettings().resources, resource);
             const revoked = await this.transport.revokeIdentityTokenCache({ rootSessionId: tree, resource, owner: ownerRef });
-            return { revoked: revoked === true };
+            return this._identityTokenRevoked(authContext, { scope: "session-tree", sessionId: tree, resource, revokedRows: revoked === true ? 1 : 0 });
         }
 
         if (method === "submitIdentityToken") this._assertIdentityTokenPortalConfig();
@@ -1952,6 +2016,9 @@ export class PortalRuntime {
             case "denyIdentityToken":
             case "revokeIdentityToken":
                 return this._identityTokenCall(method, safeParams, owner, authContext);
+            case "listIdentityTokens":
+            case "revokeAllIdentityTokens":
+                return this._identityTokenOwnerCall(method, owner, authContext);
             case "renameSession":
                 // The caller's own view of the agent catalog: another user's
                 // private package must never shape this session's title.

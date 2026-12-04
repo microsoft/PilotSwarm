@@ -14953,3 +14953,8 @@ button.ps-wf-rerun-chip:disabled { opacity: 1; cursor: default; }
 @media (max-width: 600px), (orientation: landscape) and (max-height: 500px) and (max-width: 1000px) and (pointer: coarse) {
   .ps-wf-replay > .ps-wf-replay-track { flex: 1 1 60px; min-width: 60px; }
 }
+
+/* ── Settings → Connected sessions (Run as me tokens) ─────────────── */
+.ps-connected-sessions { max-width: none; }
+.ps-connected-sessions__open { margin-left: 6px; font-size: var(--ps-font-size-dense); }
+.ps-connected-sessions__actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; }

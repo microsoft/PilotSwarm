@@ -34,6 +34,8 @@ export const NON_MANAGEMENT_OPERATION_OWNERS = Object.freeze({
     submitIdentityToken: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenCall", reason: "the portal validates and seals the owner's token server-side; no client method may carry it" },
     denyIdentityToken: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenCall", reason: "owner-tab approval answer, principal-bound in the portal" },
     revokeIdentityToken: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenCall", reason: "owner-bound cache revoke, principal-bound in the portal" },
+    listIdentityTokens: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenOwnerCall", reason: "the caller's own connected sessions, principal-bound in the portal" },
+    revokeAllIdentityTokens: { owner: "PortalRuntime", file: "packages/app/web/runtime.js", className: "PortalRuntime", method: "_identityTokenOwnerCall", reason: "the caller's own cached tokens, principal-bound in the portal" },
 });
 
 export const WEB_MODE_UNSUPPORTED_OPERATION_METHODS = Object.freeze({

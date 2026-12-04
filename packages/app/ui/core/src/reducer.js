@@ -4160,10 +4160,13 @@ function baseReducer(state, action) {
             };
         }
         case "admin/section": {
-            const section = ["providers", "packages", "workers", "features", "appearance", "motd", "ghcp"].includes(action.section) ? action.section : "ghcp";
+            const section = ["providers", "packages", "workers", "features", "appearance", "motd", "connected", "ghcp"].includes(action.section) ? action.section : "ghcp";
             if (section === "motd" && !canReadMotd(state)) return state;
+            if (section === "connected" && state.admin?.connectedSessions?.available !== true) return state;
             return { ...state, admin: { ...state.admin, section } };
         }
+        case "admin/connectedSessions":
+            return { ...state, admin: { ...state.admin, connectedSessions: { ...state.admin?.connectedSessions, ...action.patch } } };
         case "motd/patch":
             return { ...state, motd: { ...state.motd, ...action.patch } };
         case "motd/dismiss": {

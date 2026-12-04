@@ -1,6 +1,6 @@
 /**
  * The fixed error boundary of the identity token routes
- * (submitIdentityToken, denyIdentityToken, revokeIdentityToken) on /api/v1, /api/rpc and runtime.call.
+ * (submitIdentityToken, denyIdentityToken, revokeIdentityToken, listIdentityTokens, revokeAllIdentityTokens) on /api/v1, /api/rpc and runtime.call.
  * Kept apart from runtime.js so both transports apply it without loading the runtime.
  */
 import { IdentitySessionError } from "pilotswarm-sdk";
@@ -30,7 +30,7 @@ const IDENTITY_TOKEN_ROUTE_ERRORS = Object.freeze({
 });
 
 /** The token route methods. Every failure on them, start-up and authorization included, is mapped. */
-export const IDENTITY_TOKEN_ROUTE_METHODS = Object.freeze(new Set(["submitIdentityToken", "denyIdentityToken", "revokeIdentityToken"]));
+export const IDENTITY_TOKEN_ROUTE_METHODS = Object.freeze(new Set(["submitIdentityToken", "denyIdentityToken", "revokeIdentityToken", "listIdentityTokens", "revokeAllIdentityTokens"]));
 
 /**
  * Map any failure on a token route to its fixed allowlisted code and message. Nothing from the upstream

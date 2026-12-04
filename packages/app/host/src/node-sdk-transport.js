@@ -1132,6 +1132,16 @@ export class NodeSdkTransport {
         return this.mgmt.revokeIdentityTokenCache(row);
     }
 
+    /** Identity sessions: the owner's cached-token rows (no token material). */
+    async listOwnerIdentityTokens(input) {
+        return this.mgmt.listOwnerIdentityTokens(input);
+    }
+
+    /** Identity sessions: drop the owner's cached tokens (one tree, or all). */
+    async revokeIdentityTokens(input) {
+        return this.mgmt.revokeIdentityTokens(input);
+    }
+
     /** What a person may send to a session by its workflow lineage (workflow agent states refuse human input). */
     async getWorkflowInputPolicy(sessionId) {
         return typeof this.mgmt.getWorkflowInputPolicy === "function" ? this.mgmt.getWorkflowInputPolicy(sessionId) : null;

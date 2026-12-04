@@ -39,6 +39,7 @@ import { identitySessionsMigration } from "./migrations/identity-sessions-0106.j
 import { identityGroupDiscoveryMigration } from "./migrations/identity-group-discovery-0107.js";
 import { identityTokenBrokerMigration } from "./migrations/identity-token-broker-0108.js";
 import { identityTokenLifecycleMigration } from "./migrations/identity-token-lifecycle-0109.js";
+import { identityTokenLastUseMigration } from "./migrations/identity-token-last-use-0110.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -458,6 +459,7 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0107", name: "identity_group_discovery", sql: identityGroupDiscoveryMigration(schema) },
         { version: "0108", name: "identity_token_broker", sql: identityTokenBrokerMigration(schema) },
         { version: "0109", name: "identity_token_lifecycle", sql: identityTokenLifecycleMigration(schema) },
+        { version: "0110", name: "identity_token_last_use", sql: identityTokenLastUseMigration(schema) },
     ];
 }
 

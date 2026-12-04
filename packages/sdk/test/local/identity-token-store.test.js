@@ -359,4 +359,46 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         await catalog.softDeleteSession(t3);
         expect(await store.getGeneration(t3)).toBe(before + 2);
     });
+    it("TS11 connected sessions: the owner lists only their own cache rows (no envelope), a read records last use, and an owner revoke never reaches another owner's tree", async () => {
+        const mine = sid("ts11-mine");
+        const theirs = sid("ts11-theirs");
+        await catalog.createSession(mine, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        await catalog.updateSession(mine, { title: "My work items" });
+        await catalog.createSession(theirs, { model: "m", owner: ownerInfo(OTHER), identityMode: "user" });
+        const expiresAt = Date.now() + 50 * 60_000;
+        await store.putCache({ rootSessionId: mine, resource: "ado", owner: OWNER, envelope: await sealIdentityToken(keyProvider, binding("cache", mine), CANARY), expiresAt });
+        await store.putCache({ rootSessionId: theirs, resource: "ado", owner: OTHER, envelope: await sealIdentityToken(keyProvider, binding("cache", theirs, OTHER), CANARY), expiresAt });
+
+        const listed = (await store.listOwnerCache(OWNER)).filter((r) => r.rootSessionId === mine || r.rootSessionId === theirs);
+        expect(listed).toHaveLength(1);
+        expect(listed[0]).toMatchObject({ rootSessionId: mine, title: "My work items", resource: "ado", expiresAt, lastUsedAt: null });
+        expect(Number.isFinite(listed[0].approvedAt)).toBe(true);
+        expect(Object.keys(listed[0]).sort()).toEqual(["approvedAt", "expiresAt", "lastUsedAt", "resource", "rootSessionId", "title"]);
+        expect(JSON.stringify(listed)).not.toContain(CANARY);
+
+        expect(await store.getCache(mine, "ado", OWNER)).not.toBeNull();
+        const [used] = (await store.listOwnerCache(OWNER)).filter((r) => r.rootSessionId === mine);
+        expect(Number.isFinite(used.lastUsedAt)).toBe(true);
+
+        // Another owner cannot revoke my tree; the call answers zero rows and nothing moves.
+        const genBefore = await store.getGeneration(mine);
+        expect(await store.revokeOwnerCache(OTHER, { rootSessionId: mine })).toEqual({ revokedRows: 0, rootSessionIds: [] });
+        expect(await store.getGeneration(mine)).toBe(genBefore);
+        expect(await store.getCache(mine, "ado", OWNER)).not.toBeNull();
+
+        // My revoke of one tree drops its rows and bumps its generation only.
+        const pending = await newRequest(mine);
+        expect(await store.revokeOwnerCache(OWNER, { rootSessionId: mine })).toEqual({ revokedRows: 1, rootSessionIds: [mine] });
+        expect(await store.getGeneration(mine)).toBe(genBefore + 1);
+        expect(await store.getRequest(pending.requestId)).toBeNull();
+        expect(await store.getCache(theirs, "ado", OTHER)).not.toBeNull();
+
+        // Revoke all: every row of mine, none of theirs.
+        await store.putCache({ rootSessionId: mine, resource: "ado", owner: OWNER, envelope: await sealIdentityToken(keyProvider, binding("cache", mine), CANARY), expiresAt });
+        const all = await store.revokeOwnerCache(OWNER, {});
+        expect(all.rootSessionIds).toContain(mine);
+        expect(all.rootSessionIds).not.toContain(theirs);
+        expect((await store.listOwnerCache(OWNER)).length).toBe(0);
+        expect(await store.getCache(theirs, "ado", OTHER)).not.toBeNull();
+    });
 });

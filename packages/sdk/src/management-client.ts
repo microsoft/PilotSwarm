@@ -1531,6 +1531,19 @@ export class PilotSwarmManagementClient {
         return revoked;
     }
 
+    /** Identity sessions: the owner's live cached-token rows, one per tree and resource. Never returns token material. */
+    async listOwnerIdentityTokens(input: { owner: { provider: string; subject: string } }) {
+        return this._identityTokenStore().listOwnerCache(input.owner);
+    }
+
+    /**
+     * Identity sessions: drop the owner's cached tokens in one tree (rootSessionId) or in all of them (null).
+     * Each tree that lost a row gets a new generation, so its pending requests and handoffs die too.
+     */
+    async revokeIdentityTokens(input: { owner: { provider: string; subject: string }; rootSessionId?: string | null }) {
+        return this._identityTokenStore().revokeOwnerCache(input.owner, { rootSessionId: input.rootSessionId ?? undefined });
+    }
+
     /** Cancel of a session in an identity tree: bump the tree's token generation. Best effort; never blocks the cancel. */
     private async _revokeIdentityTokensForCancel(sessionId: string): Promise<void> {
         try {
