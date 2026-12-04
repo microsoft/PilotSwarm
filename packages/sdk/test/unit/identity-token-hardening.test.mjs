@@ -356,7 +356,7 @@ test("H-10 adoFetch sends the revealed token only in the Authorization header; f
     const { createIdentityAdoFetch } = await adoMod();
     const { identitySecret } = await redaction();
     const resolveIdentity = async () => ({ mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject });
-    const broker = { getToken: async () => ({ token: identitySecret(CANARY), expiresAt: Date.now() + 3_600_000 }) };
+    const broker = { getToken: async () => ({ token: identitySecret(CANARY), expiresAt: Date.now() + 3_600_000 }), assertCurrent: async () => {} };
     const url = `https://dev.azure.com/${FIXTURE_ADO_ORGANIZATION}/_apis/connectionData`;
     const auth = (init) => new Headers(init.headers).get("authorization");
     const sent = [];

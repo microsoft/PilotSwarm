@@ -38,9 +38,10 @@ function captureConsole() {
 }
 
 function setup({ broker, response } = {}) {
-    const calls = { broker: [], fetch: [] };
+    const calls = { broker: [], fetch: [], checks: [] };
     const fakeBroker = broker ?? {
-        async getToken(req) { calls.broker.push(req); return { token: CANARY, expiresAt: Date.now() + 3_600_000 }; },
+        async getToken(req) { calls.broker.push(req); return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "lease-1" } }; },
+        async assertCurrent(lease) { calls.checks.push(lease); },
     };
     const fakeFetch = async (url, init) => {
         calls.fetch.push({ url: String(url), headers: init?.headers });
@@ -223,7 +224,7 @@ test("ADO-03d without a configured organization even its own organization is ref
         assert.equal(s.calls.broker.length + s.calls.fetch.length, 0, "nothing asked or sent");
     }
     for (const expiresAt of [Date.now() - 1, Number.NaN, undefined, "9999999999999"]) {
-        const s = setup({ broker: { async getToken() { return { token: CANARY, expiresAt }; } } });
+        const s = setup({ broker: { async getToken() { return { token: CANARY, expiresAt }; }, async assertCurrent() {} } });
         const fetchFor = await makeFetch(s);
         await rejectsWith(fetchFor({ durableSessionId: "child-1" })(CONN_URL), "IDENTITY_SIGNIN_EXPIRED");
         assert.equal(s.calls.fetch.length, 0);
@@ -348,7 +349,7 @@ test("ADO-10 the approval request names the call as a route template, with no se
     const s = setup({ broker: { async getToken(req) { s.calls.broker.push(req); throw Object.assign(new Error("x"), { code: "IDENTITY_TOKEN_APPROVAL_TIMEOUT" }); } } });
     const fetchFor = await makeFetch(s);
     await rejectsWith(fetchFor({ durableSessionId: "child-1" })(`${CONN_URL}?api-version=7.1`), "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
-    assert.deepEqual(s.calls.broker[0].call, { toolName: "ado_rest", httpMethod: "GET", httpPath: `/${ORG}/_apis/connectionData`, resourceOrganization: ORG });
+    assert.deepEqual(s.calls.broker[0].call, { toolName: "ado_rest", httpMethod: "GET", httpPath: `/${ORG}/_apis/connectionData` });
 
     const mod = await loadTool();
     assert.equal(mod.describeIdentitySession, undefined, "the session description reader is gone");
@@ -369,8 +370,9 @@ test("ADO-10 the approval request names the call as a route template, with no se
     assert.match(resultText(await guarded.handler({ path: "_apis/connectionData" }, { sessionId: "sdk-internal" })), /IDENTITY_TOKEN_APPROVAL_TIMEOUT/);
     const data = catalog.events[0].evs[0].data;
     assert.equal(data.toolName, "ado_rest");
-    assert.equal(data.httpRoute, "/{organization}/_apis/connectionData");
-    for (const field of ["askingSessionTitle", "promptExcerpt", "parentSessionId", "parentSessionTitle", "httpPath"]) assert.equal(data[field], undefined, field);
+    assert.equal(data.provider, "Azure DevOps");
+    assert.equal(data.maskedCall, "GET /{organization}/_apis/connectionData");
+    for (const field of ["askingSessionTitle", "promptExcerpt", "parentSessionId", "parentSessionTitle", "httpPath", "httpRoute", "resourceOrganization"]) assert.equal(data[field], undefined, field);
     assert.deepEqual(reads, [], "no title or prompt is read for the approval");
 });
 
@@ -489,7 +491,7 @@ test("ADO-ABORT the caller's signal reaches the request: aborted before send mea
 
     const mid = setup();
     const ac2 = new AbortController();
-    mid.fakeBroker = { async getToken() { ac2.abort(); return { token: CANARY, expiresAt: Date.now() + 3_600_000 }; } };
+    mid.fakeBroker = { async getToken() { ac2.abort(); return { token: CANARY, expiresAt: Date.now() + 3_600_000 }; }, async assertCurrent() {} };
     await rejectsWith((await makeFetch(mid))({ durableSessionId: "child-1" })(CONN_URL, { signal: ac2.signal }), "IDENTITY_ADO_REQUEST_FAILED");
     assert.equal(mid.calls.fetch.length, 0, "aborted while the token was fetched: not sent");
 
@@ -504,4 +506,29 @@ test("ADO-ABORT the caller's signal reaches the request: aborted before send mea
     const e = await rejectsWith((await makeFetch(s))({ durableSessionId: "child-1" })(CONN_URL, { signal: ac3.signal }), "IDENTITY_ADO_REQUEST_FAILED");
     assert.ok(seenSignal.aborted, "the in-flight request is cancelled");
     assert.ok(!e.message.includes(CANARY));
+});
+
+test("ADO-RACE the generation check is the last step before dispatch: a revoke it reports sends nothing, and a broker without the check is refused", async () => {
+    const order = [];
+    const ok = setup();
+    ok.fakeBroker = {
+        async getToken() { order.push("getToken"); return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "L" } }; },
+        async assertCurrent(lease) { order.push(`check:${lease?.id}`); },
+    };
+    const okFetch = ok.fakeFetch;
+    ok.fakeFetch = async (...a) => { order.push("fetch"); return okFetch(...a); };
+    await (await makeFetch(ok))({ durableSessionId: "child-1" })(CONN_URL);
+    assert.deepEqual(order, ["getToken", "check:L", "fetch"]);
+
+    const revoked = setup({ broker: {
+        async getToken() { return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "L" } }; },
+        async assertCurrent() { throw Object.assign(new Error(`revoked ${CANARY}`), { code: "IDENTITY_TOKEN_REVOKED" }); },
+    } });
+    const err = await rejectsWith((await makeFetch(revoked))({ durableSessionId: "child-1" })(CONN_URL), "IDENTITY_TOKEN_REVOKED");
+    assert.ok(!err.message.includes(CANARY));
+    assert.equal(revoked.calls.fetch.length, 0, "nothing is sent after a revoke");
+
+    const noCheck = setup({ broker: { async getToken() { return { token: CANARY, expiresAt: Date.now() + 3_600_000 }; } } });
+    await rejectsWith((await makeFetch(noCheck))({ durableSessionId: "child-1" })(CONN_URL), "IDENTITY_TOKEN_UNAVAILABLE");
+    assert.equal(noCheck.calls.fetch.length, 0);
 });

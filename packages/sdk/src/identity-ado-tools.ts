@@ -112,7 +112,11 @@ export interface IdentityTreeInfo {
 }
 
 export interface IdentityAdoFetchOptions {
-    broker: { getToken(req: any): Promise<{ token: string | IdentitySecret; expiresAt?: number }> };
+    broker: {
+        getToken(req: any): Promise<{ token: string | IdentitySecret; expiresAt?: number; lease?: unknown }>;
+        /** The dispatch check: refuses when a revoke has passed the lease since the token was read. */
+        assertCurrent?(lease: unknown): Promise<void>;
+    };
     resolveIdentity: (sessionId: string) => Promise<IdentityTreeInfo | null>;
     organization: string;
     /** The settings the approved organization is read from (PILOTSWARM_IDENTITY_ADO_ORGANIZATION). */
@@ -192,15 +196,16 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
         }
         let token: string | IdentitySecret;
         let expiresAt: number | undefined;
+        let lease: unknown;
         try {
-            ({ token, expiresAt } = await options.broker.getToken({
+            ({ token, expiresAt, lease } = await options.broker.getToken({
                 sessionId,
                 rootSessionId: identity.rootSessionId,
                 owner: { provider: identity.provider, subject: identity.subject },
                 resourceKey: "ado",
                 action: IDENTITY_ADO_ACTION,
                 agent: typeof invocation?.agent === "string" ? invocation.agent : "",
-                call: { toolName: ADO_REST_TOOL, httpMethod: method, httpPath: url.pathname, resourceOrganization: org },
+                call: { toolName: ADO_REST_TOOL, httpMethod: method, httpPath: url.pathname },
             }));
         } catch (err: any) {
             const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE;
@@ -220,6 +225,17 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
         // The caller may have aborted while the owner's token was being fetched.
         if (init.signal?.aborted) {
             throw new IdentityAdoError(IDENTITY_ADO_REQUEST_FAILED, "The Azure DevOps request was cancelled; nothing was sent.");
+        }
+        // The last step before dispatch: a revoke that committed while the token was read or decrypted stops the call.
+        try {
+            if (typeof options.broker.assertCurrent !== "function") {
+                throw Object.assign(new Error("no dispatch check"), { code: IDENTITY_TOKEN_UNAVAILABLE });
+            }
+            await options.broker.assertCurrent(lease);
+        } catch (err: any) {
+            const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE;
+            throw new IdentityAdoError(code,
+                `Your Azure DevOps token is not available, and a Run-as-me session never uses the cluster identity; nothing was sent. ${identityTokenNextStep(code)}`);
         }
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);

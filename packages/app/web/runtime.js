@@ -283,7 +283,7 @@ export function portalRuntimeOptions(storageOptions, mode) {
 
 // The tool call only. Titles are read live by the page; prompt text and raw paths are never served.
 const PENDING_REQUEST_CONTEXT_FIELDS = Object.freeze([
-    "toolName", "httpMethod", "httpRoute", "resourceOrganization", "resourceProject",
+    "toolName", "provider", "target", "maskedCall",
 ]);
 
 /** One item of the owner's approval queue: display fields only, never token material. */
@@ -713,7 +713,20 @@ export class PortalRuntime {
      * audit write succeeded ("recorded" / "failed" / "unavailable"); it carries no audit id, since an id is not
      * proof that a record was stored. The revoke stands either way. Scope only — no token material.
      */
-    async _identityTokenRevoked(authContext, owner, { scope, sessionId, resource }) {
+    async _identityTokenRevoked(authContext, owner, { scope, sessionId, resource }, result) {
+        if (result?.marked !== true) {
+            // The store did not record a marker: nothing was revoked. Say so, audit the refusal, and sweep nothing.
+            await this._recordAudit({
+                actor: this._auditActor(authContext),
+                action: "identity_token_revoked",
+                sessionId,
+                target: resource,
+                decision: "deny",
+                reason: "not_marked",
+                details: { scope, resource },
+            });
+            throw new IdentitySessionError("The revoke was not recorded.", "IDENTITY_TOKEN_REVOKE_NOT_MARKED", 409);
+        }
         const outcome = await this._recordAudit({
             actor: this._auditActor(authContext),
             action: "identity_token_revoked",
@@ -752,8 +765,8 @@ export class PortalRuntime {
             if (!owner) throw notFoundError();
             const ownerRef = { provider: owner.provider, subject: owner.subject };
             if (method === "revokeAllIdentityTokens") {
-                await this.transport.revokeIdentityTokens({ owner: ownerRef, rootSessionId: null });
-                return this._identityTokenRevoked(authContext, ownerRef, { scope: "all", sessionId: null, resource: null });
+                const result = await this.transport.revokeIdentityTokens({ owner: ownerRef, rootSessionId: null });
+                return this._identityTokenRevoked(authContext, ownerRef, { scope: "all", sessionId: null, resource: null }, result);
             }
             if (method === "getIdentityTokenRevokeStatus") {
                 // Reading the status also finishes a sweep that a restart or an error interrupted.
@@ -824,8 +837,8 @@ export class PortalRuntime {
             // resource is checked and becomes the audit target.
             const resource = String(params.resource ?? "").trim() || null;
             if (resource) getIdentityTokenResource(this._identityTokenSettings().resources, resource);
-            await this.transport.revokeIdentityTokens({ owner: ownerRef, rootSessionId: tree });
-            return this._identityTokenRevoked(authContext, ownerRef, { scope: "session-tree", sessionId: tree, resource });
+            const result = await this.transport.revokeIdentityTokens({ owner: ownerRef, rootSessionId: tree });
+            return this._identityTokenRevoked(authContext, ownerRef, { scope: "session-tree", sessionId: tree, resource }, result);
         }
 
         if (method === "submitIdentityToken") this._assertIdentityTokenPortalConfig();

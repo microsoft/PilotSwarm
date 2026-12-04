@@ -427,8 +427,9 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         };
         const fromChild = await make(rootA, childA, {
             context: {
-                askingSessionTitle: "Helper", promptExcerpt: "List my items", toolName: "ado_rest", httpMethod: "GET",
-                httpRoute: "/{organization}/{project}/_apis/wit/wiql", httpPath: "/org/Secret/_apis/wit/wiql", resourceOrganization: "org", resourceProject: "Secret",
+                askingSessionTitle: "Helper", promptExcerpt: "List my items", toolName: "ado_rest", provider: "Azure DevOps",
+                target: "org", maskedCall: "GET /{organization}/{project}/_apis/wit/wiql",
+                httpMethod: "GET", httpRoute: "/x", httpPath: "/org/Secret/_apis/wit/wiql", resourceOrganization: "org", resourceProject: "Secret",
                 parentSessionId: rootA, parentSessionTitle: "Nightly digest", rootSessionTitle: "Nightly digest",
                 authorization: `Bearer ${CANARY}`, httpPathTooLong: "x".repeat(5000),
             },
@@ -446,12 +447,12 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
             sessionId: childA, rootSessionId: rootA, resource: "ado", action: "read", agent: "generic", kind: "approval",
         });
         expect(child.context).toEqual({
-            toolName: "ado_rest", httpMethod: "GET", httpRoute: "/{organization}/{project}/_apis/wit/wiql", resourceOrganization: "org", resourceProject: "Secret",
+            toolName: "ado_rest", provider: "Azure DevOps", target: "org", maskedCall: "GET /{organization}/{project}/_apis/wit/wiql",
         });
         // Neither the stored row nor the list keeps a title or prompt text.
         expect(child).not.toHaveProperty("rootSessionTitle");
         const stored = await pool.query(`SELECT context::text AS c FROM "${SCHEMA}".identity_token_requests WHERE request_id = $1`, [fromChild]);
-        for (const needle of ["Helper", "List my items", "Nightly digest", "/org/Secret", "Title", "promptExcerpt"]) {
+        for (const needle of ["Helper", "List my items", "Nightly digest", "/org/Secret", "Title", "promptExcerpt", "Secret", "resourceProject", "httpRoute", "resourceOrganization"]) {
             expect(stored.rows[0].c).not.toContain(needle);
             expect(JSON.stringify(mine)).not.toContain(needle);
         }
@@ -580,5 +581,29 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         expect(await store.getCache(t, "ado", OWNER)).not.toBeNull();
         const { rows } = await q(`SELECT last_used_at FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [t]);
         expect(rows[0].last_used_at).toBeNull();
+    });
+
+    it("TS17 F2 High re-review: the cache read names its generations, and the dispatch check refuses them after a per-tree or owner-wide revoke", async () => {
+        for (const scope of ["tree", "all"]) {
+            const t = sid(`ts17-${scope}`);
+            const other = sid(`ts17-${scope}-other`);
+            await catalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+            await catalog.createSession(other, { model: "m", owner: ownerInfo(OTHER), identityMode: "user" });
+            await store.putCache({ rootSessionId: t, resource: "ado", owner: OWNER, envelope: await sealIdentityToken(keyProvider, binding("cache", t), CANARY), expiresAt: Date.now() + 50 * 60_000 });
+            await store.putCache({ rootSessionId: other, resource: "ado", owner: OTHER, envelope: await sealIdentityToken(keyProvider, binding("cache", other, OTHER), CANARY), expiresAt: Date.now() + 50 * 60_000 });
+            const read = await store.getCache(t, "ado", OWNER);
+            expect(Number.isInteger(read.generation)).toBe(true);
+            expect(Number.isInteger(read.ownerGeneration)).toBe(true);
+            const lease = { rootSessionId: t, owner: OWNER, generation: read.generation, ownerGeneration: read.ownerGeneration };
+            const theirs = await store.getCache(other, "ado", OTHER);
+            const theirLease = { rootSessionId: other, owner: OTHER, generation: theirs.generation, ownerGeneration: theirs.ownerGeneration };
+            expect(await store.isCurrent(lease)).toBe(true);
+            expect(await store.isCurrent({ ...lease, owner: OTHER })).toBe(false);
+            await store.markRevoked(OWNER, scope === "all" ? {} : { rootSessionId: t });
+            expect(await store.isCurrent(lease)).toBe(false);
+            expect(await store.isCurrent(theirLease)).toBe(true);
+            await store.sweepRevoked(OWNER);
+            expect(await store.isCurrent(lease)).toBe(false);
+        }
     });
 });

@@ -35,6 +35,7 @@ import {
     type IdentityTokenKeyProvider,
 } from "./identity-token-crypto.js";
 import { getIdentityTokenResource, type IdentityTokenResources } from "./identity-token-resources.js";
+import { identityAdoOrganization } from "./identity-token-profile.js";
 import { identitySecret, type IdentitySecret } from "./identity-secret-redaction.js";
 
 export const IDENTITY_TOKEN_APPROVAL_EVENT = "identity.token_approval_requested";
@@ -68,8 +69,8 @@ export interface IdentityTokenHandoff {
 }
 
 export interface IdentityTokenStore {
-    getCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<{ envelope: IdentityTokenEnvelope; expiresAt: number } | null>;
-    /** Writes only while the tree is still at `generation`; answers false when it moved on (revoked). */
+    /** A live row under the current generations, with the generations it was read under (the lease). */
+    getCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<{ envelope: IdentityTokenEnvelope; expiresAt: number; generation?: number; ownerGeneration?: number } | null>;
     /** Writes only while the tree and the owner are still at `generation` and `ownerGeneration`; false after a revoke. */
     putCache(row: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; envelope: IdentityTokenEnvelope; expiresAt: number; generation?: number; ownerGeneration?: number }): Promise<boolean | void>;
     /** Stamp "last served"; called only after a live cached token was served. */
@@ -85,6 +86,8 @@ export interface IdentityTokenStore {
     takeHandoff(requestId: string, nowMs: number): Promise<IdentityTokenHandoff | null>;
     /** The request, while it is still pending or answered; null once revoke, cancel or delete dropped it. */
     getRequest?(requestId: string): Promise<unknown | null>;
+    /** The dispatch check: true only while the tree and owner generations equal the lease's. One indexed read. */
+    isCurrent?(lease: { rootSessionId: string; owner: IdentityTokenOwner; generation: number; ownerGeneration: number }): Promise<boolean>;
 }
 
 export interface IdentityTokenRequest {
@@ -103,7 +106,6 @@ export interface IdentityTokenCall {
     httpMethod?: string;
     /** Input only: reduced to a route template before anything is stored or posted. */
     httpPath?: string;
-    resourceOrganization?: string;
 }
 
 /** Fixed Azure DevOps API words a route template keeps after `_apis`. Every other segment becomes a placeholder. */
@@ -115,45 +117,74 @@ const ADO_ROUTE_WORDS = new Set([
     "search", "stats", "statuses", "tags", "teams", "teamsettings", "test", "threads", "timeline", "updates", "users",
     "wiql", "wit", "work", "workitems", "workitemsbatch", "workitemtypes",
 ]);
-const ROUTE_NAME = /^[A-Za-z0-9_.-]{1,100}$/;
-const PROJECT_NAME = /^[\p{L}\p{N} _.-]{1,64}$/u;
 const ROUTE_ID = /^(?:\d{1,20}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 /**
  * A request path as a route template: `/org/proj/_apis/wit/workitems/123?x` becomes
  * `/{organization}/{project}/_apis/wit/workitems/{id}`. Query and fragment are dropped, fixed API words are kept,
- * and every user value is a placeholder. The organization and a plain project name are returned on their own.
+ * and every user value, the organization and project included, is a placeholder.
  */
-export function identityTokenRouteTemplate(path: unknown): { route: string; organization?: string; project?: string } {
+export function identityTokenRouteTemplate(path: unknown): { route: string } {
     const raw = typeof path === "string" ? path.split(/[?#]/)[0] : "";
     const segments = raw.split("/").filter(Boolean).slice(0, 32);
     const apis = segments.findIndex((segment) => segment.toLowerCase() === "_apis");
     const prefixEnd = apis < 0 ? segments.length : apis;
-    const out: { route: string; organization?: string; project?: string } = { route: "" };
+    const prefix = ["{organization}", "{project}", "{team}"];
     const parts = segments.map((segment, index) => {
-        if (index < prefixEnd) {
-            if (index === 0) {
-                if (ROUTE_NAME.test(segment)) out.organization = segment;
-                return "{organization}";
-            }
-            if (index === 1) {
-                let decoded = "";
-                try { decoded = decodeURIComponent(segment); } catch { decoded = ""; }
-                if (PROJECT_NAME.test(decoded) && decoded.trim()) out.project = decoded;
-                return "{project}";
-            }
-            if (index === 2) return "{team}";
-            return "{value}";
-        }
+        if (index < prefixEnd) return prefix[index] ?? "{value}";
         if (ADO_ROUTE_WORDS.has(segment.toLowerCase())) return segment;
         return ROUTE_ID.test(segment) ? "{id}" : "{value}";
     });
-    out.route = parts.length ? `/${parts.join("/")}` : "";
-    return out;
+    return { route: parts.length ? `/${parts.join("/")}` : "" };
+}
+
+const TARGET_LIMIT = 80;
+const TARGET_TEXT = /^[A-Za-z0-9_.-]{1,80}$/;
+
+/**
+ * The fixed provider registry: the display name the pop-up shows, and the adapter that derives a short target
+ * only from values the broker validates itself against its configuration. Free-form tool input is never a target;
+ * a provider that cannot derive a validated target gives none.
+ */
+export const IDENTITY_TOKEN_PROVIDERS: Readonly<Record<string, {
+    displayName: string;
+    target: (call: IdentityTokenCall, env: Record<string, string | undefined>) => string | undefined;
+}>> = Object.freeze({
+    ado: {
+        displayName: "Azure DevOps",
+        // The configured organization, and only when the call's path is under it. No project: it is not allowlisted.
+        target: (call, env) => {
+            let org = "";
+            try { org = identityAdoOrganization(env); } catch { return undefined; }
+            const first = typeof call.httpPath === "string" ? call.httpPath.split(/[?#]/)[0].split("/").filter(Boolean)[0] : undefined;
+            return first === org && TARGET_TEXT.test(org) ? org.slice(0, TARGET_LIMIT) : undefined;
+        },
+    },
+    kusto: {
+        displayName: "Kusto",
+        // No cluster or database allowlist exists yet, so no validated target.
+        target: () => undefined,
+    },
+});
+
+/**
+ * The generations a token was released under. The tool checks it with `assertCurrent` as the last step before it
+ * sends the request, so a revoke that commits while the token is decrypted or cached still stops the call.
+ */
+export interface IdentityTokenLease {
+    rootSessionId: string;
+    owner: IdentityTokenOwner;
+    generation: number;
+    ownerGeneration: number;
 }
 
 export interface IdentityTokenBroker {
-    getToken(request: IdentityTokenRequest): Promise<{ token: IdentitySecret; expiresAt: number }>;
+    getToken(request: IdentityTokenRequest): Promise<{ token: IdentitySecret; expiresAt: number; lease: IdentityTokenLease }>;
+    /**
+     * The dispatch boundary: one indexed read of the tree and owner revoke generations. Refuses (IDENTITY_TOKEN_REVOKED)
+     * a missing lease or one a revoke has passed; a store error refuses too, without its cause.
+     */
+    assertCurrent(lease: IdentityTokenLease | null | undefined): Promise<void>;
 }
 
 export interface IdentityTokenBrokerOptions {
@@ -189,21 +220,23 @@ function clip(text: unknown, max: number): string {
 }
 
 /**
- * The tool call fields an approval may carry: the tool name, the method word, the route template, the organization
- * and a plain project name. No query, body, header, session title or prompt text.
+ * The pop-up context of a call, provider-generic: the tool name, the provider's display name from the fixed
+ * registry, the provider's validated target, and the masked call (method word and route template). No query,
+ * body, header, session title, prompt text or other tool argument.
  */
-function approvalCallFields(call: IdentityTokenCall | undefined): Record<string, string> {
+export function identityTokenCallContext(resourceKey: string, call: IdentityTokenCall | undefined, env: Record<string, string | undefined>): Record<string, string> {
     const out: Record<string, string> = {};
+    const provider = Object.prototype.hasOwnProperty.call(IDENTITY_TOKEN_PROVIDERS, resourceKey) ? IDENTITY_TOKEN_PROVIDERS[resourceKey] : undefined;
+    if (provider) out.provider = provider.displayName;
     if (!call || typeof call !== "object") return out;
     const toolName = typeof call.toolName === "string" ? call.toolName.trim() : "";
     if (/^[A-Za-z0-9_.-]{1,64}$/.test(toolName)) out.toolName = toolName;
+    const target = provider?.target(call, env);
+    if (target) out.target = target;
     const method = typeof call.httpMethod === "string" ? call.httpMethod.trim().toUpperCase() : "";
-    if (/^[A-Z]{1,10}$/.test(method)) out.httpMethod = method;
-    const template = identityTokenRouteTemplate(call.httpPath);
-    if (template.route) out.httpRoute = template.route.slice(0, 400);
-    const org = typeof call.resourceOrganization === "string" ? call.resourceOrganization.trim() : "";
-    if (ROUTE_NAME.test(org)) out.resourceOrganization = org;
-    if (template.project) out.resourceProject = template.project;
+    const route = identityTokenRouteTemplate(call.httpPath).route.slice(0, 400);
+    const masked = [/^[A-Z]{1,10}$/.test(method) ? method : "", route].filter(Boolean).join(" ");
+    if (masked) out.maskedCall = masked;
     return out;
 }
 
@@ -254,6 +287,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         purpose: "cache", rootSessionId: root, resource: resourceKey, ownerProvider: owner.provider, ownerSubject: owner.subject,
     });
 
+    const leaseOf = (rootSessionId: string, owner: IdentityTokenOwner, generation: unknown, ownerGeneration: unknown) =>
+        ({ rootSessionId, owner: { provider: owner.provider, subject: owner.subject }, generation, ownerGeneration }) as IdentityTokenLease;
+
     function signInExpired(sessionId: string, displayName: string): IdentitySessionError {
         try { void Promise.resolve(options.onSignInExpired?.(sessionId)).catch(() => {}); } catch { /* the pause is best effort */ }
         return new IdentitySessionError(
@@ -291,7 +327,8 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             ...(pending.ownerGeneration !== undefined ? { ownerGeneration: pending.ownerGeneration } : {}),
         });
         if (written === false) throw revoked();
-        return { token: identitySecret(token), expiresAt: tokenExpiresAt };
+        const ownerGeneration = pending.ownerGeneration ?? handoff.ownerGeneration ?? handoff.currentOwnerGeneration;
+        return { token: identitySecret(token), expiresAt: tokenExpiresAt, lease: leaseOf(pending.rootSessionId, pending.owner, pending.generation, ownerGeneration) };
     }
 
     async function requestToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, scope: string, kind: "approval" | "renewal"): Promise<PendingRequest> {
@@ -299,7 +336,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         const action = clip(req.action, 200) || "use this resource";
         const agent = clip(req.agent, 100) || "agent";
         const expiresAt = Math.trunc(now()) + approvalTimeoutMs;
-        const context = approvalCallFields(req.call);
+        const context = identityTokenCallContext(req.resourceKey, req.call, env);
         const created = await store.createRequest({
             requestId, sessionId: req.sessionId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
             action, agent, kind, expiresAt, context,
@@ -375,7 +412,11 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 if (cached.expiresAt - now() <= IDENTITY_TOKEN_RENEW_WINDOW_MS && !pendingRenewals.has(renewalKey)) {
                     pendingRenewals.set(renewalKey, await requestToken(req, resource.scope, "renewal"));
                 }
-                return { token: identitySecret(token), expiresAt: cached.expiresAt + IDENTITY_TOKEN_EXPIRY_SKEW_MS };
+                return {
+                    token: identitySecret(token),
+                    expiresAt: cached.expiresAt + IDENTITY_TOKEN_EXPIRY_SKEW_MS,
+                    lease: leaseOf(req.rootSessionId, req.owner, cached.generation, cached.ownerGeneration),
+                };
             }
 
             if (cached) {
@@ -390,6 +431,26 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             return waitForHandoff(pending, () => new IdentitySessionError(
                 `No answer to the ${resource.displayName} access request within ${Math.round(approvalTimeoutMs / 1000)} seconds.`,
                 IDENTITY_TOKEN_APPROVAL_TIMEOUT, 408));
+        },
+
+        async assertCurrent(lease) {
+            const valid = lease && typeof lease === "object"
+                && typeof lease.rootSessionId === "string" && lease.rootSessionId
+                && typeof lease.owner?.provider === "string" && lease.owner.provider
+                && typeof lease.owner?.subject === "string" && lease.owner.subject
+                && Number.isSafeInteger(lease.generation) && Number.isSafeInteger(lease.ownerGeneration);
+            if (!valid) throw revoked();
+            if (typeof rawStore.isCurrent !== "function") throw revoked();
+            let current: boolean;
+            try {
+                current = await rawStore.isCurrent({
+                    rootSessionId: lease.rootSessionId, owner: { provider: lease.owner.provider, subject: lease.owner.subject },
+                    generation: lease.generation, ownerGeneration: lease.ownerGeneration,
+                });
+            } catch {
+                throw new IdentitySessionError("The identity token store is unavailable.", IDENTITY_TOKEN_STORE_UNAVAILABLE, 503);
+            }
+            if (current !== true) throw revoked();
         },
     };
 }

@@ -226,8 +226,8 @@ test("TP-11 the pop-up shows exactly the calling session ID, its live title and 
     controller.mergeSessionEvent("ida", approvalEvent({
         requestId: "r-ctx", askingSessionId: "idc",
         askingSessionTitle: "Stale event title", promptExcerpt: "List my work items",
-        toolName: "ado_rest", httpMethod: "POST", httpRoute: "/{organization}/{project}/_apis/wit/wiql",
-        resourceOrganization: "contoso", resourceProject: "Fabrikam",
+        toolName: "ado_rest", provider: "Azure DevOps", target: `contoso${BIDI}`, maskedCall: "POST /{organization}/{project}/_apis/wit/wiql",
+        httpMethod: "POST", httpRoute: "/x", resourceOrganization: "contoso", resourceProject: "Fabrikam", project: "Fabrikam",
         parentSessionId: "ida", parentSessionTitle: "Mine", rootSessionTitle: "Mine",
         body: CANARY, authorization: `Bearer ${CANARY}`, headers: { authorization: CANARY },
     }));
@@ -241,9 +241,9 @@ test("TP-11 the pop-up shows exactly the calling session ID, its live title and 
     assert.equal(details["Session ID"].text, "idc");
     assert.equal(details["Session ID"].sessionId, "idc");
     assert.equal(details["Session title"].text, "Child", "the title comes from the session list, not the event");
-    assert.equal(details["Tool call"].text, "ado_rest POST contoso/Fabrikam /{organization}/{project}/_apis/wit/wiql");
+    assert.equal(details["Tool call"].text, "ado_rest · Azure DevOps · contoso · POST /{organization}/{project}/_apis/wit/wiql", "provider-generic; a project value is never shown");
     const dump = JSON.stringify(store.getState(), (k, v) => (v instanceof Map ? [...v.entries()] : v));
-    for (const needle of ["List my work items", "Stale event title", "parentSessionTitle", "promptExcerpt"]) {
+    for (const needle of ["List my work items", "Stale event title", "parentSessionTitle", "promptExcerpt", "Fabrikam", "resourceProject", "httpRoute", "resourceOrganization"]) {
         assert.ok(!dump.includes(needle), `UI state keeps ${needle}`);
     }
     noCanary(store);
@@ -251,7 +251,7 @@ test("TP-11 the pop-up shows exactly the calling session ID, its live title and 
 
 test("TP-12 the title is read live when the pop-up renders: a rename shows at once, and direction and control characters are stripped", async () => {
     const { controller, store } = makeController();
-    controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-root", askingSessionId: "ida", toolName: "ado_rest", httpMethod: "GET", httpRoute: "/{organization}/_apis/connectionData", resourceOrganization: "contoso" }));
+    controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-root", askingSessionId: "ida", toolName: "ado_rest", provider: "Azure DevOps", target: "contoso", maskedCall: "GET /{organization}/_apis/connectionData" }));
     await settle();
     assert.equal(detailsOf(store)["Session title"].text, "Mine");
     store.dispatch({ type: "sessions/merged", session: { sessionId: "ida", title: `Pay${BIDI}roll   ${"x".repeat(200)}`, status: "running", identityMode: "user", rootSessionId: "ida" } });
@@ -259,7 +259,7 @@ test("TP-12 the title is read live when the pop-up renders: a rename shows at on
     assert.ok(title.startsWith("Pay roll x"), `renamed, cleaned title: ${title}`);
     assert.ok(!/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(title), "no direction or control characters");
     assert.ok(title.length <= 80 && title.endsWith("…"), "clipped");
-    assert.equal(detailsOf(store)["Tool call"].text, "ado_rest GET contoso /{organization}/_apis/connectionData");
+    assert.equal(detailsOf(store)["Tool call"].text, "ado_rest · Azure DevOps · contoso · GET /{organization}/_apis/connectionData");
 });
 
 // The owner-wide approval queue: the portal lists every pending request of the signed-in owner, so the
@@ -268,12 +268,12 @@ const queued = (over = {}) => ({
     requestId: "q-1", sessionId: "cron1", sessionShortId: "cron1", rootSessionId: "cron1",
     resource: "ado", scope: SCOPE, action: "Read Azure DevOps as you (ado_rest GET)", agent: "generic", kind: "approval",
     expiresAt: NOW + 90_000, expiresAtUtc: new Date(NOW + 90_000).toISOString(),
-    toolName: "ado_rest", httpMethod: "GET", httpRoute: "/{organization}/_apis/connectionData", resourceOrganization: "org",
+    toolName: "ado_rest", provider: "Azure DevOps", target: "org", maskedCall: "GET /{organization}/_apis/connectionData",
     ...over,
 });
 const childOfUnselectedRoot = () => queued({
     requestId: "q-2", sessionId: "cron2-child", sessionShortId: "cron2-ch", rootSessionId: "cron2",
-    httpMethod: "POST", httpRoute: "/{organization}/{project}/_apis/wit/wiql", resourceProject: "Fabrikam",
+    maskedCall: "POST /{organization}/{project}/_apis/wit/wiql", resourceProject: "Fabrikam",
 });
 const REMOTE = { cron1: { sessionId: "cron1", title: "Nightly digest" }, "cron2-child": { sessionId: "cron2-child", title: "Query\u202e helper" } };
 
@@ -306,7 +306,8 @@ test("TP-14 a request from a child of an unselected root names the child itself:
     assert.deepEqual(Object.keys(details), ["Session ID", "Session title", "Tool call"]);
     assert.equal(details["Session ID"].text, "cron2-child");
     assert.equal(details["Session title"].text, "Query helper");
-    assert.equal(details["Tool call"].text, "ado_rest POST org/Fabrikam /{organization}/{project}/_apis/wit/wiql");
+    assert.equal(details["Tool call"].text, "ado_rest · Azure DevOps · org · POST /{organization}/{project}/_apis/wit/wiql");
+    assert.ok(!JSON.stringify(store.getState()).includes("Fabrikam"), "a served project value is dropped");
 });
 
 test("TP-15 several pending requests stack in one queue: the prompt says 1 of 2, and answering one shows the next", async () => {
@@ -439,4 +440,42 @@ test("TP-21 the list of answered requests forgets a request once it is past its 
     await controller.refreshIdentityTokenRequests();
     await settle();
     assert.equal(controller._identityTokenSeen.size, 0, "the answered-request list stays bounded");
+});
+
+test("TP-25 a stale Allow click (the shown request expired) starts no sign-in and submits nothing", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: NOW });
+    const { controller, store, calls } = makeController({ pending: [queued({ expiresAt: NOW + 5_000 })] });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store)?.requestId, "q-1");
+    t.mock.timers.tick(6_000);
+    await controller.confirmModal();
+    await settle();
+    assert.deepEqual(calls.acquire, [], "no Entra sign-in for an expired request");
+    assert.deepEqual(calls.submit, []);
+    assert.deepEqual(calls.deny, []);
+    assert.equal(store.getState().ui.statusText, "A sign-in request expired before you answered. The call did not run and nothing was sent. Ask the session to try again.");
+    assert.equal(modalOf(store), null);
+});
+
+test("TP-26 a request that expires during sign-in is not submitted; a stale renewal starts no silent sign-in", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: NOW });
+    const { controller, store, calls } = makeController({
+        pending: [queued({ expiresAt: NOW + 5_000 })],
+        acquire: () => { t.mock.timers.tick(6_000); return CANARY; },
+    });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    await controller.confirmModal();
+    await settle();
+    assert.equal(calls.acquire.length, 1);
+    assert.deepEqual(calls.submit, [], "freshness is checked again before submit");
+    assert.match(String(store.getState().ui.statusText), /expired before you answered/);
+    noCanary(store);
+
+    const renew = makeController();
+    await renew.controller._renewIdentityTokenSilently({ sessionId: "idc", requestId: "r-old", scope: SCOPE, resource: "ado", kind: "renewal", expiresAt: Date.now() - 1 });
+    await settle();
+    assert.deepEqual(renew.calls.acquire, [], "a stale renewal does not sign in");
+    assert.deepEqual(renew.calls.submit, []);
 });

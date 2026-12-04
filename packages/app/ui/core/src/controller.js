@@ -8797,6 +8797,8 @@ export class PilotSwarmUiController {
     }
 
     async _renewIdentityTokenSilently(request) {
+        // A stale renewal starts no sign-in: the tool already failed closed.
+        if (!identityTokenRequestLive(request)) return;
         let token;
         try {
             token = await this.transport.acquireIdentityToken({ scope: request.scope, interactive: false });
@@ -8805,16 +8807,26 @@ export class PilotSwarmUiController {
             this._showNextIdentityTokenRequest();
             return;
         }
+        if (!identityTokenRequestLive(request)) return;
         await this._submitIdentityToken(request, token);
     }
 
     async _allowIdentityToken(request) {
+        // Freshness is checked before Entra sign-in starts and again before the token is sent.
+        if (!identityTokenRequestLive(request)) {
+            this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_EXPIRED_STATUS });
+            return;
+        }
         let token;
         try {
             token = await this.transport.acquireIdentityToken({ scope: request.scope, interactive: true });
         } catch (error) {
             this.dispatch({ type: "ui/status", text: identityTokenSignInFailure(error) });
             await this._denyIdentityToken(request, { quiet: true });
+            return;
+        }
+        if (!identityTokenRequestLive(request)) {
+            this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_EXPIRED_STATUS });
             return;
         }
         await this._submitIdentityToken(request, token);
@@ -12158,8 +12170,9 @@ export class PilotSwarmUiController {
             } else if (modal.action === "deleteAdminProvider") {
                 await this.deleteSelectedAdminProvider();
             } else if (modal.action === "identityTokenApproval" && modal.identityTokenRequest) {
-                this._dequeueIdentityTokenRequest(modal.identityTokenRequest.requestId);
-                await this._allowIdentityToken(modal.identityTokenRequest);
+                const live = identityTokenRequestLive(modal.identityTokenRequest);
+                this._dequeueIdentityTokenRequest(modal.identityTokenRequest.requestId, { expired: !live });
+                if (live) await this._allowIdentityToken(modal.identityTokenRequest);
                 this._showNextIdentityTokenRequest();
             } else if (modal.action === "workflowRunCommand") {
                 const { sessionId, ...command } = modal.workflowRunCommand || {};
