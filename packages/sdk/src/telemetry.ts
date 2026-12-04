@@ -1,5 +1,6 @@
 import { telemetryConfig } from "./telemetry-config.js";
 import { createTelemetryShutdown } from "./telemetry-shutdown.js";
+import { createRedactingSpanExporter, createRedactingSpanProcessor } from "./identity-secret-redaction.js";
 
 const config = telemetryConfig();
 // Third-party SDKs loaded after this preload can honor the shared endpoint
@@ -67,11 +68,13 @@ if (config && telemetryEnabled) {
             const { OTLPTraceExporter } = await import("@opentelemetry/exporter-trace-otlp-http");
             const provider = new BasicTracerProvider({
                 resource,
-                spanProcessors: [new BatchSpanProcessor(new OTLPTraceExporter({
+                // Hard rule: spans are scrubbed of tokens and keys before they leave the process.
+                // Scrubbed when each span ends, before the batch queue holds it, and again at export.
+                spanProcessors: [createRedactingSpanProcessor(new BatchSpanProcessor(createRedactingSpanExporter(new OTLPTraceExporter({
                     url: `${config.endpoint}/v1/traces`,
                     headers: config.headers,
                     timeoutMillis: config.timeout,
-                }), { exportTimeoutMillis: config.timeout })],
+                })), { exportTimeoutMillis: config.timeout }))],
             });
             if (!trace.setGlobalTracerProvider(provider)) throw new Error("[otel] Tracer provider already registered.");
             tracerRegistered = true;

@@ -15,8 +15,9 @@ function transportWith(currentUser) {
     const calls = [];
     const transport = {
         currentUser,
-        mgmt: { updateWorkflow: async (...args) => { calls.push(args); return { operation: args[1]?.operation ?? null }; } },
+        mgmt: { updateWorkflow: async (id, cmd, { principal }) => { calls.push([id, cmd, { principal }]); return { operation: cmd?.operation ?? null }; } },
         updateWorkflow: NodeSdkTransport.prototype.updateWorkflow,
+        _identityAccess: NodeSdkTransport.prototype._identityAccess,
     };
     return { transport, calls };
 }

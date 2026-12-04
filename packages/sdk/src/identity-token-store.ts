@@ -1,0 +1,298 @@
+/**
+ * The PG store behind the user token broker (migrations 0108 and 0109).
+ *
+ * A handoff answers exactly one request and is taken by that
+ * request id only. Every tree has a generation; revoke, cancel and delete bump
+ * it, which drops pending requests and handoffs, and a cache write from an
+ * older generation is refused.
+ *
+ * Holds only encrypted envelopes: requests carry no token, handoffs and cache
+ * rows carry an AES-256-GCM envelope bound to (tree, resource, owner). The
+ * database triggers refuse rows for non-identity trees or a foreign owner.
+ */
+import { IdentitySessionError } from "./identity-sessions.js";
+import type { IdentityTokenEnvelope } from "./identity-token-crypto.js";
+
+export const IDENTITY_TOKEN_HANDOFF_TTL = "IDENTITY_TOKEN_HANDOFF_TTL";
+export const IDENTITY_TOKEN_REQUEST_NOT_FOUND = "IDENTITY_TOKEN_REQUEST_NOT_FOUND";
+export const IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS = 120_000;
+
+export interface IdentityTokenOwner { provider: string; subject: string }
+
+export interface IdentityTokenRequestRow {
+    requestId: string;
+    sessionId: string;
+    rootSessionId: string;
+    resource: string;
+    owner: IdentityTokenOwner;
+    action?: string;
+    agent?: string;
+    kind: "approval" | "renewal";
+    expiresAt: number;
+}
+
+export interface IdentityTokenRequestRecord {
+    requestId: string;
+    sessionId: string;
+    rootSessionId: string;
+    resource: string;
+    owner: IdentityTokenOwner;
+    action: string;
+    agent: string;
+    kind: "approval" | "renewal";
+    status: "pending" | "answered";
+    expiresAt: number;
+    generation: number;
+}
+
+export interface IdentityTokenHandoff {
+    status: "approved" | "denied";
+    envelope: IdentityTokenEnvelope | null;
+    tokenExpiresAt: number | null;
+    expiresAt: number;
+    generation: number;
+    currentGeneration: number;
+}
+
+export interface IdentityTokenStore {
+    createRequest(row: IdentityTokenRequestRow): Promise<{ generation: number }>;
+    getRequest(requestId: string): Promise<IdentityTokenRequestRecord | null>;
+    writeHandoff(input: {
+        requestId: string;
+        status: "approved" | "denied";
+        envelope?: IdentityTokenEnvelope | null;
+        tokenExpiresAt?: number | null;
+        ttlMs?: number;
+        /** The generation the portal read with the request; the write fails when the tree moved on. */
+        generation?: number;
+    }): Promise<void>;
+    takeHandoff(requestId: string, nowMs?: number): Promise<IdentityTokenHandoff | null>;
+    putCache(input: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; envelope: IdentityTokenEnvelope; expiresAt: number; generation?: number }): Promise<boolean>;
+    getCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner, nowMs?: number): Promise<{ envelope: IdentityTokenEnvelope; expiresAt: number } | null>;
+    revokeCache(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<boolean>;
+    /** Revoke everything in flight for a tree: bump its generation, drop requests, handoffs and cache. Answers the new generation. */
+    bumpGeneration(rootSessionId: string): Promise<number>;
+    getGeneration(rootSessionId: string): Promise<number>;
+    purgeExpired(nowMs?: number): Promise<{ requests: number; handoffs: number; cache: number }>;
+}
+
+const GEN = (schema: string, root: string) => `COALESCE((SELECT generation FROM ${schema}.identity_token_generations WHERE root_session_id = ${root}), 0)`;
+const MS = (column: string) => `(EXTRACT(EPOCH FROM ${column}) * 1000)::float8`;
+const TS = (param: string) => `to_timestamp(${param}::float8 / 1000.0)`;
+
+/** Surface the trigger's IDENTITY_TOKEN_* code as a typed error. */
+function mapDbError(err: any): never {
+    const match = /^(IDENTITY_TOKEN_[A-Z_]+):\s*(.*)$/.exec(String(err?.message ?? ""));
+    if (match) throw new IdentitySessionError(match[2] || match[1], match[1], 400);
+    throw err;
+}
+
+function requireOwner(owner: IdentityTokenOwner | undefined): IdentityTokenOwner {
+    if (!owner || typeof owner.provider !== "string" || !owner.provider || typeof owner.subject !== "string" || !owner.subject) {
+        throw new IdentitySessionError("An identity token row needs the tree owner.", "IDENTITY_TOKEN_OWNER_MISMATCH", 400);
+    }
+    return owner;
+}
+
+export function createPgIdentityTokenStore(options: { pool: any; schema: string }): IdentityTokenStore {
+    const { pool } = options;
+    if (!pool || typeof options.schema !== "string" || !options.schema) {
+        throw new Error("createPgIdentityTokenStore needs a pool and a schema");
+    }
+    const s = `"${options.schema.replace(/"/g, '""')}"`;
+    const query = async (text: string, values: unknown[] = []) => {
+        try { return await pool.query(text, values); } catch (err) { return mapDbError(err); }
+    };
+
+    return {
+        async createRequest(row) {
+            const owner = requireOwner(row.owner);
+            const { rows } = await query(
+                `INSERT INTO ${s}.identity_token_requests
+                    (request_id, session_id, root_session_id, resource, owner_provider, owner_subject, action, agent, kind, expires_at, generation)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ${TS("$10")}, ${GEN(s, "$3")})
+                 RETURNING generation`,
+                [row.requestId, row.sessionId, row.rootSessionId, row.resource, owner.provider, owner.subject,
+                    String(row.action ?? "").slice(0, 500), String(row.agent ?? "").slice(0, 200), row.kind, row.expiresAt],
+            );
+            return { generation: Number(rows[0]?.generation ?? 0) };
+        },
+
+        async getRequest(requestId) {
+            const { rows } = await query(
+                `SELECT request_id, session_id, root_session_id, resource, owner_provider, owner_subject, action, agent, kind, status,
+                        generation, ${MS("expires_at")} AS expires_ms
+                   FROM ${s}.identity_token_requests WHERE request_id = $1`,
+                [requestId],
+            );
+            const r = rows[0];
+            if (!r) return null;
+            return {
+                requestId: r.request_id,
+                sessionId: r.session_id,
+                rootSessionId: r.root_session_id,
+                resource: r.resource,
+                owner: { provider: r.owner_provider, subject: r.owner_subject },
+                action: r.action,
+                agent: r.agent,
+                kind: r.kind,
+                status: r.status,
+                expiresAt: Math.round(Number(r.expires_ms)),
+                generation: Number(r.generation ?? 0),
+            };
+        },
+
+        async writeHandoff(input) {
+            const ttlMs = input.ttlMs ?? IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS;
+            if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS) {
+                throw new IdentitySessionError("A token handoff lives at most 2 minutes.", IDENTITY_TOKEN_HANDOFF_TTL, 400);
+            }
+            const approved = input.status === "approved";
+            if (input.status !== "approved" && input.status !== "denied") {
+                throw new IdentitySessionError("A token handoff is approved or denied.", "IDENTITY_TOKEN_HANDOFF_INVALID", 400);
+            }
+            if (approved && (!input.envelope || !Number.isFinite(input.tokenExpiresAt))) {
+                throw new IdentitySessionError("An approved handoff needs an envelope and a token expiry.", "IDENTITY_TOKEN_HANDOFF_INVALID", 400);
+            }
+            const client = await pool.connect();
+            try {
+                await client.query("BEGIN");
+                let answered;
+                try {
+                    // Atomic: only a pending, unexpired request of the current generation can be answered, once.
+                    answered = await client.query(
+                        `UPDATE ${s}.identity_token_requests r SET status = 'answered'
+                          WHERE r.request_id = $1 AND r.status = 'pending' AND r.expires_at > now()
+                            AND r.generation = ${GEN(s, "r.root_session_id")}
+                            AND ($2::bigint IS NULL OR r.generation = $2::bigint)
+                          RETURNING r.root_session_id, r.resource, r.owner_provider, r.owner_subject, r.generation,
+                                    LEAST(r.expires_at, now() + ($3::float8 * interval '1 millisecond')) AS handoff_expires`,
+                        [input.requestId, Number.isSafeInteger(input.generation) ? input.generation : null, ttlMs],
+                    );
+                    if (answered.rows.length === 0) {
+                        throw new IdentitySessionError("The token request was not found or is already answered.", IDENTITY_TOKEN_REQUEST_NOT_FOUND, 404);
+                    }
+                    const r = answered.rows[0];
+                    await client.query(
+                        `INSERT INTO ${s}.identity_token_handoffs
+                            (root_session_id, resource, owner_provider, owner_subject, request_id, status, envelope, token_expires_at, created_at, expires_at, generation)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, ${TS("$8")}, now(), $9, $10)`,
+                        [r.root_session_id, r.resource, r.owner_provider, r.owner_subject, input.requestId, input.status,
+                            approved ? JSON.stringify(input.envelope) : null, approved ? input.tokenExpiresAt : null, r.handoff_expires, r.generation],
+                    );
+                } catch (err) {
+                    await client.query("ROLLBACK").catch(() => {});
+                    if (err instanceof IdentitySessionError) throw err;
+                    return mapDbError(err);
+                }
+                await client.query("COMMIT");
+            } finally {
+                client.release();
+            }
+        },
+
+        async takeHandoff(requestId, nowMs = Date.now()) {
+            if (typeof requestId !== "string" || !requestId) return null;
+            // Single use: the row is deleted by the read, served or not.
+            const { rows } = await query(
+                `DELETE FROM ${s}.identity_token_handoffs h WHERE h.request_id = $1
+                  RETURNING h.status, h.envelope, h.generation, ${GEN(s, "h.root_session_id")} AS current_generation,
+                            ${MS("h.token_expires_at")} AS token_ms, ${MS("h.expires_at")} AS expires_ms`,
+                [requestId],
+            );
+            const r = rows[0];
+            if (!r) return null;
+            const expiresAt = Math.round(Number(r.expires_ms));
+            if (expiresAt <= nowMs) return null;
+            return {
+                status: r.status,
+                envelope: r.envelope ?? null,
+                tokenExpiresAt: r.token_ms == null ? null : Math.round(Number(r.token_ms)),
+                expiresAt,
+                generation: Number(r.generation ?? 0),
+                currentGeneration: Number(r.current_generation ?? 0),
+            };
+        },
+
+        async putCache(input) {
+            const owner = requireOwner(input.owner);
+            const generation = Number.isSafeInteger(input.generation) ? input.generation : null;
+            const result = await query(
+                `INSERT INTO ${s}.identity_token_cache (root_session_id, resource, owner_provider, owner_subject, envelope, expires_at)
+                 SELECT $1, $2, $3, $4, $5::jsonb, ${TS("$6")}
+                  WHERE $7::bigint IS NULL OR $7::bigint = ${GEN(s, "$1")}
+                 ON CONFLICT (root_session_id, resource, owner_provider, owner_subject) DO UPDATE SET
+                    envelope = EXCLUDED.envelope, expires_at = EXCLUDED.expires_at, updated_at = now()`,
+                [input.rootSessionId, input.resource, owner.provider, owner.subject, JSON.stringify(input.envelope), input.expiresAt, generation],
+            );
+            return (result.rowCount ?? 0) > 0;
+        },
+
+        async getCache(rootSessionId, resource, ownerIn) {
+            const owner = requireOwner(ownerIn);
+            const { rows } = await query(
+                `SELECT envelope, ${MS("expires_at")} AS expires_ms FROM ${s}.identity_token_cache
+                  WHERE root_session_id = $1 AND resource = $2 AND owner_provider = $3 AND owner_subject = $4`,
+                [rootSessionId, resource, owner.provider, owner.subject],
+            );
+            const r = rows[0];
+            if (!r) return null;
+            return { envelope: r.envelope, expiresAt: Math.round(Number(r.expires_ms)) };
+        },
+
+        async revokeCache(rootSessionId, resource, ownerIn) {
+            const owner = requireOwner(ownerIn);
+            const result = await query(
+                `DELETE FROM ${s}.identity_token_cache
+                  WHERE root_session_id = $1 AND resource = $2 AND owner_provider = $3 AND owner_subject = $4`,
+                [rootSessionId, resource, owner.provider, owner.subject],
+            );
+            return (result.rowCount ?? 0) > 0;
+        },
+
+        async bumpGeneration(rootSessionId) {
+            if (typeof rootSessionId !== "string" || !rootSessionId) {
+                throw new IdentitySessionError("A token revoke needs the tree root.", "IDENTITY_TOKEN_NOT_IDENTITY_TREE", 400);
+            }
+            const client = await pool.connect();
+            try {
+                await client.query("BEGIN");
+                let generation = 0;
+                try {
+                    const { rows } = await client.query(
+                        `INSERT INTO ${s}.identity_token_generations (root_session_id, generation, updated_at)
+                         SELECT $1, 1, now() WHERE EXISTS (SELECT 1 FROM ${s}.sessions WHERE session_id = $1)
+                         ON CONFLICT (root_session_id) DO UPDATE
+                            SET generation = ${s}.identity_token_generations.generation + 1, updated_at = now()
+                         RETURNING generation`,
+                        [rootSessionId],
+                    );
+                    generation = Number(rows[0]?.generation ?? 0);
+                    await client.query(`DELETE FROM ${s}.identity_token_handoffs WHERE root_session_id = $1`, [rootSessionId]);
+                    await client.query(`DELETE FROM ${s}.identity_token_requests WHERE root_session_id = $1`, [rootSessionId]);
+                    await client.query(`DELETE FROM ${s}.identity_token_cache WHERE root_session_id = $1`, [rootSessionId]);
+                } catch (err) {
+                    await client.query("ROLLBACK").catch(() => {});
+                    return mapDbError(err);
+                }
+                await client.query("COMMIT");
+                return generation;
+            } finally {
+                client.release();
+            }
+        },
+
+        async getGeneration(rootSessionId) {
+            const { rows } = await query(`SELECT ${GEN(s, "$1")} AS generation`, [rootSessionId]);
+            return Number(rows[0]?.generation ?? 0);
+        },
+
+        async purgeExpired(nowMs = Date.now()) {
+            const at = [nowMs];
+            const requests = await query(`DELETE FROM ${s}.identity_token_requests WHERE expires_at <= GREATEST(now(), ${TS("$1")})`, at);
+            const handoffs = await query(`DELETE FROM ${s}.identity_token_handoffs WHERE expires_at <= GREATEST(now(), ${TS("$1")})`, at);
+            const cache = await query(`DELETE FROM ${s}.identity_token_cache WHERE expires_at <= GREATEST(now(), ${TS("$1")})`, at);
+            return { requests: requests.rowCount ?? 0, handoffs: handoffs.rowCount ?? 0, cache: cache.rowCount ?? 0 };
+        },
+    };
+}

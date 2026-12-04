@@ -44,6 +44,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, assertIdentityContactAllowed, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode } from "./identity-sessions.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
@@ -224,10 +225,39 @@ export class PilotSwarmClient {
          * and stays deleted; without it a create brings a deleted row back, as before.
          */
         refuseDeleted?: boolean;
+        /**
+         * Identity sessions: "user" binds a new ROOT session to `owner`'s identity for good; it can never be
+         * shared. Requires an authenticated owner and PILOTSWARM_IDENTITY_SESSIONS. Children inherit it; never pass it
+         * with parentSessionId.
+         */
+        identityMode?: SessionIdentityMode;
+        /**
+         * Who authorizes creating a child under an identity session — its owner, or a
+         * session of its own tree. Without it, creating under an identity session is refused.
+         */
+        identityAccess?: IdentityAccess;
     }): Promise<PilotSwarmSession> {
         // ── Policy enforcement (client-side) ─────────────────
-        const policy = this._sessionPolicy;
+        if (config?.parentSessionId) {
+            await assertIdentityContactAllowed(this._catalog as any, config.parentSessionId, config.identityAccess, { action: "Spawn under" });
+        }
         const isSubAgent = !!config?.parentSessionId;
+
+        if (config?.identityMode === "user") {
+            // Also refused on a managed identity (Entra) database (env or catalog).
+            const disabled = identitySessionsDisabledReason(process.env, { catalog: this._catalog });
+            if (disabled) {
+                throw new IdentitySessionError(`Create refused: ${disabled}.`, IDENTITY_SESSIONS_DISABLED, 403);
+            }
+            if (isSubAgent) {
+                throw new IdentitySessionError("An identity session must be a root session; children inherit their parent's identity.", IDENTITY_SESSION_DENIED, 400);
+            }
+            if (!config.owner?.provider || !config.owner?.subject) {
+                throw new IdentitySessionError("An identity session requires an authenticated owner.", IDENTITY_SESSION_DENIED, 400);
+            }
+        }
+
+        const policy = this._sessionPolicy;
 
         // The "default" agent is a prompt overlay, not a session-level agent.
         // Reject it unconditionally regardless of policy mode.
@@ -324,7 +354,8 @@ export class PilotSwarmClient {
             ...(agentId ? { agentId } : {}),
             owner: config?.owner ?? null,
             groupId: config?.groupId ?? null,
-            visibility: config?.visibility ?? null,
+            visibility: config?.identityMode === "user" ? "private" : (config?.visibility ?? null),
+            ...(config?.identityMode === "user" ? { identityMode: "user" as const } : {}),
             creationConfig: configForRow
                 ? {
                     ...JSON.parse(JSON.stringify(projectSerializableSessionConfig(configForRow, this.config.waitThreshold))),
@@ -550,7 +581,15 @@ export class PilotSwarmClient {
 
     async resumeSession(sessionId: string, config?: ManagedSessionConfig & {
         onUserInputRequest?: UserInputHandler;
+        /** The owner or same-tree session authorizing a handle on an identity session. */
+        identityAccess?: IdentityAccess;
     }): Promise<PilotSwarmSession> {
+        // The handle sends and enqueues; an identity session gives one only to its owner or its own tree.
+        await assertIdentityContactAllowed(this._catalog as any, sessionId, config?.identityAccess, { action: "Resume session" });
+        if (config) {
+            const { identityAccess: _identityAccess, ...rest } = config;
+            config = rest as typeof config;
+        }
         const persisted = await this._catalog.getSession(sessionId).catch(() => null);
         if (persisted?.sessionKind === "workflow") {
             throw Object.assign(
@@ -644,10 +683,18 @@ export class PilotSwarmClient {
             shortSummary: row.shortSummary ?? undefined,
             summaryState: row.summaryState ?? undefined,
             summaryUpdatedAt: row.summaryUpdatedAt ?? undefined,
+            rootSessionId: row.rootSessionId ?? row.sessionId,
+            identityMode: row.identityMode === "user" ? "user" as const : "managed" as const,
         }));
     }
 
-    async deleteSession(sessionId: string): Promise<void> {
+    async deleteSession(sessionId: string, options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
+        await assertIdentityContactAllowed(this._catalog as any, sessionId, options.identityAccess, { action: "Delete session" });
+        await this._deleteSessionAuthorized(sessionId);
+    }
+
+    /** @internal A handle's own delete: the handle was authorized when it was created or resumed. */
+    async _deleteSessionAuthorized(sessionId: string): Promise<void> {
         // Guard: refuse to delete system sessions (CMS will also throw)
         const session = await this._catalog.getSession(sessionId);
         if (session?.isSystem) {
@@ -734,9 +781,10 @@ export class PilotSwarmClient {
      * their UI-generated client message ids. Convenience wrapper around
      * `PilotSwarmSession.cancelPendingMessage`.
      */
-    async cancelPendingMessage(sessionId: string, clientMessageIds: string[]): Promise<void> {
+    async cancelPendingMessage(sessionId: string, clientMessageIds: string[], options: { identityAccess?: IdentityAccess } = {}): Promise<void> {
         const ids = (clientMessageIds || []).filter((id): id is string => typeof id === "string" && Boolean(id));
         if (ids.length === 0) return;
+        await assertIdentityContactAllowed(this._catalog as any, sessionId, options.identityAccess, { action: "Cancel pending message" });
         if (!this.duroxideClient) return;
         const orchestrationId = `session-${sessionId}`;
         await this._assertOrchestrationVersionSupported(orchestrationId, sessionId, "cancelPendingMessage");
@@ -1852,7 +1900,7 @@ export class PilotSwarmSession {
 
     async destroy(): Promise<void> {
         this._stopPolling();
-        await this.client.deleteSession(this.sessionId);
+        await this.client._deleteSessionAuthorized(this.sessionId);
     }
 
     /** Get a provider-capped latest page of persisted events from CMS. Use event paging to drain complete history. */

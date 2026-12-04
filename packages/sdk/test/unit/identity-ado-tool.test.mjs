@@ -1,0 +1,424 @@
+/**
+ * Identity sessions — the application's own ado_rest acts as the owner.
+ *
+ * There is no identity-only tool. In a Run-as-me session the guard runs a
+ * statically registered ado_rest through the worker's trusted delegate: its
+ * handler sees an identity tool context whose adoFetch asks the broker for the
+ * owner's ADO token and sends one GET with it. A broker refusal throws a coded
+ * error and never falls back to any other credential (no managed-identity call).
+ * A regular session runs the handler unchanged. The token never reaches the tool
+ * result or the logs.
+ *
+ * Run: node --test test/unit/identity-ado-tool.test.mjs
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+const loadTool = () => import("../../dist/identity-ado-tools.js");
+const loadSessions = () => import("../../dist/identity-sessions.js");
+import { fixtureKeyProviderEnv } from "../support/identity-token-fixture.mjs";
+
+const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.s2-ado-canary.sig";
+const OWNER = Object.freeze({ provider: "entra", subject: "oid-alice" });
+const ORG = "contoso";
+/** The full settings: the handler checks the complete profile before it asks the broker. */
+const ORG_ENV = Object.freeze({ ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG });
+const ALICE_ADO = { id: "ado-alice", providerDisplayName: "Alice Owner", properties: { Account: { $value: "alice@contoso.test" } } };
+
+function captureConsole() {
+    const lines = [];
+    const saved = {};
+    for (const m of ["log", "info", "warn", "error", "debug"]) {
+        saved[m] = console[m];
+        console[m] = (...args) => { lines.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ")); };
+    }
+    return { lines, restore: () => Object.assign(console, saved) };
+}
+
+function setup({ broker, response } = {}) {
+    const calls = { broker: [], fetch: [] };
+    const fakeBroker = broker ?? {
+        async getToken(req) { calls.broker.push(req); return { token: CANARY, expiresAt: Date.now() + 3_600_000 }; },
+    };
+    const fakeFetch = async (url, init) => {
+        calls.fetch.push({ url: String(url), headers: init?.headers });
+        const r = response ?? { status: 200, body: { authenticatedUser: ALICE_ADO, authorizedUser: ALICE_ADO, instanceId: "i-1" } };
+        return new Response(JSON.stringify(r.body), { status: r.status, headers: { "content-type": "application/json" } });
+    };
+    const resolveIdentity = async (sessionId) => (sessionId === "child-1" || sessionId === "root-1"
+        ? { mode: "user", rootSessionId: "root-1", provider: OWNER.provider, subject: OWNER.subject }
+        : { mode: "managed", rootSessionId: sessionId, provider: null, subject: null });
+    return { calls, fakeBroker, fakeFetch, resolveIdentity };
+}
+
+const resultText = (r) => (typeof r === "string" ? r : JSON.stringify(r));
+const CONN_URL = `https://dev.azure.com/${ORG}/_apis/connectionData`;
+
+function makeFetch(s, opts = {}) {
+    return (async () => {
+        const { createIdentityAdoFetch } = await loadTool();
+        return createIdentityAdoFetch({ broker: s.fakeBroker, resolveIdentity: s.resolveIdentity, organization: opts.organization ?? ORG,
+            env: opts.env ?? ORG_ENV, fetch: s.fakeFetch, log: opts.log ?? (() => {}) });
+    })();
+}
+
+async function rejectsWith(promise, code) {
+    let err;
+    try { await promise; } catch (e) { err = e; }
+    assert.ok(err, `expected ${code}`);
+    assert.equal(err.code, code);
+    assert.match(err.message, new RegExp(`^${code}: `));
+    return err;
+}
+
+/**
+ * A stand-in for the application's ado_rest (its tools.js): it uses the identity tool context's adoFetch when one
+ * is active, and its own managed-identity credential otherwise. Its result shape is the same in both modes.
+ */
+function stubAdoRest(calls) {
+    const tool = {
+        name: "ado_rest",
+        identityDelegation: "ado-fetch-v1",
+        handler: async (args) => {
+            const ctx = globalThis[Symbol.for("pilotswarm.identityToolContext")]?.getStore?.();
+            const url = `https://dev.azure.com/${ORG}/${args.path}`;
+            try {
+                let res;
+                if (ctx) {
+                    res = await ctx.adoFetch(url, { method: args.method ?? "GET", headers: { Accept: "application/json" } });
+                } else {
+                    calls.mi.push(url);
+                    res = new Response(JSON.stringify({ authenticatedUser: { id: "cluster-mi" } }), { status: 200 });
+                }
+                return { url, status: res.status, ok: res.ok, content_type: "application/json", body: await res.json() };
+            } catch (e) {
+                return `ERROR: ado_rest GET ${url} failed: ${e.message}`;
+            }
+        },
+    };
+    return tool;
+}
+
+test("ADO-01 ado_rest is the owner-token tool: allowed in identity sessions, no longer a credential tool, no ado_connection_data", async () => {
+    const mod = await loadTool();
+    const sessions = await loadSessions();
+    assert.equal(mod.ADO_REST_TOOL, "ado_rest");
+    assert.equal(mod.IDENTITY_ADO_FETCH_DELEGATION, "ado-fetch-v1");
+    assert.deepEqual([...sessions.IDENTITY_OWNER_TOKEN_TOOLS], ["ado_rest"]);
+    assert.ok(sessions.isIdentitySessionToolAllowed("ado_rest"));
+    assert.ok(!sessions.isIdentitySessionToolAllowed("ado_connection_data"));
+    assert.ok(!sessions.IDENTITY_SESSION_CREDENTIAL_TOOLS.includes("ado_rest"));
+    assert.equal(mod.createAdoConnectionDataTool, undefined);
+    assert.equal(mod.createIdentityTokenTools, undefined);
+    const index = fs.readFileSync(new URL("../../dist/index.js", import.meta.url), "utf8");
+    assert.ok(!/trustIdentityToolDelegate|createIdentityAdoDelegation/.test(index), "a package cannot mint a trusted delegate");
+});
+
+test("ADO-02 adoFetch sends one GET with the owner's broker token and returns ADO's response unchanged", async () => {
+    const s = setup();
+    const logs = [];
+    const fetchFor = await makeFetch(s, { log: (m) => logs.push(m) });
+    const con = captureConsole();
+    let res;
+    try {
+        res = await fetchFor({ sessionId: "sdk-x", durableSessionId: "child-1", agent: "generic" })(CONN_URL,
+            { method: "GET", headers: { Accept: "application/json", Authorization: "Bearer smuggled", Cookie: "c=1" } });
+    } finally { con.restore(); }
+    assert.equal(s.calls.broker.length, 1);
+    assert.deepEqual(
+        { sessionId: s.calls.broker[0].sessionId, rootSessionId: s.calls.broker[0].rootSessionId, owner: s.calls.broker[0].owner, resourceKey: s.calls.broker[0].resourceKey, action: s.calls.broker[0].action },
+        { sessionId: "child-1", rootSessionId: "root-1", owner: OWNER, resourceKey: "ado", action: "Read Azure DevOps as you (ado_rest GET)" });
+    assert.equal(s.calls.fetch.length, 1);
+    assert.equal(s.calls.fetch[0].url, CONN_URL);
+    const h = new Headers(s.calls.fetch[0].headers);
+    assert.equal(h.get("authorization"), `Bearer ${CANARY}`, "the caller's own Authorization is replaced");
+    assert.equal(h.get("cookie"), null);
+    assert.equal(h.get("x-tfs-fedauthredirect"), "Suppress");
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).authenticatedUser.id, "ado-alice");
+    assert.ok(!con.lines.join("\n").includes(CANARY), "the token must not reach the logs");
+    assert.deepEqual(logs, ["[identity] ado_rest identity=user-delegated session=child-1 status=200"]);
+});
+
+test("ADO-03 a broker refusal throws the code; no request is sent and there is no fallback", async () => {
+    for (const code of ["IDENTITY_TOKEN_APPROVAL_DENIED", "IDENTITY_TOKEN_APPROVAL_TIMEOUT", "IDENTITY_SIGNIN_EXPIRED", "IDENTITY_TOKEN_LIVE_DISABLED"]) {
+        const err = Object.assign(new Error(`refused: ${code}`), { code });
+        const s = setup({ broker: { async getToken() { throw err; } } });
+        const fetchFor = await makeFetch(s);
+        const e = await rejectsWith(fetchFor({ durableSessionId: "child-1" })(CONN_URL), code);
+        assert.match(e.message, /never uses the cluster identity/);
+        assert.equal(s.calls.fetch.length, 0, `${code}: no request without the owner's token`);
+    }
+});
+
+test("ADO-03b another organization, origin or credentialed URL is refused before the broker is asked", async () => {
+    for (const organization of ["fabrikam", "https://dev.azure.com/fabrikam", "https://evil.example/contoso", "contoso/../fabrikam", "", "https://dev.azure.com/contoso/"]) {
+        const s = setup();
+        const fetchFor = await makeFetch(s, { organization });
+        await rejectsWith(fetchFor({ durableSessionId: "child-1" })(CONN_URL), "IDENTITY_ADO_ORGANIZATION_INVALID");
+        assert.equal(s.calls.broker.length + s.calls.fetch.length, 0, `${organization}: nothing asked or sent`);
+    }
+    for (const url of ["https://dev.azure.com/fabrikam/_apis/connectionData", "https://evil.example/contoso/_apis/connectionData",
+        "https://u:p@dev.azure.com/contoso/_apis/connectionData", "http://dev.azure.com/contoso/_apis/connectionData",
+        "https://contoso.visualstudio.com/_apis/connectionData", "not a url"]) {
+        const s = setup();
+        const fetchFor = await makeFetch(s);
+        await rejectsWith(fetchFor({ durableSessionId: "child-1" })(url), "IDENTITY_ADO_ORGANIZATION_INVALID");
+        assert.equal(s.calls.broker.length + s.calls.fetch.length, 0, `${url}: nothing asked or sent`);
+    }
+});
+
+test("ADO-03c an unknown broker failure becomes IDENTITY_TOKEN_UNAVAILABLE; its message and code are never forwarded", async () => {
+    for (const err of [
+        Object.assign(new Error(`upstream said ${CANARY}`), { code: "AADSTS50076" }),
+        new Error(`Bearer ${CANARY}`),
+        Object.assign(new Error("x"), { code: "IDENTITY_SOMETHING_NEW" }),
+    ]) {
+        const s = setup({ broker: { async getToken() { throw err; } } });
+        const fetchFor = await makeFetch(s);
+        const e = await rejectsWith(fetchFor({ durableSessionId: "child-1" })(CONN_URL), "IDENTITY_TOKEN_UNAVAILABLE");
+        assert.ok(!e.message.includes(CANARY));
+        assert.ok(!/AADSTS|IDENTITY_SOMETHING_NEW|upstream/.test(e.message));
+        assert.equal(s.calls.fetch.length, 0);
+    }
+});
+
+test("ADO-03d without a configured organization even its own organization is refused; a passed deadline is not dispatched", async () => {
+    for (const env of [{}, { PILOTSWARM_IDENTITY_ADO_ORGANIZATION: "" }, { PILOTSWARM_IDENTITY_ADO_ORGANIZATION: "contoso/x" }]) {
+        const s = setup();
+        const fetchFor = await makeFetch(s, { env });
+        await rejectsWith(fetchFor({ durableSessionId: "child-1" })(CONN_URL), "IDENTITY_ADO_ORGANIZATION_INVALID");
+        assert.equal(s.calls.broker.length + s.calls.fetch.length, 0, "nothing asked or sent");
+    }
+    for (const expiresAt of [Date.now() - 1, Number.NaN, undefined, "9999999999999"]) {
+        const s = setup({ broker: { async getToken() { return { token: CANARY, expiresAt }; } } });
+        const fetchFor = await makeFetch(s);
+        await rejectsWith(fetchFor({ durableSessionId: "child-1" })(CONN_URL), "IDENTITY_SIGNIN_EXPIRED");
+        assert.equal(s.calls.fetch.length, 0);
+    }
+});
+
+test("ADO-03e only GET is supported in a Run-as-me session; nothing else is sent", async () => {
+    for (const method of ["POST", "PATCH", "PUT", "DELETE", "post"]) {
+        const s = setup();
+        const fetchFor = await makeFetch(s);
+        const e = await rejectsWith(fetchFor({ durableSessionId: "child-1" })(CONN_URL, { method }), "IDENTITY_TOOL_NOT_SUPPORTED");
+        assert.match(e.message, /GET only/);
+        assert.equal(s.calls.broker.length + s.calls.fetch.length, 0);
+    }
+});
+
+test("ADO-04 outside an identity tree adoFetch refuses (no token, no request)", async () => {
+    for (const inv of [{ durableSessionId: "managed-1" }, {}, { sessionId: 7 }]) {
+        const s = setup();
+        const fetchFor = await makeFetch(s);
+        await rejectsWith(fetchFor(inv)(CONN_URL), "IDENTITY_TOKEN_NOT_IDENTITY_TREE");
+        assert.equal(s.calls.broker.length + s.calls.fetch.length, 0);
+    }
+});
+
+test("ADO-05 a network failure is one attempt with a fixed message; a redirect is never followed", async () => {
+    const s = setup();
+    let inits = [];
+    const failing = async (_url, init) => { inits.push(init); throw new Error(`socket ${CANARY}`); };
+    const { createIdentityAdoFetch } = await loadTool();
+    const fetchFor = createIdentityAdoFetch({ broker: s.fakeBroker, resolveIdentity: s.resolveIdentity, organization: ORG, env: ORG_ENV, fetch: failing, log: () => {} });
+    const e = await rejectsWith(fetchFor({ durableSessionId: "child-1" })(CONN_URL), "IDENTITY_ADO_REQUEST_FAILED");
+    assert.ok(!e.message.includes(CANARY));
+    assert.equal(inits.length, 1, "no retry");
+    assert.equal(inits[0].redirect, "error");
+    assert.equal(inits[0].method, "GET");
+});
+
+test("ADO-06 the module has no managed-identity or worker-credential path", async () => {
+    const src = fs.readFileSync(new URL("../../dist/identity-ado-tools.js", import.meta.url), "utf8");
+    for (const banned of ["@azure/identity", "DefaultAzureCredential", "ManagedIdentityCredential", "WorkloadIdentityCredential", "AZURE_CLIENT_ID", "getWorkerToken", "mintAdoToken"]) {
+        assert.ok(!src.includes(banned), `must not reference ${banned}`);
+    }
+});
+
+// ── Worker wiring: the delegation exists only when every setting is present ──
+
+const K8S_KEY = Buffer.alloc(32, 7).toString("base64");
+function wiringCatalog() {
+    const events = [];
+    return {
+        events,
+        identityTokenStore: () => ({}),
+        recordEvents: async (sessionId, evs) => { events.push({ sessionId, evs }); },
+        getSessionIdentity: async () => ({ mode: "user", rootSessionId: "root", provider: OWNER.provider, subject: OWNER.subject }),
+    };
+}
+/** The full trusted-worker settings: the live switch, the pinned key and the dedicated vault identity (synthetic). */
+const fullEnv = () => ({
+    PILOTSWARM_IDENTITY_SESSIONS: "1",
+    PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG,
+    ...fixtureKeyProviderEnv(),
+});
+
+test("ADO-07 the worker delegation exists only with the flag, a catalog token store and an organization", async () => {
+    const mod = await loadTool();
+    assert.ok(mod.createIdentityAdoDelegation({ catalog: wiringCatalog(), env: fullEnv(), log: () => {} }));
+    assert.equal(mod.createIdentityAdoDelegation({ catalog: wiringCatalog(), env: { ...fullEnv(), PILOTSWARM_IDENTITY_SESSIONS: "" } }), null);
+    assert.equal(mod.createIdentityAdoDelegation({ catalog: wiringCatalog(), env: { ...fullEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: "" } }), null);
+    assert.equal(mod.createIdentityAdoDelegation({ catalog: null, env: fullEnv() }), null);
+    const noStore = wiringCatalog();
+    delete noStore.identityTokenStore;
+    assert.equal(mod.createIdentityAdoDelegation({ catalog: noStore, env: fullEnv() }), null);
+});
+
+test("ADO-08 a refused key provider gives no delegation and logs only the refusal code", async () => {
+    const mod = await loadTool();
+    const refusedEnvs = [
+        [{ ...fullEnv(), PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "k8s-secret", PILOTSWARM_IDENTITY_TOKEN_KEY: K8S_KEY, PILOTSWARM_IDENTITY_TEST_STAMP: "1" }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
+        [{ ...fullEnv(), PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "fixture" }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
+        [{ ...fullEnv(), PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER: "managed-identity" }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
+        [{ ...fullEnv(), PILOTSWARM_IDENTITY_TOKEN_KEY_ID: "" }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
+        [{ ...fullEnv(), PILOTSWARM_IDENTITY_TOKEN_LIVE: "" }, "IDENTITY_TOKEN_LIVE_DISABLED"],
+        [{ ...fullEnv(), AZURE_FEDERATED_TOKEN_FILE: "" }, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED"],
+    ];
+    for (const [env, code] of refusedEnvs) {
+        const logs = [];
+        assert.equal(mod.createIdentityAdoDelegation({ catalog: wiringCatalog(), env, log: (m) => logs.push(m) }), null,
+            env.PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER);
+        assert.ok(logs.some((line) => line.includes(code)), `the refusal is logged with ${code}`);
+        assert.ok(logs.every((line) => /^\[identity\] ado_rest user-token delegation not enabled: IDENTITY_[A-Z_]+$/.test(line)), "only the code is logged");
+    }
+});
+
+test("ADO-09 a delegated ado_rest's approval request reaches the session events without a token, and nothing is sent", async () => {
+    const mod = await loadTool();
+    const sessions = await loadSessions();
+    const catalog = wiringCatalog();
+    catalog.identityTokenStore = () => ({
+        getCache: async () => null,
+        putCache: async () => true,
+        revokeCache: async () => false,
+        createRequest: async () => ({ generation: 0 }),
+        takeHandoff: async () => null,
+    });
+    const sent = [];
+    const delegation = mod.createIdentityAdoDelegation({ catalog, env: fullEnv(), fetch: async (u) => { sent.push(u); return new Response("{}"); },
+        brokerOptions: { approvalTimeoutMs: 5, pollMs: 1, sleep: async () => {} }, log: () => {} });
+    const calls = { mi: [] };
+    const tool = stubAdoRest(calls);
+    assert.equal(mod.attachIdentityToolDelegates([tool], delegation), 1);
+    const [guarded] = sessions.guardIdentitySessionToolHandlers([tool], { durableSessionId: "root" });
+    const result = await guarded.handler({ path: "_apis/connectionData" }, { sessionId: "sdk-internal" });
+    assert.match(resultText(result), /^"?ERROR: ado_rest GET .* failed: IDENTITY_TOKEN_APPROVAL_TIMEOUT: /);
+    assert.equal(calls.mi.length, 0, "no managed-identity call");
+    assert.equal(sent.length, 0, "nothing sent");
+    assert.ok(catalog.events.length > 0, "an approval request event was recorded");
+    assert.ok(!JSON.stringify(catalog.events).includes(CANARY));
+});
+
+// ── Both session modes through the guard (owner contract: same tool, same result shape) ──
+
+function delegationFrom(s, logs = []) {
+    return (async () => {
+        const mod = await loadTool();
+        const sessions = await loadSessions();
+        // A delegation built from the test broker: the same wrapper createIdentityAdoDelegation installs.
+        const adoFetchFor = mod.createIdentityAdoFetch({ broker: s.fakeBroker, resolveIdentity: s.resolveIdentity, organization: ORG,
+            env: ORG_ENV, fetch: s.fakeFetch, log: (m) => logs.push(m) });
+        const storage = mod.identityToolContextStorage();
+        const delegate = (handler, durableSessionId) => async (args, inv) =>
+            storage.run({ mode: "user", adoFetch: adoFetchFor({ ...inv, durableSessionId }) }, () => handler(args, inv));
+        sessions.trustIdentityToolDelegate(delegate);
+        return { delegate };
+    })();
+}
+
+test("MODE-01 regular session: ado_rest runs unchanged with the cluster managed identity; no broker, no context", async () => {
+    const mod = await loadTool();
+    const s = setup();
+    const calls = { mi: [] };
+    const tool = stubAdoRest(calls);
+    mod.attachIdentityToolDelegates([tool], await delegationFrom(s));
+    const r = await tool.handler({ path: "_apis/connectionData" }, { sessionId: "managed-1" });
+    assert.equal(calls.mi.length, 1);
+    assert.equal(s.calls.broker.length + s.calls.fetch.length, 0);
+    assert.equal(r.body.authenticatedUser.id, "cluster-mi");
+});
+
+test("MODE-02 Run-as-me session with a token: ado_rest sends the owner's delegated token only; same result shape as regular", async () => {
+    const mod = await loadTool();
+    const sessions = await loadSessions();
+    const s = setup();
+    const logs = [];
+    const calls = { mi: [] };
+    const tool = stubAdoRest(calls);
+    mod.attachIdentityToolDelegates([tool], await delegationFrom(s, logs));
+    const regular = await tool.handler({ path: "_apis/connectionData" }, { sessionId: "managed-1" });
+    const [guarded] = sessions.guardIdentitySessionToolHandlers([tool], { durableSessionId: "child-1" });
+    const r = await guarded.handler({ path: "_apis/connectionData" }, { sessionId: "sdk-internal" });
+    assert.equal(calls.mi.length, 1, "only the regular call used the managed identity");
+    assert.equal(s.calls.broker.length, 1);
+    assert.equal(new Headers(s.calls.fetch[0].headers).get("authorization"), `Bearer ${CANARY}`);
+    assert.equal(r.body.authenticatedUser.id, "ado-alice");
+    assert.deepEqual(Object.keys(r).sort(), Object.keys(regular).sort(), "identical result schema in both modes");
+    assert.ok(!resultText(r).includes(CANARY));
+    assert.ok(!resultText(r).includes("user-delegated") && !/Identity:/.test(resultText(r)), "no identity label in the tool result");
+    assert.ok(logs.some((l) => l.includes("identity=user-delegated")), "identity mode is logged server-side");
+});
+
+test("MODE-03 Run-as-me session with no or a failed token: an error, and no managed-identity call", async () => {
+    const mod = await loadTool();
+    const sessions = await loadSessions();
+    for (const broker of [
+        { async getToken() { throw Object.assign(new Error("no"), { code: "IDENTITY_TOKEN_APPROVAL_DENIED" }); } },
+        { async getToken() { throw new Error("store down"); } },
+        { async getToken() { return { token: CANARY, expiresAt: Date.now() - 1 }; } },
+    ]) {
+        const s = setup({ broker });
+        const calls = { mi: [] };
+        const tool = stubAdoRest(calls);
+        mod.attachIdentityToolDelegates([tool], await delegationFrom(s));
+        const [guarded] = sessions.guardIdentitySessionToolHandlers([tool], { durableSessionId: "child-1" });
+        const r = await guarded.handler({ path: "_apis/connectionData" }, {});
+        assert.match(resultText(r), /ERROR: ado_rest GET .* failed: IDENTITY_[A-Z_]+: /);
+        assert.equal(calls.mi.length, 0, "never the cluster identity");
+        assert.equal(s.calls.fetch.length, 0);
+    }
+});
+
+test("MODE-04 Run-as-me session without a trusted delegate: ado_rest refuses with the existing refusal shape", async () => {
+    const sessions = await loadSessions();
+    const calls = { mi: [] };
+    for (const tool of [stubAdoRest(calls), Object.assign(stubAdoRest(calls), { identityDelegate: (h) => h })]) {
+        const [guarded] = sessions.guardIdentitySessionToolHandlers([tool], { durableSessionId: "child-1" });
+        const r = await guarded.handler({ path: "_apis/connectionData" }, {});
+        assert.equal(r.resultType, "failure");
+        assert.equal(r.code, "IDENTITY_SESSION_DENIED");
+        assert.match(r.textResultForLlm, /^IDENTITY_SESSION_DENIED: Tool ado_rest cannot act as you/);
+    }
+    assert.equal(calls.mi.length, 0);
+});
+
+test("ADO-ABORT the caller's signal reaches the request: aborted before send means nothing is sent; abort in flight cancels it", async () => {
+    const pre = setup();
+    const ac = new AbortController();
+    ac.abort();
+    await rejectsWith((await makeFetch(pre))({ durableSessionId: "child-1" })(CONN_URL, { signal: ac.signal }), "IDENTITY_ADO_REQUEST_FAILED");
+    assert.equal(pre.calls.broker.length + pre.calls.fetch.length, 0);
+
+    const mid = setup();
+    const ac2 = new AbortController();
+    mid.fakeBroker = { async getToken() { ac2.abort(); return { token: CANARY, expiresAt: Date.now() + 3_600_000 }; } };
+    await rejectsWith((await makeFetch(mid))({ durableSessionId: "child-1" })(CONN_URL, { signal: ac2.signal }), "IDENTITY_ADO_REQUEST_FAILED");
+    assert.equal(mid.calls.fetch.length, 0, "aborted while the token was fetched: not sent");
+
+    const s = setup();
+    const ac3 = new AbortController();
+    let seenSignal;
+    s.fakeFetch = (_url, init) => new Promise((_resolve, reject) => {
+        seenSignal = init.signal;
+        init.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+        ac3.abort();
+    });
+    const e = await rejectsWith((await makeFetch(s))({ durableSessionId: "child-1" })(CONN_URL, { signal: ac3.signal }), "IDENTITY_ADO_REQUEST_FAILED");
+    assert.ok(seenSignal.aborted, "the in-flight request is cancelled");
+    assert.ok(!e.message.includes(CANARY));
+});

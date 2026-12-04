@@ -89,7 +89,7 @@ export { WORKFLOW_INPUT_TTL_SECONDS } from "./store.js";
 export interface WorkflowHost {
     readPackagePins?: (workflowSessionId: string) => Promise<import("./package-pins.js").WorkflowPackagePin[]>;
     catalog: Pick<SessionCatalog, "getSession" | "getSessionCreationConfig" | "createWorkflowSession">
-        & Partial<Pick<SessionCatalog, "getChildOutcome" | "softDeleteSession" | "getSessionCapabilities">>;
+        & Partial<Pick<SessionCatalog, "getChildOutcome" | "softDeleteSession" | "getSessionCapabilities" | "getSessionIdentity">>;
     store: WorkflowStore;
     duroxideClient: {
         startOrchestrationVersioned(instanceId: string, name: string, input: unknown, version: string): Promise<void>;

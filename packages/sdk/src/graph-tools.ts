@@ -3,6 +3,7 @@ import type { Tool } from "@github/copilot-sdk";
 import type { AccessContext, FactStore } from "./facts-store.js";
 import { isToolOnlyFactKey, normalizeToolOnlyPrefixes } from "./facts-tools.js";
 import type { GraphStore } from "./graph-store.js";
+import { disableFactsToolHandlers } from "./identity-sessions.js";
 
 // Roles that may run the privileged crawl work queue (`facts_read_uncrawled` /
 // `facts_set_crawled`, which read facts across ALL scopes). The app assigns the
@@ -76,6 +77,8 @@ export interface CreateGraphToolsOptions {
      * digest) for tuner forensics (07 P4 observability). Errors swallowed.
      */
     recordEvent?: (sessionId: string, eventType: string, data: unknown) => Promise<void>;
+    /** Identity session tree. Every tool is built but refuses with IDENTITY_FACTS_DISABLED. */
+    factsDisabled?: boolean;
 }
 
 /**
@@ -561,7 +564,7 @@ export function createGraphTools(opts: CreateGraphToolsOptions): Tool<any>[] {
     // ── Graph write / delete — every session EXCEPT the read-only agent-tuner ─
     // The shared knowledge graph is writable by any agent that can run tools;
     // graph population is app-owned and is not a facts-manager-only job.
-    if (!canWriteGraph) return tools;
+    if (!canWriteGraph) return opts.factsDisabled === true ? disableFactsToolHandlers(tools) : tools;
 
     tools.push(defineTool("graph_upsert_node", {
         description:
@@ -662,5 +665,5 @@ export function createGraphTools(opts: CreateGraphToolsOptions): Tool<any>[] {
         handler: async (a: any) => ({ deleted: await graphStore.deleteGraphEdge(a.fromKey, a.toKey, a.predicateKey, { namespace: a.namespace }) }),
     }));
 
-    return tools;
+    return opts.factsDisabled === true ? disableFactsToolHandlers(tools) : tools;
 }

@@ -1,4 +1,5 @@
 import { normalizeSessionSortMode, normalizeSessionUsage } from "../../core/src/session-sort.js";
+import { sessionAllowsSharing } from "../../core/src/identity-ui.js";
 import { normalizeWorkflowLayouts } from "../../core/src/workflow-layouts.js";
 import { workflowSessionDetails, workflowStepLogHistory, workflowStepLogScope, workflowStepParent } from "../../core/src/workflow-view.js";
 import { ChatCallLine } from "./chat-call-line.js";
@@ -2185,6 +2186,10 @@ function Runs({ runs, theme }) {
                 const words = run.title || "Has Workflows";
                 return React.createElement("span", { key: index, className: "ps-workflow-owner-mark", title: words, role: "img", "aria-label": words,
                     "data-workflow-owner": "true" }, React.createElement(WorkflowGlyph, { decorative: true }));
+            }
+            if (run?.role === "identityBadge") {
+                // An identity ("Run as me") session, beside its title.
+                return React.createElement("span", { key: index, className: "ps-identity-badge", title: "Uses your sign-in. Private, no sharing." }, String(run.text || "").trim());
             }
             if (run?.role === "sessionKind") {
                 // Stage 2.3: a session made for a package's Workflow Definition says which one.
@@ -7341,7 +7346,8 @@ function SessionPane({ controller, actions = null, panelClassName = "", structur
             // box: seeding the stored title made Save prefix the agent twice.
             initialTitle: getRenameSessionEditableTitle(activeSession, controller.cachedAgentTitles?.(activeSession.agentId) || []),
             titlePrefix: getRenameSessionPrefix(activeSession, controller.cachedAgentTitles?.(activeSession.agentId) || []),
-            allowSharing: !actionsOnly,
+            // An identity ("Run as me") session has no Access tab.
+            allowSharing: !actionsOnly && sessionAllowsSharing(activeSession),
             currentModel: activeSession.model || "",
             currentReasoningEffort: activeSession.reasoningEffort || "",
             principal: viewState.auth?.principal || null,
@@ -15508,6 +15514,20 @@ export function ModalLayer({ controller }) {
         }),
         React.createElement("span", null, "Mobile"));
 
+    // "Run as me (beta)" in the new-session picker footer. Disabled with one short reason.
+    const renderRunAsMeToggle = (runAsMe) => runAsMe ? React.createElement("label", {
+        className: `ps-modal-toggle ps-run-as-me-toggle${runAsMe.enabled ? "" : " is-disabled"}`,
+        title: runAsMe.tooltip,
+    },
+        React.createElement("input", {
+            type: "checkbox",
+            checked: Boolean(runAsMe.checked),
+            disabled: !runAsMe.enabled,
+            onChange: (event) => controller.setRunAsMe(event.target.checked),
+        }),
+        React.createElement("span", null, runAsMe.label),
+        runAsMe.reason ? React.createElement("span", { className: "ps-run-as-me-reason" }, runAsMe.reason) : null) : null;
+
     const renderListModal = (presentation, confirmLabel = "Apply", footerExtras = null, headerExtras = null) => {
         const rows = Array.isArray(presentation.rows) ? presentation.rows : [];
         const rowItemIndexes = Array.isArray(presentation.rowItemIndexes) ? presentation.rowItemIndexes : null;
@@ -15701,7 +15721,7 @@ export function ModalLayer({ controller }) {
                     onClick: () => controller.setAgentPickerSort(value),
                 }, label))),
         );
-        return renderListModal(modalState.sessionAgentPicker, "Create Session", null, toolbar);
+        return renderListModal(modalState.sessionAgentPicker, "Create Session", renderRunAsMeToggle(modalState.sessionAgentPicker.runAsMe), toolbar);
     }
     if (modal.type === "sessionGroupPicker" && modalState.sessionGroupPicker) {
         return renderListModal(modalState.sessionGroupPicker, "Move");

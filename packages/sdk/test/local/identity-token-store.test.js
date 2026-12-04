@@ -1,0 +1,360 @@
+/**
+ * Identity sessions — the PG token-broker store (migration 0108).
+ *
+ * Requests, single-use encrypted handoffs with a 2-minute TTL, and the
+ * encrypted cache bound to (tree, resource, owner). Only identity trees can
+ * hold rows; a soft-deleted tree loses its cache. A canary token driven
+ * through the real broker never appears in any CMS table in plaintext.
+ *
+ * DB-only (no workers, no LLM): throwaway schema, full migration chain.
+ *
+ * Run: node --env-file=../../.env ../../node_modules/vitest/vitest.mjs run test/local/identity-token-store.test.js
+ */
+
+import crypto from "node:crypto";
+import { describe, it, beforeAll, afterAll, expect } from "vitest";
+import { PgSessionCatalog } from "../../dist/cms.js";
+import { createPgIdentityTokenStore } from "../../dist/identity-token-store.js";
+import { createIdentityTokenBroker } from "../../dist/identity-token-broker.js";
+import { sealIdentityToken } from "../../dist/identity-token-crypto.js";
+import { createFixtureKeyProvider, fixtureKeyProviderEnv, fixtureVault, resetFixtureVault, identityTokenHandoffBinding } from "../support/identity-token-fixture.mjs";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { resolveIdentityTokenResources } from "../../dist/identity-token-resources.js";
+
+const DATABASE_URL = process.env.DATABASE_URL;
+const SCHEMA = `tidtok_${Date.now().toString(36)}`;
+const GATE = "PILOTSWARM_IDENTITY_SESSIONS";
+const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.s2-store-canary.sig";
+const OWNER = Object.freeze({ provider: "entra", subject: "oid-alice" });
+const OTHER = Object.freeze({ provider: "entra", subject: "oid-bob" });
+const ownerInfo = (o) => ({ ...o, email: `${o.subject}@example.test`, displayName: o.subject });
+let seq = 0;
+const sid = (tag) => `idtok-${tag}-${Date.now().toString(36)}-${++seq}`;
+
+async function caught(promise) {
+    try { await promise; } catch (err) { return err; }
+    return null;
+}
+
+describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
+    let catalog, pool, store, keyProvider, savedGate;
+    let tree, child, managed;
+    const S = `"${SCHEMA}"`;
+    const q = (text, values = []) => pool.query(text, values);
+    const binding = (purpose, root = tree, owner = OWNER) => ({
+        purpose, rootSessionId: root, resource: "ado", ownerProvider: owner.provider, ownerSubject: owner.subject,
+    });
+    /** A pending request on a tree, read back as the store holds it. */
+    async function newRequest(root = tree, session = root, action = "x") {
+        const requestId = crypto.randomUUID();
+        await store.createRequest({
+            requestId, sessionId: session, rootSessionId: root, resource: "ado", owner: OWNER,
+            action, agent: "generic", kind: "approval", expiresAt: Date.now() + 120_000,
+        });
+        return store.getRequest(requestId);
+    }
+    /** The handoff the portal would seal for exactly this request. */
+    const sealFor = (request, tokenExpiresAt, token = CANARY) =>
+        sealIdentityToken(keyProvider, identityTokenHandoffBinding(request, tokenExpiresAt), token);
+
+    /** A data-only dump of the CMS schema, scanned in memory (never printed). */
+    function schemaDump() {
+        const candidates = [process.env.PG_DUMP, "/usr/lib/postgresql/17/bin/pg_dump", "/usr/lib/postgresql/16/bin/pg_dump", "pg_dump"].filter(Boolean);
+        const bin = candidates.find((c) => c === "pg_dump" || fs.existsSync(c));
+        const out = spawnSync(bin, ["--data-only", "--no-owner", "--schema", SCHEMA, DATABASE_URL], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+        if (out.status !== 0) throw new Error(`pg_dump failed with status ${out.status}`);
+        return out.stdout;
+    }
+
+    /** Every row of every table in the CMS schema, as text. */
+    async function schemaContains(needle) {
+        const { rows: tables } = await q(
+            `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_type = 'BASE TABLE'`, [SCHEMA]);
+        const hits = [];
+        for (const { table_name: t } of tables) {
+            const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}."${t}" x WHERE x::text LIKE $1`, [`%${needle}%`]);
+            if (rows[0].n > 0) hits.push(t);
+        }
+        return hits;
+    }
+
+    beforeAll(async () => {
+        savedGate = process.env[GATE];
+        process.env[GATE] = "1";
+        catalog = await PgSessionCatalog.create(DATABASE_URL, SCHEMA);
+        await catalog.initialize();
+        const { default: pg } = await import("pg");
+        pool = new pg.Pool({ connectionString: DATABASE_URL, max: 2 });
+        store = createPgIdentityTokenStore({ pool, schema: SCHEMA });
+        keyProvider = createFixtureKeyProvider();
+
+        tree = sid("tree");
+        child = sid("child");
+        managed = sid("managed");
+        await catalog.createSession(tree, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        await catalog.createSession(child, { model: "m", parentSessionId: tree, owner: ownerInfo(OWNER) });
+        await catalog.createSession(managed, { model: "m", owner: ownerInfo(OWNER) });
+    });
+
+    afterAll(async () => {
+        if (savedGate === undefined) delete process.env[GATE]; else process.env[GATE] = savedGate;
+        try {
+            await pool?.query(`DROP SCHEMA IF EXISTS "${SCHEMA}" CASCADE`);
+            await pool?.end();
+        } finally {
+            await catalog?.close?.();
+        }
+    });
+
+    it("TS01 migrations 0108 and 0109 create the request, handoff, cache and generation tables", async () => {
+        const { rows } = await q(
+            `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name LIKE 'identity_token_%' ORDER BY 1`,
+            [SCHEMA]);
+        expect(rows.map((r) => r.table_name)).toEqual(["identity_token_cache", "identity_token_generations", "identity_token_handoffs", "identity_token_requests"]);
+        const { rows: v } = await q(`SELECT version FROM ${S}.schema_migrations WHERE version IN ('0108', '0109') ORDER BY 1`);
+        expect(v.map((r) => r.version)).toEqual(["0108", "0109"]);
+        // A handoff answers exactly one request: it is keyed by the request id.
+        const { rows: pk } = await q(
+            `SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+              WHERE i.indrelid = '${S}.identity_token_handoffs'::regclass AND i.indisprimary`);
+        expect(pk.map((r) => r.attname)).toEqual(["request_id"]);
+    });
+
+    it("TS02 requests: identity trees only; the request names its tree, resource and owner", async () => {
+        const requestId = crypto.randomUUID();
+        await store.createRequest({
+            requestId, sessionId: child, rootSessionId: tree, resource: "ado", owner: OWNER,
+            action: "read repo", agent: "generic", kind: "approval", expiresAt: Date.now() + 120_000,
+        });
+        const got = await store.getRequest(requestId);
+        expect(got).toMatchObject({ requestId, sessionId: child, rootSessionId: tree, resource: "ado", status: "pending" });
+        expect(got.owner).toEqual(OWNER);
+
+        // A managed session cannot hold a request, a handoff or a cache row (DB backstop).
+        const err = await caught(store.createRequest({
+            requestId: crypto.randomUUID(), sessionId: managed, rootSessionId: managed, resource: "ado", owner: OWNER,
+            action: "x", agent: "generic", kind: "approval", expiresAt: Date.now() + 120_000,
+        }));
+        expect(`${err?.code ?? ""} ${err?.message ?? ""}`).toMatch(/IDENTITY_TOKEN_NOT_IDENTITY_TREE/);
+        // The owner must be the tree's bound owner.
+        const err2 = await caught(store.createRequest({
+            requestId: crypto.randomUUID(), sessionId: tree, rootSessionId: tree, resource: "ado", owner: OTHER,
+            action: "x", agent: "generic", kind: "approval", expiresAt: Date.now() + 120_000,
+        }));
+        expect(`${err2?.code ?? ""} ${err2?.message ?? ""}`).toMatch(/IDENTITY_TOKEN_OWNER_MISMATCH/);
+    });
+
+    it("TS03 handoff is single use and bound to its request: one answer, one take, no replay", async () => {
+        const request = await newRequest();
+        const envelope = await sealFor(request, Date.now() + 3_600_000);
+        await store.writeHandoff({ requestId: request.requestId, status: "approved", envelope, tokenExpiresAt: Date.now() + 3_600_000, ttlMs: 120_000 });
+        expect((await store.getRequest(request.requestId)).status).toBe("answered");
+        // A second answer (replay or a race) is refused: the request is no longer pending.
+        const replay = await caught(store.writeHandoff({ requestId: request.requestId, status: "approved", envelope, tokenExpiresAt: Date.now() + 3_600_000, ttlMs: 120_000 }));
+        expect(replay?.code).toBe("IDENTITY_TOKEN_REQUEST_NOT_FOUND");
+
+        // Another pending request on the same tree, resource and owner cannot take this answer.
+        const other = await newRequest();
+        expect(await store.takeHandoff(other.requestId, Date.now())).toBeNull();
+
+        const [a, b] = await Promise.all([
+            store.takeHandoff(request.requestId, Date.now()),
+            store.takeHandoff(request.requestId, Date.now()),
+        ]);
+        const taken = [a, b].filter(Boolean);
+        expect(taken.length).toBe(1);
+        expect(taken[0].status).toBe("approved");
+        expect(taken[0].envelope).toEqual(envelope);
+        expect(taken[0].generation).toBe(request.generation);
+        expect(await store.takeHandoff(request.requestId, Date.now())).toBeNull();
+        const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_handoffs WHERE request_id = $1`, [request.requestId]);
+        expect(rows[0].n).toBe(0);
+    });
+
+    it("TS04 handoff TTL is at most 2 minutes; an expired handoff is never served and is purged", async () => {
+        const request = await newRequest();
+        const requestId = request.requestId;
+        const envelope = await sealFor(request, Date.now() + 3_600_000);
+        const tooLong = await caught(store.writeHandoff({ requestId, status: "approved", envelope, tokenExpiresAt: Date.now() + 3_600_000, ttlMs: 10 * 60_000 }));
+        expect(tooLong?.code).toBe("IDENTITY_TOKEN_HANDOFF_TTL");
+        await store.writeHandoff({ requestId, status: "approved", envelope, tokenExpiresAt: Date.now() + 3_600_000, ttlMs: 120_000 });
+        expect(await store.takeHandoff(requestId, Date.now() + 121_000)).toBeNull();
+
+        // Leftover expired rows of every kind are purged.
+        await q(`UPDATE ${S}.identity_token_requests SET expires_at = now() - interval '1 minute' WHERE root_session_id = $1`, [tree]);
+        const purged = await store.purgeExpired(Date.now());
+        expect(purged.requests).toBeGreaterThan(0);
+        const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_handoffs WHERE expires_at <= now()`);
+        expect(rows[0].n).toBe(0);
+    });
+
+    it("TS05 cache: upsert, read, revoke; bound by key (tree, resource, owner)", async () => {
+        const envelope = await sealIdentityToken(keyProvider, binding("cache"), CANARY);
+        const expiresAt = Date.now() + 50 * 60_000;
+        await store.putCache({ rootSessionId: tree, resource: "ado", owner: OWNER, envelope, expiresAt });
+        await store.putCache({ rootSessionId: tree, resource: "ado", owner: OWNER, envelope, expiresAt: expiresAt + 1 });
+        const got = await store.getCache(tree, "ado", OWNER);
+        expect(got.envelope).toEqual(envelope);
+        expect(got.expiresAt).toBe(expiresAt + 1);
+        expect(await store.getCache(tree, "ado", OTHER)).toBeNull();
+        expect(await store.getCache(tree, "kusto", OWNER)).toBeNull();
+
+        expect(await store.revokeCache(tree, "ado", OWNER)).toBe(true);
+        expect(await store.getCache(tree, "ado", OWNER)).toBeNull();
+    });
+
+    it("TS06 deleting the tree removes its cache, requests and handoffs", async () => {
+        const gone = sid("gone");
+        await catalog.createSession(gone, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        const envelope = await sealIdentityToken(keyProvider, binding("cache", gone), CANARY);
+        await store.putCache({ rootSessionId: gone, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 60_000 });
+        await catalog.softDeleteSession(gone);
+        expect(await store.getCache(gone, "ado", OWNER)).toBeNull();
+        const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [gone]);
+        expect(rows[0].n).toBe(0);
+    });
+
+    it("TS07 copying a cache row to another tree fails to decrypt (binding in the AAD)", async () => {
+        const other = sid("other");
+        await catalog.createSession(other, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        const envelope = await sealIdentityToken(keyProvider, binding("cache"), CANARY);
+        await store.putCache({ rootSessionId: tree, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 50 * 60_000 });
+        await q(
+            `INSERT INTO ${S}.identity_token_cache (root_session_id, resource, owner_provider, owner_subject, envelope, expires_at)
+             SELECT $2, resource, owner_provider, owner_subject, envelope, expires_at FROM ${S}.identity_token_cache WHERE root_session_id = $1`,
+            [tree, other]);
+        const broker = createIdentityTokenBroker({
+            store, keyProvider, resources: resolveIdentityTokenResources({}),
+            recordEvent: async () => {}, approvalTimeoutMs: 1, pollMs: 1, env: fixtureKeyProviderEnv(),
+        });
+        const err = await caught(broker.getToken({ sessionId: other, rootSessionId: other, owner: OWNER, resourceKey: "ado", action: "x", agent: "generic" }));
+        expect(err?.code).toMatch(/^IDENTITY_/);
+        expect(String(err?.message)).not.toContain(CANARY);
+        await store.revokeCache(tree, "ado", OWNER);
+        await store.revokeCache(other, "ado", OWNER);
+    });
+
+    it("TS08 canary: a full approval through the real broker leaves no plaintext token in any CMS table", async () => {
+        const events = [];
+        const broker = createIdentityTokenBroker({
+            store, keyProvider, resources: resolveIdentityTokenResources({}), env: fixtureKeyProviderEnv(),
+            recordEvent: async (sessionId, event) => {
+                events.push(event);
+                await catalog.recordEvents(sessionId, [event]);
+                // The portal answers the request it just saw (steps 4–10).
+                const request = await store.getRequest(event.data.requestId);
+                const tokenExpiresAt = Date.now() + 3_600_000;
+                const envelope = await sealFor(request, tokenExpiresAt);
+                await store.writeHandoff({ requestId: request.requestId, status: "approved", envelope, tokenExpiresAt, ttlMs: 120_000 });
+            },
+            pollMs: 5,
+        });
+        const { token } = await broker.getToken({ sessionId: child, rootSessionId: tree, owner: OWNER, resourceKey: "ado", action: "read repo", agent: "generic" });
+        expect(String(token)).toBe("[REDACTED]");
+        expect(JSON.stringify({ token })).not.toContain(CANARY);
+        expect(token.reveal()).toBe(CANARY);
+        expect(events.map((e) => e.eventType)).toEqual(["identity.token_approval_requested"]);
+        expect(JSON.stringify(events)).not.toContain(CANARY);
+        // Second call hits the cache: no new event.
+        expect((await broker.getToken({ sessionId: child, rootSessionId: tree, owner: OWNER, resourceKey: "ado", action: "read repo", agent: "generic" })).token.reveal()).toBe(CANARY);
+        expect(events.length).toBe(1);
+
+        expect(await schemaContains(CANARY)).toEqual([]);
+        expect(await schemaContains(Buffer.from(CANARY).toString("base64"))).toEqual([]);
+        const dump = schemaDump();
+        expect(dump).toContain("identity.token_approval_requested");
+        expect(dump.includes(CANARY)).toBe(false);
+        const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_cache WHERE root_session_id = $1`, [tree]);
+        expect(rows[0].n).toBe(1);
+    });
+
+    it("TS09 canary token and DEKs: success, deny, a handoff for another request, revoke in flight and timeout leave neither in any table, dump, event or error", async () => {
+        resetFixtureVault();
+        const deks = [];
+        fixtureVault.onDek = (dek) => deks.push(Buffer.from(dek));
+        const t2 = sid("ts09");
+        await catalog.createSession(t2, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        const errors = [];
+        const events = [];
+        const outcomes = {};
+        const plans = {
+            approve: async (req) => {
+                const tokenExpiresAt = Date.now() + 3_600_000;
+                await store.writeHandoff({ requestId: req.requestId, status: "approved", envelope: await sealFor(req, tokenExpiresAt), tokenExpiresAt, ttlMs: 120_000 });
+            },
+            deny: async (req) => store.writeHandoff({ requestId: req.requestId, status: "denied", envelope: null, tokenExpiresAt: null, ttlMs: 120_000 }),
+            // The owner approved a different action; its sealed answer is written under this request.
+            otherAction: async (req) => {
+                const tokenExpiresAt = Date.now() + 3_600_000;
+                const envelope = await sealFor({ ...req, action: "delete every repository" }, tokenExpiresAt);
+                await store.writeHandoff({ requestId: req.requestId, status: "approved", envelope, tokenExpiresAt, ttlMs: 120_000 });
+            },
+            // Revoke lands after the owner approved but before the broker takes the answer.
+            revokeInFlight: async (req) => {
+                const tokenExpiresAt = Date.now() + 3_600_000;
+                await store.writeHandoff({ requestId: req.requestId, status: "approved", envelope: await sealFor(req, tokenExpiresAt), tokenExpiresAt, ttlMs: 120_000 });
+                await store.bumpGeneration(t2);
+            },
+            timeout: null,
+        };
+        for (const [name, answer] of Object.entries(plans)) {
+            await store.revokeCache(t2, "ado", OWNER);
+            const broker = createIdentityTokenBroker({
+                store, keyProvider, resources: resolveIdentityTokenResources({}), env: fixtureKeyProviderEnv(),
+                recordEvent: async (sessionId, event) => {
+                    events.push(event);
+                    await catalog.recordEvents(sessionId, [event]);
+                    if (answer) await answer(await store.getRequest(event.data.requestId));
+                },
+                pollMs: 5, approvalTimeoutMs: 300,
+            });
+            const err = await caught(broker.getToken({ sessionId: t2, rootSessionId: t2, owner: OWNER, resourceKey: "ado", action: name, agent: "generic" }));
+            outcomes[name] = err ? err.code : "ok";
+            if (err) errors.push(err);
+        }
+        expect(outcomes).toEqual({
+            approve: "ok",
+            deny: "IDENTITY_TOKEN_APPROVAL_DENIED",
+            otherAction: "IDENTITY_TOKEN_DECRYPT_FAILED",
+            revokeInFlight: "IDENTITY_TOKEN_REVOKED",
+            timeout: "IDENTITY_TOKEN_APPROVAL_TIMEOUT",
+        });
+        // Revoke in flight left no cache behind.
+        expect(await store.getCache(t2, "ado", OWNER)).toBeNull();
+
+        // Positive control: the scanners do find a value that is present.
+        expect(deks.length).toBeGreaterThan(0);
+        const dump = schemaDump();
+        expect(dump).toContain("identity.token_approval_requested");
+        expect((await schemaContains("identity.token_approval_requested")).length).toBeGreaterThan(0);
+
+        const needles = [CANARY, Buffer.from(CANARY).toString("base64"),
+            ...deks.flatMap((k) => [k.toString("base64"), k.toString("base64url"), k.toString("hex")])];
+        const sinks = JSON.stringify(events) + errors.map((e) => `${e.message}\n${e.stack}\n${JSON.stringify(e)}`).join("\n");
+        for (const needle of needles) {
+            expect(await schemaContains(needle)).toEqual([]);
+            expect(dump.includes(needle)).toBe(false);
+            expect(sinks.includes(needle)).toBe(false);
+        }
+        resetFixtureVault();
+    });
+
+    it("TS10 revoke bumps the generation: pending requests and handoffs die, and an older-generation cache write is refused", async () => {
+        const t3 = sid("ts10");
+        await catalog.createSession(t3, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        const request = await newRequest(t3);
+        const before = await store.getGeneration(t3);
+        expect(request.generation).toBe(before);
+        expect(await store.bumpGeneration(t3)).toBe(before + 1);
+        expect(await store.getRequest(request.requestId)).toBeNull();
+        const late = await caught(store.writeHandoff({ requestId: request.requestId, status: "denied", envelope: null, tokenExpiresAt: null, ttlMs: 120_000 }));
+        expect(late?.code).toBe("IDENTITY_TOKEN_REQUEST_NOT_FOUND");
+        const envelope = await sealIdentityToken(keyProvider, binding("cache", t3), CANARY);
+        expect(await store.putCache({ rootSessionId: t3, resource: "ado", owner: OWNER, envelope, expiresAt: Date.now() + 60_000, generation: before })).toBe(false);
+        expect(await store.getCache(t3, "ado", OWNER)).toBeNull();
+        // Deleting the tree bumps it again.
+        await catalog.softDeleteSession(t3);
+        expect(await store.getGeneration(t3)).toBe(before + 2);
+    });
+});

@@ -1,0 +1,277 @@
+/**
+ * Identity token hardening, portal side.
+ *
+ * - The validator requires the full configured client id, refuses app-only
+ *   tokens, and requires the token tid+oid to equal the signed-in session user's
+ *   (no oid allowlist, owner decision 18:49 UTC).
+ * - With the token path on, the portal must run Entra sign-in: dev auth or a
+ *   proxy refuses with IDENTITY_TOKEN_ENTRA_REQUIRED. No fallback.
+ * - Error bodies never carry a token, Bearer value or data key.
+ * - Every submit failure path leaves no canary in responses, audits, logs or
+ *   handoff rows.
+ * - Only a Key Vault key provider is selectable; the portal installs process
+ *   redaction when identity sessions are on.
+ *
+ * Run: node --test web/test/identity-token-hardening.test.mjs
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import util from "node:util";
+import fs from "node:fs";
+import * as jose from "jose";
+import { PortalRuntime } from "../runtime.js";
+import {
+    createFixtureKeyProvider,
+    FIXTURE_TENANT_ID,
+    FIXTURE_CLIENT_ID,
+    FIXTURE_ADO_ORGANIZATION,
+    fixtureProfileEnv,
+    fixturePortalEnv,
+} from "../../../sdk/test/support/identity-token-fixture.mjs";
+
+// The required profile settings (fake values); the validator reads them from the process environment.
+Object.assign(process.env, fixtureProfileEnv());
+import { validateIdentityToken } from "../identity-token-validate.js";
+import { errorDetail } from "../api/error-detail.js";
+import { createJsonRpcError } from "../server.js";
+
+process.env.PILOTSWARM_IDENTITY_SESSIONS = "1";
+
+const TENANT = FIXTURE_TENANT_ID;
+const ADO = "499b84ac-1321-427f-aa17-267ca6975798";
+const RESOURCES = { ado: { resource: ADO, audiences: [ADO], scope: `${ADO}/vso.code` } };
+const CLIENT = FIXTURE_CLIENT_ID;
+const ALICE = { provider: "entra", subject: "oid-alice" };
+const CAROL = { provider: "entra", subject: "oid-carol" };
+const NOW = Date.UTC(2026, 11, 3, 17, 0, 0);
+const DEK_HEX = "0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff";
+const signedIn = (o, tenantId = TENANT) => ({ ...o, tenantId, oid: o.subject, tid: tenantId });
+const as = (principal, role = "user") => ({ principal: signedIn(principal), authorization: { role } });
+
+const { publicKey, privateKey } = await jose.generateKeyPair("RS256");
+const OTHER = await jose.generateKeyPair("RS256");
+const keyResolver = async () => publicKey;
+
+async function mint(claims = {}, { key = privateKey, expSeconds = 3600 } = {}) {
+    const iat = Math.floor(NOW / 1000);
+    const body = {
+        aud: ADO, tid: TENANT, oid: ALICE.subject, scp: "vso.code", ver: "1.0", appid: CLIENT,
+        iss: `https://sts.windows.net/${TENANT}/`, iat, nbf: iat, exp: iat + expSeconds, ...claims,
+    };
+    for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
+    return new jose.SignJWT(body).setProtectedHeader({ alg: "RS256", kid: "k1" }).sign(key);
+}
+
+const vopts = (over = {}) => ({ resource: RESOURCES.ado, owner: ALICE, principal: signedIn(ALICE), keyResolver, now: () => NOW, ...over });
+
+async function refusal(promise) {
+    try { await promise; } catch (e) { return e; }
+    return null;
+}
+
+function assertClean(label, text, needles) {
+    for (const n of needles) assert.ok(!String(text).includes(n), `${label}: leaked ${String(n).slice(0, 12)}…`);
+}
+
+function captureConsole() {
+    const lines = [];
+    const saved = {};
+    for (const m of ["log", "info", "warn", "error", "debug"]) {
+        saved[m] = console[m];
+        console[m] = (...args) => lines.push(util.format(...args));
+    }
+    return { lines, restore: () => Object.assign(console, saved) };
+}
+
+// ── PH-01 validator ─────────────────────────────────────────────────────
+
+test("PH-01 the validator pins the client, refuses app-only tokens and requires tid+oid of the signed-in principal and the session owner", async () => {
+    assert.deepEqual(Object.keys(await validateIdentityToken(await mint(), vopts())), ["expiresAt"]);
+    // No oid allowlist: whoever owns the session may hand over their own token (owner = principal = token oid).
+    assert.deepEqual(Object.keys(await validateIdentityToken(await mint({ oid: CAROL.subject }), vopts({ owner: CAROL, principal: signedIn(CAROL) }))), ["expiresAt"]);
+    const cases = [
+        ["client", await mint({ appid: "11111111-1111-1111-1111-111111111111" }), vopts()],
+        ["client", await mint({ appid: undefined, azp: "11111111-1111-1111-1111-111111111111" }), vopts()],
+        ["client", await mint({ appid: CLIENT.slice(0, 8) }), vopts()],
+        ["app-only", await mint({ idtyp: "app", scp: undefined, roles: ["vso.code"] }), vopts()],
+        ["app-only", await mint({ scp: undefined }), vopts()],
+        // A valid token for another oid than the session user (ALICE signed in, ALICE owns the session).
+        ["owner", await mint({ oid: CAROL.subject }), vopts()],
+        ["owner", await mint({ oid: CAROL.subject }), vopts({ principal: signedIn(CAROL) })],
+        ["owner", await mint({ oid: CAROL.subject }), vopts({ owner: CAROL })],
+        ["owner", await mint(), vopts({ principal: signedIn(CAROL) })],
+        ["owner", await mint(), vopts({ principal: signedIn(ALICE, "00000000-0000-0000-0000-000000000000") })],
+        ["owner", await mint(), vopts({ principal: null })],
+    ];
+    for (const [reason, token, opts] of cases) {
+        const err = await refusal(validateIdentityToken(token, opts));
+        assert.equal(err?.code, "IDENTITY_TOKEN_INVALID", `${reason}: ${err?.message}`);
+        assert.equal(err?.reason, reason, `${reason}: got ${err?.reason}`);
+        assertClean(reason, `${err.message}\n${err.stack}`, [token]);
+    }
+    // Client, tenant and owner are pinned: no setting or option widens them.
+    const mod = await import("../identity-token-validate.js");
+    assert.equal(mod.parseIdentityTokenAllowedOwners, undefined);
+    const err = await refusal(validateIdentityToken(await mint({ appid: "11111111-1111-1111-1111-111111111111" }), vopts({ clientId: "11111111-1111-1111-1111-111111111111" })));
+    assert.equal(err?.reason, "client");
+});
+
+test("PH-01b without the tenant or client setting the validator refuses before reading the token; the route answers a fixed 503", async () => {
+    const { identityTokenRouteError } = await import("../identity-token-route-errors.js");
+    const token = await mint();
+    for (const env of [{}, { ...fixtureProfileEnv(), PILOTSWARM_IDENTITY_TOKEN_TENANT_ID: "" },
+        { ...fixtureProfileEnv(), PILOTSWARM_IDENTITY_TOKEN_CLIENT_ID: "not-a-guid" }]) {
+        const err = await refusal(validateIdentityToken(token, vopts({ env })));
+        assert.equal(err?.code, "IDENTITY_TOKEN_PROFILE_UNCONFIGURED");
+        assertClean("unconfigured", `${err.message}\n${err.stack}`, [token]);
+        const routed = identityTokenRouteError(err);
+        assert.equal(routed.code, "IDENTITY_TOKEN_PROFILE_UNCONFIGURED");
+        assert.equal(routed.status, 503);
+        assert.equal(routed.message, "User tokens are not configured.");
+    }
+    // Positive control: the same token passes with the settings present.
+    assert.deepEqual(Object.keys(await validateIdentityToken(token, vopts({ env: fixtureProfileEnv() }))), ["expiresAt"]);
+});
+
+// ── fixture for runtime calls ───────────────────────────────────────────
+
+const REQ = { "r-1": { sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "pending", action: "read repos", expiresAt: NOW + 3_600_000 * 24 * 365, generation: 0 } };
+
+function fixture({ settings = {}, writeFails = null } = {}) {
+    const handoffs = [];
+    const audits = [];
+    const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
+    runtime.start = async () => {};
+    runtime.authz = { ...runtime.authz, enforce: false, adminScope: "unrestricted", systemVisibility: "read", defaultVisibility: "private" };
+    runtime.identityTokens = { keyResolver, tenantId: TENANT, now: () => NOW, resources: RESOURCES, keyProvider: createFixtureKeyProvider(),
+        authProviderId: "entra", env: fixturePortalEnv(), ...settings };
+    const origAudit = runtime._recordAudit?.bind(runtime);
+    runtime._recordAudit = (entry) => { audits.push(entry); return origAudit?.(entry); };
+    runtime.transport = {
+        getSessionAccess: async (id, viewer) => (id === "ida" ? {
+            rootSessionId: "ida", isSystem: false, systemVisibility: null, visibility: "private",
+            viewerIsOwner: viewer?.subject === ALICE.subject, owner: { ...ALICE }, viewerShareAccess: null,
+            identityMode: "user", identityOwner: { ...ALICE }, viewerIsIdentityOwner: viewer?.subject === ALICE.subject && viewer?.provider === "entra",
+        } : null),
+        getSessionIdentity: async (id) => (id === "ida" ? { mode: "user", provider: "entra", subject: ALICE.subject, rootSessionId: "ida" } : null),
+        getSessionIdentities: async (ids) => new Map(ids.filter((i) => i === "ida").map((i) => [i, { mode: "user", provider: "entra", subject: ALICE.subject, rootSessionId: "ida" }])),
+        recordAuthzAudit: async () => {},
+        getIdentityTokenRequest: async (requestId) => (REQ[requestId] ? { ...REQ[requestId], requestId } : null),
+        writeIdentityTokenHandoff: async (row) => {
+            if (writeFails) throw writeFails(row);
+            handoffs.push(row);
+            return { ok: true };
+        },
+        revokeIdentityTokenCache: async () => true,
+        mgmt: { getSessionIdentity: async (id) => (id === "ida" ? { mode: "user", provider: "entra", subject: ALICE.subject, rootSessionId: "ida" } : null) },
+    };
+    return { runtime, handoffs, audits };
+}
+
+// ── PH-02 Entra gate ────────────────────────────────────────────────────
+
+test("PH-02 with the token path on, a portal not on Entra sign-in refuses 403 IDENTITY_TOKEN_ENTRA_REQUIRED; nothing is written", async () => {
+    const token = await mint();
+    for (const authProviderId of ["none", "proxy", "dev", "", undefined]) {
+        const { runtime, handoffs } = fixture({ settings: { authProviderId } });
+        const err = await refusal(runtime.call("submitIdentityToken", { sessionId: "ida", requestId: "r-1", action: "read repos", token }, as(ALICE)));
+        assert.equal(err?.code, "IDENTITY_TOKEN_ENTRA_REQUIRED", `${authProviderId}: ${err?.code} ${err?.message}`);
+        assert.equal(err?.status, 403);
+        assertClean(String(authProviderId), `${err.message}\n${err.stack}`, [token]);
+        assert.equal(handoffs.length, 0);
+    }
+    const { runtime } = fixture();
+    assert.equal(runtime._identityTokenSettings().authProviderId, "entra");
+});
+
+test("PH-02b settings from env: the provider comes from portal auth config; there is no client or owner allowlist setting", async () => {
+    const saved = { ...process.env };
+    try {
+        process.env.PORTAL_AUTH_PROVIDER = "none";
+        process.env.PILOTSWARM_IDENTITY_TOKEN_ALLOWED_OWNERS = `${TENANT}:oid-carol`;
+        process.env.PILOTSWARM_IDENTITY_CLIENT_ID = "11111111-1111-1111-1111-111111111111";
+        delete process.env.PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER;
+        const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
+        const s = runtime._identityTokenSettings();
+        assert.equal(s.authProviderId, "none");
+        assert.equal(s.allowedOwners, undefined);
+        assert.equal(s.clientId, undefined);
+        assert.equal(s.keyProvider, null);
+    } finally {
+        for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+        Object.assign(process.env, saved);
+    }
+});
+
+// ── PH-03 error bodies ──────────────────────────────────────────────────
+
+test("PH-03 error bodies redact tokens, Bearer values and DEK hex in messages and exposed details, 4xx and 5xx", async () => {
+    const token = await mint();
+    const err = Object.assign(new Error(`upstream echoed ${token} and Bearer ${token} key ${DEK_HEX}`), {
+        status: 400, code: "IDENTITY_TOKEN_INVALID", exposeDetails: true, details: { header: `Bearer ${token}`, nested: [token] },
+    });
+    const body = JSON.stringify(errorDetail(err, 400, err.code));
+    assertClean("4xx", body, [token]);
+    assert.ok(body.includes("[REDACTED]"));
+    const exposed = Object.assign(new Error(`vault said ${token}`), { status: 503, expose: true, code: "IDENTITY_TOKEN_KEY_PROVIDER_UNAVAILABLE" });
+    assertClean("5xx", JSON.stringify(errorDetail(exposed, 503, exposed.code)), [token]);
+    assertClean("rpc", JSON.stringify(createJsonRpcError(err)), [token]);
+});
+
+// ── PH-04 submit failure paths ──────────────────────────────────────────
+
+test("PH-04 every submit failure path leaves no canary token in errors, responses, audits, logs or rows", async () => {
+    const good = await mint();
+    const paths = {
+        badSignature: { token: await mint({}, { key: OTHER.privateKey }) },
+        wrongAudience: { token: await mint({ aud: "api://other" }) },
+        wrongClient: { token: await mint({ appid: "11111111-1111-1111-1111-111111111111" }) },
+        otherPrincipalToken: { token: await mint({ oid: CAROL.subject }) },
+        expired: { token: await mint({}, { expSeconds: -60 }) },
+        keyProviderMissing: { token: good, settings: { keyProvider: null } },
+        wrapCrash: { token: good, settings: { keyProvider: Object.freeze({ kind: "key-vault", kid: "k", wrapKey: async (dek) => { throw new Error(`vault down ${dek.toString("hex")} Bearer ${good}`); }, unwrapKey: async () => { throw new Error("x"); } }) } },
+        storeCrash: { token: good, writeFails: (row) => new Error(`pg: insert failed for ${JSON.stringify(row)} ${good}`) },
+        resolverCrash: { token: good, settings: { keyResolver: async () => { throw new Error(`jwks fetch failed for ${good}`); } } },
+    };
+    for (const [name, { token, settings, writeFails }] of Object.entries(paths)) {
+        const { runtime, handoffs, audits } = fixture({ settings, writeFails });
+        const con = captureConsole();
+        let err;
+        try { err = await refusal(runtime.call("submitIdentityToken", { sessionId: "ida", requestId: "r-1", action: "read repos", token }, as(ALICE))); }
+        finally { con.restore(); }
+        assert.ok(err, `${name}: refused`);
+        const rpc = createJsonRpcError(err);
+        const sinks = [err.message, err.stack, util.inspect(err, { depth: 6 }), JSON.stringify(rpc), JSON.stringify(audits), con.lines.join("\n"), JSON.stringify(handoffs)].join("\n");
+        assertClean(name, sinks, [token, `Bearer ${token}`]);
+        assert.equal(err.cause, undefined, `${name}: no cause chain`);
+        assert.match(String(rpc.body.error.code), /^IDENTITY_|^INTERNAL_ERROR$/, `${name}: ${rpc.body.error.code}`);
+    }
+});
+
+// ── PH-05 key provider selection ────────────────────────────────────────
+
+test("PH-05 the portal refuses any key provider but key-vault, even on a test stamp", async () => {
+    const saved = { ...process.env };
+    try {
+        for (const kind of ["k8s-secret", "fixture", "memory"]) {
+            process.env.PILOTSWARM_IDENTITY_TOKEN_KEY_PROVIDER = kind;
+            process.env.PILOTSWARM_IDENTITY_TEST_STAMP = "1";
+            process.env.PILOTSWARM_IDENTITY_TOKEN_KEY = Buffer.alloc(32, 7).toString("base64");
+            const runtime = new PortalRuntime({ store: "sqlite::memory:", mode: "local" });
+            let err;
+            try { runtime._identityTokenSettings(); } catch (e) { err = e; }
+            assert.equal(err?.code, "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED", `${kind}: ${err?.code}`);
+            assertClean(kind, `${err.message}\n${err.stack}`, [Buffer.alloc(32, 7).toString("base64")]);
+        }
+    } finally {
+        for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+        Object.assign(process.env, saved);
+    }
+});
+
+// ── PH-06 process redaction ─────────────────────────────────────────────
+
+test("PH-06 the portal server installs process redaction when identity sessions are on", () => {
+    const server = fs.readFileSync(new URL("../server.js", import.meta.url), "utf8");
+    assert.match(server, /maybeInstallIdentityRedaction\(/);
+});

@@ -22,7 +22,37 @@ function isSafeThemeId(value) {
     return /^[\w-]+$/u.test(String(value || ""));
 }
 
-export function createConnectionHandler(runtime, { allowThemeMessages = false } = {}) {
+/**
+ * Fail a connection whose setup threw: a fixed close code and reason, nothing
+ * from the error is logged or sent. terminate() is the fallback when close()
+ * itself throws.
+ */
+function failConnection(ws) {
+    try {
+        ws.close(1011, "Internal error");
+    } catch {
+        try { ws.terminate?.(); } catch { /* the socket is already gone */ }
+    }
+}
+
+export function createConnectionHandler(runtime, options = {}) {
+    const handleConnection = createConnectionSetup(runtime, options);
+    // The connection boundary: a synchronous throw or a rejection anywhere in
+    // setup (auth, role capture, subscriptions) closes the socket with a fixed
+    // reason and never escapes as an unhandled rejection.
+    return function onConnection(ws, req) {
+        let pending;
+        try {
+            pending = handleConnection(ws, req);
+        } catch {
+            failConnection(ws);
+            return Promise.resolve();
+        }
+        return Promise.resolve(pending).catch(() => { failConnection(ws); });
+    };
+}
+
+function createConnectionSetup(runtime, { allowThemeMessages = false } = {}) {
     return async function handleConnection(ws, req) {
         // Canvas share tokens FIRST: presenting `?canvasShare=<token>` makes
         // this a token-bearer connection, full stop — it never falls back to
@@ -32,7 +62,7 @@ export function createConnectionHandler(runtime, { allowThemeMessages = false } 
         // it through the authed branch). A token connection may do exactly
         // one thing: subscribe to its canvas's plane pings, slot-filtered.
         // An invalid token closes 4401, indistinguishable from missing auth.
-        const shareToken = new URL(req.url || "/", "http://localhost").searchParams.get("canvasShare");
+        let shareToken = null;
         let shareScope = null;
         let shareRevalidateTimer = null;
         let auth = null;
@@ -45,44 +75,54 @@ export function createConnectionHandler(runtime, { allowThemeMessages = false } 
         let buffering = true;
         const earlyListener = (raw) => { if (buffering) early.push(raw); };
         ws.on("message", earlyListener);
-        if (shareToken) {
-            if (typeof runtime.resolveCanvasShareToken === "function") {
-                shareScope = await runtime.resolveCanvasShareToken(shareToken).catch(() => null);
+        try {
+            shareToken = new URL(req.url || "/", "http://localhost").searchParams.get("canvasShare");
+            if (shareToken) {
+                if (typeof runtime.resolveCanvasShareToken === "function") {
+                    shareScope = await runtime.resolveCanvasShareToken(shareToken).catch(() => null);
+                }
+                if (!shareScope) {
+                    ws.close(4401, "Unauthorized");
+                    return;
+                }
+                // Revocation has a bounded latency for OPEN sockets: the owner's
+                // reset/remove replaces the hash row, and this re-validation
+                // notices within the interval and closes the connection. Without
+                // it, an already-connected bearer would keep receiving pings for
+                // the connection's whole lifetime after the link died.
+                const revalidateMs = Math.max(1, Number(process.env.PILOTSWARM_SHARE_REVALIDATE_MS) || 60_000);
+                shareRevalidateTimer = setInterval(() => {
+                    runtime.resolveCanvasShareToken(shareToken)
+                        .then((scope) => {
+                            if (!scope || scope.sessionId !== shareScope.sessionId || scope.slot !== shareScope.slot) {
+                                ws.close(4403, "Link no longer valid");
+                            }
+                        })
+                        .catch(() => { /* transient — next tick retries */ });
+                }, revalidateMs);
+                if (shareRevalidateTimer.unref) shareRevalidateTimer.unref();
+            } else {
+                auth = await authenticateToken(extractToken(req), req);
+                if (!auth.ok) {
+                    ws.close(auth.status === 403 ? 4403 : 4401, auth.status === 403 ? "Forbidden" : "Unauthorized");
+                    return;
+                }
             }
-            if (!shareScope) {
-                ws.close(4401, "Unauthorized");
-                return;
-            }
-            // Revocation has a bounded latency for OPEN sockets: the owner's
-            // reset/remove replaces the hash row, and this re-validation
-            // notices within the interval and closes the connection. Without
-            // it, an already-connected bearer would keep receiving pings for
-            // the connection's whole lifetime after the link died.
-            const revalidateMs = Math.max(1, Number(process.env.PILOTSWARM_SHARE_REVALIDATE_MS) || 60_000);
-            shareRevalidateTimer = setInterval(() => {
-                runtime.resolveCanvasShareToken(shareToken)
-                    .then((scope) => {
-                        if (!scope || scope.sessionId !== shareScope.sessionId || scope.slot !== shareScope.slot) {
-                            ws.close(4403, "Link no longer valid");
-                        }
-                    })
-                    .catch(() => { /* transient — next tick retries */ });
-            }, revalidateMs);
-            if (shareRevalidateTimer.unref) shareRevalidateTimer.unref();
-        } else {
-            auth = await authenticateToken(extractToken(req), req);
-            if (!auth.ok) {
-                ws.close(auth.status === 403 ? 4403 : 4401, auth.error || (auth.status === 403 ? "Forbidden" : "Unauthorized"));
-                return;
-            }
+            // Same sign-in role capture as the HTTP `requireAuth` path. This is
+            // the OTHER authenticated entry point, and it must not be forgotten:
+            // a client that connects once and then lives on the socket would
+            // otherwise never re-confirm its role, and the worker — which expires
+            // stale observations — would quietly drop that user's agent sessions
+            // to non-admin while the portal still showed them as admin.
+            if (!shareScope && auth) runtime.noteSignInRole?.(auth);
+        } catch {
+            // A thrown or rejected auth step: fixed close, no log of the error.
+            if (shareRevalidateTimer) clearInterval(shareRevalidateTimer);
+            buffering = false;
+            ws.off?.("message", earlyListener);
+            failConnection(ws);
+            return;
         }
-        // Same sign-in role capture as the HTTP `requireAuth` path. This is
-        // the OTHER authenticated entry point, and it must not be forgotten:
-        // a client that connects once and then lives on the socket would
-        // otherwise never re-confirm its role, and the worker — which expires
-        // stale observations — would quietly drop that user's agent sessions
-        // to non-admin while the portal still showed them as admin.
-        if (!shareScope && auth) runtime.noteSignInRole?.(auth);
 
         const sessionSubscriptions = new Map();
         const canvasSubscriptions = new Map();

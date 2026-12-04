@@ -33,7 +33,10 @@ async function createBrowserAuthProvider(authConfig) {
 async function readAuthErrorMessage(response) {
     try {
         const payload = await response.json();
-        return payload?.error || payload?.message || response.statusText;
+        // The pre-route boundary answers { error: { code, message } } with a fixed message.
+        const error = payload?.error && typeof payload.error === "object" ? payload.error.message : payload?.error;
+        const message = typeof error === "string" && error ? error : payload?.message;
+        return typeof message === "string" && message ? message : response.statusText;
     } catch {
         return response.statusText || `HTTP ${response.status}`;
     }
@@ -451,12 +454,21 @@ export function usePortalAuth(authConfig) {
         return providerRef.current.getResourceToken(resource);
     }, [state.authEnabled]);
 
+    /** Identity sessions: an access token for one delegated scope, for an identity session's tool call. */
+    const getScopedToken = React.useCallback(async (scope, options) => {
+        if (!state.authEnabled || !providerRef.current?.getScopedToken) {
+            throw Object.assign(new Error("Entra sign-in is not enabled on this portal"), { errorCode: "sign_in_unavailable" });
+        }
+        return providerRef.current.getScopedToken(scope, options);
+    }, [state.authEnabled]);
+
     return {
         ...state,
         signIn,
         signOut,
         getAccessToken,
         getResourceToken,
+        getScopedToken,
         handleUnauthorized,
         handleForbidden,
     };

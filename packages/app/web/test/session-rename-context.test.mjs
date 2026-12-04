@@ -8,7 +8,8 @@ for (const role of ["user", "admin"]) {
         runtime.start = async () => {};
         const calls = [];
         runtime.transport = {
-            getSessionAccess: async () => ({ canManage: true, canWrite: true, canRead: true }),
+            getSessionIdentities: async () => new Map(),
+            getSessionAccess: async () => ({ identityMode: "managed", canManage: true, canWrite: true, canRead: true }),
             renameSession: async (...args) => calls.push(args),
         };
         const principal = { provider: "dev", subject: "rename-owner", email: "owner@example.com", displayName: "Owner" };
@@ -18,6 +19,6 @@ for (const role of ["user", "admin"]) {
             viewer: { provider: "dev", subject: "forged" },
             isAdmin: true,
         }, { principal, authorization: { role } });
-        assert.deepEqual(calls, [["session", "nightly", { viewer: principal, isAdmin: role === "admin" }]]);
+        assert.deepEqual(calls, [["session", "nightly", { viewer: principal, isAdmin: role === "admin", identityAccess: { owner: { provider: "dev", subject: "rename-owner" } } }]]);
     });
 }

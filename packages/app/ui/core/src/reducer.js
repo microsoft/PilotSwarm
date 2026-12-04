@@ -1444,8 +1444,19 @@ function baseReducer(state, action) {
                 ui: {
                     ...state.ui,
                     statusText: action.text,
+                    // The server's refusal code, kept for diagnostics next to the plain text.
+                    statusCode: action.code ?? null,
                 },
             };
+
+        case "ui/modalRunAsMe": {
+            const modal = state.ui.modal;
+            if (!modal || modal.type !== "sessionAgentPicker" || !modal.runAsMe?.enabled) return state;
+            return {
+                ...state,
+                ui: { ...state.ui, modal: { ...modal, runAsMe: { ...modal.runAsMe, checked: Boolean(action.checked) } } },
+            };
+        }
 
         case "ui/theme":
             return {
@@ -2050,6 +2061,9 @@ function baseReducer(state, action) {
             }
             const nextIndex = Math.max(0, Math.min(action.index ?? 0, modal.items.length - 1));
             const previewThemeId = modal.type === "themePicker" ? modal.items[nextIndex]?.id : null;
+            // Moving off Generic turns "Run as me" off; it is Generic-only.
+            const runAsMeOff = modal.type === "sessionAgentPicker" && modal.runAsMe?.checked
+                && modal.items[nextIndex]?.kind !== "generic";
             return {
                 ...state,
                 ui: {
@@ -2058,6 +2072,7 @@ function baseReducer(state, action) {
                     modal: {
                         ...modal,
                         selectedIndex: nextIndex,
+                        ...(runAsMeOff ? { runAsMe: { ...modal.runAsMe, checked: false } } : {}),
                     },
                 },
             };

@@ -182,6 +182,11 @@ export class HttpApiTransport {
         return this.bootstrap?.sessionCreationPolicy || null;
     }
 
+    // "available" | "unavailable" from the portal bootstrap; null when the server did not say.
+    getIdentitySessionsCapability() {
+        return this.bootstrap?.identitySessions ?? null;
+    }
+
     // ── Sessions ────────────────────────────────────────────────────────
 
     async listSessions() {
@@ -392,6 +397,19 @@ export class HttpApiTransport {
 
     async cancelPendingMessage(sessionId, clientMessageIds) {
         return this.api.call("cancelPendingMessage", { sessionId, clientMessageIds });
+    }
+
+    /** Identity sessions: hand the owner's access token for a pending approval request to the portal. */
+    async submitIdentityToken(sessionId, requestId, token, action) {
+        return this.api.call("submitIdentityToken", { sessionId, requestId, action, token });
+    }
+
+    async denyIdentityToken(sessionId, requestId, action) {
+        return this.api.call("denyIdentityToken", { sessionId, requestId, action });
+    }
+
+    async revokeIdentityToken(sessionId, resource) {
+        return this.api.call("revokeIdentityToken", { sessionId, resource });
     }
 
     // ── Session groups ──────────────────────────────────────────────────

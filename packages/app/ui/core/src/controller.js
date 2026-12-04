@@ -16,6 +16,10 @@ import { BUDGET_SERIES_DAYS, BUDGET_SERIES_RANGES, CANVAS_SLOT_MAX, canvasKey as
 import { parseAgentSourceLink } from "./repo-links.js";
 import { importPackageFilesFromLink, readImportedPackageName } from "./repo-import.js";
 import { randomUuid } from "./random-id.js";
+import {
+    IDENTITY_TOKEN_APPROVAL_EVENT, identityTokenApprovalFresh, identityTokenApprovalMessage, identityTokenServiceLabel,
+    identityTokenSignInFailure, identityTokenRefusalText, sanitizeIdentityTokenApprovalEvent,
+} from "./identity-token-prompt.js";
 import { MOTD_REFRESH_MS, canReadMotd, motdPrincipal, duplicateMotdDraft, motdDraftWindow, createMotdDraft, motdLocalParts, isMotdMessage, motdRequestId } from "./motd.js";
 import {
     appendEventToHistory,
@@ -83,6 +87,7 @@ import {
 import { sessionDefinitionFailure, sessionDefinitionReadKey } from "./workflow-session-definitions.js";
 import { workflowRerunPlanQuery, workflowRerunStartProblems } from "./workflow-rerun.js";
 import { getTheme, listThemes } from "./themes/index.js";
+import { IDENTITY_SHARE_REFUSED, identityRefusalText, runAsMeForSelection, sessionAllowsSharing } from "./identity-ui.js";
 
 function preserveNativeTaskProgress(history, current, sessionId) {
     const retained = current?.nativeTaskSnapshot;
@@ -8248,6 +8253,10 @@ export class PilotSwarmUiController {
             this.handleSessionGone(sessionId);
             return true;
         }
+        if (event.eventType === IDENTITY_TOKEN_APPROVAL_EVENT) {
+            event = sanitizeIdentityTokenApprovalEvent(event);
+            this._handleIdentityTokenApproval(sessionId, event);
+        }
         // Plane-synthesized canvas events are TRANSIENT: they update canvas
         // state and nothing else. They carry no seq — letting them into
         // history would corrupt the replay cursor — and they must never
@@ -8530,6 +8539,88 @@ export class PilotSwarmUiController {
         await this.ensureSessionHistory(sessionId, { force: true });
     }
 
+    /**
+     * Identity sessions: a token approval request in one of this person's identity
+     * sessions. A first request opens a confirm prompt; a renewal is answered
+     * silently and falls back to the prompt when silent sign-in fails. Stale,
+     * duplicate and managed-session requests are ignored. No token is kept.
+     */
+    _handleIdentityTokenApproval(sessionId, event) {
+        const data = event.data || {};
+        const requestId = String(data.requestId || "");
+        if (!requestId || !data.scope) return;
+        const session = this.getState().sessions.byId?.[sessionId];
+        if (session?.identityMode !== "user") return;
+        if (!this._identityTokenSeen) this._identityTokenSeen = new Set();
+        if (this._identityTokenSeen.has(requestId)) return;
+        if (!identityTokenApprovalFresh(event)) return;
+        this._identityTokenSeen.add(requestId);
+        const request = { sessionId, requestId, scope: String(data.scope), resource: data.resource, action: data.action, agent: data.agent };
+        if (data.kind === "renewal") {
+            void this._renewIdentityTokenSilently(request);
+            return;
+        }
+        this._openIdentityTokenPrompt(request);
+    }
+
+    _openIdentityTokenPrompt(request) {
+        const state = this.getState();
+        this.dispatch({ type: "ui/modal", modal: {
+            type: "confirm",
+            action: "identityTokenApproval",
+            title: `Allow ${identityTokenServiceLabel(request.resource)} access`,
+            confirmLabel: "Allow",
+            cancelLabel: "Deny",
+            message: identityTokenApprovalMessage(request),
+            sessionId: request.sessionId,
+            requestId: request.requestId,
+            identityTokenRequest: request,
+            previousFocus: state.ui.modal?.previousFocus ?? state.ui.focusRegion,
+        } });
+    }
+
+    async _renewIdentityTokenSilently(request) {
+        let token;
+        try {
+            token = await this.transport.acquireIdentityToken({ scope: request.scope, interactive: false });
+        } catch {
+            this._openIdentityTokenPrompt(request);
+            return;
+        }
+        await this._submitIdentityToken(request, token);
+    }
+
+    async _allowIdentityToken(request) {
+        let token;
+        try {
+            token = await this.transport.acquireIdentityToken({ scope: request.scope, interactive: true });
+        } catch (error) {
+            this.dispatch({ type: "ui/status", text: identityTokenSignInFailure(error) });
+            await this._denyIdentityToken(request, { quiet: true });
+            return;
+        }
+        await this._submitIdentityToken(request, token);
+    }
+
+    async _submitIdentityToken(request, token) {
+        try {
+            await this.transport.submitIdentityToken(request.sessionId, request.requestId, token, request.action);
+            this.dispatch({ type: "ui/status", text: `${identityTokenServiceLabel(request.resource)} access allowed for this session` });
+        } catch (error) {
+            const text = identityTokenRefusalText("Token handoff refused", error);
+            this.dispatch({ type: "ui/status", text, code: text.slice("Token handoff refused: ".length) });
+        }
+    }
+
+    async _denyIdentityToken(request, { quiet = false } = {}) {
+        try {
+            await this.transport.denyIdentityToken(request.sessionId, request.requestId, request.action);
+            if (!quiet) this.dispatch({ type: "ui/status", text: `${identityTokenServiceLabel(request.resource)} access denied` });
+        } catch (error) {
+            if (!quiet) this.dispatch({ type: "ui/status", text: identityTokenRefusalText("Deny failed", error) });
+        }
+    }
+
     mergeSessionEvents(sessionId, events) {
         if (!sessionId || !Array.isArray(events) || events.length === 0) return 0;
         let merged = 0;
@@ -8666,12 +8757,16 @@ export class PilotSwarmUiController {
     async createSession(options = {}) {
         try {
             const requestOptions = this.applyActiveGroupDefault(options);
-            const created = await this.transport.createSession(requestOptions);
+            let created = await this.transport.createSession(requestOptions);
+            // The new row wears the "Run as me" badge before the next catalog refresh.
+            if (requestOptions.identityMode === "user" && created?.sessionId && created.identityMode == null) {
+                created = { ...created, identityMode: "user" };
+            }
             await this.placeCreatedSessionInGroup(created, requestOptions.groupId ?? null);
             await this.openCreatedSession(created, requestOptions);
             return created;
         } catch (error) {
-            this.dispatch({ type: "ui/status", text: error?.message || String(error) || "Failed to create session" });
+            this._createRefusalStatus(error, "Failed to create session");
             return null;
         }
     }
@@ -8691,9 +8786,18 @@ export class PilotSwarmUiController {
             await this.openCreatedSession(created, requestOptions);
             return created;
         } catch (error) {
-            this.dispatch({ type: "ui/status", text: error?.message || String(error) || "Failed to create session" });
+            this._createRefusalStatus(error, "Failed to create session");
             return null;
         }
+    }
+
+    _createRefusalStatus(error, fallback) {
+        const identityText = identityRefusalText(error);
+        this.dispatch({
+            type: "ui/status",
+            text: identityText ?? (error?.message || String(error) || fallback),
+            ...(identityText ? { code: error.code } : {}),
+        });
     }
 
     /**
@@ -8719,7 +8823,7 @@ export class PilotSwarmUiController {
             await this.openCreatedSession(created, requestOptions);
             return created;
         } catch (error) {
-            this.dispatch({ type: "ui/status", text: error?.message || String(error) || "The session for the Workflow could not be made." });
+            this._createRefusalStatus(error, "The session for the Workflow could not be made.");
             return null;
         }
     }
@@ -9456,9 +9560,33 @@ export class PilotSwarmUiController {
                 selectedIndex: agentPickerInitialIndex(items),
                 previousFocus,
                 sessionOptions: options,
+                // "Run as me (beta)" starts off on every open.
+                runAsMe: this._runAsMeAvailability(),
             },
         });
         this.dispatch({ type: "ui/status", text: "Select an agent and press Enter" });
+    }
+
+    /**
+     * Whether the new-session picker can offer "Run as me". The deployment's capability signal decides; the
+     * server decides again on create. The box always starts off.
+     */
+    _runAsMeAvailability() {
+        const capability = typeof this.transport.getIdentitySessionsCapability === "function"
+            ? this.transport.getIdentitySessionsCapability()
+            : null;
+        let reason = null;
+        if (capability === "unavailable") reason = "Unavailable on this deployment";
+        else if (capability !== "available") reason = "Availability unknown";
+        else if (!this.getState().auth?.principal) reason = "Sign in first";
+        return { checked: false, enabled: reason === null, reason };
+    }
+
+    setRunAsMe(on) {
+        const modal = this.getState().ui.modal;
+        if (modal?.type !== "sessionAgentPicker") return;
+        if (!runAsMeForSelection(modal.runAsMe, modal.items?.[modal.selectedIndex])?.enabled) return;
+        this.dispatch({ type: "ui/modalRunAsMe", checked: Boolean(on) });
     }
 
     async openNewSessionFlow(options = {}) {
@@ -11311,6 +11439,10 @@ export class PilotSwarmUiController {
             this.dispatch({ type: "ui/status", text: "Groups don't have visibility" });
             return;
         }
+        if (!sessionAllowsSharing(session)) {
+            this.dispatch({ type: "ui/status", text: IDENTITY_SHARE_REFUSED });
+            return;
+        }
         if (typeof this.transport.getSessionAccess !== "function") {
             this.dispatch({ type: "ui/status", text: "Cannot verify sharing policy for this session" });
             return;
@@ -11366,6 +11498,10 @@ export class PilotSwarmUiController {
         }
         if (session.isGroup) {
             this.dispatch({ type: "ui/status", text: "Groups can't be shared" });
+            return;
+        }
+        if (!sessionAllowsSharing(session)) {
+            this.dispatch({ type: "ui/status", text: IDENTITY_SHARE_REFUSED });
             return;
         }
         if (typeof this.transport.getSessionAccess !== "function" || typeof this.transport.listSessionShares !== "function") {
@@ -11592,6 +11728,10 @@ export class PilotSwarmUiController {
         if (modal.previousFocus) {
             this.setFocus(modal.previousFocus);
         }
+        if (modal.type === "confirm" && modal.action === "identityTokenApproval" && modal.identityTokenRequest) {
+            void this._denyIdentityToken(modal.identityTokenRequest);
+            return;
+        }
         const text = modal.type === "confirm" && modal.action === "clearSessionWorkspace"
             ? "Workspace not cleared (cancelled)"
             : "Connected";
@@ -11796,6 +11936,8 @@ export class PilotSwarmUiController {
                 await this.deleteMarkedArtifacts({ confirmed: true });
             } else if (modal.action === "deleteAdminProvider") {
                 await this.deleteSelectedAdminProvider();
+            } else if (modal.action === "identityTokenApproval" && modal.identityTokenRequest) {
+                await this._allowIdentityToken(modal.identityTokenRequest);
             } else if (modal.action === "workflowRunCommand") {
                 const { sessionId, ...command } = modal.workflowRunCommand || {};
                 const result = await this.sendWorkflowRunCommand(sessionId, { ...command, confirmed: true });
@@ -11946,6 +12088,8 @@ export class PilotSwarmUiController {
                 });
                 return;
             }
+            // Run as me is Generic-only; for any other row the box is off and disabled.
+            const runAsMe = runAsMeForSelection(modal.runAsMe, item)?.checked === true;
             const previousFocus = modal.previousFocus;
             const sessionOptions = modal.sessionOptions || {};
             this.dispatch({ type: "ui/modal", modal: null });
@@ -11953,7 +12097,7 @@ export class PilotSwarmUiController {
                 this.setFocus(previousFocus);
             }
             if (!item || item.kind === "generic") {
-                await this.createSession(sessionOptions);
+                await this.createSession(runAsMe ? { ...sessionOptions, identityMode: "user" } : sessionOptions);
                 return;
             }
             // Stage 2.3 (P2, D8): a package's Workflow Definition: a session that runs it, on the model chosen in the model step

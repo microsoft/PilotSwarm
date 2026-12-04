@@ -1,5 +1,9 @@
 import { NodeSdkTransport } from "pilotswarm/host";
-import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView } from "pilotswarm-sdk";
+import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, identitySessionsEnabled } from "pilotswarm-sdk";
+import { resolveAuthProviderId } from "./auth/config.js";
+import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS } from "pilotswarm-sdk";
+import { validateIdentityToken } from "./identity-token-validate.js";
+import { identityTokenRouteError, IDENTITY_TOKEN_ROUTE_METHODS } from "./identity-token-route-errors.js";
 import { adminCanAccessResource, adminCapabilities, ADMIN_SCOPE_POLICY_VERSION, getOperation, isOwnerOnlyArtifact, normalizeCanvasSlot, CANVAS_SLOT_ERROR } from "pilotswarm-sdk/api";
 import { projectFleetAccounting, projectUserAccounting, projectAgentWorkerState, projectWorker } from "pilotswarm-sdk/api";
 import {
@@ -28,6 +32,11 @@ function packageSelectorParams(params, opts = {}) {
         ...(provider && subject ? { ownerProvider: provider, ownerSubject: subject } : {}),
     };
     return Object.keys(selector).length > 0 ? selector : null;
+}
+
+function assertManagedOnlyCreate(identityMode) {
+    if (identityMode == null || identityMode === "managed") return;
+    throw Object.assign(new Error("Run as me sessions cannot use this create option."), { code: "IDENTITY_SESSION_DENIED", status: 400 });
 }
 
 function normalizeParams(params) {
@@ -125,6 +134,12 @@ function normalizeTopEventEmitterOptions(params) {
     };
 }
 
+/** This transport cannot enforce identity isolation, so session calls are refused. */
+function identityTransportIncompatibleError() {
+    return new IdentitySessionError(
+        "Refused: this portal's transport cannot enforce identity-session isolation.", IDENTITY_TRANSPORT_INCOMPATIBLE, 503);
+}
+
 function normalizeSessionOwner(authContext) {
     const principal = authContext?.principal;
     return normalizeOwnerPrincipal(principal);
@@ -140,6 +155,24 @@ function normalizeOwnerPrincipal(principal) {
         email: String(principal?.email || "").trim() || null,
         displayName: String(principal?.displayName || "").trim() || null,
     };
+}
+
+/** Identity sessions: whether the principal is the identity owner. */
+function identityOwnedBy(identity, owner) {
+    const provider = String(identity?.provider || "").trim();
+    const subject = String(identity?.subject || "").trim();
+    if (!provider || !subject || !owner) return false;
+    return provider === owner.provider && subject === owner.subject;
+}
+
+/** The session a fact belongs to: its sessionId, else the id in a `session:<id>:...` scope key. */
+function factSessionId(fact) {
+    const direct = typeof fact?.sessionId === "string" && fact.sessionId ? fact.sessionId
+        : typeof fact?.session_id === "string" && fact.session_id ? fact.session_id : null;
+    if (direct) return direct;
+    const scopeKey = typeof fact?.scopeKey === "string" ? fact.scopeKey
+        : typeof fact?.scope_key === "string" ? fact.scope_key : "";
+    return scopeKey.startsWith("session:") ? scopeKey.split(":")[1] || null : null;
 }
 
 // Placement identity: group placements are keyed off the same principal as
@@ -456,12 +489,34 @@ export class PortalRuntime {
         return typeof this.transport.getSessionAccess === "function";
     }
 
+    /**
+     * Identity sessions: whether the transport can
+     * enforce identity isolation — an access snapshot API and an identity
+     * lookup. A transport without both is refused for every session-targeted
+     * call, whatever the create flag says: identity rows may already exist.
+     */
+    _identityTransportCompatible() {
+        const transport = this.transport;
+        return typeof transport?.getSessionAccess === "function"
+            && (typeof transport?.getSessionIdentities === "function" || typeof transport?.mgmt?.getSessionIdentities === "function");
+    }
+
+    _assertIdentityTransportCompatible() {
+        if (!this._identityTransportCompatible()) throw identityTransportIncompatibleError();
+    }
+
     async _getAccessSnapshot(sessionId, owner) {
-        if (!sessionId || !this._accessSnapshotSupported()) return null;
-        return this.transport.getSessionAccess(String(sessionId), {
+        if (!sessionId) return null;
+        this._assertIdentityTransportCompatible();
+        const snapshot = await this.transport.getSessionAccess(String(sessionId), {
             provider: owner?.provider ?? "",
             subject: owner?.subject ?? "",
         });
+        // A snapshot that does not say whether the row is an identity row cannot gate one.
+        if (snapshot && snapshot.identityMode !== "user" && snapshot.identityMode !== "managed") {
+            throw identityTransportIncompatibleError();
+        }
+        return snapshot;
     }
 
     async _gateSession(method, accessClass, sessionId, authContext, { owner, isAdmin, enforce = false }) {
@@ -533,7 +588,263 @@ export class PortalRuntime {
         }).allowed;
     }
 
+    /**
+     * Identity sessions: refuse (404) when sessionId names an identity
+     * session the caller is not the identity owner of. For paths that skip
+     * the normal gate (admins, creation parents). A lookup failure throws
+     * (fail closed). Returns the snapshot.
+     */
+    async _assertIdentityReachable(sessionId, owner) {
+        if (sessionId == null || String(sessionId).trim() === "") return null;
+        const snapshot = await this._getAccessSnapshot(String(sessionId).trim(), owner);
+        if (snapshot?.identityMode === "user" && snapshot.viewerIsIdentityOwner !== true) throw notFoundError();
+        return snapshot;
+    }
+
+    /**
+     * Identity sessions: Map<sessionId, identity> for the given ids, or
+     * null when the transport cannot report identities (legacy: no identity
+     * column to filter on). A lookup that throws propagates (fail closed).
+     */
+    async _refuseIdentityFacts(sessionId, owner) {
+        // The fact store is off in identity sessions. Reachability first (another principal,
+        // admins included, gets NOT_FOUND), then the owner gets IDENTITY_FACTS_DISABLED. No transport call.
+        if (sessionId == null || String(sessionId).trim() === "") return;
+        const snapshot = await this._assertIdentityReachable(sessionId, owner);
+        if (snapshot?.identityMode === "user") {
+            throw new IdentitySessionError(
+                `${IDENTITY_FACTS_DISABLED}: the fact store is off in identity sessions.`, IDENTITY_FACTS_DISABLED, 403);
+        }
+    }
+
+    /**
+     * Identity sessions: the token settings (tests override runtime.identityTokens with keyResolver/now and
+     * a test key provider, which is still refused unless it is authentic): the auth provider (only Entra may
+     * hand over tokens), the resources and the Key Vault key provider. The tenant and client are required
+     * settings read by the validator (no default); the ADO audience and scope are fixed and are not settings.
+     */
+    _identityTokenSettings() {
+        if (!this.identityTokens) {
+            const env = process.env;
+            this.identityTokens = {
+                authProviderId: resolveAuthProviderId({ env }),
+                resources: resolveIdentityTokenResources(env),
+                keyProvider: keyProviderFromEnv(env),
+            };
+        }
+        return this.identityTokens;
+    }
+
+    /**
+     * Every token-route failure leaves as a fresh error with a code from a
+     * fixed allowlist and that code's fixed message. No upstream message, reason, field or cause is forwarded;
+     * anything outside the allowlist is INTERNAL_ERROR.
+     */
+    _identityTokenFailure(error) {
+        return identityTokenRouteError(error);
+    }
+
+    async _identityTokenCall(method, params, owner, authContext = null) {
+        try {
+            return await this._identityTokenCallInner(method, params, owner, authContext);
+        } catch (error) {
+            throw this._identityTokenFailure(error);
+        }
+    }
+
+    /**
+     * Identity sessions: the owner's tab answers a token approval request (submit/deny) or drops a cached
+     * token (revoke). Order: the identity flag, then reachability (anyone but the identity owner, admins
+     * included, gets NOT_FOUND), then a managed session gets NOT_IDENTITY_TREE, then the request must be this
+     * tree's pending, unexpired request for this owner AND this action (else REQUEST_NOT_FOUND), then the token
+     * is validated against the pinned profile and the signed-in principal, sealed with the request id, action,
+     * expiry and generation in its AAD, and stored only if the request is still pending at that generation.
+     */
+    /**
+     * Where the portal seals, the complete token configuration must hold (live switch, key provider, tenant and
+     * client, Azure DevOps organization, key pins, the portal's vault identity), and the portal's Entra sign-in
+     * tenant must be the token profile's tenant. Checked on every submit, before the request lookup, any vault
+     * call or a handoff write, also when the key provider was built earlier with good settings.
+     */
+    _assertIdentityTokenPortalConfig() {
+        const env = this.identityTokens?.env ?? process.env;
+        const config = identityTokenConfigFromEnv(env);
+        const portalTenant = String(env?.PORTAL_AUTH_ENTRA_TENANT_ID ?? "").trim().toLowerCase();
+        if (!portalTenant || portalTenant !== config.profile.tenantId) {
+            throw new IdentitySessionError("tenant", "IDENTITY_TOKEN_PORTAL_TENANT_MISMATCH", 503);
+        }
+        return config;
+    }
+
+    async _identityTokenCallInner(method, params, owner, authContext) {
+        if (!identitySessionsEnabled(process.env)) {
+            throw new IdentitySessionError("disabled", "IDENTITY_SESSIONS_DISABLED", 403);
+        }
+        const sessionId = String(params.sessionId ?? "").trim();
+        if (!sessionId || !owner) throw notFoundError();
+        const snapshot = await this._assertIdentityReachable(sessionId, owner);
+        if (!snapshot) throw notFoundError();
+        if (snapshot.identityMode !== "user") {
+            throw new IdentitySessionError("not identity", IDENTITY_TOKEN_NOT_IDENTITY_TREE, 400);
+        }
+        const identityOwner = snapshot.identityOwner;
+        if (!identityOwnedBy(identityOwner, owner)) throw notFoundError();
+        const tree = String(snapshot.rootSessionId || sessionId);
+        const ownerRef = { provider: identityOwner.provider, subject: identityOwner.subject };
+
+        if (method === "revokeIdentityToken") {
+            const resource = String(params.resource ?? "").trim();
+            getIdentityTokenResource(this._identityTokenSettings().resources, resource);
+            const revoked = await this.transport.revokeIdentityTokenCache({ rootSessionId: tree, resource, owner: ownerRef });
+            return { revoked: revoked === true };
+        }
+
+        if (method === "submitIdentityToken") this._assertIdentityTokenPortalConfig();
+
+        const notFound = () => new IdentitySessionError("not found", IDENTITY_TOKEN_REQUEST_NOT_FOUND, 404);
+        const now = Date.now();
+        const requestId = String(params.requestId ?? "").trim();
+        const action = typeof params.action === "string" ? params.action : "";
+        const request = requestId ? await this.transport.getIdentityTokenRequest(requestId) : null;
+        if (!request || request.status !== "pending" || String(request.rootSessionId) !== tree
+            || !identityOwnedBy(request.owner, ownerRef)
+            || !action || action !== String(request.action ?? "")
+            || !Number.isFinite(request.expiresAt) || request.expiresAt <= now) {
+            throw notFound();
+        }
+
+        const store = async (input) => {
+            try {
+                await this.transport.writeIdentityTokenHandoff({ ...input, requestId, generation: request.generation,
+                    ttlMs: Math.min(IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, Math.max(1, request.expiresAt - Date.now())) });
+            } catch (error) {
+                if (error?.code === IDENTITY_TOKEN_REQUEST_NOT_FOUND) throw notFound();
+                throw new IdentitySessionError("store", "IDENTITY_TOKEN_STORE_UNAVAILABLE", 503);
+            }
+        };
+
+        if (method === "denyIdentityToken") {
+            await store({ status: "denied", envelope: null, tokenExpiresAt: null });
+            return { ok: true, status: "denied" };
+        }
+
+        const settings = this._identityTokenSettings();
+        // With the token path on, only an Entra sign-in may hand over a token. No dev-auth or proxy fallback.
+        if (String(settings.authProviderId ?? "").toLowerCase() !== "entra") {
+            throw new IdentitySessionError("entra", "IDENTITY_TOKEN_ENTRA_REQUIRED", 403);
+        }
+        const resource = getIdentityTokenResource(settings.resources, String(request.resource));
+        const { expiresAt } = await validateIdentityToken(params.token, {
+            resource, owner: ownerRef, principal: authContext?.principal ?? null,
+            keyResolver: settings.keyResolver, now: settings.now, env: settings.env,
+        });
+        if (!settings.keyProvider) {
+            throw new IdentitySessionError("missing", "IDENTITY_TOKEN_KEY_PROVIDER_MISSING", 503);
+        }
+        if (!isAuthenticIdentityTokenKeyProvider(settings.keyProvider)) {
+            throw new IdentitySessionError("refused", "IDENTITY_TOKEN_KEY_PROVIDER_REFUSED", 500);
+        }
+        const envelope = await sealIdentityToken(settings.keyProvider,
+            identityTokenHandoffBinding({ ...request, rootSessionId: tree, owner: ownerRef }, expiresAt), params.token);
+        await store({ status: "approved", envelope, tokenExpiresAt: expiresAt });
+        return { ok: true, status: "approved", expiresAt };
+    }
+
+    async _sessionIdentities(ids) {
+        const unique = [...new Set((ids || []).filter((id) => typeof id === "string" && id).map(String))];
+        const transport = this.transport;
+        const lookup = typeof transport?.getSessionIdentities === "function"
+            ? (list) => transport.getSessionIdentities(list)
+            : typeof transport?.mgmt?.getSessionIdentities === "function"
+                ? (list) => transport.mgmt.getSessionIdentities(list)
+                : null;
+        if (!lookup) throw identityTransportIncompatibleError();
+        if (unique.length === 0) return new Map();
+        const result = await lookup(unique);
+        return result instanceof Map ? result : new Map(Object.entries(result || {}));
+    }
+
+    /** Identity sessions: whether a session row is shown to `owner` (rows bound to another identity are not, admins included). */
+    _identityRowVisible(row, owner) {
+        return row?.identityMode !== "user" || identityOwnedBy(row.identityOwner || row.identity, owner);
+    }
+
+    /** Identity sessions: drop session rows bound to another identity (admins included). */
+    _filterIdentityRows(result, owner) {
+        this._assertIdentityTransportCompatible();
+        const keep = (row) => this._identityRowVisible(row, owner);
+        if (Array.isArray(result)) return result.filter(keep);
+        if (result && Array.isArray(result.sessions)) return { ...result, sessions: result.sessions.filter(keep) };
+        return result;
+    }
+
+    /**
+     * Identity sessions: one listSessionsPage page of the rows `owner` may see. The next
+     * cursor is the last row returned, never a hidden row (no field of a hidden identity session
+     * leaves in it). Visibility is applied BEFORE hasMore / the cursor are decided: the catalog is read
+     * page by page, its own cursors kept internal, until `options.limit + 1` visible rows are known or
+     * the catalog is exhausted, so a tail of only hidden rows answers exactly like the end of the list.
+     * Nothing visible is skipped or repeated. A catalog cursor that does not advance counts as exhausted.
+     */
+    async _listVisibleSessionsPage(options, owner) {
+        this._assertIdentityTransportCompatible();
+        const keep = (row) => this._identityRowVisible(row, owner);
+        const limit = options.limit;
+        const visible = [];
+        let cursor = options.cursor ?? null;
+        let first = null;
+        scan: for (;;) {
+            const page = await this.transport.mgmt.listSessionsPage({ ...options, cursor });
+            if (!page || !Array.isArray(page.sessions)) {
+                if (!first) return page;
+                break;
+            }
+            first ??= page;
+            for (const row of page.sessions) {
+                if (!keep(row)) continue;
+                visible.push(row);
+                if (visible.length > limit) break scan;
+            }
+            const next = page.hasMore === true ? page.nextCursor : null;
+            if (!next || (cursor && next.updatedAt === cursor.updatedAt && next.sessionId === cursor.sessionId)) break;
+            cursor = next;
+        }
+        const hasMore = visible.length > limit;
+        const sessions = visible.slice(0, limit);
+        const last = sessions[sessions.length - 1];
+        const { nextCursor: _hidden, ...rest } = first;
+        return {
+            ...rest,
+            sessions,
+            hasMore,
+            ...(hasMore ? { nextCursor: { updatedAt: last.updatedAt, sessionId: last.sessionId } } : {}),
+        };
+    }
+
+    /** Identity sessions: drop every identity-session fact, for every caller (the store is off for them). */
+    async _filterIdentityFacts(result, owner) {
+        const facts = Array.isArray(result?.facts) ? result.facts : null;
+        if (!facts || facts.length === 0) return result;
+        const sessionOf = (f) => factSessionId(f);
+        const identities = await this._sessionIdentities(facts.map(sessionOf));
+        const kept = facts.filter((f) => {
+            const sid = sessionOf(f);
+            const identity = sid ? identities.get(sid) : null;
+            return identity?.mode !== "user";
+        });
+        if (kept.length === facts.length) return result;
+        const removed = facts.length - kept.length;
+        return {
+            ...result,
+            facts: kept,
+            ...(typeof result.count === "number" ? { count: Math.max(0, result.count - removed) } : {}),
+        };
+    }
+
     _decideSessionAccess(method, accessClass, snapshot, sessionId, authContext, { isAdmin, effectiveEnforce }) {
+        // Identity sessions are enforced whatever the ownership switch
+        // says: no dark launch and no admin break-glass for them.
+        if (snapshot?.identityMode === "user") effectiveEnforce = true;
         const decision = evaluateSessionAccess(accessClass, snapshot, {
             isAdmin,
             adminScope: this.authz.adminScope,
@@ -576,8 +887,13 @@ export class PortalRuntime {
      * other sessions' private facts — is denied.
      */
     async _authorizeFactsWrite(method, safeParams, authContext, { owner, isAdmin }) {
-        if (this._resourceAdmin(isAdmin)) return;
+        const resourceAdmin = this._resourceAdmin(isAdmin);
         const inputs = Array.isArray(safeParams.input) ? safeParams.input : [safeParams.input];
+        // No fact write or delete names an identity session, for anyone.
+        for (const input of inputs) {
+            await this._refuseIdentityFacts(factSessionId(input), owner);
+        }
+        if (resourceAdmin) return;
         for (const input of inputs) {
             const sessionId = typeof input?.sessionId === "string" && input.sessionId.trim() ? input.sessionId.trim() : null;
             const scopeKey = typeof input?.scopeKey === "string" ? input.scopeKey : "";
@@ -807,13 +1123,28 @@ export class PortalRuntime {
             workflows: typeof this.transport.getWorkflowCapabilities === "function"
                 ? await this.transport.getWorkflowCapabilities()
                 : null,
+            // Whether "Run as me" can be offered. Configuration only; createSession decides again.
+            identitySessions: identitySessionsEnabled(process.env) ? "available" : "unavailable",
         };
     }
 
     async call(method, params = {}, authContext = null) {
+        if (!IDENTITY_TOKEN_ROUTE_METHODS.has(method)) return this._callImpl(method, params, authContext);
+        // Start-up, parameter checks and authorization on a token route are inside the fixed boundary.
+        try {
+            return await this._callImpl(method, params, authContext);
+        } catch (error) {
+            throw identityTokenRouteError(error);
+        }
+    }
+
+    async _callImpl(method, params = {}, authContext = null) {
         await this.start();
         const safeParams = normalizeParams(params);
         const owner = normalizeSessionOwner(authContext);
+        // The only authority that reaches an identity session from the portal is the
+        // authenticated caller as its owner. Server-stamped after any client options; admin role adds nothing.
+        const identityAccess = { owner: owner ? { provider: owner.provider, subject: owner.subject } : null };
         // Privileged when admin-role, or no-auth ("anonymous" = full access on a
         // trusted deployment). Non-admin facts reads are restricted to shared
         // visibility so a plain caller cannot read another session's private facts.
@@ -836,12 +1167,17 @@ export class PortalRuntime {
             });
             throw systemSessionSharingError();
         }
+        if (gate.snapshot?.identityMode === "user" && getMethodAccess(method)?.access === "session:share") {
+            // Identity sessions are never shared — the owner included.
+            throw forbiddenError("Identity sessions cannot be shared.");
+        }
         const listViewer = this._listViewer(owner, isAdmin);
         switch (method) {
             case "listSessions":
-                return listViewer
+                // Identity sessions: only their owner lists them, admins included.
+                return this._filterIdentityRows(await (listViewer
                     ? this.transport.mgmt.listSessionsVisible(listViewer, placementPrincipal(authContext))
-                    : this.transport.mgmt.listSessions(placementPrincipal(authContext));
+                    : this.transport.mgmt.listSessions(placementPrincipal(authContext))), owner);
             case "listSessionGroups":
                 // Viewer-scoped: everyone (admins included) sees only their
                 // own groups — a group is a user's private organization.
@@ -869,11 +1205,12 @@ export class PortalRuntime {
                 const pageViewer = safeParams.viewerOnly === true && owner
                     ? this._listViewer(owner, isAdmin, true)
                     : listViewer;
-                return this.transport.mgmt.listSessionsPage({
+                // Identity sessions: hidden rows never reach the page, nor its next cursor.
+                return this._listVisibleSessionsPage({
                     ...normalizeSessionPageOptions(safeParams),
                     ...(pageViewer ? { viewer: pageViewer } : {}),
                     placement: placementPrincipal(authContext),
-                });
+                }, owner);
             case "getSession":
                 return this.transport.mgmt.getSession(safeParams.sessionId, placementPrincipal(authContext));
             case "getOrchestrationStats":
@@ -1009,7 +1346,7 @@ export class PortalRuntime {
                 // The session the command comes from, when the caller names one: a definition operation from inside a Workflow
                 // is refused (review SF-2).
                 return this.transport.updateWorkflow(safeParams.sessionId, safeParams.command,
-                    { principal: owner ? { provider: owner.provider, subject: owner.subject } : null,
+                    { principal: owner ? { provider: owner.provider, subject: owner.subject } : null, identityAccess,
                         ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}) });
             case "sendWorkflowInput": {
                 const input = {
@@ -1021,7 +1358,7 @@ export class PortalRuntime {
                     ...(safeParams.runId !== undefined ? { runId: safeParams.runId } : {}),
                 };
                 return this.transport.sendWorkflowInput(safeParams.sessionId, input,
-                    { principal: owner ? { provider: owner.provider, subject: owner.subject } : null,
+                    { principal: owner ? { provider: owner.provider, subject: owner.subject } : null, identityAccess,
                         ...(safeParams.originatingSessionId !== undefined ? { originatingSessionId: safeParams.originatingSessionId } : {}) });
             }
             // Session workspaces: the wait for the answer holds this request,
@@ -1030,12 +1367,12 @@ export class PortalRuntime {
                 return this.transport.setSessionWorkspace(
                     safeParams.sessionId,
                     { expectedRevision: safeParams.expectedRevision, workspace: safeParams.workspace ?? null },
-                    { ...(safeParams.options || {}), timeoutMs: clampInteger(safeParams.options?.timeoutMs, 120_000, 1_000, 300_000) },
+                    { ...(safeParams.options || {}), identityAccess, timeoutMs: clampInteger(safeParams.options?.timeoutMs, 120_000, 1_000, 300_000) },
                 );
             case "retrySessionWorkspace":
                 return this.transport.retrySessionWorkspace(
                     safeParams.sessionId,
-                    { ...(safeParams.options || {}), timeoutMs: clampInteger(safeParams.options?.timeoutMs, 60_000, 1_000, 300_000) },
+                    { ...(safeParams.options || {}), identityAccess, timeoutMs: clampInteger(safeParams.options?.timeoutMs, 60_000, 1_000, 300_000) },
                 );
             // Workspace files (the Workspace pane): the session's owner only
             // (session:files); the files are on this portal's own mount.
@@ -1046,7 +1383,7 @@ export class PortalRuntime {
             case "canvasWorkspace":
                 return this.transport.canvasWorkspace(safeParams.sessionId, safeParams.slot, safeParams.call || {});
             case "regenerateSession":
-                return this.transport.regenerateSession(safeParams.sessionId, safeParams.options || {});
+                return this.transport.regenerateSession(safeParams.sessionId, { ...(safeParams.options || {}), identityAccess });
             case "getSessionTokensByModel":
                 return this.transport.getSessionTokensByModel(safeParams.sessionId);
             case "getSessionTreeStats":
@@ -1160,21 +1497,32 @@ export class PortalRuntime {
             // ── Facts data-plane ────────────────────────────────────────
             case "factsCapabilities":
                 return this.transport.factsCapabilities();
-            case "readFacts":
+            case "readFacts": {
+                // Identity sessions: no identity-session fact leaves, admins included.
+                if (typeof safeParams.sessionId === "string" && safeParams.sessionId.trim()) {
+                    await this._refuseIdentityFacts(safeParams.sessionId, owner);
+                }
                 if (!resourceAdmin && typeof safeParams.sessionId === "string" && safeParams.sessionId.trim()) {
                     const sessionId = safeParams.sessionId.trim();
                     await this._gateSession(method, "session:read", sessionId, authContext, { owner, isAdmin });
-                    return this.transport.readFacts(safeParams, { admin: false, sessionId });
+                    return this._filterIdentityFacts(await this.transport.readFacts(safeParams, { admin: false, sessionId }), owner);
                 }
-                return this.transport.readFacts(safeParams, { admin: resourceAdmin });
+                if (typeof safeParams.sessionId === "string" && safeParams.sessionId.trim()) {
+                    await this._assertIdentityReachable(safeParams.sessionId, owner);
+                }
+                return this._filterIdentityFacts(await this.transport.readFacts(safeParams, { admin: resourceAdmin }), owner);
+            }
             case "storeFact":
                 return this.transport.storeFact(safeParams.input);
             case "deleteFact":
                 return this.transport.deleteFactRecord(safeParams.input);
             case "searchFacts":
-                return this.transport.searchFacts(safeParams.query, safeParams.opts, { admin: resourceAdmin });
-            case "similarFacts":
-                return this.transport.similarFacts(safeParams.scopeKey, safeParams.opts, { admin: resourceAdmin });
+                return this._filterIdentityFacts(await this.transport.searchFacts(safeParams.query, safeParams.opts, { admin: resourceAdmin }), owner);
+            case "similarFacts": {
+                const anchorSessionId = factSessionId({ scopeKey: safeParams.scopeKey });
+                if (anchorSessionId) await this._refuseIdentityFacts(anchorSessionId, owner);
+                return this._filterIdentityFacts(await this.transport.similarFacts(safeParams.scopeKey, safeParams.opts, { admin: resourceAdmin }), owner);
+            }
             case "getEmbedderStatus":
                 return this.transport.getFactsEmbedderStatus();
             case "startFactsEmbedder":
@@ -1214,6 +1562,18 @@ export class PortalRuntime {
             case "getExecutionHistory":
                 return this.transport.getExecutionHistory(safeParams.sessionId, safeParams.executionId);
             case "createSession": {
+                // Identity sessions: bound to the AUTHENTICATED caller
+                // (never to params), always private.
+                const identityMode = safeParams.identityMode == null || safeParams.identityMode === "managed" ? null : safeParams.identityMode;
+                if (identityMode !== null && identityMode !== "user") {
+                    throw Object.assign(new Error("identityMode must be managed | user"), { code: "INVALID_REQUEST", status: 400 });
+                }
+                if (identityMode === "user") {
+                    if (!owner) {
+                        throw Object.assign(new Error("An identity session requires a signed-in user."), { code: "UNAUTHORIZED", status: 401 });
+                    }
+                    if (role === "anonymous") throw forbiddenError("An identity session requires a signed-in user.");
+                }
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 const created = await this.transport.createSession({
                     model: safeParams.model,
@@ -1221,12 +1581,15 @@ export class PortalRuntime {
                     contextTier: safeParams.contextTier,
                     groupId: safeParams.groupId,
                     owner,
-                    visibility: normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
+                    visibility: identityMode === "user" ? "private" : normalizeVisibility(safeParams.visibility, this.authz.defaultVisibility),
                     ...(safeParams.workspace != null ? { workspace: safeParams.workspace } : {}),
+                    ...(identityMode === "user" ? { identityMode: "user" } : {}),
                 });
                 return this._ensureCreatedPlacement(created, safeParams.groupId, authContext, isAdmin);
             }
             case "createSessionForAgent": {
+                // Run as me is Generic-only; agent and Workflow creates take no identity mode.
+                assertManagedOnlyCreate(safeParams.identityMode);
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 const created = await this.transport.createSessionForAgent(safeParams.agentName, {
                     model: safeParams.model,
@@ -1251,9 +1614,15 @@ export class PortalRuntime {
             case "listCreatableWorkflows":
                 return this.transport.listCreatableWorkflows(owner);
             case "createSessionForWorkflow": {
+                // Run as me is Generic-only; agent and Workflow creates take no identity mode.
+                assertManagedOnlyCreate(safeParams.identityMode);
                 await this._assertPlacementGroupOwned(safeParams.groupId, authContext, { isAdmin });
                 if (typeof safeParams.ref !== "string" || !safeParams.ref.includes("/")) {
                     throw Object.assign(new Error("createSessionForWorkflow requires ref: <package>/<name>"), { code: "INVALID_REQUEST", status: 400 });
+                }
+                // Identity sessions: another identity's session cannot originate anything.
+                if (typeof safeParams.originatingSessionId === "string") {
+                    await this._assertIdentityReachable(safeParams.originatingSessionId, owner);
                 }
                 const created = await this.transport.createSessionForWorkflow(safeParams.ref, {
                     model: safeParams.model,
@@ -1441,17 +1810,20 @@ export class PortalRuntime {
                     ...(safeParams.options && typeof safeParams.options === "object" ? safeParams.options : {}),
                     // Server-stamped; a client-supplied options.sender is overwritten.
                     sender: this._buildSender(authContext, gate.snapshot, { isAdmin, origin: safeParams.options?.origin }),
+                    identityAccess,
                 });
             }
             case "sendAnswer":
                 return this.transport.sendAnswer(safeParams.sessionId, safeParams.answer, {
                     ...(safeParams.options?.expectedQuestion !== undefined ? { expectedQuestion: safeParams.options.expectedQuestion } : {}),
                     sender: this._buildSender(authContext, gate.snapshot, { isAdmin }),
+                    identityAccess,
                 });
             case "sendSessionEvent":
                 // F-FU9-2: server-stamped as for sendMessage; a sender inside the event's data is dropped (client.ts sendEvent).
                 return this.transport.sendSessionEvent(safeParams.sessionId, safeParams.eventName, safeParams.data, {
                     sender: this._buildSender(authContext, gate.snapshot, { isAdmin }),
+                    identityAccess,
                 });
 
             // ── Session sharing (security model) ────────────────────────
@@ -1575,25 +1947,29 @@ export class PortalRuntime {
             case "getLatestResponse":
                 return this.transport.getLatestResponse(safeParams.sessionId);
             case "cancelPendingMessage":
-                return this.transport.cancelPendingMessage(safeParams.sessionId, safeParams.clientMessageIds);
+                return this.transport.cancelPendingMessage(safeParams.sessionId, safeParams.clientMessageIds, { identityAccess });
+            case "submitIdentityToken":
+            case "denyIdentityToken":
+            case "revokeIdentityToken":
+                return this._identityTokenCall(method, safeParams, owner, authContext);
             case "renameSession":
                 // The caller's own view of the agent catalog: another user's
                 // private package must never shape this session's title.
-                return this.transport.renameSession(safeParams.sessionId, safeParams.title, { viewer: owner, isAdmin: resourceAdmin });
+                return this.transport.renameSession(safeParams.sessionId, safeParams.title, { viewer: owner, isAdmin: resourceAdmin, identityAccess });
             case "cancelSession":
-                return this.transport.cancelSession(safeParams.sessionId);
+                return this.transport.cancelSession(safeParams.sessionId, { identityAccess });
             case "cancelSessionGroup":
                 return this.transport.cancelSessionGroup(safeParams.groupId, safeParams.reason);
             case "completeSession":
-                return this.transport.completeSession(safeParams.sessionId, safeParams.reason);
+                return this.transport.completeSession(safeParams.sessionId, safeParams.reason, { identityAccess });
             case "completeSessionGroup":
                 return this.transport.completeSessionGroup(safeParams.groupId, safeParams.options || {});
             case "deleteSession":
-                return this.transport.deleteSession(safeParams.sessionId);
+                return this.transport.deleteSession(safeParams.sessionId, { identityAccess });
             case "restartSystemSession":
                 return this.transport.restartSystemSession(safeParams.agentIdOrSessionId, safeParams.options || {});
             case "setSessionModel":
-                return this.transport.setSessionModel(safeParams.sessionId, safeParams.options || {});
+                return this.transport.setSessionModel(safeParams.sessionId, { ...(safeParams.options || {}), identityAccess });
             case "stopSessionTurn":
             case "steerSessionTurn":
                 // Server-stamped caller (P18): the sender and the viewer that
@@ -1605,6 +1981,7 @@ export class PortalRuntime {
                         sender: this._buildSender(authContext, gate.snapshot, { isAdmin, origin: safeParams.options?.origin }),
                         viewer: { principal: owner, isAdmin },
                     },
+                    identityAccess,
                 });
             case "deleteSessionGroup":
                 return this.transport.deleteSessionGroup(safeParams.groupId);
@@ -2031,10 +2408,17 @@ export class PortalRuntime {
         const token = String(rawToken || "").trim();
         if (!token || token.length > 512) return null;
         if (typeof this.transport.resolveCanvasShareTokenHash !== "function") return null;
+        if (!this._identityTransportCompatible()) return null;
         const { createHash } = await import("node:crypto");
         const hash = createHash("sha256").update(token, "utf8").digest("hex");
         try {
-            return await this.transport.resolveCanvasShareTokenHash(hash);
+            const scope = await this.transport.resolveCanvasShareTokenHash(hash);
+            // A scope that names no session cannot be checked for identity: a dead link.
+            if (!scope?.sessionId) return null;
+            // Identity sessions have no public links; a failed lookup is a dead link (fail closed).
+            const identities = await this._sessionIdentities([String(scope.sessionId)]);
+            if (identities?.get(String(scope.sessionId))?.mode === "user") return null;
+            return scope;
         } catch {
             return null;
         }
