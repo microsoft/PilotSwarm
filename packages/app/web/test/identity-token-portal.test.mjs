@@ -531,6 +531,14 @@ test("PT-25 a message from the owner wakes a waiting session: the flag clears an
     assert.equal(cleared.length, 1);
 });
 
+test("PT-27 a failed send keeps the waiting flag, so the Retry bar stays", async () => {
+    const { runtime, cleared } = fixture({ waitingRows: WAITING_ROWS });
+    runtime.transport.sendMessage = async () => { throw new Error("enqueue failed"); };
+    await assert.rejects(() => runtime.call("sendMessage", { sessionId: "idc", prompt: "Retry and ask me" }, as(ALICE)));
+    assert.deepEqual(cleared, [], "nothing is cleared before the enqueue succeeds");
+    assert.deepEqual((await runtime.call("listIdentityTokenRequests", {}, as(ALICE))).waiting.map((w) => w.sessionId), ["idc"]);
+});
+
 test("PT-26 revoke clears the waiting flag for the owner at once", async () => {
     const { runtime } = fixture({ waitingRows: WAITING_ROWS });
     assert.equal((await runtime.call("listIdentityTokenRequests", {}, as(ALICE))).waiting.length, 1);

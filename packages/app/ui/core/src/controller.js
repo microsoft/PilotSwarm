@@ -8744,6 +8744,9 @@ export class PilotSwarmUiController {
             await this.transport.sendMessage(sessionId, IDENTITY_WAKE_PROMPT, { enqueueOnly: true });
         } catch {
             this._identityWoken.delete(sessionId);
+            // The send failed, so the server kept the flag: put the Retry bar back.
+            const now = this.getState().identityApprovals?.waiting ?? [];
+            if (!now.some((w) => w.sessionId === sessionId)) this.dispatch({ type: "identityApprovals/waiting", waiting: [...now, row] });
             this.dispatch({ type: "ui/status", text: "Could not reach the session. Send it any message to retry." });
             return { ok: false };
         }

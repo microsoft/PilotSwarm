@@ -78,7 +78,12 @@ function memoryStore() {
         /** The owner's revoke marker (no rows are deleted until the sweep). */
         markOwnerRevoked() { ownerGeneration += 1; },
         waiting: new Map(),
-        async markWaiting(row) { this.waiting.set(row.sessionId, { ...row }); },
+        async markWaiting(row) {
+            // As the store: the write is skipped when the request's generations are no longer current.
+            if (row.generation !== gen(row.rootSessionId) || row.ownerGeneration !== ownerGeneration) return false;
+            this.waiting.set(row.sessionId, { ...row });
+            return true;
+        },
     };
 }
 
@@ -466,6 +471,20 @@ test("durable wait: no answer in 2 minutes marks the asking session waiting, end
     assert.deepEqual([...ctx.store.waiting.values()].map((w) => [w.sessionId, w.rootSessionId, w.resource, w.owner.subject]),
         [["child-1", TREE, "ado", OWNER.subject]]);
     assert.deepEqual(ended, ["child-1"], "the asking session's turn is ended, so no worker is held");
+});
+
+test("durable wait: a revoke that lands between the timeout and the flag write leaves no waiting flag", async () => {
+    const ctx = await setup();
+    const write = ctx.store.markWaiting;
+    const seen = [];
+    ctx.store.markWaiting = async (row) => {
+        seen.push([row.generation, row.ownerGeneration]);
+        ctx.store.markOwnerRevoked();
+        return write.call(ctx.store, row);
+    };
+    await assert.rejects(() => ctx.broker.getToken(REQ), (err) => err?.code === "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
+    assert.deepEqual(seen, [[0, 0]], "the flag write carries the expired request's generations");
+    assert.equal(ctx.store.waiting.size, 0, "a stale flag is not written after the revoke");
 });
 
 test("durable wait: a failed flag write still fails closed; a renewal timeout is sign-in expired, not waiting", async () => {

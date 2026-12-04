@@ -165,7 +165,11 @@ export interface IdentityTokenStore {
      * Flag a session "waiting on your approval": its sign-in request expired unanswered. One row per session, in a
      * live identity tree under its bound owner; a second mark restarts the time.
      */
-    markWaiting?(input: { sessionId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner }): Promise<void>;
+    markWaiting?(input: {
+        sessionId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner;
+        /** The expired request's generations: when given, the write is skipped (false) unless they are still current. */
+        generation?: number; ownerGeneration?: number;
+    }): Promise<boolean>;
     /** The owner's waiting sessions, oldest first; a revoke marker hides them at once, and a flag lapses after 24 hours. */
     listOwnerWaiting?(owner: IdentityTokenOwner): Promise<IdentityTokenWaitingRow[]>;
     /**
@@ -528,17 +532,23 @@ export function createPgIdentityTokenStore(options: { pool: any; schema: string 
             if (typeof input.sessionId !== "string" || !input.sessionId || typeof input.rootSessionId !== "string" || !input.rootSessionId) {
                 throw new IdentitySessionError("A waiting flag needs the session and its tree root.", "IDENTITY_TOKEN_NOT_IDENTITY_TREE", 400);
             }
-            await query(
+            const gen = Number.isSafeInteger(input.generation) ? input.generation : null;
+            const ogen = Number.isSafeInteger(input.ownerGeneration) ? input.ownerGeneration : null;
+            // A revoke that commits between the request's timeout and this write moves a generation on; then no flag is written.
+            const res = await query(
                 `INSERT INTO ${s}.identity_token_waiting
                     (session_id, root_session_id, resource, owner_provider, owner_subject, generation, owner_generation, waiting_since)
-                 VALUES ($1, $2, $3, $4, $5, ${GEN(s, "$2")}, ${OGEN(s, "$4", "$5")}, clock_timestamp())
+                 SELECT $1, $2, $3, $4, $5, ${GEN(s, "$2")}, ${OGEN(s, "$4", "$5")}, clock_timestamp()
+                  WHERE ($6::bigint IS NULL OR $6::bigint = ${GEN(s, "$2")})
+                    AND ($7::bigint IS NULL OR $7::bigint = ${OGEN(s, "$4", "$5")})
                  ON CONFLICT (session_id) DO UPDATE SET
                     root_session_id = EXCLUDED.root_session_id, resource = EXCLUDED.resource,
                     owner_provider = EXCLUDED.owner_provider, owner_subject = EXCLUDED.owner_subject,
                     generation = EXCLUDED.generation, owner_generation = EXCLUDED.owner_generation,
                     waiting_since = EXCLUDED.waiting_since`,
-                [input.sessionId, input.rootSessionId, String(input.resource ?? "").slice(0, 64), owner.provider, owner.subject],
+                [input.sessionId, input.rootSessionId, String(input.resource ?? "").slice(0, 64), owner.provider, owner.subject, gen, ogen],
             );
+            return (res.rowCount ?? 0) > 0;
         },
 
         async listOwnerWaiting(ownerIn) {

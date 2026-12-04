@@ -89,7 +89,10 @@ export interface IdentityTokenStore {
     /** The dispatch check: true only while the tree and owner generations equal the lease's. One indexed read. */
     isCurrent?(lease: { rootSessionId: string; owner: IdentityTokenOwner; generation: number; ownerGeneration: number }): Promise<boolean>;
     /** Flag the asking session "waiting on your approval" after its request expired unanswered. */
-    markWaiting?(input: { sessionId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner }): Promise<void>;
+    markWaiting?(input: {
+        sessionId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner;
+        generation?: number; ownerGeneration?: number;
+    }): Promise<boolean | void>;
 }
 
 export interface IdentityTokenRequest {
@@ -307,10 +310,14 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
      * The unanswered request expired: flag the asking session "waiting on your approval" and end its turn. Nothing
      * waits on the expired request; a wake makes a fresh request. Both steps are best effort: the call fails closed anyway.
      */
-    async function approvalWaiting(req: IdentityTokenRequest & { owner: IdentityTokenOwner }) {
+    async function approvalWaiting(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, pending: PendingRequest) {
         try {
             if (typeof rawStore.markWaiting === "function") {
-                await rawStore.markWaiting({ sessionId: req.sessionId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner });
+                // The expired request's generations: a revoke that raced the timeout leaves no stale flag.
+                await rawStore.markWaiting({
+                    sessionId: req.sessionId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
+                    generation: pending.generation, ownerGeneration: pending.ownerGeneration,
+                });
             }
         } catch { /* the flag is best effort */ }
         try { void Promise.resolve(options.onApprovalWaiting?.(req.sessionId)).catch(() => {}); } catch { /* the turn end is best effort */ }
@@ -454,7 +461,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                     + "or send it any message, to ask again.",
                     IDENTITY_TOKEN_APPROVAL_TIMEOUT, 408));
             } catch (err) {
-                if ((err as any)?.code === IDENTITY_TOKEN_APPROVAL_TIMEOUT) await approvalWaiting(req);
+                if ((err as any)?.code === IDENTITY_TOKEN_APPROVAL_TIMEOUT) await approvalWaiting(req, pending);
                 throw err;
             }
         },
