@@ -714,9 +714,10 @@ export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: L
     const shared = shells.some(targeted) ? readTable() : undefined;
     const defers = shells.map((shell) => targeted(shell) && retried(shell));
     if (defers.some(Boolean) && (!shared || shared.partial)) {
-        // The shells killed now do not reach a deferred one: the CLI starts each shell in its own session (or leaves it
-        // in the CLI's, for which no scope is bound: shellProcessScope), so one shell's tree or scope holds no other
-        // listed shell, and a kept process is signalled only by its own pid and start.
+        // The shells killed now are assumed not to reach a deferred one: the CLI normally starts each shell in its own
+        // session (or leaves it in the CLI's, for which no scope is bound: shellProcessScope), and no listed shell runs
+        // below another. Nothing here checks that; a tree walk follows parent links only. A kept process is signalled
+        // only by its own pid and start.
         const now = killListedShellsNow(shells.filter((_, i) => !defers[i]), shared);
         let next = 0;
         return shells.map((shell, i): ListedShellKill => (defers[i]

@@ -653,6 +653,37 @@ test("#385 (review C11): a workflow tool session's disconnect and the kill at it
     });
 });
 
+test("#385 (review C12-1): a workspace release after the runtime exited runs the shell kill and the disconnect on one deadline", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    t.mock.method(console, "info", () => {});
+    const s = await listedShellFixture(t, { config: { workspace: WORKSPACE, workspaceAttach: attach("a") } });
+    s.die();
+    s.fire();
+    assert.equal(s.managed.runtimeLost, true);
+    // WORKSPACE_RELEASE_DEADLINE_MS in session-manager.ts.
+    const DEADLINE_MS = 20_000;
+    await onMockClock(t, async (clock) => {
+        const start = Date.now();
+        let deadline;
+        // The kill runs until just before the deadline; the disconnect never answers.
+        s.managed.killShellsOfLostRuntime = (opts) => {
+            deadline = opts?.deadline;
+            clock.tick(DEADLINE_MS - 1);
+            return { tracked: 0, ended: 0 };
+        };
+        s.managed.destroy = () => new Promise(() => {});
+        const release = track(s.h.manager.releaseWorkspace(s.id, { reason: "test", workerNodeId: "w" }));
+        await flush();
+        assert.equal(deadline, start + DEADLINE_MS, "the kill gets the release's deadline");
+        assert.equal(s.h.manager.sessions.has(s.id), true, "the release still waits");
+        clock.tick(1);
+        await flush();
+        assert.equal(s.h.manager.sessions.has(s.id), false, "the wait ends at that deadline, not one budget after the kill");
+        assert.equal(release.settled, true);
+        assert.match(String(release.value?.detail), /task cancel and disconnect did not finish within 20000 ms/);
+    });
+});
+
 test("a worker shutdown kills each runtime's shells once that runtime has stopped, not after every runtime has (SF-7)", async (t) => {
     const h = fixture(t);
     const startedAt = Date.now();
@@ -1182,6 +1213,9 @@ test("#385 (review C11-1): an exit heard during a worker shutdown's stop does no
                 return rows;
             };
         }
+        const list = s.managed.listBackgroundShells.bind(s.managed);
+        let listedAtShutdown;
+        s.managed.listBackgroundShells = async (...args) => (listedAtShutdown = await list(...args));
         // The stop ends the runtime while the process table cannot be read in full.
         let atExit;
         s.h.hooks.stop = () => {
@@ -1196,8 +1230,65 @@ test("#385 (review C11-1): an exit heard during a worker shutdown's stop does no
             return [];
         };
         await s.h.manager.shutdown();
+        const atList = listedAtShutdown?.find((shell) => shell.pid === 500);
+        assert.ok(atList, `${atShutdown}: the shutdown's list found the shell`);
+        assert.equal(atList.identity?.start, { unbound: undefined, rebound: s.startedAt - 150 }[atShutdown], `${atShutdown}: how that list bound it`);
         assert.deepEqual(atExit, s.shellAndDaemon, `${atShutdown}: the exit kills the shell and its scope as far as the table shows`);
         assert.equal(s.host.table.has(600), false, `${atShutdown}: the daemon does not survive`);
+    }
+});
+
+test("#385 (review C12-2): an exit heard during a worker shutdown's stop on a partial table leaves that shutdown a shell without a scope only when its list bound the same process or none", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    t.mock.method(console, "info", () => {});
+    for (const atShutdown of ["bound", "unbound", "rebound"]) {
+        const s = await listedShellFixture(t, { id: atShutdown });
+        const startedAt = Date.now();
+        // A shell still in the CLI's session: bound without a scope, so only its process identity decides.
+        s.host.add({ pid: 531, ppid: 900, pgid: 1000, sid: 1000, start: startedAt - 100 });
+        s.host.add({ pid: 532, ppid: 531, pgid: 1000, sid: 1000, start: startedAt });
+        s.handle.tasks.set("shell-531", { id: "shell-531", type: "shell", status: "running", pid: 531, startedAt: new Date(startedAt).toISOString() });
+        await relist(s.h, s.id);
+        const kept = s.managed.listedShells().find((shell) => shell.pid === 531);
+        assert.equal(kept?.scope, undefined, "the shell has no scope");
+        assert.equal(kept?.identity?.start, startedAt - 100);
+
+        // The shutdown's list reads the shell, misses its row, or reads another start for its pid.
+        const snapshot = s.host.snapshot;
+        if (atShutdown === "unbound") s.host.unknown.add(531);
+        if (atShutdown === "rebound") {
+            s.host.snapshot = (...args) => {
+                const rows = snapshot(...args);
+                rows.get(531).start = startedAt - 50;
+                return rows;
+            };
+        }
+        const list = s.managed.listBackgroundShells.bind(s.managed);
+        let listedAtShutdown;
+        s.managed.listBackgroundShells = async (...args) => (listedAtShutdown = await list(...args));
+        // The stop ends the runtime while the process table cannot be read in full.
+        let afterExit;
+        s.h.hooks.stop = () => {
+            s.host.unknown.delete(531);
+            s.host.snapshot = snapshot;
+            s.host.add({ pid: 555, ppid: 1, start: 5 });
+            s.host.unknown.add(555);
+            s.die();
+            s.fire({ requested: true });
+            afterExit = { shell: s.host.table.has(531), child: s.host.table.has(532) };
+            s.host.unknown.delete(555);
+            return [];
+        };
+        await s.h.manager.shutdown();
+        const label = `${atShutdown} at the shutdown's list`;
+        const atList = listedAtShutdown?.find((shell) => shell.pid === 531);
+        assert.ok(atList, `${label}: the shell is listed`);
+        assert.equal(atList.identity?.start, { bound: startedAt - 100, unbound: undefined, rebound: startedAt - 50 }[atShutdown], label);
+        const deferred = atShutdown !== "rebound";
+        assert.deepEqual(afterExit, { shell: deferred, child: deferred },
+            deferred ? `${label}: the exit leaves the shell to the shutdown's kill` : `${label}: the exit kills the shell as far as the table shows`);
+        assert.equal(s.host.table.has(531), false, `${label}: the shell does not survive`);
+        assert.equal(s.host.table.has(532), false, `${label}: its child does not survive`);
     }
 });
 

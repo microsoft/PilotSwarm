@@ -4700,11 +4700,13 @@ export class SessionManager {
         if (managed) {
             // One deadline over the cancel and the disconnect: a CLI frozen by a
             // hung mount never answers, and the caller holds the session lock
-            // (review R9). The handle is dropped either way.
+            // (review R9). The handle is dropped either way. The wait is armed
+            // before the work starts: once the runtime has exited, the shell
+            // kill runs synchronously, on the same deadline (review C12-1).
             try {
                 const deadlineMs = opts.deadlineMs ?? WORKSPACE_RELEASE_DEADLINE_MS;
                 const deadline = Date.now() + deadlineMs;
-                await withWorkspaceDeadline((async () => {
+                await withWorkspaceDeadline(Promise.resolve().then(async () => {
                     const outcome = await this._endSessionShells(sessionId, managed,
                         () => managed.cancelBackgroundTasks({ deadline }), deadline);
                     cancelled = outcome.cancelled;
@@ -4715,7 +4717,7 @@ export class SessionManager {
                             : `task cancel: ${normalizeError(outcome.error).message}`;
                     }
                     try { await managed.destroy({ deadline }); } catch { /* the handle is dropped either way */ }
-                })(), "task cancel and disconnect", deadlineMs);
+                }), "task cancel and disconnect", deadlineMs);
             } catch (error: unknown) {
                 detail = [detail, normalizeError(error).message].filter(Boolean).join("; ");
             }

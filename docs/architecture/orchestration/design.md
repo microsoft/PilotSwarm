@@ -511,9 +511,10 @@ session's next teardown. When the handle is still open and the exit cannot
 read the process table in full before it signals anything, it signals nothing
 and leaves every bound shell to the next kill: the teardown, or the handle's
 close when the teardown ran no kill after the exit. During a worker shutdown's
-stop, it leaves the shutdown's kill only the shells that kill tries in full
-(those the shutdown's list found and bound to the same process and scope as
-the handle) and kills the others as far as the table can be read. A child
+stop, it leaves the shutdown's kill only the shells that kill tries in full:
+those the shutdown's list found with the handle's scope, when the handle has
+one, and with the handle's process or none (the shutdown's kill then uses the
+handle's). It kills the others as far as the table can be read. A child
 left out of the table would otherwise be lost once its shell died and it was
 re-parented.
 The shell also keeps the processes below it that the
@@ -541,9 +542,11 @@ keeps its earlier process identity, not its earlier scope. The shutdown's kill
 logs only what it ended.
 Not covered: a shell started just before the exit, a daemon whose shell had
 already ended, a child that a kept process starts after the first kill, once
-that process dies, and a child left out of a partial process table at the
-session's last kill. Ending the whole process tree on an exit belongs in
-the SDK. POSIX only.
+that process dies, a child left out of a partial process table at the
+session's last kill, and, during a worker shutdown, a daemon in the scope of a
+shell the shutdown's list bound differently when the exit cannot read that
+scope. Ending the whole process tree on an exit belongs in the SDK. POSIX
+only.
 
 With a versioned session store, the retry starts a fresh runtime and its
 preamble resumes from the last committed snapshot on whichever worker takes
