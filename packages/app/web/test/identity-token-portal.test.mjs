@@ -77,8 +77,11 @@ const identityOf = (id) => {
         : { mode: "managed", provider: null, subject: null, rootSessionId: s.root };
 };
 
-function fixture({ requests = {}, cacheRows = [], pendingRows = [], auditFails = false, markFails = false } = {}) {
+function fixture({ requests = {}, cacheRows = [], pendingRows = [], waitingRows = [], auditFails = false, markFails = false } = {}) {
     const handoffs = [];
+    const waiting = waitingRows.map((r) => ({ ...r }));
+    const sent = [];
+    const cleared = [];
     const pendingLists = [];
     const lists = [];
     const ownerRevokes = [];
@@ -129,9 +132,26 @@ function fixture({ requests = {}, cacheRows = [], pendingRows = [], auditFails =
             if (!marked.has(`${owner.provider}/${owner.subject}`)) return { state: "none" };
             return { state: swept ? "revoked" : "revoking" };
         },
+        listOwnerIdentityTokenWaiting: async ({ owner }) => {
+            // The revoke marker hides the flag at once (the sweep deletes it later).
+            if (marked.has(`${owner.provider}/${owner.subject}`)) return [];
+            return waiting.filter((r) => same(r.owner, owner)).map(({ owner: _o, ...r }) => ({ ...r }));
+        },
+        clearIdentityTokenWaiting: async ({ sessionId, owner }) => {
+            cleared.push({ sessionId, owner });
+            const i = waiting.findIndex((r) => r.sessionId === sessionId && same(r.owner, owner));
+            if (i >= 0) waiting.splice(i, 1);
+            return i >= 0;
+        },
+        sendMessage: async (sessionId, prompt) => {
+            sent.push({ sessionId, prompt });
+            // The woken session asks again: a fresh request with a new id.
+            pendingRows.push({ ...pendingRows[0], requestId: `fresh-${sent.length}`, sessionId, owner: ALICE });
+            return { ok: true };
+        },
         mgmt: { getSessionIdentity: async (id) => identityOf(id) },
     };
-    return { runtime, handoffs, revokes, audits, lists, ownerRevokes, pendingLists, sweeps };
+    return { runtime, handoffs, revokes, audits, lists, ownerRevokes, pendingLists, sweeps, sent, cleared, waiting };
 }
 
 const LIVE = { action: "read repos", expiresAt: Date.now() + 600_000, generation: 0 };
@@ -477,4 +497,44 @@ test("PT-23 revoke status is an authenticated owner-scoped GET: revoking until t
     } finally {
         process.env.PILOTSWARM_IDENTITY_SESSIONS = saved;
     }
+});
+
+// ── durable wait: "Waiting on your approval" ──────────────────────────────
+
+const WAITING_ROWS = [
+    { sessionId: "idc", rootSessionId: "ida", resource: "ado", since: NOW - 300_000, owner: ALICE },
+    { sessionId: "m9", rootSessionId: "m9", resource: "ado", since: NOW - 60_000, owner: BOB },
+];
+
+test("PT-24 the owner's list carries the sessions waiting on their approval (owner-bound; ids, resource and time only)", async () => {
+    const { runtime } = fixture({ pendingRows: [], waitingRows: WAITING_ROWS });
+    const res = await runtime.call("listIdentityTokenRequests", {}, as(ALICE));
+    assert.deepEqual(res.waiting, [{
+        sessionId: "idc", sessionShortId: "idc", rootSessionId: "ida", resource: "ado", sinceUtc: new Date(NOW - 300_000).toISOString(), since: NOW - 300_000,
+    }]);
+    const bob = await runtime.call("listIdentityTokenRequests", {}, as(BOB));
+    assert.deepEqual(bob.waiting.map((w) => w.sessionId), ["m9"]);
+    const ada = await runtime.call("listIdentityTokenRequests", {}, as(ADA, "admin"));
+    assert.deepEqual(ada.waiting, [], "an admin sees only their own");
+});
+
+test("PT-25 a message from the owner wakes a waiting session: the flag clears and the session asks again with a fresh request", async () => {
+    const { runtime, sent, cleared } = fixture({ pendingRows: [...PENDING_ROWS.filter((r) => same(r.owner, BOB))], waitingRows: WAITING_ROWS });
+    await runtime.call("sendMessage", { sessionId: "idc", prompt: "Retry and ask me" }, as(ALICE));
+    assert.deepEqual(sent.map((m) => m.sessionId), ["idc"]);
+    assert.deepEqual(cleared, [{ sessionId: "idc", owner: ALICE }]);
+    const res = await runtime.call("listIdentityTokenRequests", {}, as(ALICE));
+    assert.deepEqual(res.waiting, []);
+    assert.deepEqual(res.requests.map((r) => r.requestId), ["fresh-1"], "a new request, not the expired one");
+    // A managed session, or one the caller does not own, never touches the flag.
+    await runtime.call("sendMessage", { sessionId: "m1", prompt: "hi" }, as(BOB)).catch(() => {});
+    assert.equal(cleared.length, 1);
+});
+
+test("PT-26 revoke clears the waiting flag for the owner at once", async () => {
+    const { runtime } = fixture({ waitingRows: WAITING_ROWS });
+    assert.equal((await runtime.call("listIdentityTokenRequests", {}, as(ALICE))).waiting.length, 1);
+    await runtime.call("revokeAllIdentityTokens", {}, as(ALICE));
+    assert.deepEqual((await runtime.call("listIdentityTokenRequests", {}, as(ALICE))).waiting, []);
+    assert.deepEqual((await runtime.call("listIdentityTokenRequests", {}, as(BOB))).waiting.map((w) => w.sessionId), ["m9"]);
 });

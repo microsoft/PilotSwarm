@@ -751,6 +751,17 @@ export class PortalRuntime {
         });
     }
 
+    /** Best effort: only the identity owner's own message clears the flag; managed and other-owner sessions never touch it. */
+    async _clearIdentityWaitingOnWake(sessionId, snapshotIn, owner) {
+        try {
+            if (!owner || !identitySessionsEnabled(process.env)) return;
+            if (typeof this.transport.clearIdentityTokenWaiting !== "function") return;
+            const snapshot = snapshotIn ?? await this._getAccessSnapshot(sessionId, owner);
+            if (snapshot?.identityMode !== "user" || snapshot.viewerIsIdentityOwner !== true) return;
+            await this.transport.clearIdentityTokenWaiting({ sessionId, owner: { provider: owner.provider, subject: owner.subject } });
+        } catch { /* the wake still sends; a later turn or revoke clears the flag */ }
+    }
+
     /**
      * Identity sessions, owner-wide calls: the caller's pending approval requests, the caller's connected
      * sessions, revoke them all, or the progress of the last revoke. The owner is
@@ -792,7 +803,27 @@ export class PortalRuntime {
                     seen.add(requestId);
                     requests.push(pendingIdentityTokenRequest(row, resources, iso));
                 }
-                return { requests };
+                // Sessions whose sign-in request expired unanswered: ids, resource and time only.
+                const waiting = [];
+                if (typeof this.transport.listOwnerIdentityTokenWaiting === "function") {
+                    const flagged = await this.transport.listOwnerIdentityTokenWaiting({ owner: ownerRef });
+                    const seenSessions = new Set();
+                    for (const row of flagged ?? []) {
+                        const sessionId = String(row?.sessionId ?? "");
+                        if (!sessionId || seenSessions.has(sessionId)) continue;
+                        seenSessions.add(sessionId);
+                        const since = Number(row.since);
+                        waiting.push({
+                            sessionId,
+                            sessionShortId: sessionId.slice(0, 8),
+                            rootSessionId: String(row.rootSessionId ?? sessionId),
+                            resource: String(row.resource ?? ""),
+                            sinceUtc: iso(since),
+                            since: Number.isFinite(since) ? since : null,
+                        });
+                    }
+                }
+                return { requests, waiting };
             }
             const rows = await this.transport.listOwnerIdentityTokens({ owner: ownerRef });
             return {
@@ -1948,6 +1979,8 @@ export class PortalRuntime {
                         throw forbiddenError("Canvas actions are accepted only from people who can write this session. Use the chat box, or ask the owner.");
                     }
                 }
+                // The owner's message wakes a session waiting on their approval: it asks again with a fresh request.
+                await this._clearIdentityWaitingOnWake(safeParams.sessionId, gate.snapshot, owner);
                 return this.transport.sendMessage(safeParams.sessionId, safeParams.prompt, {
                     ...(safeParams.options && typeof safeParams.options === "object" ? safeParams.options : {}),
                     // Server-stamped; a client-supplied options.sender is overwritten.

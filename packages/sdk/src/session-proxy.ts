@@ -6027,6 +6027,14 @@ export function registerActivities(
                     await faultPointAsync("turn.control.after-writeback", { sessionId: input.sessionId });
                 }
 
+                // A turn that began after the session was flagged "waiting on your approval" and finished
+                // without asking again clears the flag. A turn that asked again re-flags it after it began.
+                if (result.type !== "error" && result.type !== "cancelled" && result.type !== "stopped" && typeof catalog!.identityTokenStore === "function") {
+                    try {
+                        await catalog!.identityTokenStore().clearWaiting?.(input.sessionId, { before: turnStartedAt.getTime() });
+                    } catch { /* the flag is advisory; a later wake or revoke clears it */ }
+                }
+
                 // ── settle the provider budget ───────────────────────
                 //
                 // Separate from the metrics writeback above on purpose: this

@@ -107,6 +107,7 @@ import {
     isVirtualSessionRowId,
     selectSessionStatusSummary,
     selectStatusBar,
+    selectIdentityWaitingBar,
     selectThemePickerModal,
     selectTurnControlView,
     selectTurnStateLabel,
@@ -2190,6 +2191,10 @@ function Runs({ runs, theme }) {
             if (run?.role === "identityPending") {
                 // A token request from this session or its tree waits for the owner's Allow.
                 return React.createElement("span", { key: index, className: "ps-identity-badge is-pending", style, title: "A tool call is waiting for you to Allow or Deny it." }, String(run.text || "").trim());
+            }
+            if (run?.role === "identityWaiting") {
+                // A sign-in request expired unanswered: the session waits until the owner wakes it.
+                return React.createElement("span", { key: index, className: "ps-identity-badge is-waiting", style, title: "Waiting on your approval. Open the session and click Retry and ask me, or send it any message." }, String(run.text || "").trim());
             }
             if (run?.role === "identityBadge") {
                 // An identity ("Run as me") session, beside its title.
@@ -8419,6 +8424,27 @@ export function activeSessionIsWorkflowSession(state) {
  * tab (spec 18: one screen for a Workflow everywhere; the old workflow screen, with its Notices and Publish review, is
  * no longer mounted).
  */
+/**
+ * "Waiting on your approval": the shown session (or a session in its tree) asked for the owner's sign-in and nobody
+ * answered in time. The call failed closed; the button wakes the session, which asks again with a fresh request.
+ */
+function IdentityWaitingBar({ controller }) {
+    const bar = useControllerSelector(controller, selectIdentityWaitingBar, shallowEqualObject);
+    const [busy, setBusy] = React.useState(false);
+    if (!bar) return null;
+    return React.createElement("div", { className: "ps-identity-waiting-bar", role: "status" },
+        React.createElement("span", { className: "ps-identity-waiting-text" }, bar.text),
+        React.createElement("button", {
+            type: "button",
+            className: "ps-identity-waiting-button",
+            disabled: busy,
+            onClick: () => {
+                setBusy(true);
+                Promise.resolve(controller.wakeIdentityWaitingSession(bar.sessionId)).finally(() => setBusy(false));
+            },
+        }, bar.buttonLabel));
+}
+
 function ChatPane(props) {
     const workflow = useControllerSelector(props.controller, state => state.sessions.byId[state.sessions.activeSessionId]?.sessionKind === "workflow");
     if (!workflow) return React.createElement(ChatTranscriptPane, props);
@@ -8713,6 +8739,9 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
                         : `You have view access to this session. Ask ${access.owner?.displayName || access.owner?.email || "the owner"} for write access to participate.`)
                 : React.createElement(PromptComposer, { controller, mobile, active: true }))
         : null;
+    const identityWaitingBar = composerBase && !readOnly
+        ? React.createElement(IdentityWaitingBar, { controller })
+        : null;
 
     // A failed deep-link intent with nothing else loaded replaces the pane
     // body with the nav-error empty state (the reducer refuses fallback
@@ -8769,7 +8798,7 @@ function ChatTranscriptPane({ controller, mobile = false, fullWidth = false, sho
         className: "is-wrapped",
         panelClassName: `ps-chat-panel${reading ? ` is-reading is-reading-${reading.align}` : ""}`,
         panelRef,
-        bottomContent: composer,
+        bottomContent: identityWaitingBar && composer ? React.createElement(React.Fragment, null, identityWaitingBar, composer) : composer,
         topContent: ({ topPullDistance, loadingOlderHistory }) => {
             const loading = loadingOlderHistory || manualLoadingSessionId === viewState.activeSessionId;
             if (!showLoadOlder && topPullDistance <= 0 && !loading) return null;

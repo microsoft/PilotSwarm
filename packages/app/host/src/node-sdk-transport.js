@@ -1137,6 +1137,16 @@ export class NodeSdkTransport {
         return this.mgmt.listOwnerIdentityTokenRequests(input);
     }
 
+    /** Identity sessions: the owner's sessions waiting on their approval (ids, resource and time only). */
+    async listOwnerIdentityTokenWaiting(input) {
+        return this.mgmt.listOwnerIdentityTokenWaiting(input);
+    }
+
+    /** Identity sessions: the owner's wake clears one session's waiting flag. */
+    async clearIdentityTokenWaiting(input) {
+        return this.mgmt.clearIdentityTokenWaiting(input);
+    }
+
     /** Identity sessions: the owner's revoke marker (one tree, or all); takes effect at once, deletes nothing. */
     async revokeIdentityTokens(input) {
         return this.mgmt.revokeIdentityTokens(input);

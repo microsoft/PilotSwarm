@@ -5107,6 +5107,19 @@ button.ps-session-detail-value.ps-session-detail-link:focus-visible { outline: 2
 
 .ps-access-spacer { flex: 1; }
 
+.ps-identity-waiting-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--ps-modal-border);
+  border-radius: var(--ps-radius-sm);
+  font-size: 0.95rem;
+}
+
+.ps-identity-waiting-text { flex: 1; }
+
 .ps-composer-readonly {
   padding: 12px 14px;
   border: 1px dashed var(--ps-modal-border);

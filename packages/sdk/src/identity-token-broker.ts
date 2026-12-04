@@ -88,6 +88,8 @@ export interface IdentityTokenStore {
     getRequest?(requestId: string): Promise<unknown | null>;
     /** The dispatch check: true only while the tree and owner generations equal the lease's. One indexed read. */
     isCurrent?(lease: { rootSessionId: string; owner: IdentityTokenOwner; generation: number; ownerGeneration: number }): Promise<boolean>;
+    /** Flag the asking session "waiting on your approval" after its request expired unanswered. */
+    markWaiting?(input: { sessionId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner }): Promise<void>;
 }
 
 export interface IdentityTokenRequest {
@@ -196,6 +198,8 @@ export interface IdentityTokenBrokerOptions {
     recordEvent: (sessionId: string, event: { eventType: string; data: Record<string, unknown> }) => Promise<void>;
     /** Pause the session's turn when sign-in has expired and no tab renewed it. */
     onSignInExpired?: (sessionId: string) => unknown;
+    /** End the asking session's turn when its first sign-in request expired unanswered; it is now waiting on the owner. */
+    onApprovalWaiting?: (sessionId: string) => unknown;
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
     pollMs?: number;
@@ -297,6 +301,19 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         return new IdentitySessionError(
             `Sign-in expired for ${displayName}. Open the session in the portal to sign in again.`,
             IDENTITY_SIGNIN_EXPIRED, 401);
+    }
+
+    /**
+     * The unanswered request expired: flag the asking session "waiting on your approval" and end its turn. Nothing
+     * waits on the expired request; a wake makes a fresh request. Both steps are best effort: the call fails closed anyway.
+     */
+    async function approvalWaiting(req: IdentityTokenRequest & { owner: IdentityTokenOwner }) {
+        try {
+            if (typeof rawStore.markWaiting === "function") {
+                await rawStore.markWaiting({ sessionId: req.sessionId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner });
+            }
+        } catch { /* the flag is best effort */ }
+        try { void Promise.resolve(options.onApprovalWaiting?.(req.sessionId)).catch(() => {}); } catch { /* the turn end is best effort */ }
     }
 
     async function acceptHandoff(pending: PendingRequest, handoff: IdentityTokenHandoff, late: () => IdentitySessionError) {
@@ -430,9 +447,16 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             }
 
             const pending = await requestToken(req, resource.scope, "approval");
-            return waitForHandoff(pending, () => new IdentitySessionError(
-                `No answer to the ${resource.displayName} access request within ${Math.round(approvalTimeoutMs / 1000)} seconds.`,
-                IDENTITY_TOKEN_APPROVAL_TIMEOUT, 408));
+            try {
+                return await waitForHandoff(pending, () => new IdentitySessionError(
+                    `No answer to the ${resource.displayName} access request within ${Math.round(approvalTimeoutMs / 1000)} seconds. `
+                    + "The call did not run. The session is waiting on your approval: open it and click \"Retry and ask me\", "
+                    + "or send it any message, to ask again.",
+                    IDENTITY_TOKEN_APPROVAL_TIMEOUT, 408));
+            } catch (err) {
+                if ((err as any)?.code === IDENTITY_TOKEN_APPROVAL_TIMEOUT) await approvalWaiting(req);
+                throw err;
+            }
         },
 
         async assertCurrent(lease) {

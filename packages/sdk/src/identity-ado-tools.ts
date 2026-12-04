@@ -295,7 +295,7 @@ export function createIdentityAdoDelegation(options: {
     env?: Record<string, string | undefined>;
     log?: (message: string) => void;
     fetch?: typeof fetch;
-    brokerOptions?: Partial<Pick<IdentityTokenBrokerOptions, "now" | "sleep" | "pollMs" | "approvalTimeoutMs" | "onSignInExpired">>;
+    brokerOptions?: Partial<Pick<IdentityTokenBrokerOptions, "now" | "sleep" | "pollMs" | "approvalTimeoutMs" | "onSignInExpired" | "onApprovalWaiting">>;
 }): IdentityAdoDelegation | null {
     const env = options.env ?? process.env;
     const catalog = options.catalog;

@@ -111,7 +111,7 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
         const { rows } = await q(
             `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name LIKE 'identity_token_%' ORDER BY 1`,
             [SCHEMA]);
-        expect(rows.map((r) => r.table_name)).toEqual(["identity_token_cache", "identity_token_generations", "identity_token_handoffs", "identity_token_owner_generations", "identity_token_requests"]);
+        expect(rows.map((r) => r.table_name)).toEqual(["identity_token_cache", "identity_token_generations", "identity_token_handoffs", "identity_token_owner_generations", "identity_token_requests", "identity_token_waiting"]);
         const { rows: v } = await q(`SELECT version FROM ${S}.schema_migrations WHERE version IN ('0108', '0109') ORDER BY 1`);
         expect(v.map((r) => r.version)).toEqual(["0108", "0109"]);
         // A handoff answers exactly one request: it is keyed by the request id.
@@ -605,5 +605,64 @@ describe.skipIf(!DATABASE_URL)("identity token store (migration 0108)", () => {
             await store.sweepRevoked(OWNER);
             expect(await store.isCurrent(lease)).toBe(false);
         }
+    });
+
+    it("TS19 waiting on your approval: the flag is owner-bound, holds no free text, and clears only for a turn that began after it", async () => {
+        const t = sid("ts17");
+        const c = sid("ts17c");
+        await catalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        await catalog.createSession(c, { model: "m", parentSessionId: t, owner: ownerInfo(OWNER) });
+        await store.markWaiting({ sessionId: c, rootSessionId: t, resource: "ado", owner: OWNER });
+        const mine = (await store.listOwnerWaiting(OWNER)).filter((r) => r.rootSessionId === t);
+        expect(mine.map((r) => [r.sessionId, r.rootSessionId, r.resource])).toEqual([[c, t, "ado"]]);
+        expect(Number.isFinite(mine[0].since)).toBe(true);
+        expect(Object.keys(mine[0]).sort()).toEqual(["resource", "rootSessionId", "sessionId", "since"]);
+        expect((await store.listOwnerWaiting(OTHER)).some((r) => r.rootSessionId === t)).toBe(false);
+        // Marking again keeps one row per session.
+        await store.markWaiting({ sessionId: c, rootSessionId: t, resource: "ado", owner: OWNER });
+        const { rows: one } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_waiting WHERE session_id = $1`, [c]);
+        expect(one[0].n).toBe(1);
+        // Only free-text-free columns.
+        const { rows: cols } = await q(
+            `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'identity_token_waiting' ORDER BY 1`, [SCHEMA]);
+        expect(cols.map((r) => r.column_name)).toEqual(["generation", "owner_generation", "owner_provider", "owner_subject", "resource", "root_session_id", "session_id", "waiting_since"]);
+        // Identity trees and their bound owner only; the session must be in the tree.
+        expect((await caught(store.markWaiting({ sessionId: managed, rootSessionId: managed, resource: "ado", owner: OWNER })))?.code).toBe("IDENTITY_TOKEN_NOT_IDENTITY_TREE");
+        expect((await caught(store.markWaiting({ sessionId: c, rootSessionId: t, resource: "ado", owner: OTHER })))?.code).toBe("IDENTITY_TOKEN_OWNER_MISMATCH");
+        expect((await caught(store.markWaiting({ sessionId: child, rootSessionId: t, resource: "ado", owner: OWNER })))?.code).toBe("IDENTITY_TOKEN_NOT_IDENTITY_TREE");
+        // A turn that began before the flag was set (the turn that set it) does not clear it.
+        expect(await store.clearWaiting(c, { before: mine[0].since - 1000 })).toBe(false);
+        // Another owner cannot clear it.
+        expect(await store.clearWaiting(c, { owner: OTHER })).toBe(false);
+        expect((await store.listOwnerWaiting(OWNER)).some((r) => r.sessionId === c)).toBe(true);
+        // A later turn, or a wake, clears it.
+        expect(await store.clearWaiting(c, { before: Date.now() + 1000 })).toBe(true);
+        expect((await store.listOwnerWaiting(OWNER)).some((r) => r.sessionId === c)).toBe(false);
+        await store.markWaiting({ sessionId: c, rootSessionId: t, resource: "ado", owner: OWNER });
+        expect(await store.clearWaiting(c, { owner: OWNER })).toBe(true);
+        expect(await store.clearWaiting(c, { owner: OWNER })).toBe(false);
+    });
+
+    it("TS20 revoke clears the waiting flag: hidden at once by the marker, deleted by the sweep, and gone on tree cancel", async () => {
+        for (const filter of ["all", "tree"]) {
+            const t = sid(`ts18-${filter}`);
+            await catalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+            await store.markWaiting({ sessionId: t, rootSessionId: t, resource: "ado", owner: OWNER });
+            expect((await store.listOwnerWaiting(OWNER)).some((r) => r.sessionId === t)).toBe(true);
+            await store.markRevoked(OWNER, filter === "all" ? {} : { rootSessionId: t });
+            expect((await store.listOwnerWaiting(OWNER)).some((r) => r.sessionId === t)).toBe(false);
+            const count = async () => (await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_waiting WHERE session_id = $1`, [t])).rows[0].n;
+            expect(await count()).toBe(1);
+            await store.sweepRevoked(OWNER);
+            expect(await count()).toBe(0);
+            await store.sweepRevoked(OWNER);
+            expect(await count()).toBe(0);
+        }
+        const t = sid("ts18-cancel");
+        await catalog.createSession(t, { model: "m", owner: ownerInfo(OWNER), identityMode: "user" });
+        await store.markWaiting({ sessionId: t, rootSessionId: t, resource: "ado", owner: OWNER });
+        await store.bumpGeneration(t);
+        const { rows } = await q(`SELECT count(*)::int AS n FROM ${S}.identity_token_waiting WHERE session_id = $1`, [t]);
+        expect(rows[0].n).toBe(0);
     });
 });

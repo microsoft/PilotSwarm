@@ -1394,6 +1394,8 @@ function buildSessionRowView(entry, session, state, totalDescendantCounts, visib
     if (session?.identityMode === "user" && !session?.isGroup) titleRuns.push(identityBadgeRun());
     // A session (or the root of a tree) with a token request waiting for the owner's Allow.
     if (identityApprovalPending(state, session?.sessionId)) titleRuns.push(identityPendingRun());
+    // A session (or the root of a tree) whose sign-in request expired unanswered: it waits for the owner to wake it.
+    else if (identityApprovalWaiting(state, session?.sessionId)) titleRuns.push(identityWaitingRun());
 
     const collapseBadge = getCollapseBadge(session?.sessionId, entry, totalDescendantCounts, visibleDescendantCounts);
     if (collapseBadge) {
@@ -1650,16 +1652,23 @@ function sessionSearchIndex(state) {
     return index;
 }
 
+const IDENTITY_WAITING_FILTER = /(?:^|\s)waiting:me(?=\s|$)/i;
+const IDENTITY_WAITING_FILTER_ALL = /(?:^|\s)waiting:me(?=\s|$)/gi;
+
 function buildSearchedSessionFlat(state, query) {
     const existingFlat = Array.isArray(state.sessions?.flat) ? state.sessions.flat : [];
     if (!query) return existingFlat;
     const cached = searchedSessionFlatCache.get(existingFlat);
     const deps = [state.sessions?.byId, state.sessions?.ownerFilter, state.auth, state.sessions?.orderById,
-        state.sessions?.pinnedIds, (state.sessions?.sortMode && state.sessions.sortMode !== "saved" ? state.sessions.sortSnapshot : state.sessions?.manualOrder), state.sessions?.filterExceptionId];
+        state.sessions?.pinnedIds, (state.sessions?.sortMode && state.sessions.sortMode !== "saved" ? state.sessions.sortSnapshot : state.sessions?.manualOrder), state.sessions?.filterExceptionId,
+        state.identityApprovals?.waiting];
     if (cached?.query === query && sameRowDeps(cached.deps, deps)) return cached.result;
 
     const byId = state.sessions?.byId || {};
-    const parsed = parseSessionSearchQuery(query);
+    // `waiting:me` keeps only sessions waiting on the signed-in owner's approval (and their trees); other words still search.
+    const waitingOnly = IDENTITY_WAITING_FILTER.test(query);
+    const textQuery = waitingOnly ? query.replace(IDENTITY_WAITING_FILTER_ALL, " ").trim() : query;
+    const parsed = parseSessionSearchQuery(textQuery);
     const { expanded, parentById, entryById, baseIndex, bandById, documents } = sessionSearchIndex(state);
 
     const ownerFilter = state.sessions?.ownerFilter;
@@ -1668,7 +1677,8 @@ function buildSearchedSessionFlat(state, query) {
         if (entry.virtual) continue;
         const session = byId[entry.sessionId] || entry.standIn;
         if (!session || !matchesOwnerFilter(session, ownerFilter, state.auth || {}, byId)) continue;
-        const score = scoreSessionSearchDocument(documents.get(entry.sessionId), parsed);
+        if (waitingOnly && !identityApprovalWaiting(state, entry.sessionId)) continue;
+        const score = textQuery ? scoreSessionSearchDocument(documents.get(entry.sessionId), parsed) : 1;
         if (score > 0) directScores.set(entry.sessionId, score);
     }
     const matchedIds = new Set(directScores.keys());
@@ -1938,6 +1948,7 @@ export function selectSessionRows(state) {
             state.canvas?.bySessionId?.[entry.sessionId],
             state.canvas?.prefs?.[entry.sessionId],
             identityApprovalPending(state, entry.sessionId),
+            identityApprovalWaiting(state, entry.sessionId),
             // Why the session is parked, if it is. `session` above changes
             // identity whenever this does, so this entry is belt and braces —
             // but a row's inputs should be readable off this list, and a
@@ -8131,6 +8142,33 @@ function identityBadgeRun() {
 
 function identityPendingRun() {
     return { text: " Needs your Allow", color: "red", role: "identityPending" };
+}
+
+function identityWaitingRun() {
+    return { text: " Waiting for you", color: "magenta", role: "identityWaiting" };
+}
+
+/** Whether this session, or a session in its tree, waits on the owner's approval after a request expired unanswered. */
+function identityApprovalWaiting(state, sessionId) {
+    const waiting = state?.identityApprovals?.waiting;
+    if (!sessionId || !Array.isArray(waiting) || waiting.length === 0) return false;
+    return waiting.some((row) => row.sessionId === sessionId || row.rootSessionId === sessionId);
+}
+
+export const IDENTITY_WAITING_BAR_TEXT = "Waiting on your approval";
+export const IDENTITY_WAITING_BAR_BUTTON = "Retry and ask me";
+
+/**
+ * The bar at the bottom of the chat pane while the shown session (or a session in its tree, when the root is shown)
+ * waits on the owner's approval. Its button wakes the waiting session, which asks again with a fresh request.
+ */
+export function selectIdentityWaitingBar(state) {
+    const activeId = state?.sessions?.activeSessionId;
+    const waiting = state?.identityApprovals?.waiting;
+    if (!activeId || !Array.isArray(waiting) || waiting.length === 0) return null;
+    const row = waiting.find((w) => w.sessionId === activeId) || waiting.find((w) => w.rootSessionId === activeId);
+    if (!row) return null;
+    return { sessionId: row.sessionId, text: IDENTITY_WAITING_BAR_TEXT, buttonLabel: IDENTITY_WAITING_BAR_BUTTON };
 }
 
 /** Whether a queued token approval request comes from this session or from a session in its tree. */

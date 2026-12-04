@@ -13,15 +13,15 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { PilotSwarmUiController, appReducer, createInitialState, createStore, selectConfirmModal, selectSessionRows } from "../src/index.js";
+import { PilotSwarmUiController, appReducer, createInitialState, createStore, selectConfirmModal, selectSessionRows, selectIdentityWaitingBar, IDENTITY_WAKE_PROMPT } from "../src/index.js";
 
 const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.ui-canary.sig";
 const SCOPE = "499b84ac-1321-427f-aa17-267ca6975798/vso.code";
 const ALICE = { provider: "entra", subject: "oid-alice", displayName: "Alice" };
 const NOW = Date.now();
 
-function makeController({ acquire, submit, sessions: seed, pending, remote = {} } = {}) {
-    const calls = { acquire: [], submit: [], deny: [], list: 0 };
+function makeController({ acquire, submit, sessions: seed, pending, waiting, remote = {} } = {}) {
+    const calls = { acquire: [], submit: [], deny: [], list: 0, sent: [] };
     const sessions = seed ?? [
         { sessionId: "ida", title: "Mine", status: "running", identityMode: "user", rootSessionId: "ida" },
         { sessionId: "idc", title: "Child", status: "running", identityMode: "user", rootSessionId: "ida", parentSessionId: "ida" },
@@ -44,9 +44,14 @@ function makeController({ acquire, submit, sessions: seed, pending, remote = {} 
         },
         denyIdentityToken: async (sessionId, requestId, action) => { calls.deny.push({ sessionId, requestId, action }); return { ok: true }; },
         getIdentitySessionsCapability: () => "available",
+        sendMessage: async (sessionId, prompt, options) => { calls.sent.push({ sessionId, prompt, options }); return { ok: true }; },
     };
-    if (pending) {
-        transport.listIdentityTokenRequests = async () => { calls.list += 1; return { requests: typeof pending === "function" ? pending() : pending }; };
+    if (pending || waiting) {
+        transport.listIdentityTokenRequests = async () => {
+            calls.list += 1;
+            const requests = typeof pending === "function" ? pending() : (pending ?? []);
+            return waiting ? { requests, waiting: typeof waiting === "function" ? waiting() : waiting } : { requests };
+        };
     }
     const store = createStore(appReducer, createInitialState({ mode: "remote" }));
     store.dispatch({ type: "auth/context", principal: ALICE, authorization: { role: "user" } });
@@ -415,7 +420,7 @@ test("TP-20 a shown request that expires unanswered closes with a plain fail-clo
     await controller.refreshIdentityTokenRequests();
     await settle();
     assert.equal(store.getState().ui.statusText,
-        "A sign-in request expired before you answered. The call did not run and nothing was sent. Ask the session to try again.");
+        "A sign-in request expired before you answered. The call did not run and nothing was sent. The session is waiting on your approval: open it and click \"Retry and ask me\", or send it any message.");
     assert.equal(modalOf(store)?.requestId, "q-2", "the next request is shown");
     assert.deepEqual(calls.deny, [], "an expired request is not answered");
     assert.deepEqual(calls.submit, []);
@@ -454,7 +459,7 @@ test("TP-25 a stale Allow click (the shown request expired) starts no sign-in an
     assert.deepEqual(calls.acquire, [], "no Entra sign-in for an expired request");
     assert.deepEqual(calls.submit, []);
     assert.deepEqual(calls.deny, []);
-    assert.equal(store.getState().ui.statusText, "A sign-in request expired before you answered. The call did not run and nothing was sent. Ask the session to try again.");
+    assert.equal(store.getState().ui.statusText, "A sign-in request expired before you answered. The call did not run and nothing was sent. The session is waiting on your approval: open it and click \"Retry and ask me\", or send it any message.");
     assert.equal(modalOf(store), null);
 });
 
@@ -478,4 +483,64 @@ test("TP-26 a request that expires during sign-in is not submitted; a stale rene
     await settle();
     assert.deepEqual(renew.calls.acquire, [], "a stale renewal does not sign in");
     assert.deepEqual(renew.calls.submit, []);
+});
+
+// Durable wait: an unanswered request leaves the session flagged "waiting on your approval" until the owner wakes it.
+const waitingRow = (over = {}) => ({ sessionId: "idc", rootSessionId: "ida", resource: "ado", since: NOW - 60_000, ...over });
+
+test("TP-22 a session waiting on the owner's approval, and its root, show a \"Waiting for you\" badge; the waiting:me filter lists them", async () => {
+    let waiting = [waitingRow()];
+    const { controller, store } = makeController({ waiting: () => waiting });
+    const badged = (role) => selectSessionRows(store.getState())
+        .filter((row) => (row.titleRuns || row.runs || []).some((run) => run.role === role))
+        .map((row) => row.sessionId).sort();
+    assert.deepEqual(badged("identityWaiting"), []);
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.deepEqual(badged("identityWaiting"), ["ida", "idc"]);
+    const run = selectSessionRows(store.getState()).find((r) => r.sessionId === "idc").titleRuns.find((r) => r.role === "identityWaiting");
+    assert.equal(run.text.trim(), "Waiting for you");
+    assert.equal(modalOf(store), null, "a waiting session opens no prompt: there is no live request");
+    store.dispatch({ type: "sessions/filterQuery", query: "waiting:me" });
+    const listed = selectSessionRows(store.getState()).map((r) => r.sessionId).sort();
+    assert.ok(listed.includes("idc") && listed.includes("ida"), `listed ${listed}`);
+    assert.ok(!listed.includes("m1"), "a session that is not waiting is filtered out");
+    store.dispatch({ type: "sessions/filterQuery", query: "" });
+    // Cleared on the server (revoke, a wake from another tab, or a later turn): the badge goes.
+    waiting = [];
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.deepEqual(badged("identityWaiting"), []);
+});
+
+test("TP-23 the chat pane of a waiting session (or its root) shows the waiting bar; Retry and ask me sends one wake message and clears the flag", async () => {
+    const { controller, store, calls } = makeController({ waiting: [waitingRow()] });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    store.dispatch({ type: "sessions/selected", sessionId: "m1" });
+    assert.equal(selectIdentityWaitingBar(store.getState()), null);
+    store.dispatch({ type: "sessions/selected", sessionId: "ida" });
+    const bar = selectIdentityWaitingBar(store.getState());
+    assert.equal(bar?.sessionId, "idc", "the root's pane wakes the waiting child");
+    assert.equal(bar.text, "Waiting on your approval");
+    assert.equal(bar.buttonLabel, "Retry and ask me");
+    await controller.wakeIdentityWaitingSession(bar.sessionId);
+    await settle();
+    assert.deepEqual(calls.sent.map((m) => [m.sessionId, m.prompt]), [["idc", IDENTITY_WAKE_PROMPT]]);
+    assert.doesNotMatch(IDENTITY_WAKE_PROMPT, /requestId|r-\d|token/i, "the wake carries nothing from the expired request");
+    assert.equal(selectIdentityWaitingBar(store.getState()), null, "the flag clears on the wake");
+    // A second click before the server catches up sends nothing more.
+    await controller.wakeIdentityWaitingSession("idc");
+    assert.equal(calls.sent.length, 1);
+});
+
+test("TP-24 a late Allow of the expired request is never offered: only live requests prompt, so nothing runs on its own", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: NOW });
+    const { controller, store, calls } = makeController({ pending: [queued({ expiresAt: NOW - 1 })], waiting: [waitingRow()] });
+    await controller.refreshIdentityTokenRequests();
+    await settle();
+    assert.equal(modalOf(store), null);
+    assert.deepEqual(calls.acquire, []);
+    assert.deepEqual(calls.submit, []);
+    assert.deepEqual(calls.sent, [], "nothing wakes the session but the owner");
 });
