@@ -1158,8 +1158,8 @@ export class NodeSdkTransport {
     }
 
     /** Identity sessions: the owner's revoke progress. */
-    async getIdentityTokenRevokeStatus(input) {
-        return this.mgmt.getIdentityTokenRevokeStatus(input);
+    async getOwnerIdentityTokenRevokeStatus(input) {
+        return this.mgmt.getOwnerIdentityTokenRevokeStatus(input);
     }
 
     /** What a person may send to a session by its workflow lineage (workflow agent states refuse human input). */

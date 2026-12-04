@@ -1557,7 +1557,7 @@ export class PilotSwarmManagementClient {
     }
 
     /** Identity sessions: the owner's last revoke — "none", "revoking" (sweep pending) or "revoked". */
-    async getIdentityTokenRevokeStatus(input: { owner: { provider: string; subject: string } }) {
+    async getOwnerIdentityTokenRevokeStatus(input: { owner: { provider: string; subject: string } }) {
         return this._identityTokenStore().getRevokeStatus(input.owner);
     }
 

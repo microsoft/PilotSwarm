@@ -784,7 +784,7 @@ export class PortalRuntime {
                 if (typeof this.transport.sweepRevokedIdentityTokens === "function") {
                     try { await this.transport.sweepRevokedIdentityTokens({ owner: ownerRef }); } catch { /* reported as still revoking */ }
                 }
-                const status = await this.transport.getIdentityTokenRevokeStatus({ owner: ownerRef });
+                const status = await this.transport.getOwnerIdentityTokenRevokeStatus({ owner: ownerRef });
                 const state = ["none", "revoking", "revoked"].includes(status?.state) ? status.state : "none";
                 return { state };
             }
