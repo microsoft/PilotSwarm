@@ -73,8 +73,14 @@ test("sandbox: no older-ABI retry: a preflight that setpriv refuses is run exact
     assert.doesNotMatch(source, /for \(const truncate of/, "no retry loop");
 });
 
-test("sandbox: scriptLandlockRules always handles truncate on the work folder; a truncate:false option has no effect", async () => {
+test("sandbox: Landlock refuses non-Linux hosts; Linux rules always handle truncate on the work folder", async () => {
     const sandbox = await sandboxModule();
+    if (process.platform !== "linux") {
+        assert.deepEqual(await sandbox.confirmScriptFsBoundary("unshare", os.tmpdir()), {
+            ok: false, reason: `Landlock is not available on ${process.platform}`,
+        });
+        return;
+    }
     const work = "/tmp/pilotswarm-script-sandbox";
     for (const rules of [sandbox.scriptLandlockRules(work, "/usr/bin/node"), sandbox.scriptLandlockRules(work, "/usr/bin/node", { truncate: false })]) {
         assert.ok(!("problem" in rules), JSON.stringify(rules));
@@ -116,10 +122,11 @@ test("buildScriptSeccompFilter: 13 instructions refusing AF_UNIX socket/socketpa
 
 test("boundedSpawn passes --seccomp-filter <file> after the Landlock rules and before the node; no filter, no command", async () => {
     const sandbox = await sandboxModule();
-    const boundary = { setpriv: "/usr/bin/setpriv", node: "/usr/bin/node", rules: ["path-beneath:read-file:/x"], seccompFilter: "/tmp/pilotswarm-sandbox-x/filter.bpf" };
+    const seccompFilterPath = path.join(os.tmpdir(), "pilotswarm-sandbox-x", "filter.bpf");
+    const boundary = { setpriv: "/usr/bin/setpriv", node: "/usr/bin/node", rules: ["path-beneath:read-file:/x"], seccompFilter: seccompFilterPath };
     assert.deepEqual(sandbox.boundedSpawn("/usr/bin/unshare", boundary, ["a.mjs"]), { command: "/usr/bin/unshare", args: ["--net", "--map-root-user",
         "/usr/bin/setpriv", "--no-new-privs", "--landlock-access", "fs", "--landlock-rule", "path-beneath:read-file:/x",
-        "--seccomp-filter", "/tmp/pilotswarm-sandbox-x/filter.bpf", "/usr/bin/node", "a.mjs"] });
+        "--seccomp-filter", seccompFilterPath, "/usr/bin/node", "a.mjs"] });
     for (const seccompFilter of [undefined, "", "relative.bpf"]) {
         assert.throws(() => sandbox.boundedSpawn("/usr/bin/unshare", { ...boundary, seccompFilter }, ["a.mjs"]), /IDENTITY_SCRIPT_SANDBOX_UNAVAILABLE/,
             String(seccompFilter));
