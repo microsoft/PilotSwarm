@@ -10541,6 +10541,7 @@ export function selectConfirmModal(state) {
         title: modal.title || "Confirm",
         message: modal.message || "Are you sure?",
         confirmLabel: modal.confirmLabel || "Confirm",
+        details: Array.isArray(modal.identityTokenDetails) ? modal.identityTokenDetails : [],
     };
 }
 export const COMPOSER_UPLOAD_INTENT_SESSION_ID = "__composer_default_session__";

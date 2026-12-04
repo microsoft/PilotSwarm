@@ -86,7 +86,26 @@ export interface IdentityTokenRequest {
     resourceKey: string;
     action?: string;
     agent?: string;
+    /** The tool call the token is for, shown in the approval prompt. Only these four fields are kept. */
+    call?: IdentityTokenCall;
 }
+
+export interface IdentityTokenCall {
+    toolName?: string;
+    httpMethod?: string;
+    httpPath?: string;
+    resourceOrganization?: string;
+}
+
+/** What the approval prompt shows about a session. Read from the session catalog, never from the model. */
+export interface IdentityTokenSessionDescription {
+    title?: string | null;
+    parentSessionId?: string | null;
+    promptExcerpt?: string | null;
+}
+
+/** The prompt excerpt length in the approval event. */
+export const IDENTITY_TOKEN_PROMPT_EXCERPT_LIMIT = 160;
 
 export interface IdentityTokenBroker {
     getToken(request: IdentityTokenRequest): Promise<{ token: IdentitySecret; expiresAt: number }>;
@@ -105,6 +124,8 @@ export interface IdentityTokenBrokerOptions {
     approvalTimeoutMs?: number;
     /** The settings the complete token configuration is checked against on every call (default: process.env). */
     env?: Record<string, string | undefined>;
+    /** Session title, parent and latest prompt for the approval prompt. Best effort: a failure leaves them out. */
+    describeSession?: (sessionId: string) => Promise<IdentityTokenSessionDescription | null | undefined>;
 }
 
 interface PendingRequest {
@@ -121,6 +142,27 @@ interface PendingRequest {
 function clip(text: unknown, max: number): string {
     const value = typeof text === "string" ? text.trim() : "";
     return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+/** One line of plain text: control characters dropped, whitespace collapsed, clipped. */
+function oneLine(text: unknown, max: number): string {
+    const value = typeof text === "string" ? text.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ") : "";
+    return clip(value, max);
+}
+
+/** The call fields the prompt may show: a method word, a path without query or fragment, plain names. */
+function approvalCallFields(call: IdentityTokenCall | undefined): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (!call || typeof call !== "object") return out;
+    const toolName = oneLine(call.toolName, 64);
+    if (/^[A-Za-z0-9_.-]+$/.test(toolName)) out.toolName = toolName;
+    const method = oneLine(call.httpMethod, 10).toUpperCase();
+    if (/^[A-Z]+$/.test(method)) out.httpMethod = method;
+    const path = oneLine(String(call.httpPath ?? "").split(/[?#]/)[0], 200);
+    if (path.startsWith("/")) out.httpPath = path;
+    const org = oneLine(call.resourceOrganization, 100);
+    if (/^[A-Za-z0-9_.-]+$/.test(org)) out.resourceOrganization = org;
+    return out;
 }
 
 /** Run a store or event-sink call; anything but our own identity error becomes a fixed, cause-free error. */
@@ -200,6 +242,29 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         return { token: identitySecret(token), expiresAt: tokenExpiresAt };
     }
 
+    async function describe(sessionId: string): Promise<IdentityTokenSessionDescription | null> {
+        if (!options.describeSession || !sessionId) return null;
+        try { return (await options.describeSession(sessionId)) ?? null; } catch { return null; }
+    }
+
+    /** The asking session's title and latest prompt, and its parent's title, for the approval prompt. */
+    async function approvalSessionFields(sessionId: string): Promise<Record<string, string>> {
+        const out: Record<string, string> = {};
+        const asking = await describe(sessionId);
+        if (!asking) return out;
+        const title = oneLine(asking.title, 120);
+        if (title) out.askingSessionTitle = title;
+        const excerpt = oneLine(asking.promptExcerpt, IDENTITY_TOKEN_PROMPT_EXCERPT_LIMIT);
+        if (excerpt) out.promptExcerpt = excerpt;
+        const parentId = typeof asking.parentSessionId === "string" ? asking.parentSessionId.trim() : "";
+        if (parentId && /^[A-Za-z0-9-]{1,64}$/.test(parentId)) {
+            out.parentSessionId = parentId;
+            const parentTitle = oneLine((await describe(parentId))?.title, 120);
+            if (parentTitle) out.parentSessionTitle = parentTitle;
+        }
+        return out;
+    }
+
     async function requestToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, scope: string, kind: "approval" | "renewal"): Promise<PendingRequest> {
         const requestId = crypto.randomUUID();
         const action = clip(req.action, 200) || "use this resource";
@@ -212,7 +277,11 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         const generation = Number.isSafeInteger((created as any)?.generation) ? (created as any).generation : 0;
         const event = {
             eventType: IDENTITY_TOKEN_APPROVAL_EVENT,
-            data: { requestId, resource: req.resourceKey, scope, action, agent, kind, expiresAt, askingSessionId: req.sessionId },
+            data: {
+                requestId, resource: req.resourceKey, scope, action, agent, kind, expiresAt, askingSessionId: req.sessionId,
+                ...approvalCallFields(req.call),
+                ...(await approvalSessionFields(req.sessionId)),
+            },
         };
         await recordEvent(req.sessionId, event);
         // The owner watches the tree root; a sub-agent's request would otherwise never be shown there.

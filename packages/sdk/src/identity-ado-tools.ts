@@ -200,6 +200,7 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
                 resourceKey: "ado",
                 action: IDENTITY_ADO_ACTION,
                 agent: typeof invocation?.agent === "string" ? invocation.agent : "",
+                call: { toolName: ADO_REST_TOOL, httpMethod: method, httpPath: url.pathname, resourceOrganization: org },
             }));
         } catch (err: any) {
             const code = typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE;
@@ -243,6 +244,24 @@ export interface IdentityTokenToolsCatalog {
     identityTokenStore?(): IdentityTokenStore;
     recordEvents(sessionId: string, events: { eventType: string; data: unknown }[]): Promise<void>;
     getSessionIdentity(sessionId: string): Promise<IdentityTreeInfo | null>;
+    /** Title and parent, for the approval prompt. */
+    getSession?(sessionId: string): Promise<{ title?: string | null; parentSessionId?: string | null } | null>;
+    /** The latest user message, for the approval prompt's excerpt. */
+    getSessionEventsBefore?(sessionId: string, beforeSeq: number, limit?: number, eventTypes?: string[]): Promise<{ data?: unknown }[]>;
+}
+
+/** Title, parent and latest prompt of a session, from the catalog only. */
+export function describeIdentitySession(catalog: IdentityTokenToolsCatalog) {
+    return async (sessionId: string) => {
+        const row = typeof catalog.getSession === "function" ? await catalog.getSession(sessionId) : null;
+        let promptExcerpt: string | null = null;
+        if (typeof catalog.getSessionEventsBefore === "function") {
+            const events = await catalog.getSessionEventsBefore(sessionId, Number.MAX_SAFE_INTEGER, 1, ["user.message"]);
+            const content = (events.at(-1)?.data as any)?.content;
+            if (typeof content === "string") promptExcerpt = content.slice(0, 1_000);
+        }
+        return { title: row?.title ?? null, parentSessionId: row?.parentSessionId ?? null, promptExcerpt };
+    };
 }
 
 /** Wraps a tool handler so it runs with the owner's `adoFetch`. Created only by createIdentityAdoDelegation. */
@@ -296,6 +315,7 @@ export function createIdentityAdoDelegation(options: {
         keyProvider,
         resources,
         recordEvent: (sessionId, event) => catalog.recordEvents(sessionId, [event]),
+        describeSession: describeIdentitySession(catalog),
         env,
     });
     const adoFetchFor = createIdentityAdoFetch({

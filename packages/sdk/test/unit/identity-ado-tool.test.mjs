@@ -344,6 +344,36 @@ test("ADO-09 a delegated ado_rest's approval request reaches the session events 
     assert.ok(!JSON.stringify(catalog.events).includes(CANARY));
 });
 
+test("ADO-10 the approval request names the call (tool, method, path without query, organization) and the session's title and prompt", async () => {
+    const s = setup({ broker: { async getToken(req) { s.calls.broker.push(req); throw Object.assign(new Error("x"), { code: "IDENTITY_TOKEN_APPROVAL_TIMEOUT" }); } } });
+    const fetchFor = await makeFetch(s);
+    await rejectsWith(fetchFor({ durableSessionId: "child-1" })(`${CONN_URL}?api-version=7.1`), "IDENTITY_TOKEN_APPROVAL_TIMEOUT");
+    assert.deepEqual(s.calls.broker[0].call, { toolName: "ado_rest", httpMethod: "GET", httpPath: `/${ORG}/_apis/connectionData`, resourceOrganization: ORG });
+
+    const mod = await loadTool();
+    const catalog = wiringCatalog();
+    catalog.identityTokenStore = () => ({
+        getCache: async () => null, putCache: async () => true, revokeCache: async () => false,
+        createRequest: async () => ({ generation: 0 }), takeHandoff: async () => null,
+    });
+    const rows = { root: { title: "My work items", parentSessionId: null } };
+    catalog.getSession = async (id) => rows[id] ?? null;
+    catalog.getSessionEventsBefore = async (id, _before, _limit, types) =>
+        (types?.includes("user.message") ? [{ data: { content: "who am I?" } }] : []);
+    const delegation = mod.createIdentityAdoDelegation({ catalog, env: fullEnv(), fetch: async () => new Response("{}"),
+        brokerOptions: { approvalTimeoutMs: 5, pollMs: 1, sleep: async () => {} }, log: () => {} });
+    const sessions = await loadSessions();
+    const tool = stubAdoRest({ mi: [] });
+    mod.attachIdentityToolDelegates([tool], delegation);
+    const [guarded] = sessions.guardIdentitySessionToolHandlers([tool], { durableSessionId: "root" });
+    assert.match(resultText(await guarded.handler({ path: "_apis/connectionData" }, { sessionId: "sdk-internal" })), /IDENTITY_TOKEN_APPROVAL_TIMEOUT/);
+    const data = catalog.events[0].evs[0].data;
+    assert.equal(data.askingSessionTitle, "My work items");
+    assert.equal(data.promptExcerpt, "who am I?");
+    assert.equal(data.toolName, "ado_rest");
+    assert.equal(data.parentSessionId, undefined);
+});
+
 // ── Both session modes through the guard (owner contract: same tool, same result shape) ──
 
 function delegationFrom(s, logs = []) {

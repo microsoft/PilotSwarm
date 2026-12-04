@@ -15632,6 +15632,18 @@ export function ModalLayer({ controller }) {
                 // One body (review D7): the message and Regenerate's options scroll together, never as two regions.
                 React.createElement("div", { className: "ps-modal-body ps-modal-stack" },
                     React.createElement("p", { id: messageId, style: { color: "#94a3b8", margin: 0 } }, modalState.confirm.message),
+                modalState.confirm.details?.length
+                    ? React.createElement("dl", { className: "ps-modal-details", style: { margin: 0, display: "grid", gridTemplateColumns: "max-content 1fr", gap: "4px 12px" } },
+                        ...modalState.confirm.details.flatMap((row) => {
+                            const href = row.sessionId ? buildSessionLinkUrl(row.sessionId) : null;
+                            return [
+                                React.createElement("dt", { key: `${row.label}-t`, style: { color: "#94a3b8" } }, row.label),
+                                React.createElement("dd", { key: `${row.label}-d`, style: { margin: 0, overflowWrap: "anywhere" } },
+                                    row.text,
+                                    href ? React.createElement("a", { href, target: "_blank", rel: "noopener noreferrer", style: { marginLeft: "8px" } }, "Open session") : null),
+                            ];
+                        }))
+                    : null,
                 isRegen
                     ? React.createElement("div", { className: "ps-modal-fields" },
                         React.createElement("label", { className: "ps-modal-field-label" },

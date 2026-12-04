@@ -211,3 +211,37 @@ test("TP-09 Provider and portal error text never reaches the status line; only f
         }
     }
 });
+
+test("TP-11 the prompt shows the session, the prompt that started it, the tool call and the parent session; never a body, header or token", async () => {
+    const { controller, store } = makeController();
+    controller.mergeSessionEvent("ida", approvalEvent({
+        requestId: "r-ctx", askingSessionId: "idc",
+        askingSessionTitle: "Child helper", promptExcerpt: "List my work items",
+        toolName: "ado_rest", httpMethod: "GET", httpPath: "/contoso/_apis/connectionData", resourceOrganization: "contoso",
+        parentSessionId: "ida", parentSessionTitle: "Mine",
+        body: CANARY, authorization: `Bearer ${CANARY}`, headers: { authorization: CANARY },
+    }));
+    await settle();
+    const modal = modalOf(store);
+    assert.equal(modal?.action, "identityTokenApproval");
+    assert.equal(modal.title, "Allow as you?");
+    assert.match(String(modal.message), /^This session needs your sign-in for the next tool call\./);
+    const details = Object.fromEntries(modal.identityTokenDetails.map((d) => [d.label, d]));
+    assert.deepEqual(Object.keys(details), ["Session", "Prompt that started it", "Tool call", "Parent session"]);
+    assert.equal(details.Session.text, "Child helper (idc)");
+    assert.equal(details.Session.sessionId, "idc");
+    assert.equal(details["Prompt that started it"].text, "List my work items");
+    assert.equal(details["Tool call"].text, "ado_rest GET /contoso/_apis/connectionData (contoso)");
+    assert.equal(details["Parent session"].text, "Mine (ida)");
+    assert.equal(details["Parent session"].sessionId, "ida");
+    noCanary(store);
+});
+
+test("TP-12 a root session's prompt has no parent section, and missing details are left out", async () => {
+    const { controller, store } = makeController();
+    controller.mergeSessionEvent("ida", approvalEvent({ requestId: "r-root", askingSessionId: "ida", toolName: "ado_rest", httpMethod: "GET", httpPath: "/contoso/_apis/wit/wiql" }));
+    await settle();
+    const labels = modalOf(store).identityTokenDetails.map((d) => d.label);
+    assert.deepEqual(labels, ["Session", "Tool call"]);
+    assert.equal(modalOf(store).identityTokenDetails[0].text, "Mine (ida)", "the title falls back to the session list");
+});

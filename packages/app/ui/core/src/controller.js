@@ -17,8 +17,8 @@ import { parseAgentSourceLink } from "./repo-links.js";
 import { importPackageFilesFromLink, readImportedPackageName } from "./repo-import.js";
 import { randomUuid } from "./random-id.js";
 import {
-    IDENTITY_TOKEN_APPROVAL_EVENT, identityTokenApprovalFresh, identityTokenApprovalMessage, identityTokenServiceLabel,
-    identityTokenSignInFailure, identityTokenRefusalText, sanitizeIdentityTokenApprovalEvent,
+    IDENTITY_TOKEN_APPROVAL_EVENT, IDENTITY_TOKEN_APPROVAL_TITLE, IDENTITY_TOKEN_CONTEXT_FIELDS, identityTokenApprovalDetails,
+    identityTokenApprovalFresh, identityTokenApprovalMessage, identityTokenServiceLabel, identityTokenSignInFailure, identityTokenRefusalText, sanitizeIdentityTokenApprovalEvent,
 } from "./identity-token-prompt.js";
 import { MOTD_REFRESH_MS, canReadMotd, motdPrincipal, duplicateMotdDraft, motdDraftWindow, createMotdDraft, motdLocalParts, isMotdMessage, motdRequestId } from "./motd.js";
 import {
@@ -8557,6 +8557,9 @@ export class PilotSwarmUiController {
         this._identityTokenSeen.add(requestId);
         const request = { sessionId, requestId, scope: String(data.scope), resource: data.resource, action: data.action, agent: data.agent };
         if (data.askingSessionId) request.askingSessionId = String(data.askingSessionId);
+        for (const field of IDENTITY_TOKEN_CONTEXT_FIELDS) {
+            if (data[field] != null && data[field] !== "") request[field] = String(data[field]);
+        }
         if (data.kind === "renewal") {
             void this._renewIdentityTokenSilently(request);
             return;
@@ -8569,10 +8572,11 @@ export class PilotSwarmUiController {
         this.dispatch({ type: "ui/modal", modal: {
             type: "confirm",
             action: "identityTokenApproval",
-            title: `Allow ${identityTokenServiceLabel(request.resource)} access`,
+            title: IDENTITY_TOKEN_APPROVAL_TITLE,
             confirmLabel: "Allow",
             cancelLabel: "Deny",
             message: identityTokenApprovalMessage(request),
+            identityTokenDetails: identityTokenApprovalDetails(request, (id) => state.sessions.byId?.[id]?.title || ""),
             sessionId: request.sessionId,
             requestId: request.requestId,
             identityTokenRequest: request,
