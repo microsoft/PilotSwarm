@@ -527,6 +527,8 @@ export function createCopilotClient(
             runtime,
             env,
             cwd,
+            workingDirectory,
+            useStdio: _ignoredUseStdio,
             baseDirectory,
             githubToken,
             gitHubToken,
@@ -538,7 +540,7 @@ export function createCopilotClient(
             cliPath: _ignoredV1CliPath,
             cliArgs,
             ...rest
-        } = options as CreateCopilotClientOptions & { gitHubToken?: string; cwd?: string };
+        } = options as CreateCopilotClientOptions & { gitHubToken?: string; cwd?: string; workingDirectory?: string; useStdio?: boolean };
         const spawned = runtime && runtime.kind === "spawned-stdio" ? runtime : undefined;
         const sourceEnv = env ?? spawned?.env ?? process.env;
         const v2Env: Record<string, string | undefined> = { ...sourceEnv };
@@ -547,6 +549,7 @@ export function createCopilotClient(
         delete v2Env.COPILOT_CLI_PATH;
         if (v2CliPath) v2Env.COPILOT_CLI_PATH = v2CliPath;
         const effectiveBaseDir = baseDirectory ?? spawned?.baseDirectory ?? (v2Env.COPILOT_HOME || undefined);
+        const effectiveWorkingDir = workingDirectory ?? cwd ?? spawned?.workingDirectory;
         const effectiveToken = githubToken ?? gitHubToken;
         const hasGithub = Boolean(github || effectiveToken !== undefined || useLoggedInUser !== undefined);
         const hasObservability = Boolean(observability || logLevel !== undefined);
@@ -561,7 +564,7 @@ export function createCopilotClient(
                 ...(cliArgs ? { args: cliArgs } : {}),
                 ...(effectiveBaseDir !== undefined ? { baseDirectory: effectiveBaseDir } : {}),
                 env: v2Env,
-                ...(cwd !== undefined ? { workingDirectory: cwd } : {}),
+                ...(effectiveWorkingDir !== undefined ? { workingDirectory: effectiveWorkingDir } : {}),
             }),
             ...(hasGithub ? {
                 github: {

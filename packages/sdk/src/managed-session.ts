@@ -4248,6 +4248,7 @@ export class ManagedSession {
         // it is recorded as before.
         // (Typed by an assertion: it is set in the event handler, so its type must not narrow to null here.)
         let quietedEmptyAnswer = null as CapturedEvent | null;
+        let initialV2MessageSource: "user" | "system" | `agent-${string}` | `automation-${string}` | undefined;
         let turnRanToEnd = false;
         // Review Q1 of the owner batch: answer text seen in this run, streamed (a nonempty delta) or final. A run that streamed
         // text and then got the empty-answer error was cut short, not empty: it is never quieted.
@@ -5040,6 +5041,7 @@ export class ManagedSession {
                 if (splitDisplay.note && splitDisplay.prompt.trim().length > 0) {
                     effectiveDisplayPrompt = splitDisplay.prompt;
                 }
+                initialV2MessageSource = v2MessageSource;
             }
             runLive = true;
             await (this.copilotSession as any).send({
@@ -5343,16 +5345,45 @@ export class ManagedSession {
 
         // F-C3: the held empty-answer error is dropped only for a turn that ended with nothing: no content, no tool call
         // and no tool action, no other error, no corrective prompt and no steer. Otherwise it is recorded as before.
+        const isPureEmptyTurn = (): boolean => (
+            !finalContent
+            && !sawAnswerText
+            && deferredSessionError === null
+            && turnState.pendingActions.length === 0
+            && !collectedEvents.some(e => e.eventType === "tool.execution_start" || e.eventType === "session.error"
+                || e.eventType === "runtime.tool_call_as_text" || e.eventType === "runtime.required_tool_not_invoked"
+                || e.eventType === "runtime.workflow_step_reminded" || e.eventType === "runtime.model_step_error")
+            && (this.steer?.sends ?? 0) === 0
+        );
+        // Copilot runtime 1.0.119 (SDK v2) natively suppresses the "No response was returned" query error whenever
+        // MessageOptions.source is non-user ("system", "agent-*", "automation-*"). Restore exact F-C3 parity on v2:
+        // quietEmptyAnswer turns still emit session.empty_answer, while non-quiet turns (e.g. workflow type=ended)
+        // still fail with "No response was returned" and retry.
+        if (
+            turnRanToEnd
+            && quietedEmptyAnswer === null
+            && initialV2MessageSource
+            && initialV2MessageSource !== "user"
+            && isPureEmptyTurn()
+            && collectedEvents.some(e => e.eventType === "assistant.turn_start" || e.eventType === "assistant.usage")
+        ) {
+            const syntheticEmptyError: CapturedEvent = {
+                eventType: "session.error",
+                data: {
+                    errorType: "query",
+                    errorCode: "empty_turn",
+                    message: "No response was returned. Send your message again to retry.",
+                },
+            };
+            if (opts?.quietEmptyAnswer === true) {
+                quietedEmptyAnswer = syntheticEmptyError;
+            } else {
+                collectedEvents.push(syntheticEmptyError);
+                if (opts?.onEvent) { try { opts.onEvent(syntheticEmptyError); } catch {} }
+            }
+        }
         if (quietedEmptyAnswer !== null) {
-            const nothingElse = !finalContent
-                && !sawAnswerText
-                && deferredSessionError === null
-                && turnState.pendingActions.length === 0
-                && !collectedEvents.some(e => e.eventType === "tool.execution_start" || e.eventType === "session.error"
-                    || e.eventType === "runtime.tool_call_as_text" || e.eventType === "runtime.required_tool_not_invoked"
-                    || e.eventType === "runtime.workflow_step_reminded" || e.eventType === "runtime.model_step_error")
-                && (this.steer?.sends ?? 0) === 0;
-            if (!nothingElse) {
+            if (!isPureEmptyTurn()) {
                 const held: CapturedEvent = quietedEmptyAnswer;
                 quietedEmptyAnswer = null;
                 collectedEvents.push(held);
