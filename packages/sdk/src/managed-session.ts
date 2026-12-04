@@ -801,6 +801,22 @@ export const TASK_CANCEL_WAIT_MS = 2_000;
 const SCOPE_REBIND_TRIES = 2;
 
 /**
+ * Issue 385 (review C11-1): whether a worker shutdown's kill tries every process and scope that the exit's kill would
+ * try for the handle's binding (`kept`) of a shell. That kill uses the binding the shutdown's own list made (`listed`),
+ * with the handle's process identity when that list bound none and the processes the handle kept since, but never the
+ * handle's scope (withKeptPending in session-manager.ts). So it covers the shell only when its list bound the same
+ * process (or none) and the same scope, or the handle had no scope for it.
+ */
+function shutdownKillCovers(listed: ListedShell | undefined, kept: ListedShell): boolean {
+    if (!listed) return false;
+    const same = (a: ProcessIdentity | undefined, b: ProcessIdentity | undefined) => a?.pid === b?.pid && a?.start === b?.start;
+    const identity = !kept.identity || !listed.identity || same(listed.identity, kept.identity);
+    const scope = !kept.scope || (listed.scope !== undefined && listed.scope.kind === kept.scope.kind
+        && listed.scope.id === kept.scope.id && same(listed.scope.leader, kept.scope.leader));
+    return identity && scope;
+}
+
+/**
  * Issue 385: what happened to a session's listed shells when its runtime exited. `tracked` were listed; `ended` had a
  * process left to kill; `unbound` had neither identity nor scope, so nothing could be signalled; `unconfirmed` could
  * not be confirmed ended (a process it had to check could not be read or signalled) and stay listed for the next
@@ -1171,10 +1187,11 @@ export class ManagedSession {
     /** The exit's kill left shells for this handle's teardown, and no kill has run since: destroy() runs it. */
     private lostShellsLeft = false;
     /**
-     * Review C10-1: the shells (listedShellTask) a worker shutdown's own list found. Its kill after the stop tries only
-     * those, so an exit heard before that kill leaves it only those.
+     * Review C10-1, C11-1: the shells a worker shutdown's own list found, by task (listedShellTask), as that list bound
+     * them. Its kill after the stop tries only those bindings, so an exit heard before that kill leaves it only the
+     * shells it covers (shutdownKillCovers).
      */
-    private shutdownShells: ReadonlySet<string> | null = null;
+    private shutdownShells: ReadonlyMap<string, ListedShell> | null = null;
 
     constructor(
         sessionId: string,
@@ -2045,15 +2062,16 @@ export class ManagedSession {
      * Issue 385: the runtime exited (requested or not): end its shells and report once, also when the kill threw. While
      * this handle is open, its teardown or a worker shutdown kills again, so this kill waits for a process table it can
      * read in full (retryLater); destroy() runs that kill if no teardown did. Once a worker shutdown has listed the
-     * shells it kills after its stop, only those wait for it; any other shell is killed as far as the table can be
-     * read (review C10-1). `atExit` false: destroy() runs it, until its `deadline`.
+     * shells it kills after its stop, only the shells whose every process and scope that kill tries wait for it; any
+     * other shell is killed as far as the table can be read (review C10-1, C11-1). `atExit` false: destroy() runs it,
+     * until its `deadline`.
      */
     private endShellsOfLostRuntime(exit: CopilotRuntimeExit, { atExit = true, deadline }: { atExit?: boolean; deadline?: number } = {}): void {
         if (atExit) this.stopWatchingShellsExit = null;
         const open = this.stopListingShells !== null;
         const ownedByShutdown = this.shutdownShells;
         const retryLater = open && ownedByShutdown
-            ? (shell: ListedShell) => ownedByShutdown.has(listedShellTask(shell))
+            ? (shell: ListedShell) => shutdownKillCovers(ownedByShutdown.get(listedShellTask(shell)), shell)
             : open;
         let shells: LostRuntimeShells | null;
         try {
@@ -2076,11 +2094,11 @@ export class ManagedSession {
     }
 
     /**
-     * Issue 385 (review C10-1): a worker shutdown listed these shells before its stop, and its own kill tries them after
-     * it. An exit heard before that kill leaves it only these.
+     * Issue 385 (review C10-1, C11-1): a worker shutdown listed and bound these shells before its stop, and its own kill
+     * tries them after it. An exit heard before that kill leaves it only the shells these bindings cover.
      */
     shutdownListedShells(shells: ReadonlyArray<ListedShell>): void {
-        this.shutdownShells = new Set(shells.map(listedShellTask));
+        this.shutdownShells = new Map(shells.map((shell) => [listedShellTask(shell), shell] as const));
     }
 
     /** Issue 385: a teardown's cancel ended this session's shells while its runtime ran. */

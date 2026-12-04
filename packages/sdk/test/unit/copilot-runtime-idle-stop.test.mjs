@@ -626,6 +626,33 @@ test("an eviction sweep tears sessions down side by side, and one deadline bound
     });
 });
 
+test("#385 (review C11): a workflow tool session's disconnect and the kill at its handle's close share one deadline", async (t) => {
+    const h = fixture(t);
+    // WORKSPACE_RELEASE_DEADLINE_MS in session-manager.ts.
+    const DEADLINE_MS = 20_000;
+    await onMockClock(t, async (clock) => {
+        const start = Date.now();
+        let deadline;
+        // The close's kill runs before destroy() returns, here until just before the deadline; the disconnect never answers.
+        const managed = {
+            cancelBackgroundTasks: async () => 0,
+            destroy: (opts) => {
+                deadline = opts?.deadline;
+                clock.tick(DEADLINE_MS - 1);
+                return new Promise(() => {});
+            },
+        };
+        const teardown = track(h.manager.tearDownWorkflowToolSession("workflow-tools", managed, "node-a", { pending: 0, generation: -1 }));
+        await flush();
+        assert.equal(deadline, start + DEADLINE_MS, "the close's kill gets the teardown's deadline");
+        assert.equal(teardown.settled, false);
+        clock.tick(1);
+        await flush();
+        assert.equal(teardown.settled, true, "the wait ends at that deadline, not one budget after the kill");
+        assert.match(String(teardown.error?.message), /workflow disconnect did not finish within 20000 ms/);
+    });
+});
+
 test("a worker shutdown kills each runtime's shells once that runtime has stopped, not after every runtime has (SF-7)", async (t) => {
     const h = fixture(t);
     const startedAt = Date.now();
@@ -1059,7 +1086,7 @@ test("#385 (review V-9): a worker shutdown's shell list answered after the runti
     const exits = warn.mock.calls.map((call) => String(call.arguments[0]))
         .filter((line) => line.includes(`session=${s.id} `) && line.includes("Copilot runtime exited"));
     assert.equal(exits.length, 1);
-    assert.match(exits[0], /1 unconfirmed \(the shutdown's kill tries those its own list found\)/, "review F-3: not reported as never retried");
+    assert.match(exits[0], /1 unconfirmed \(the shutdown's kill tries only those its own list found\)/, "review F-3: not reported as never retried");
 
     s.host.add({ pid: 520, ppid: 1, start: s.startedAt - 50 });
     s.handle.tasks.set("shell-2", { id: "shell-2", type: "shell", status: "running", pid: 520, startedAt: new Date(s.startedAt).toISOString() });
@@ -1138,6 +1165,42 @@ test("#385 (review C7-1): a shell the worker shutdown's list could not bind agai
     assert.ok(s.host.table.has(600), "the daemon in the scope that list did not bind again is not signalled");
 });
 
+test("#385 (review C11-1): an exit heard during a worker shutdown's stop does not leave that shutdown a shell its list bound to another process or without its scope", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    t.mock.method(console, "info", () => {});
+    for (const atShutdown of ["unbound", "rebound"]) {
+        const s = await listedShellFixture(t, { id: atShutdown });
+        assert.ok(s.managed.listedShells()[0].scope, `${atShutdown}: the shell was bound with its scope`);
+        // The shutdown's list misses the shell's row, or reads another start for its pid: its kill would not signal
+        // the shell's scope.
+        const snapshot = s.host.snapshot;
+        if (atShutdown === "unbound") s.host.unknown.add(500);
+        if (atShutdown === "rebound") {
+            s.host.snapshot = (...args) => {
+                const rows = snapshot(...args);
+                rows.get(500).start -= 50;
+                return rows;
+            };
+        }
+        // The stop ends the runtime while the process table cannot be read in full.
+        let atExit;
+        s.h.hooks.stop = () => {
+            s.host.unknown.delete(500);
+            s.host.snapshot = snapshot;
+            s.host.add({ pid: 555, ppid: 1, start: 5 });
+            s.host.unknown.add(555);
+            s.die();
+            s.fire({ requested: true });
+            atExit = [...s.host.kills].sort();
+            s.host.unknown.delete(555);
+            return [];
+        };
+        await s.h.manager.shutdown();
+        assert.deepEqual(atExit, s.shellAndDaemon, `${atShutdown}: the exit kills the shell and its scope as far as the table shows`);
+        assert.equal(s.host.table.has(600), false, `${atShutdown}: the daemon does not survive`);
+    }
+});
+
 test("#385 (PR review): an exit heard after a worker shutdown's kill is the handle's last kill, and signals what a partial table shows", async (t) => {
     const warn = t.mock.method(console, "warn", () => {});
     t.mock.method(console, "info", () => {});
@@ -1192,12 +1255,13 @@ test("#385 (review C10-1): an exit heard during a worker shutdown's stop leaves 
     const s = await listedShellFixture(t);
     // During the stop, the CLI reports a new shell, which the session lists and binds; then the runtime exits while
     // the process table cannot be read in full.
+    let listedDuringStop;
     let atExit;
     s.h.hooks.stop = async () => {
         s.host.add({ pid: 540, ppid: 900, start: s.startedAt - 100 });
         s.handle.tasks.set("shell-2", { id: "shell-2", type: "shell", status: "running", pid: 540, startedAt: new Date(s.startedAt).toISOString() });
         await relist(s.h, s.id);
-        assert.deepEqual(s.managed.listedShells().map((shell) => shell.pid).sort(), [500, 540], "the new shell is listed");
+        listedDuringStop = s.managed.listedShells().map((shell) => shell.pid).sort();
         s.host.add({ pid: 555, ppid: 1, start: 5 });
         s.host.unknown.add(555);
         s.die();
@@ -1207,12 +1271,13 @@ test("#385 (review C10-1): an exit heard during a worker shutdown's stop leaves 
         return [];
     };
     await s.h.manager.shutdown();
+    assert.deepEqual(listedDuringStop, [500, 540], "the new shell is listed");
     assert.deepEqual(atExit, [540], "the shutdown's kill does not try the new shell, so the exit kills it as far as the table shows");
     assert.deepEqual(s.host.kills.sort(), [500, 540, 600], "the shutdown's kill ends the shell its list found");
     const exits = warn.mock.calls.map((call) => String(call.arguments[0]))
         .filter((line) => line.includes(`session=${s.id} `) && line.includes("Copilot runtime stopped"));
     assert.equal(exits.length, 1);
-    assert.match(exits[0], /ended 1 of 2 listed background shell\(s\), 2 unconfirmed \(the shutdown's kill tries those its own list found\); 1 not signalled: the process table could not be read in full \(the shutdown's kill tries them\)$/);
+    assert.match(exits[0], /ended 1 of 2 listed background shell\(s\), 2 unconfirmed \(the shutdown's kill tries only those its own list found\); 1 not signalled: the process table could not be read in full \(the shutdown's kill tries them\)$/);
 });
 
 test("#385 (review C10-2): closing a handle whose exit left it the shells starts no process read after its teardown's deadline", async (t) => {

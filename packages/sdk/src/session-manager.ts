@@ -238,15 +238,15 @@ function isMissingDehydrateSnapshotError(error: unknown): boolean {
  * Issue 385: who tries a session's unconfirmed shells again after its runtime exit. "teardown": the handle is still
  * open, so its next teardown does, or its destroy when that teardown ran no kill after the exit. "shutdown": a worker
  * shutdown is stopping the runtime, and its own kill tries those of them that its list before the stop still found,
- * with what the handle kept since; an exit heard before that kill leaves it only those. "none": the handle was closed
- * (destroyed), so nothing does.
+ * with what the handle kept since; an exit heard before that kill leaves it only the shells that kill fully covers.
+ * "none": the handle was closed (destroyed), so nothing does.
  */
 type LostShellRetry = "teardown" | "shutdown" | "none";
 
 /** Issue 385: what a runtime exit did to a session's listed shells, for its trace. */
 function describeLostRuntimeShells(shells: LostRuntimeShells, retry: LostShellRetry): string {
     const left = retry === "teardown" ? "kept for the next teardown"
-        : retry === "shutdown" ? "the shutdown's kill tries those its own list found" : "not retried";
+        : retry === "shutdown" ? "the shutdown's kill tries only those its own list found" : "not retried";
     if (shells.error !== undefined) {
         return `background shells not ended: ${normalizeError(shells.error).message}; ${shells.tracked} listed shell(s) ${left}`;
     }
@@ -272,12 +272,13 @@ function lostRuntimeShellsLevel(shells: LostRuntimeShells): "info" | "warn" {
 /**
  * Issue 385 (review C4-1, C5-1, C6-1, C7-1): the shells a worker shutdown kills after its stop. Its own list (or, when
  * that failed, the shells listed earlier) decides which shells and scopes: a shell it did not list is not brought back,
- * even when the handle still keeps it. An exit heard before this kill left it only these shells (review C10-1). A
- * listed shell whose task (pid and start) the handle keeps gains the processes below it that the handle kept since
- * (ListedShell.pending), for example from an exit heard during the stop, and, when the list could not bind it again,
- * the process identity the handle verified earlier. Not the earlier scope: its leader is read again before a signal,
- * but a leader that is gone counts as the scope still holding. Each kept process is read again by pid and exact start
- * before it is signalled. Nothing is bound here.
+ * even when the handle still keeps it. An exit heard before this kill left it only the shells this kill covers: those
+ * its list bound to the same process (or to none) and the same scope as the handle (review C10-1, C11-1;
+ * ManagedSession's shutdownKillCovers must match this function). A listed shell whose task (pid and start) the handle
+ * keeps gains the processes below it that the handle kept since (ListedShell.pending), for example from an exit heard
+ * during the stop, and, when the list could not bind it again, the process identity the handle verified earlier. Not
+ * the earlier scope: its leader is read again before a signal, but a leader that is gone counts as the scope still
+ * holding. Each kept process is read again by pid and exact start before it is signalled. Nothing is bound here.
  */
 function withKeptPending(listed: ReadonlyArray<ListedShell>, kept: ReadonlyArray<ListedShell>): ListedShell[] {
     const keptByTask = new Map(kept.map((shell) => [listedShellTask(shell), shell] as const));
@@ -5113,8 +5114,9 @@ export class SessionManager {
             const owner = bound && clients.includes(bound) ? bound : undefined;
             sessionsOf.set(owner, [...(sessionsOf.get(owner) ?? []), [sessionId, managed]]);
         }
-        // Issue 385 (review C10-1): each handle hears which shells its shutdown kill tries, so an exit heard during the
-        // stop leaves that kill only those, and kills any other as far as the table can be read.
+        // Issue 385 (review C10-1, C11-1): each handle hears which shells its shutdown kill tries, and how they were bound,
+        // so an exit heard during the stop leaves that kill only the shells it covers, and kills any other as far as
+        // the table can be read.
         const listShells = (own: Array<[string, ManagedSession]>) => Promise.all(own.map(async ([sessionId, managed]) => {
             const shells = await this._listSessionShells(sessionId, managed, "a worker shutdown", SHUTDOWN_TASK_CANCEL_DEADLINE_MS);
             if (typeof managed.shutdownListedShells === "function") managed.shutdownListedShells(shells);
@@ -6008,7 +6010,10 @@ export class SessionManager {
             if (own) {
                 try { await cancelBackgroundTasksWithin(own, "workflow task cancel"); }
                 catch (error) { errors.push(error); }
-                try { await withWorkspaceDeadline(own.destroy({ deadline: Date.now() + WORKSPACE_RELEASE_DEADLINE_MS }), "workflow disconnect"); }
+                // The wait is armed before destroy() runs: a kill at the handle's close runs inside it, on the same
+                // deadline, so the two never take more than one budget (review C11).
+                const deadline = Date.now() + WORKSPACE_RELEASE_DEADLINE_MS;
+                try { await withWorkspaceDeadline(Promise.resolve().then(() => own.destroy({ deadline })), "workflow disconnect"); }
                 catch (error) { errors.push(error); }
             }
             if (errors.length) {
