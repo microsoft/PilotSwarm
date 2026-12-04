@@ -42,6 +42,13 @@ that entry lists, and a runtime killed again and again can repeat a turn
 (#384). See [configuration](docs/developer/reference/configuration.md) for the
 limits.
 
+### Shell binding keeps the teardown's deadline
+
+A teardown's cancel and a worker shutdown's shell list now read the process
+table only before their deadline (#456). Before, the read that binds each
+shell had none, so on a slow host it could run past the deadline. A shell not
+bound in time is not killed by its pid or scope; a teardown still cancels it.
+
 ## 0.8.22 — 2026-12-01
 
 **Upgrade: rolling deploy from 0.8.21 works.** No migration and no

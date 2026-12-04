@@ -5760,8 +5760,10 @@ export class ManagedSession {
                 const pid = (task as { pid?: unknown }).pid;
                 return task.type === "shell" && typeof pid === "number" && bindings.get(String(task.id))?.pid !== pid;
             });
-            const snapshot = unbound.length > 0 ? host.snapshot() : undefined;
-            for (const task of unbound) {
+            // Issue 456: no table read starts after the deadline. A shell is bound only from a table read in time:
+            // bindShellProcess given none would read the whole table again, for each shell.
+            const snapshot = unbound.length > 0 && left() > 0 ? host.snapshot(deadline) : undefined;
+            if (snapshot) for (const task of unbound) {
                 const pid = (task as { pid?: unknown }).pid as number;
                 bindings.set(String(task.id), { pid, ...bindShellProcess(pid, task.startedAt, { host, snapshot }) });
             }
@@ -5803,10 +5805,12 @@ export class ManagedSession {
      * with killListedShells: a tool shell runs in its own session and outlives its runtime (#331). A shell in `known`
      * (same pid and start) keeps its binding, so the process table is read only for new shells (#385), and for a known
      * shell bound without its scope, which is tried again a few times while the runtime runs (review C-1). A list
-     * answered after the runtime exited throws: nothing is bound then (review T3a).
+     * answered after the runtime exited throws: nothing is bound then (review T3a). With a `deadline` (host.now() ms),
+     * no table read starts after it, and a new shell is listed unbound when no table was read in time (#456).
      */
-    async listBackgroundShells(known: ReadonlyArray<ListedShell> = []): Promise<ListedShell[]> {
+    async listBackgroundShells(known: ReadonlyArray<ListedShell> = [], opts: { deadline?: number } = {}): Promise<ListedShell[]> {
         const host = this.processHost ?? defaultProcessHost();
+        const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
         const listed = await this.copilotSession.rpc.tasks.list();
         if (this.runtimeLost) throw new Error("the Copilot runtime exited while its shells were listed");
         const tasks = (listed.tasks ?? []).filter((task) =>
@@ -5816,11 +5820,14 @@ export class ManagedSession {
         const earlier = (task: { startedAt?: unknown }) =>
             known.find((shell) => shell.identity && shell.pid === pidOf(task) && shell.startedAt === task.startedAt);
         const rescope = (shell: ListedShell) => !shell.scope && (shell.scopeTries ?? 0) < SCOPE_REBIND_TRIES;
-        const snapshot = tasks.some((task) => { const shell = earlier(task); return !shell || rescope(shell); }) ? host.snapshot() : undefined;
+        const snapshot = tasks.some((task) => { const shell = earlier(task); return !shell || rescope(shell); }) && host.now() < deadline
+            ? host.snapshot(deadline) : undefined;
         return tasks.map((task) => {
             const pid = pidOf(task);
             const shell = earlier(task);
             if (!shell) {
+                // #456: bindShellProcess given no table would read the whole table again, for each shell.
+                if (!snapshot) return { pid, startedAt: task.startedAt };
                 const bound = bindShellProcess(pid, task.startedAt, { host, snapshot });
                 return { pid, startedAt: task.startedAt, identity: bound.identity, scope: bound.scope };
             }

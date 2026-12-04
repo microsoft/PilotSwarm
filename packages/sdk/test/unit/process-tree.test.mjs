@@ -540,6 +540,55 @@ test("a cancel bounded by its caller's wait kills an unanswered cancel inside th
     assert.equal(session.calls.length, callsAtDeadline, "nothing was listed or cancelled after the caller gave up");
 });
 
+test("#456: a teardown's cancel and a shutdown's list read the process table with their deadline, and none after it, also not once per shell", async () => {
+    // A table read that runs records its deadline; once the deadline has passed it reads nothing, as on the real hosts.
+    const twoShells = () => {
+        const host = cliLayout();
+        host.add({ pid: 300, ppid: 100, pgid: 300, sid: 300, start: T - 5 });
+        host.add({ pid: 301, ppid: 300, pgid: 300, sid: 300, start: T - 4 });
+        const snapshot = host.snapshot;
+        host.reads = [];
+        host.snapshot = (deadline = Infinity) => {
+            if (!(host.now() < deadline)) return undefined;
+            host.reads.push(deadline);
+            return snapshot();
+        };
+        const session = fakeTaskSession(host, [
+            { id: "a1", type: "shell", pid: 201, startedAt: T },
+            { id: "a2", type: "shell", pid: 301, startedAt: T },
+        ]);
+        return { host, session };
+    };
+    // The CLI answers the task list just as the deadline passes.
+    const answerAt = ({ host, session }, deadline) => {
+        const list = session.copilotSession.rpc.tasks.list;
+        session.copilotSession.rpc.tasks.list = async () => {
+            await Promise.resolve();
+            host.setClock(deadline);
+            return list();
+        };
+    };
+    const listShells = (session, deadline) => ManagedSession.prototype.listBackgroundShells.call(session, [], { deadline });
+
+    const inTime = twoShells();
+    const listed = await listShells(inTime.session, 100);
+    assert.deepEqual(listed.map((shell) => shell.identity?.pid), [201, 301], "both shells are bound in time");
+    assert.deepEqual(inTime.host.reads, [100], "one read, with the deadline");
+    assert.equal(await cancelTasks(inTime.session, { deadline: 100, pauseMs: 0 }), 2);
+    assert.ok(inTime.host.reads.length > 1 && inTime.host.reads.every((deadline) => deadline === 100), "the cancel's reads have its deadline");
+
+    const late = twoShells();
+    answerAt(late, 100);
+    assert.deepEqual(await listShells(late.session, 100), [{ pid: 201, startedAt: T }, { pid: 301, startedAt: T }], "listed unbound");
+    assert.deepEqual(late.host.reads, []);
+
+    const lateCancel = twoShells();
+    answerAt(lateCancel, 100);
+    await assert.rejects(cancelTasks(lateCancel.session, { deadline: 100, pauseMs: 0 }), /deadline/);
+    assert.deepEqual(lateCancel.host.reads, [], "no read once the deadline has passed");
+    assert.deepEqual(lateCancel.host.kills, []);
+});
+
 test("one process-table read per pass serves every shell, however many a session has (review 377 SF-5)", async () => {
     const reads = async (count) => {
         const host = cliLayout();
