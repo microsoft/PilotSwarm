@@ -507,11 +507,15 @@ shell's session be told apart from the runtime's. A list answered after the
 exit, including a teardown's or a shutdown's, binds and cancels nothing. A
 kill counts as done only when every process it had to check was signalled or
 proven gone; otherwise the shell stays listed and is killed again at the
-session's next teardown. A process the worker cannot read (a `/proc` that
+session's next teardown. The shell also keeps the processes below it that the
+kill could not read or signal; the next kill tries each by its own pid and
+start time, so it is still reached after the shell died and it was
+re-parented. A process the worker cannot read (a `/proc` that
 hides it) is not found. Each signal reads its target again first (`/proc`, or
 `ps -p` elsewhere), so a pid that changed hands since the table was read is
 spared. A kill with a deadline starts no read after it, and a `ps` read gives
-up at it. A listed shell that could not be bound is not signalled; the exit
+up at it. A teardown's kill has the teardown's deadline; the kill at the exit
+has none. A listed shell that could not be bound is not signalled; the exit
 logs it as a warning. Shells on a handle the manager no longer holds
 (invalidated or destroyed before the exit kill ran) are logged as a warning
 and not retried. At a worker shutdown, the shutdown's own kill also tries the

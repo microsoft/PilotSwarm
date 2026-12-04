@@ -1124,6 +1124,84 @@ test("#385 (review V-2): a process table with an unreadable row still binds a ne
     assert.deepEqual(s.managed.listedShells(), [], "the teardown confirmed it");
 });
 
+test("#385 (PR review): a child the exit's kill could not signal stays listed with its shell, and the teardown kills it by its identity once the shell is gone", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const s = await listedShellFixture(t);
+    const startedAt = Date.now();
+    // A shell still in the CLI's session: bound without a scope, so only its tree reaches its child.
+    s.host.add({ pid: 531, ppid: 900, pgid: 1000, sid: 1000, start: startedAt - 100 });
+    s.host.add({ pid: 532, ppid: 531, pgid: 1000, sid: 1000, start: startedAt });
+    s.handle.tasks.set("shell-531", { id: "shell-531", type: "shell", status: "running", pid: 531, startedAt: new Date(startedAt).toISOString() });
+    await relist(s.h, s.id);
+    const shell = () => s.managed.listedShells().find((one) => one.pid === 531);
+    assert.ok(shell().identity);
+    assert.equal(shell().scope, undefined);
+
+    // The exit kills the shell but cannot read its child.
+    s.die();
+    s.host.unknownReads.add(532);
+    s.fire();
+    assert.ok(s.host.kills.includes(531), "the shell is killed");
+    assert.ok(s.host.table.has(532), "its child is left");
+    assert.deepEqual(shell().pending, [{ pid: 532, start: startedAt }], "the child is kept with its shell");
+    const exits = warn.mock.calls.map((call) => String(call.arguments[0]))
+        .filter((line) => line.includes(`session=${s.id} `) && line.includes("Copilot runtime exited"));
+    assert.equal(exits.length, 1);
+    assert.match(exits[0], /1 unconfirmed \(kept for the next teardown\)/);
+
+    // The child is re-parented once its shell is gone, out of any tree the teardown could walk from the shell.
+    s.host.table.get(532).ppid = 1;
+    s.host.unknownReads.delete(532);
+    await s.h.manager.invalidateWarmSession(s.id);
+    assert.ok(s.host.kills.includes(532), "the teardown kills the kept child by its identity");
+    assert.equal(s.host.table.has(532), false);
+    assert.deepEqual(s.managed.listedShells(), [], "the teardown confirmed it");
+});
+
+test("#385 (PR review): a teardown's kill of a lost runtime's shells starts no process read after the teardown's deadline", async (t) => {
+    const warn = t.mock.method(console, "warn", () => {});
+    /** The exit's own kill cannot read the process table, so the shells stay for the teardown. */
+    const lose = (s) => {
+        s.die();
+        const snapshot = s.host.snapshot;
+        s.host.snapshot = () => undefined;
+        s.fire();
+        s.host.snapshot = snapshot;
+        assert.deepEqual(s.host.kills, []);
+    };
+    /** The first process read runs past the teardown's deadline, as a `ps` that used its whole timeout would. */
+    const slowReads = (s) => {
+        const reads = [];
+        const read = s.host.read;
+        s.host.read = (pid, deadline) => { reads.push(pid); s.host.setClock(Date.now() + 60_000); return read(pid, deadline); };
+        return reads;
+    };
+
+    // The runtime was lost before the teardown.
+    const s = await listedShellFixture(t);
+    lose(s);
+    const reads = slowReads(s);
+    await s.h.manager.invalidateWarmSession(s.id);
+    assert.deepEqual(reads, [500], "neither the scope's leader nor a member is read after the deadline");
+    assert.deepEqual(s.host.kills, []);
+
+    // The runtime is lost while the teardown's cancel runs: its fallback kill has the same deadline.
+    const f = await listedShellFixture(t, { id: "f" });
+    const held = deferred();
+    f.h.hooks.list = (id) => (id === f.id ? held.promise : undefined);
+    const teardown = f.h.manager.invalidateWarmSession(f.id);
+    await waitFor(() => f.lists() === 2, "the teardown's task list in flight");
+    lose(f);
+    const fallbackReads = slowReads(f);
+    held.resolve();
+    await teardown;
+    assert.deepEqual(fallbackReads, [500]);
+    assert.deepEqual(f.host.kills, []);
+    const unconfirmed = warn.mock.calls.map((call) => String(call.arguments[0]))
+        .filter((line) => line.includes("after its Copilot runtime exited") && /1 unconfirmed \(not retried\)/.test(line));
+    assert.equal(unconfirmed.length, 2, "each teardown reports the shell it could not confirm");
+});
+
 test("#385 (review V-5, V-10, F-4): the exit report warns of unbound shells, marks a failed listing stale, and tells an empty listing from none", async (t) => {
     const info = t.mock.method(console, "info", () => {});
     const warn = t.mock.method(console, "warn", () => {});

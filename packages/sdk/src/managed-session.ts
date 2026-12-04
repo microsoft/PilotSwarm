@@ -1990,14 +1990,20 @@ export class ManagedSession {
     /**
      * Issue 385: once this session's runtime has exited, SIGKILL the shells it last listed while the runtime ran, and
      * what is left of their scopes (killListedShellsEach). The CLI that would cancel them is gone. A shell whose kill
-     * could not be confirmed stays listed for the next teardown. Null while the runtime runs.
+     * could not be confirmed stays listed for the next teardown, with the processes below it that could not be read or
+     * signalled (ListedShell.pending). Nothing is read or signalled after `deadline` (host.now() ms). Null while the
+     * runtime runs.
      */
-    killShellsOfLostRuntime(): LostRuntimeShells | null {
+    killShellsOfLostRuntime({ deadline }: { deadline?: number } = {}): LostRuntimeShells | null {
         if (!this.runtimeLost) return null;
         const shells = this.knownShells;
         const stale = this.shellListFailed || this.shellListing;
-        const results = killListedShellsEach(shells, { host: this.processHost });
-        this.knownShells = shells.filter((_, i) => !results[i].confirmed);
+        const results = killListedShellsEach(shells, { host: this.processHost, deadline });
+        this.knownShells = shells.flatMap((shell, i) => {
+            if (results[i].confirmed) return [];
+            const { pending: _, ...kept } = shell;
+            return [results[i].pending ? { ...kept, pending: results[i].pending } : kept];
+        });
         return {
             tracked: shells.length,
             ended: results.filter((result) => result.killed).length,

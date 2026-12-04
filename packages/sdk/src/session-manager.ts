@@ -4196,8 +4196,9 @@ export class SessionManager {
         deadlineMs = WORKSPACE_RELEASE_DEADLINE_MS,
     ): Promise<number> {
         if (!managed || typeof managed.cancelBackgroundTasks !== "function") return 0;
+        const deadline = Date.now() + deadlineMs;
         const outcome = await this._endSessionShells(sessionId, managed,
-            () => cancelBackgroundTasksWithin(managed, "task cancel", deadlineMs));
+            () => cancelBackgroundTasksWithin(managed, "task cancel", deadlineMs), deadline);
         if ("error" in outcome) {
             emitSessionManagerTrace(sessionId, `background tasks not cancelled before ${reason}: ${normalizeError(outcome.error).message}`, { level: "warn" });
         } else if (outcome.cancelled > 0 && !outcome.lost) {
@@ -4210,32 +4211,35 @@ export class SessionManager {
      * Issue 385: run a teardown's task cancel, or, once the runtime has exited, kill the shells it last listed instead
      * (its exit usually did). A cancel that fails because the runtime exited meanwhile falls back to that kill. A
      * cancel that fails while the runtime still runs leaves the shells listed: the handle's exit watch ends them if
-     * the runtime exits later (ManagedSession.destroy). Never throws.
+     * the runtime exits later (ManagedSession.destroy). The kill, like the cancel, reads and signals nothing after the
+     * caller's `deadline` (Date.now() ms). Never throws.
      */
     private async _endSessionShells(
         sessionId: string,
         managed: ManagedSession,
         cancel: () => Promise<number>,
+        deadline: number,
     ): Promise<{ cancelled: number; lost?: true; error?: unknown }> {
-        if (managed.runtimeLost) return { cancelled: this._killShellsOfLostRuntime(sessionId, managed), lost: true };
+        if (managed.runtimeLost) return { cancelled: this._killShellsOfLostRuntime(sessionId, managed, deadline), lost: true };
         try {
             const cancelled = await cancel();
             if (typeof managed.shellsCancelled === "function") managed.shellsCancelled();
             return { cancelled };
         } catch (error: unknown) {
-            return { cancelled: managed.runtimeLost ? this._killShellsOfLostRuntime(sessionId, managed) : 0, error };
+            return { cancelled: managed.runtimeLost ? this._killShellsOfLostRuntime(sessionId, managed, deadline) : 0, error };
         }
     }
 
     /**
      * Issue 385: SIGKILL the shells a session listed while its runtime ran, once that runtime exited
-     * (ManagedSession.killShellsOfLostRuntime). Returns how many it signalled. Never throws.
+     * (ManagedSession.killShellsOfLostRuntime), until the caller's `deadline`. Returns how many it signalled. Never
+     * throws.
      */
-    private _killShellsOfLostRuntime(sessionId: string, managed: ManagedSession): number {
+    private _killShellsOfLostRuntime(sessionId: string, managed: ManagedSession, deadline: number): number {
         if (typeof managed.killShellsOfLostRuntime !== "function") return 0;
         // The teardown drops the handle, so a shell this kill does not confirm is not tried again (review V-3).
         try {
-            const shells = managed.killShellsOfLostRuntime();
+            const shells = managed.killShellsOfLostRuntime({ deadline });
             if (!shells) return 0;
             if (shells.tracked > 0) {
                 emitSessionManagerTrace(sessionId, `after its Copilot runtime exited: ${describeLostRuntimeShells(shells, "none")}`,
@@ -4670,7 +4674,7 @@ export class SessionManager {
                 const deadline = Date.now() + deadlineMs;
                 await withWorkspaceDeadline((async () => {
                     const outcome = await this._endSessionShells(sessionId, managed,
-                        () => managed.cancelBackgroundTasks({ deadline }));
+                        () => managed.cancelBackgroundTasks({ deadline }), deadline);
                     cancelled = outcome.cancelled;
                     if ("error" in outcome) {
                         // The cancel gives up at the deadline itself (review 377 SF-6).

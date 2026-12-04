@@ -383,10 +383,14 @@ export interface KillOptions {
     host?: ProcessHost;
 }
 
-/** Whether a kill signalled anything, and whether every process it had to check was signalled or proven gone. */
+/**
+ * Whether a kill signalled anything, and whether every process it had to check was signalled or proven gone.
+ * `unresolved`: the processes it could not read or signal, so a later kill can try them by identity.
+ */
 interface KillResult {
     killed: boolean;
     complete: boolean;
+    unresolved: ProcessIdentity[];
 }
 
 /**
@@ -408,16 +412,22 @@ function killTree(
     pid: unknown, opts: KillOptions & { identity?: ProcessIdentity; snapshot?: ProcessSnapshot; signalled?: Set<string> },
 ): KillResult {
     const host = opts.host ?? defaultProcessHost();
-    if (!signallable(host, pid)) return { killed: false, complete: true };
+    if (!signallable(host, pid)) return { killed: false, complete: true, unresolved: [] };
     const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
-    if (!opts.snapshot && !(host.now() < deadline)) return { killed: false, complete: false };
+    // The root, when it may still run unsignalled.
+    const rootLeft = opts.identity ? [opts.identity] : [];
+    if (!opts.snapshot && !(host.now() < deadline)) return { killed: false, complete: false, unresolved: rootLeft };
     const snapshot = opts.snapshot ?? host.snapshot(deadline);
-    if (!snapshot) return { killed: false, complete: false };
+    if (!snapshot) return { killed: false, complete: false, unresolved: rootLeft };
     const root = snapshot.get(pid);
     let complete = !snapshot.partial;
-    if (!root || root.zombie) return { killed: false, complete };
+    if (!root || root.zombie) return { killed: false, complete, unresolved: complete ? [] : rootLeft };
     if (!Number.isFinite(root.start)) complete = false;
-    if (opts.identity && (opts.identity.pid !== pid || opts.identity.start !== root.start)) return { killed: false, complete };
+    if (opts.identity && (opts.identity.pid !== pid || !Number.isFinite(opts.identity.start) || !Number.isFinite(root.start))) {
+        return { killed: false, complete: false, unresolved: rootLeft };
+    }
+    // The pid runs another process: the one recorded has ended.
+    if (opts.identity && opts.identity.start !== root.start) return { killed: false, complete, unresolved: [] };
     const children = new Map<number, ProcessInfo[]>();
     for (const info of snapshot.values()) {
         const list = children.get(info.ppid);
@@ -434,12 +444,16 @@ function killTree(
     };
     walk(root);
     let killed = false;
+    const unresolved: ProcessIdentity[] = [];
     for (const target of tree) {
         const result = signalProcess(host, target.pid, target.start, deadline, undefined, opts.signalled);
         if (result === "signalled") killed = true;
-        else if (result === "failed") complete = false;
+        else if (result === "failed") {
+            complete = false;
+            unresolved.push({ pid: target.pid, start: target.start });
+        }
     }
-    return { killed, complete };
+    return { killed, complete, unresolved };
 }
 
 /** The session (Linux) or process group (elsewhere) a background shell runs in; see shellProcessScope. */
@@ -609,6 +623,11 @@ export interface ListedShell {
     scope?: ShellProcessScope;
     /** How many later listings tried to bind the scope of a shell bound without one (ManagedSession, #385). */
     scopeTries?: number;
+    /**
+     * Processes below the shell that an earlier kill could not read or signal (ListedShellKill.pending). A later kill
+     * tries each by its identity, also once the shell itself is gone and they were re-parented.
+     */
+    pending?: ProcessIdentity[];
 }
 
 /** What killListedShellsEach did for one shell: whether a process was left to kill, and whether every check it needed ran. */
@@ -620,6 +639,12 @@ export interface ListedShellKill {
      * cut the kill short: the shell may still run.
      */
     confirmed: boolean;
+    /**
+     * Present when processes below the shell (or ones the shell's earlier kills kept) could not be read or signalled:
+     * keep them on the shell (ListedShell.pending) for the next kill. A process whose start is unknown is kept too,
+     * and never signalled, so its shell stays unconfirmed.
+     */
+    pending?: ProcessIdentity[];
 }
 
 /**
@@ -631,26 +656,47 @@ export function killListedShells(shells: ReadonlyArray<ListedShell>, opts: KillO
     return killListedShellsEach(shells, opts).filter((result) => result.killed).length;
 }
 
-/** killListedShells, per shell. A process is signalled one by one at most once per call. */
+/**
+ * killListedShells, per shell. A process is signalled one by one at most once per call. Each shell's tree is killed
+ * from the shell and from each process an earlier kill kept (ListedShell.pending), by identity, so a descendant that
+ * could not be signalled while the shell ran is still tried once the shell is gone (#385).
+ */
 export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: KillOptions = {}): ListedShellKill[] {
     const host = opts.host ?? defaultProcessHost();
     if (host.platform === "win32" || shells.length === 0) return shells.map(() => ({ killed: false, confirmed: true }));
     const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
     const signalled = new Set<string>();
     const readTable = () => (host.now() < deadline ? host.snapshot(deadline) : undefined);
-    const shared = shells.some((shell) => shell.identity) ? readTable() : undefined;
+    const roots = (shell: ListedShell) => [...(shell.identity ? [shell.identity] : []), ...(shell.pending ?? [])];
+    const shared = shells.some((shell) => roots(shell).length > 0) ? readTable() : undefined;
     const trees = shells.map((shell): KillResult => {
-        if (!shell.identity) return { killed: false, complete: true };
+        const targets = roots(shell);
+        if (targets.length === 0) return { killed: false, complete: true, unresolved: [] };
         const snapshot = shared ?? readTable();
-        if (!snapshot) return { killed: false, complete: false };
-        return killTree(shell.pid, { identity: shell.identity, deadline, host, snapshot, signalled });
+        if (!snapshot) return { killed: false, complete: false, unresolved: targets };
+        const results = targets.map((identity) => killTree(identity.pid, { identity, deadline, host, snapshot, signalled }));
+        return {
+            killed: results.some((result) => result.killed),
+            complete: results.every((result) => result.complete),
+            unresolved: results.flatMap((result) => result.unresolved),
+        };
     });
     const scopes = shells.some((shell) => shell.scope)
         ? killScopes(shells.map((shell) => shell.scope), { deadline, host, signalled })
         : { signalled: shells.map(() => false), complete: shells.map(() => true) };
     const inTime = host.now() < deadline;
-    return shells.map((shell, i) => ({
-        killed: trees[i].killed || scopes.signalled[i],
-        confirmed: inTime && trees[i].complete && (!shell.scope || scopes.complete[i]),
-    }));
+    return shells.map((shell, i) => {
+        // The shell keeps its own identity; keep each other process once.
+        const kept = new Map<string, ProcessIdentity>();
+        for (const identity of trees[i].unresolved) kept.set(identityKey(identity), identity);
+        if (shell.identity) kept.delete(identityKey(shell.identity));
+        const pending = [...kept.values()];
+        return {
+            killed: trees[i].killed || scopes.signalled[i],
+            confirmed: inTime && trees[i].complete && (!shell.scope || scopes.complete[i]),
+            ...(pending.length > 0 ? { pending } : {}),
+        };
+    });
 }
+
+const identityKey = (identity: ProcessIdentity) => `${identity.pid}:${identity.start}`;

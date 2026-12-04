@@ -130,7 +130,8 @@ test("#385 (review V-2): a kill is not confirmed when a process it had to check 
     // A child whose row cannot be read now: it may still run.
     const unread = cliLayout({ unknownReads: [210] });
     const bound = bindShellProcess(201, T, { host: unread });
-    assert.deepEqual(killListedShellsEach([{ pid: 201, ...bound }], { host: unread }), [{ killed: true, confirmed: false }]);
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...bound }], { host: unread }),
+        [{ killed: true, confirmed: false, pending: [{ pid: 210, start: T + 100 }] }], "the child is kept for the next kill");
     assert.ok(unread.kills.includes(201));
 
     // A shell whose start can no longer be read is not signalled, and its kill is not confirmed.
@@ -143,7 +144,8 @@ test("#385 (review V-2): a kill is not confirmed when a process it had to check 
     // A signal that fails (EPERM) leaves the process; the other targets are still killed.
     const denied = cliLayout({ killError: [[210, "EPERM"]] });
     const deniedBound = bindShellProcess(201, T, { host: denied });
-    assert.deepEqual(killListedShellsEach([{ pid: 201, identity: deniedBound.identity }], { host: denied }), [{ killed: true, confirmed: false }]);
+    assert.deepEqual(killListedShellsEach([{ pid: 201, identity: deniedBound.identity }], { host: denied }),
+        [{ killed: true, confirmed: false, pending: [{ pid: 210, start: T + 100 }] }]);
     assert.deepEqual(denied.kills, [201]);
     assert.equal(denied.table.has(210), true);
 
@@ -154,6 +156,37 @@ test("#385 (review V-2): a kill is not confirmed when a process it had to check 
     assert.deepEqual(killListedShellsEach([{ pid: 201, ...leaderBound }], { host: leader }), [{ killed: true, confirmed: false }]);
     assert.deepEqual(leader.kills, [201, 210], "the tree is killed by identity; the scope is left");
     assert.equal(leader.table.has(202), true);
+});
+
+test("#385 (PR review): a child the first kill could not signal is kept, and a later kill reaches it by its identity once its shell is gone", () => {
+    const host = cliLayout({ unknownReads: [210] });
+    // Bound without a scope, as a shell still in the CLI's session is: only the shell's tree reaches the child.
+    const { identity } = bindShellProcess(201, T, { host });
+    const [first] = killListedShellsEach([{ pid: 201, identity }], { host });
+    assert.deepEqual(first, { killed: true, confirmed: false, pending: [{ pid: 210, start: T + 100 }] });
+    assert.deepEqual(host.kills, [201]);
+    // The child is re-parented once its shell is gone.
+    host.table.get(210).ppid = 1;
+    assert.deepEqual(killListedShellsEach([{ pid: 201, identity }], { host }), [{ killed: false, confirmed: true }],
+        "from the shell alone, the next kill finds nothing to do");
+    const shell = { pid: 201, identity, pending: first.pending };
+    assert.deepEqual(killListedShellsEach([shell], { host }), [{ killed: false, confirmed: false, pending: first.pending }],
+        "a child still unreadable stays kept");
+    host.unknownReads.delete(210);
+    assert.deepEqual(killListedShellsEach([shell], { host }), [{ killed: true, confirmed: true }]);
+    assert.deepEqual(host.kills, [201, 210]);
+    assert.equal(host.table.has(210), false);
+
+    // A kept pid that now runs another process is spared, and the shell is confirmed.
+    const reused = cliLayout({ unknownReads: [210] });
+    const reusedBound = bindShellProcess(201, T, { host: reused });
+    const [kept] = killListedShellsEach([{ pid: 201, identity: reusedBound.identity }], { host: reused });
+    reused.remove(210);
+    reused.add({ pid: 210, ppid: 1, pgid: 210, sid: 210, start: T + 900 });
+    assert.deepEqual(killListedShellsEach([{ pid: 201, identity: reusedBound.identity, pending: kept.pending }], { host: reused }),
+        [{ killed: false, confirmed: true }]);
+    assert.deepEqual(reused.kills, [201]);
+    assert.equal(reused.table.has(210), true);
 });
 
 test("#385 (review V-2): a partial process table still binds and kills, but does not confirm; a hidden process is not found", () => {
@@ -261,7 +294,8 @@ test("#385 (review F-1 deadline): once a read takes the rest of the budget, no p
     const read = tree.read;
     tree.read = (pid) => { reads.push(pid); tree.setClock(2_000); return read(pid); };
     const snapshots = tree.snapshots;
-    assert.deepEqual(killListedShellsEach([{ pid: 201, ...bound }], { host: tree, deadline: 1_000 }), [{ killed: false, confirmed: false }]);
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...bound }], { host: tree, deadline: 1_000 }),
+        [{ killed: false, confirmed: false, pending: [{ pid: 210, start: T + 100 }] }], "the child the deadline left is kept");
     assert.deepEqual(reads, [201], "neither the child nor the scope's leader is read");
     assert.equal(tree.snapshots, snapshots + 1, "the scope kill reads no table");
     assert.deepEqual(tree.kills, []);
