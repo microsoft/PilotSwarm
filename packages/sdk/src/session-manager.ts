@@ -277,8 +277,8 @@ function lostRuntimeShellsLevel(shells: LostRuntimeShells): "info" | "warn" {
  * ManagedSession's shutdownKillCovers must match this function). A listed shell whose task (pid and start) the handle
  * keeps gains the processes below it that the handle kept since (ListedShell.pending), for example from an exit heard
  * during the stop, and, when the list could not bind it again, the process identity the handle verified earlier. Not
- * the earlier scope: its leader is read again before a signal, but a leader that is gone counts as the scope still
- * holding. Each kept process is read again by pid and exact start before it is signalled. Nothing is bound here.
+ * the earlier scope. Each kept process is read again by pid and exact start before it is signalled. Nothing is bound
+ * here.
  */
 function withKeptPending(listed: ReadonlyArray<ListedShell>, kept: ReadonlyArray<ListedShell>): ListedShell[] {
     const keptByTask = new Map(kept.map((shell) => [listedShellTask(shell), shell] as const));

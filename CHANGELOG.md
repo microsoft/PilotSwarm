@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### A shell kill no longer sweeps a session another program now leads
+
+A shell's tool processes are killed with the daemons left in its own process
+session or group (#385). When that session's leader had exited, its id could
+pass to a new session or group, and the kill then signalled that session's
+processes. Now a session or group whose leader is gone is swept only when the
+kill saw that leader, with its recorded start, before it signalled anything
+(#453). Otherwise its daemons are left, and the shell counts as not confirmed.
+This affects a daemon whose session leader an earlier kill ended. An id that
+passes to a new leader during one kill, whose new leader then exits before the
+sweep, is not covered.
+
 ### A killed Copilot runtime takes its tool shells with it
 
 When a Copilot runtime exits, for example after an out-of-memory kill, the

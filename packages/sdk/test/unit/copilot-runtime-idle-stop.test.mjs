@@ -1297,11 +1297,13 @@ test("#385 (review C12-2): an exit heard during a worker shutdown's stop on a pa
     }
 });
 
-test("#385 (PR review): an exit heard after a worker shutdown's kill is the handle's last kill, and signals what a partial table shows", async (t) => {
+test("#385 (PR review), #453: an exit heard after a worker shutdown's kill is the handle's last kill, and does not sweep a scope whose leader it did not see", async (t) => {
     const warn = t.mock.method(console, "warn", () => {});
     t.mock.method(console, "info", () => {});
     const s = await listedShellFixture(t);
-    // The shutdown's kill leaves the daemon in the shell's scope (review C7-1), and its stop returns before the exit.
+    // The shutdown's kill ends the shell, which leads its session, but leaves the daemon in it (review C7-1), and its
+    // stop returns before the exit. The exit does not find the leader, so its id may now lead another session (#453):
+    // the daemon stays, and the shell is unconfirmed.
     s.host.unknown.add(500);
     s.h.hooks.stop = () => {
         s.host.unknown.delete(500);
@@ -1313,11 +1315,12 @@ test("#385 (PR review): an exit heard after a worker shutdown's kill is the hand
     s.host.unknown.add(555);
     s.die();
     s.fire({ requested: true });
-    assert.deepEqual(s.host.kills.sort(), s.shellAndDaemon, "no kill follows, so the exit does not wait for a full table");
+    assert.deepEqual(s.host.kills, [500], "the exit signals nothing: the shell is gone, and its scope's leader was not seen");
+    assert.ok(s.host.table.has(600), "the daemon in a scope whose leader the exit did not see is left");
     const exits = warn.mock.calls.map((call) => String(call.arguments[0]))
         .filter((line) => line.includes(`session=${s.id} `) && line.includes("Copilot runtime stopped"));
     assert.equal(exits.length, 1);
-    assert.match(exits[0], /ended 1 of 1 listed background shell\(s\), 1 unconfirmed \(not retried\)$/);
+    assert.match(exits[0], /ended 0 of 1 listed background shell\(s\), 1 unconfirmed \(not retried\)$/);
 });
 
 test("#385 (review C5-1): a worker shutdown whose own list no longer has a shell does not bring back its kept scope", async (t) => {
