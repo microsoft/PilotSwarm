@@ -1157,7 +1157,11 @@ test("#385 (review C4-1, C6-1, C7-1): a child the exit's kill could not signal d
         }
         const list = s.managed.listBackgroundShells.bind(s.managed);
         let listedAtShutdown;
-        s.managed.listBackgroundShells = async (...args) => (listedAtShutdown = await list(...args));
+        let listDeadline;
+        s.managed.listBackgroundShells = async (...args) => {
+            listDeadline = args[1]?.deadline;
+            return (listedAtShutdown = await list(...args));
+        };
         // The shutdown lists the shells, then the stop ends the runtime. Its exit kills the shell but cannot read the
         // child, which is then re-parented, out of the shell's tree.
         let afterExit;
@@ -1173,8 +1177,11 @@ test("#385 (review C4-1, C6-1, C7-1): a child the exit's kill could not signal d
             return [];
         };
         const lists = s.lists();
+        const before = Date.now();
         await s.h.manager.shutdown();
         const label = `${atShutdown} at the shutdown's list`;
+        // #456: the list's own table read has the deadline the shutdown gives the list (5 s).
+        assert.ok(listDeadline >= before + 5_000 && listDeadline <= Date.now() + 5_000, `${label}: the list has the shutdown's deadline`);
         const expectedStart = { bound: startedAt - 100, unbound: undefined, rebound: startedAt - 50 }[atShutdown];
         assert.ok(listedAtShutdown?.some((shell) => shell.pid === 531), `${label}: the shell is listed`);
         assert.equal(listedAtShutdown.find((shell) => shell.pid === 531).identity?.start, expectedStart, label);
