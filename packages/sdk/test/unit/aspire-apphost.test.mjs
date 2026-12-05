@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { sourceStamp } from "./build.mjs";
+import { sourceStamp } from "../../../../tools/PilotSwarm.AppHost/build.mjs";
 import {
     DEFAULT_WORKSPACE_REPOS, NON_USER_AZURE_CREDENTIAL_SETTINGS, defaultMachineName, resolveEntraUser, resolveMode, resolveWorkspaces, validateParameters,
-} from "./database-mode.mjs";
+} from "../../../../tools/PilotSwarm.AppHost/database-mode.mjs";
 
 test("the mode defaults to local and never provisions a cloud database", () => {
     assert.deepEqual(resolveMode({}, {}), { kind: "local", database: "container" });

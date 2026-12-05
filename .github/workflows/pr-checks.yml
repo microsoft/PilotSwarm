@@ -93,7 +93,6 @@ jobs:
         run: cp .model_providers.example.json .model_providers.json
       - name: SDK API and unit tests
         run: |
-          npm run test:aspire-apphost
           npm run test:api --workspace=pilotswarm-sdk
           npm run test:unit --workspace=pilotswarm-sdk
       - name: Validation campaign unit tests
