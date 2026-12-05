@@ -8,11 +8,13 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import {
-    bindShellProcess, defaultProcessHost, killListedShells, killListedShellsEach, killProcessTree, killShellProcessScope,
-    killShellProcessScopes, processIds, processStartTimeMs, readProcess, shellProcessScope, taskProcessAlive,
+    AUXV_WORD_BYTES, auxvClockTicks, bindShellProcess, defaultProcessHost, killListedShells, killListedShellsEach, killProcessTree,
+    killShellProcessScope, killShellProcessScopes, linuxStartClock, processIds, processStartTimeMs, readProcess, shellProcessScope,
+    taskProcessAlive,
 } from "../../dist/process-tree.js";
 import { ManagedSession } from "../../dist/managed-session.js";
 import { cancelBackgroundTasksWithin } from "../../dist/session-manager.js";
@@ -540,6 +542,273 @@ test("a cancel bounded by its caller's wait kills an unanswered cancel inside th
     assert.equal(session.calls.length, callsAtDeadline, "nothing was listed or cancelled after the caller gave up");
 });
 
+test("#456: a teardown's cancel and a shutdown's list read the process table with their deadline, and none after it, also not once per shell", async () => {
+    // A table or pid read that runs records its deadline; once the deadline has passed it reads nothing, as on the real hosts.
+    const twoShells = () => {
+        const host = cliLayout();
+        host.add({ pid: 300, ppid: 100, pgid: 300, sid: 300, start: T - 5 });
+        host.add({ pid: 301, ppid: 300, pgid: 300, sid: 300, start: T - 4 });
+        const { snapshot, read } = host;
+        host.reads = [];
+        host.pidReads = [];
+        host.snapshot = (deadline = Infinity) => {
+            if (!(host.now() < deadline)) return undefined;
+            host.reads.push(deadline);
+            return snapshot();
+        };
+        host.read = (pid, deadline = Infinity) => {
+            if (!(host.now() < deadline)) return null;
+            host.pidReads.push(deadline);
+            return read(pid);
+        };
+        const session = fakeTaskSession(host, [
+            { id: "a1", type: "shell", pid: 201, startedAt: T },
+            { id: "a2", type: "shell", pid: 301, startedAt: T },
+        ]);
+        return { host, session };
+    };
+    // The CLI answers the task list just as the deadline passes.
+    const answerAt = ({ host, session }, deadline) => {
+        const list = session.copilotSession.rpc.tasks.list;
+        session.copilotSession.rpc.tasks.list = async () => {
+            await Promise.resolve();
+            host.setClock(deadline);
+            return list();
+        };
+    };
+    const listShells = (session, deadline) => ManagedSession.prototype.listBackgroundShells.call(session, [], { deadline });
+
+    const inTime = twoShells();
+    const listed = await listShells(inTime.session, 100);
+    assert.deepEqual(listed.map((shell) => shell.identity?.pid), [201, 301], "both shells are bound in time");
+    assert.deepEqual(inTime.host.reads, [100], "one read, with the deadline");
+    assert.equal(await cancelTasks(inTime.session, { deadline: 100, pauseMs: 0 }), 2);
+    assert.ok(inTime.host.reads.length > 1 && inTime.host.reads.every((deadline) => deadline === 100), "the cancel's reads have its deadline");
+    assert.ok(inTime.host.pidReads.length > 0 && inTime.host.pidReads.every((deadline) => deadline === 100), "so do its pid reads");
+
+    // Answered at the deadline, a shutdown's list throws, as at its caller's timer: the caller uses the shells listed earlier.
+    const late = twoShells();
+    answerAt(late, 100);
+    await assert.rejects(listShells(late.session, 100), /deadline/);
+    assert.deepEqual([late.host.reads, late.host.pidReads], [[], []]);
+    // A table read that starts in time but ends at the deadline with no table, or cut short, throws the same way (review COR-7, EDG-2r).
+    const timedOut = twoShells();
+    timedOut.host.snapshot = () => { timedOut.host.setClock(100); return undefined; };
+    await assert.rejects(listShells(timedOut.session, 100), /deadline/);
+    const cut = twoShells();
+    const cutRead = cut.host.snapshot;
+    cut.host.snapshot = (deadline) => {
+        const table = cutRead(deadline);
+        table.delete(301);
+        table.partial = true;
+        cut.host.setClock(100);
+        return table;
+    };
+    await assert.rejects(listShells(cut.session, 100), /deadline/);
+
+    const lateCancel = twoShells();
+    answerAt(lateCancel, 100);
+    await assert.rejects(cancelTasks(lateCancel.session, { deadline: 100, pauseMs: 0 }), /deadline/);
+    assert.deepEqual([lateCancel.host.reads, lateCancel.host.pidReads], [[], []], "no read once the deadline has passed");
+    assert.deepEqual(lateCancel.session.calls, ["list", "cancel:a1", "cancel:a2"], "each shell's cancel is still asked for");
+    assert.deepEqual(lateCancel.host.kills, []);
+
+    // With no table, a list with a deadline leaves its shells unbound; one without a deadline binds each shell, as before.
+    for (const deadline of [100, undefined]) {
+        const failed = twoShells();
+        const snapshot = failed.host.snapshot;
+        let first = true;
+        failed.host.snapshot = (...args) => (first ? (first = false, undefined) : snapshot(...args));
+        const shells = await listShells(failed.session, deadline);
+        assert.deepEqual(shells.map((shell) => shell.identity?.pid), deadline ? [undefined, undefined] : [201, 301]);
+    }
+});
+
+test("#456 (review COR-1): a task that now reports another pid, not bound again for want of a table, is not killed by its old binding", async () => {
+    const host = cliLayout();
+    host.add({ pid: 300, ppid: 100, pgid: 300, sid: 300, start: T - 5 });
+    host.add({ pid: 301, ppid: 300, pgid: 300, sid: 300, start: T - 4 });
+    const snapshot = host.snapshot;
+    let readable = true;
+    host.snapshot = (...args) => (readable ? snapshot(...args) : undefined);
+    const task = { id: "sh", type: "shell", pid: 201, startedAt: T };
+    let cancels = 0;
+    // The first cancel is refused; then the task reports pid 301 and the table cannot be read until the next cancel.
+    const session = fakeTaskSession(host, [task], async () => {
+        if (++cancels === 1) {
+            task.pid = 301;
+            readable = false;
+        } else readable = true;
+        return { cancelled: false };
+    });
+    await assert.rejects(cancelTasks(session, { rounds: 2, pauseMs: 0 }), /still active/);
+    assert.deepEqual(host.kills, [], "neither pid 201 nor its session was signalled");
+    assert.ok(host.table.has(201));
+});
+
+test("#456 (review COR-6): a cancel with no deadline still binds each shell by its own read when the shared table fails", async () => {
+    const host = cliLayout();
+    const snapshot = host.snapshot;
+    let first = true;
+    host.snapshot = (...args) => (first ? (first = false, undefined) : snapshot(...args));
+    // The CLI's cancel ends the shell only; the daemon 202 left in its session is reached through the shell's binding.
+    const session = fakeTaskSession(host, [{ id: "sh", type: "shell", pid: 201, startedAt: T }]);
+    assert.equal(await cancelTasks(session, { rounds: 3, pauseMs: 0 }), 1);
+    assert.equal(host.table.has(202), false, "the daemon in the shell's session was killed");
+});
+
+/** An auxiliary vector (/proc/self/auxv): pairs of native words, type then value. */
+const auxv = (pairs, { wordBytes = 8, littleEndian = true } = {}) => {
+    const bytes = Buffer.alloc(pairs.length * 2 * wordBytes);
+    pairs.flat().forEach((value, i) => {
+        const at = i * wordBytes;
+        if (wordBytes === 8) bytes[littleEndian ? "writeBigUInt64LE" : "writeBigUInt64BE"](BigInt(value), at);
+        else bytes[littleEndian ? "writeUInt32LE" : "writeUInt32BE"](value, at);
+    });
+    return bytes;
+};
+const AT_PAGESZ = 6, AT_CLKTCK = 17;
+
+/** The Linux start clock on files the test serves, the auxiliary vector in this host's layout; each read is recorded. */
+function fakeStartClock(now, { btime = 1_700_000_000, ticks = 250 } = {}) {
+    const reads = [];
+    const native = { wordBytes: AUXV_WORD_BYTES, littleEndian: os.endianness() === "LE" };
+    const files = { "/proc/stat": Buffer.from(`cpu  1 2 3\nbtime ${btime}\nprocesses 9\n`), "/proc/self/auxv": auxv([[AT_PAGESZ, 4096], [AT_CLKTCK, ticks], [0, 0]], native) };
+    const readFile = (path) => {
+        reads.push(path);
+        if (!(path in files)) throw Object.assign(new Error(path), { code: "ENOENT" });
+        return files[path];
+    };
+    return { clock: linuxStartClock(readFile, now), reads, files };
+}
+
+test("#456 review: the tick rate is read from the auxiliary vector, in its word size and byte order", () => {
+    assert.equal(auxvClockTicks(auxv([[AT_PAGESZ, 4096], [AT_CLKTCK, 100], [0, 0]]), 8, true), 100);
+    assert.equal(auxvClockTicks(auxv([[16, 0xbfebfbff], [AT_CLKTCK, 250], [0, 0]], { wordBytes: 4, littleEndian: false }), 4, false), 250);
+    assert.equal(auxvClockTicks(auxv([[AT_PAGESZ, 4096], [0, 0], [AT_CLKTCK, 100]]), 8, true), undefined, "nothing after AT_NULL");
+    assert.equal(auxvClockTicks(auxv([[AT_PAGESZ, 4096], [0, 0]]), 8, true), undefined);
+    assert.equal(auxvClockTicks(auxv([[AT_CLKTCK, 0], [0, 0]]), 8, true), undefined);
+    assert.equal(auxvClockTicks(auxv([[AT_PAGESZ, 4096], [AT_CLKTCK, 100]]).subarray(0, 24), 8, true), undefined, "a cut pair");
+});
+
+test("#456 review: the Linux start clock reads the boot time and tick rate once, and starts no read after the deadline", () => {
+    let now = 100;
+    const { clock, reads, files } = fakeStartClock(() => now);
+    // Cold at the deadline: nothing is read and the start is unknown.
+    assert.equal(clock.epochMs(500, 100), undefined);
+    clock.warm(100);
+    assert.deepEqual(reads, []);
+    // In time, each file is read once: 500 ticks at 250 Hz is 2 s after boot.
+    assert.equal(clock.epochMs(500, 101), 1_700_000_002_000);
+    assert.deepEqual(reads, ["/proc/stat", "/proc/self/auxv"]);
+    // Warm, it converts after the deadline too, and reads nothing more.
+    assert.equal(clock.epochMs(250, 0), 1_700_000_001_000);
+    assert.equal(clock.epochMs(Number.NaN), undefined);
+    assert.equal(reads.length, 2);
+
+    // The deadline passes during the boot-time read: the tick rate is not read until a later call in time.
+    const split = fakeStartClock(() => now);
+    split.files["/proc/stat"] = Object.assign(Buffer.from("btime 1700000000\n"), {
+        toString() { now = 200; return Buffer.prototype.toString.call(this); },
+    });
+    now = 100;
+    assert.equal(split.clock.epochMs(500, 200), undefined);
+    assert.deepEqual(split.reads, ["/proc/stat"]);
+    assert.equal(split.clock.epochMs(500, 300), 1_700_000_002_000);
+    assert.deepEqual(split.reads, ["/proc/stat", "/proc/self/auxv"], "the boot time is not read again");
+
+    // A boot time that cannot be read is read again next time; a tick rate that cannot be read is taken as 100.
+    const missing = fakeStartClock(() => 0);
+    delete missing.files["/proc/stat"];
+    delete missing.files["/proc/self/auxv"];
+    assert.equal(missing.clock.epochMs(500), undefined);
+    missing.files["/proc/stat"] = Buffer.from("btime 1700000000\n");
+    assert.equal(missing.clock.epochMs(500), 1_700_000_005_000);
+    assert.deepEqual(missing.reads, ["/proc/stat", "/proc/stat", "/proc/self/auxv"]);
+});
+
+test("#456 review: with a cold start clock, a pid read that ends at the deadline reads no clock file; the task counts and its shell is not bound", () => {
+    const host = cliLayout();
+    // The fake's starts are epoch ms: a 1000 Hz clock booted at 1 s gives them one second late, within the slack.
+    const { clock, reads } = fakeStartClock(host.now, { btime: 1, ticks: 1000 });
+    host.startEpochMs = (info, deadline) => clock.epochMs(info.start, deadline);
+    const read = host.read;
+    host.read = (pid, deadline) => {
+        const info = read(pid, deadline);
+        if (deadline !== undefined) host.setClock(deadline);
+        return info;
+    };
+    assert.equal(taskProcessAlive(201, T - 60_000, host, 100), true, "a start not read in time counts, as a pid not read does");
+    assert.deepEqual(reads, []);
+    const snapshot = host.snapshot();
+    assert.deepEqual(bindShellProcess(201, T, { host, snapshot, deadline: 100 }), {}, "not bound by a pid it could not check");
+    assert.equal(shellProcessScope(201, T, { host, snapshot, deadline: 100 }), undefined);
+    assert.deepEqual(reads, []);
+
+    // Read in time, the clock binds the shell, and once warm it answers after the deadline with no read.
+    assert.deepEqual(bindShellProcess(201, T, { host, snapshot, deadline: 101 }).identity, { pid: 201, start: T - 4 });
+    assert.equal(reads.length, 2);
+    assert.equal(taskProcessAlive(201, T - 60_000, host, 100), false, "the pid was reused");
+    assert.equal(reads.length, 2);
+});
+
+test("#456 review: this host's tick rate, read from /proc/self/auxv, is the one getconf gives", { skip: process.platform !== "linux" && "Linux only" }, (t) => {
+    let ticks;
+    try {
+        ticks = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).trim());
+    } catch (error) {
+        if (error?.code === "ENOENT") return t.skip("getconf is not installed");
+        throw error;
+    }
+    assert.equal(auxvClockTicks(fs.readFileSync("/proc/self/auxv")), ticks);
+});
+
+/** cliLayout behind a cold Linux start clock that records each warm; `reads` and `snapshots` end at their deadline. */
+function coldClockLayout({ reads = false, snapshots = false } = {}) {
+    const host = cliLayout();
+    // The fake's starts are epoch ms: a 1000 Hz clock booted at 1 s gives them one second late, within the slack.
+    const { clock, reads: clockReads } = fakeStartClock(host.now, { btime: 1, ticks: 1000 });
+    host.startEpochMs = (info, deadline) => clock.epochMs(info.start, deadline);
+    host.warms = [];
+    host.warmStartClock = (deadline) => { host.warms.push(deadline); clock.warm(deadline); };
+    const { read, snapshot } = host;
+    const atDeadline = (deadline) => { if (deadline !== undefined) host.setClock(deadline); };
+    if (reads) host.read = (pid, deadline) => { const info = read(pid, deadline); atDeadline(deadline); return info; };
+    if (snapshots) host.snapshot = (deadline) => { const table = snapshot(deadline); atDeadline(deadline); return table; };
+    return { host, clockReads };
+}
+
+test("#456 review (COR-B1): code that converts starts warms the clock before its read, so a read that ends at the deadline converts", async () => {
+    const alive = coldClockLayout({ reads: true });
+    assert.equal(taskProcessAlive(201, T - 60_000, alive.host, 100), false, "the pid was reused");
+    assert.deepEqual([alive.host.warms, alive.clockReads.length], [[100], 2]);
+
+    const bound = coldClockLayout({ snapshots: true });
+    assert.deepEqual(bindShellProcess(201, T, { host: bound.host, deadline: 100 }).identity, { pid: 201, start: T - 4 });
+    assert.ok(shellProcessScope(201, T, { host: coldClockLayout({ snapshots: true }).host, deadline: 100 }), "the scope too");
+
+    // A shutdown's list: the check that each shell still runs warms the clock, so a table read that ends at the deadline binds.
+    const listed = coldClockLayout({ snapshots: true });
+    const session = fakeTaskSession(listed.host, [{ id: "a1", type: "shell", pid: 201, startedAt: T }]);
+    const [shell] = await ManagedSession.prototype.listBackgroundShells.call(session, [], { deadline: 100 });
+    assert.deepEqual(shell.identity, { pid: 201, start: T - 4 });
+    assert.ok(shell.scope);
+});
+
+test("#456 review (COR-B1): a kill compares raw starts and never reads the start clock", () => {
+    const { identity, scope } = bindShellProcess(201, T, { host: cliLayout() });
+    const kill = (run) => {
+        const { host, clockReads } = coldClockLayout();
+        const result = run(host);
+        assert.deepEqual([host.warms, clockReads], [[], []]);
+        assert.ok(host.kills.length > 0);
+        return result;
+    };
+    assert.equal(kill((host) => killProcessTree(201, { identity, host, deadline: 1_000 })), true);
+    assert.deepEqual(kill((host) => killShellProcessScopes([scope], { host, deadline: 1_000 })), [true]);
+    assert.deepEqual(kill((host) => killListedShellsEach([{ pid: 201, identity, scope }], { host, deadline: 1_000 })), [{ killed: true, confirmed: true }]);
+});
+
 test("one process-table read per pass serves every shell, however many a session has (review 377 SF-5)", async () => {
     const reads = async (count) => {
         const host = cliLayout();
@@ -664,6 +933,35 @@ test("#385 (PR review): the Linux host starts no /proc read after the deadline; 
     assert.deepEqual([...whole.keys()], [4001, 4002, 4003]);
     assert.equal(whole.partial, undefined, "without a deadline the whole table is read");
     assert.equal(host.read(4001, clock + 1)?.start, 12345);
+});
+
+test("#456 review (EDG-6): the Linux host reads no clock file for a table or pid read, and reads the clock only in time", { skip: linuxOnly }, async (t) => {
+    // A module instance of its own, so its start clock is cold.
+    const fresh = await import("../../dist/process-tree.js?cold-start-clock");
+    const host = fresh.defaultProcessHost();
+    assert.equal(host.freshReads, true, "the /proc host");
+    const clockFiles = [];
+    const readFileSync = fs.readFileSync;
+    t.mock.method(fs, "readFileSync", (path, ...rest) => {
+        if (["/proc/stat", "/proc/self/auxv"].includes(String(path))) clockFiles.push(String(path));
+        return readFileSync.call(fs, path, ...rest);
+    });
+    const future = Date.now() + 60_000;
+    const self = host.read(process.pid, future);
+    assert.ok(self && Number.isFinite(self.start));
+    assert.ok(host.snapshot(future)?.has(process.pid));
+    assert.deepEqual(clockFiles, [], "a kill's reads compare raw starts");
+
+    const past = Date.now() - 1;
+    host.warmStartClock(past);
+    assert.equal(host.startEpochMs(self, past), undefined, "cold, past the deadline: unknown");
+    assert.deepEqual(clockFiles, [], "no clock read starts after the deadline");
+
+    const started = host.startEpochMs(self);
+    assert.ok(Math.abs(started - (Date.now() - process.uptime() * 1000)) < 5_000, `${started} is when this process started`);
+    assert.deepEqual(clockFiles, ["/proc/stat", "/proc/self/auxv"]);
+    assert.equal(host.startEpochMs(self, past), started, "warm, it converts past the deadline with no read");
+    assert.equal(clockFiles.length, 2);
 });
 
 test("a process's start time is read from the host, to within a couple of seconds", { skip: process.platform === "win32" && "process start times use Linux /proc" }, async (t) => {

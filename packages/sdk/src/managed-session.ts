@@ -637,10 +637,10 @@ function acknowledgeTurnBoundary(action: string): string {
  * The busy check and the release use this one test, so a finished shell
  * neither blocks a workspace change nor gets another process killed.
  */
-function backgroundTaskRuns(task: { type?: string; status?: string; pid?: unknown; startedAt?: unknown }, host?: ProcessHost): boolean {
+function backgroundTaskRuns(task: { type?: string; status?: string; pid?: unknown; startedAt?: unknown }, host?: ProcessHost, deadline?: number): boolean {
     if (task.type !== "shell" && task.type !== "agent") return false;
     if (task.status !== "running" && task.status !== "idle") return false;
-    if (task.type === "shell" && typeof task.pid === "number") return taskProcessAlive(task.pid, task.startedAt, host);
+    if (task.type === "shell" && typeof task.pid === "number") return taskProcessAlive(task.pid, task.startedAt, host, deadline);
     return true;
 }
 
@@ -5709,7 +5709,7 @@ export class ManagedSession {
                 : typeof task.startedAt === "number" ? task.startedAt : Number.NaN;
             return Number.isFinite(at) && windows.some(window => at >= window.since && at <= window.until);
         };
-        const active = (task: { id?: unknown; type?: string; status?: string; pid?: unknown; startedAt?: unknown }) => backgroundTaskRuns(task, host)
+        const active = (task: { id?: unknown; type?: string; status?: string; pid?: unknown; startedAt?: unknown }) => backgroundTaskRuns(task, host, deadline)
             && (select ? select({ id: String(task.id), startedAt: task.startedAt }) : startedInScope(task));
         const host = this.processHost ?? defaultProcessHost();
         const left = () => Math.max(0, deadline - host.now());
@@ -5760,11 +5760,15 @@ export class ManagedSession {
                 const pid = (task as { pid?: unknown }).pid;
                 return task.type === "shell" && typeof pid === "number" && bindings.get(String(task.id))?.pid !== pid;
             });
-            const snapshot = unbound.length > 0 ? host.snapshot() : undefined;
-            for (const task of unbound) {
+            // Issue 456: no table read starts after the deadline. With a deadline, a shell is bound only from a table
+            // read in time: bindShellProcess given none would read the whole table again, for each shell.
+            const snapshot = unbound.length > 0 && left() > 0 ? host.snapshot(deadline) : undefined;
+            if (snapshot || !Number.isFinite(deadline)) for (const task of unbound) {
                 const pid = (task as { pid?: unknown }).pid as number;
-                bindings.set(String(task.id), { pid, ...bindShellProcess(pid, task.startedAt, { host, snapshot }) });
+                bindings.set(String(task.id), { pid, ...bindShellProcess(pid, task.startedAt, { host, snapshot, deadline }) });
             }
+            // A binding left from the pid the task reported before is not this shell's; a later round binds it.
+            else for (const task of unbound) bindings.delete(String(task.id));
             const confirmed = tasks.map(() => false);
             const answers = tasks.map((task, i) => (async () => {
                 confirmed[i] = (await this.copilotSession.rpc.tasks.cancel({ id: task.id }))?.cancelled === true;
@@ -5803,25 +5807,34 @@ export class ManagedSession {
      * with killListedShells: a tool shell runs in its own session and outlives its runtime (#331). A shell in `known`
      * (same pid and start) keeps its binding, so the process table is read only for new shells (#385), and for a known
      * shell bound without its scope, which is tried again a few times while the runtime runs (review C-1). A list
-     * answered after the runtime exited throws: nothing is bound then (review T3a).
+     * answered after the runtime exited throws: nothing is bound then (review T3a). With a `deadline` (host.now() ms),
+     * no process read starts after it: a list whose table is not read in full by then throws, as at its caller's timer,
+     * and a new shell is listed unbound when the table read fails before it (#456).
      */
-    async listBackgroundShells(known: ReadonlyArray<ListedShell> = []): Promise<ListedShell[]> {
+    async listBackgroundShells(known: ReadonlyArray<ListedShell> = [], opts: { deadline?: number } = {}): Promise<ListedShell[]> {
         const host = this.processHost ?? defaultProcessHost();
+        const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
         const listed = await this.copilotSession.rpc.tasks.list();
         if (this.runtimeLost) throw new Error("the Copilot runtime exited while its shells were listed");
         const tasks = (listed.tasks ?? []).filter((task) =>
-            task.type === "shell" && typeof (task as { pid?: unknown }).pid === "number" && backgroundTaskRuns(task, host));
+            task.type === "shell" && typeof (task as { pid?: unknown }).pid === "number" && backgroundTaskRuns(task, host, opts.deadline));
         if (tasks.length === 0) return [];
         const pidOf = (task: object) => (task as { pid?: unknown }).pid as number;
         const earlier = (task: { startedAt?: unknown }) =>
             known.find((shell) => shell.identity && shell.pid === pidOf(task) && shell.startedAt === task.startedAt);
         const rescope = (shell: ListedShell) => !shell.scope && (shell.scopeTries ?? 0) < SCOPE_REBIND_TRIES;
-        const snapshot = tasks.some((task) => { const shell = earlier(task); return !shell || rescope(shell); }) ? host.snapshot() : undefined;
+        const needsTable = tasks.some((task) => { const shell = earlier(task); return !shell || rescope(shell); });
+        const snapshot = needsTable && host.now() < deadline ? host.snapshot(deadline) : undefined;
+        // A table not read in full by the deadline throws, as at the caller's timer: its caller uses the shells listed
+        // earlier. On Linux a read cut at the deadline returns the rows it read, marked partial.
+        if (needsTable && (!snapshot || snapshot.partial) && !(host.now() < deadline)) throw new Error("the shell list passed its deadline");
         return tasks.map((task) => {
             const pid = pidOf(task);
             const shell = earlier(task);
             if (!shell) {
-                const bound = bindShellProcess(pid, task.startedAt, { host, snapshot });
+                // #456: given no table, bindShellProcess reads the whole table again, for each shell; not with a deadline.
+                if (!snapshot && Number.isFinite(deadline)) return { pid, startedAt: task.startedAt };
+                const bound = bindShellProcess(pid, task.startedAt, { host, snapshot, deadline });
                 return { pid, startedAt: task.startedAt, identity: bound.identity, scope: bound.scope };
             }
             if (!rescope(shell)) return shell;
@@ -5830,7 +5843,7 @@ export class ManagedSession {
             // Only while the pid still runs the process bound first.
             const info = snapshot.get(pid);
             const scope = info && !info.zombie && info.start === shell.identity!.start
-                ? shellProcessScope(pid, task.startedAt, { host, snapshot }) : undefined;
+                ? shellProcessScope(pid, task.startedAt, { host, snapshot, deadline }) : undefined;
             return { ...shell, scope, scopeTries: (shell.scopeTries ?? 0) + 1 };
         });
     }
