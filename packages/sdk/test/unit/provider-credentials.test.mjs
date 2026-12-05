@@ -153,6 +153,38 @@ test("a stored env pointer is inert unless the config file wrote it", () => {
     }
 });
 
+test("with the signed-in-user setting, only the config file's own GitHub provider runs without a token", () => {
+    const githubFile = { providers: [{ id: "github-copilot", type: "github", githubToken: "env:PB_TEST_GHCP", models: ["claude-opus-5"] }] };
+    const types = new ModelProviderRegistry(githubFile, { keepUncredentialed: true });
+    const fromFile = { kind: "githubToken", ref: "env:PB_TEST_GHCP", source: CONFIG_ORIGIN };
+    const shared = (name, secretRef) => ({ name, typeId: "github-copilot", class: "shared", ownerUserId: null, baseUrl: null, secretRef });
+    assert.equal(bootstrapSeedFromConfig(githubFile).instances.length, 0, "off by default");
+
+    process.env.PILOTSWARM_COPILOT_SIGNED_IN_USER = "true";
+    try {
+        assert.deepEqual(bootstrapSeedFromConfig(githubFile).instances.map((i) => i.secretRef), [fromFile]);
+        const reg = buildRuntimeRegistry(types, [
+            shared("github-copilot", fromFile),
+            shared("api-made", { kind: "githubToken" }),
+            personal("bob-ghcp", "github-copilot", { kind: "githubToken", ref: "env:PB_TEST_GHCP", source: CONFIG_ORIGIN }),
+        ]);
+        const resolved = reg.resolve("github-copilot:claude-opus-5");
+        assert.equal(resolved.signedInUser, true);
+        assert.equal(resolved.githubToken, undefined);
+        assert.equal(reg.resolve("api-made:claude-opus-5"), undefined);
+        assert.equal(reg.resolve("bob-ghcp:claude-opus-5"), undefined);
+
+        process.env.PB_TEST_GHCP = "FILE-TOKEN";
+        const withToken = buildRuntimeRegistry(types, [shared("github-copilot", fromFile)]).resolve("github-copilot:claude-opus-5");
+        assert.equal(withToken.githubToken, "FILE-TOKEN", "a token still wins");
+        assert.equal(withToken.signedInUser, undefined);
+    } finally {
+        delete process.env.PILOTSWARM_COPILOT_SIGNED_IN_USER;
+        delete process.env.PB_TEST_GHCP;
+    }
+    assert.equal(buildRuntimeRegistry(types, [shared("github-copilot", fromFile)]).resolve("github-copilot:claude-opus-5"), undefined);
+});
+
 test("a provider whose type left the config file is dropped rather than guessed at", () => {
     const reg = buildRuntimeRegistry(TYPES, [
         personal("orphan", "a-type-that-was-removed", { kind: "apiKey", value: "sk" }),

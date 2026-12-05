@@ -1168,7 +1168,7 @@ async function assertTargetOrchestrationSupported(
 // The orchestration's view of a specific ManagedSession.
 // Each method maps 1:1 to an activity dispatched to the session's worker node.
 
-import { isReasoningEffort, type ContextTier, type ReasoningEffort } from "./model-providers.js";
+import { copilotSignedInUserEnabled, isReasoningEffort, type ContextTier, type ReasoningEffort } from "./model-providers.js";
 
 const DISTILLER_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const DISTILLER_TIERS = new Set(["default", "long_context"]);
@@ -6867,8 +6867,10 @@ export function registerActivities(
                 if (defaultProvider) {
                     sessionOpts.model = defaultProvider.modelName;
                     sessionOpts.provider = defaultProvider.sdkProvider;
-                } else if (githubToken) {
-                    sessionOpts.model = "gpt-4o-mini";
+                } else if (githubToken || copilotSignedInUserEnabled()) {
+                    // The deployment's default GitHub Copilot model, which the
+                    // account is known to serve; a fixed name may not be enabled.
+                    sessionOpts.model = sessionManager.resolveModelSessionOptions()?.model ?? "gpt-4o-mini";
                 } else {
                     activityCtx.traceInfo("[summarizeSession] no provider and no GitHub token — skipping");
                     return "";

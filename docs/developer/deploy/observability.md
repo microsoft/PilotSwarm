@@ -51,6 +51,8 @@ in the default metrics-only mode.
 
 ## Metrics catalog
 
+For the local Aspire dashboard, see [Verify logs, metrics and traces](../../quickstart/local.md#verify-logs-metrics-and-traces).
+
 Metric labels are closed sets, not user or agent input. Resource attributes
 are operator-controlled and can still disclose sensitive data; inspect them
 before deployment.
