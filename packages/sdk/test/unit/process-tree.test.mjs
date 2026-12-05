@@ -8,11 +8,13 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import {
-    auxvClockTicks, bindShellProcess, defaultProcessHost, killListedShells, killListedShellsEach, killProcessTree, killShellProcessScope,
-    killShellProcessScopes, linuxStartClock, processIds, processStartTimeMs, readProcess, shellProcessScope, taskProcessAlive,
+    AUXV_WORD_BYTES, auxvClockTicks, bindShellProcess, defaultProcessHost, killListedShells, killListedShellsEach, killProcessTree,
+    killShellProcessScope, killShellProcessScopes, linuxStartClock, processIds, processStartTimeMs, readProcess, shellProcessScope,
+    taskProcessAlive,
 } from "../../dist/process-tree.js";
 import { ManagedSession } from "../../dist/managed-session.js";
 import { cancelBackgroundTasksWithin } from "../../dist/session-manager.js";
@@ -667,10 +669,11 @@ const auxv = (pairs, { wordBytes = 8, littleEndian = true } = {}) => {
 };
 const AT_PAGESZ = 6, AT_CLKTCK = 17;
 
-/** The Linux start clock on files the test serves; each read is recorded. */
+/** The Linux start clock on files the test serves, the auxiliary vector in this host's layout; each read is recorded. */
 function fakeStartClock(now, { btime = 1_700_000_000, ticks = 250 } = {}) {
     const reads = [];
-    const files = { "/proc/stat": Buffer.from(`cpu  1 2 3\nbtime ${btime}\nprocesses 9\n`), "/proc/self/auxv": auxv([[AT_PAGESZ, 4096], [AT_CLKTCK, ticks], [0, 0]]) };
+    const native = { wordBytes: AUXV_WORD_BYTES, littleEndian: os.endianness() === "LE" };
+    const files = { "/proc/stat": Buffer.from(`cpu  1 2 3\nbtime ${btime}\nprocesses 9\n`), "/proc/self/auxv": auxv([[AT_PAGESZ, 4096], [AT_CLKTCK, ticks], [0, 0]], native) };
     const readFile = (path) => {
         reads.push(path);
         if (!(path in files)) throw Object.assign(new Error(path), { code: "ENOENT" });
@@ -749,9 +752,61 @@ test("#456 review: with a cold start clock, a pid read that ends at the deadline
     assert.equal(reads.length, 2);
 });
 
-test("#456 review: this host's tick rate, read from /proc/self/auxv, is the one getconf gives", { skip: process.platform !== "linux" && "Linux only" }, async () => {
-    const { execFileSync } = await import("node:child_process");
-    assert.equal(auxvClockTicks(fs.readFileSync("/proc/self/auxv")), Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).trim()));
+test("#456 review: this host's tick rate, read from /proc/self/auxv, is the one getconf gives", { skip: process.platform !== "linux" && "Linux only" }, (t) => {
+    let ticks;
+    try {
+        ticks = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).trim());
+    } catch (error) {
+        if (error?.code === "ENOENT") return t.skip("getconf is not installed");
+        throw error;
+    }
+    assert.equal(auxvClockTicks(fs.readFileSync("/proc/self/auxv")), ticks);
+});
+
+/** cliLayout behind a cold Linux start clock that records each warm; `reads` and `snapshots` end at their deadline. */
+function coldClockLayout({ reads = false, snapshots = false } = {}) {
+    const host = cliLayout();
+    // The fake's starts are epoch ms: a 1000 Hz clock booted at 1 s gives them one second late, within the slack.
+    const { clock, reads: clockReads } = fakeStartClock(host.now, { btime: 1, ticks: 1000 });
+    host.startEpochMs = (info, deadline) => clock.epochMs(info.start, deadline);
+    host.warms = [];
+    host.warmStartClock = (deadline) => { host.warms.push(deadline); clock.warm(deadline); };
+    const { read, snapshot } = host;
+    const atDeadline = (deadline) => { if (deadline !== undefined) host.setClock(deadline); };
+    if (reads) host.read = (pid, deadline) => { const info = read(pid, deadline); atDeadline(deadline); return info; };
+    if (snapshots) host.snapshot = (deadline) => { const table = snapshot(deadline); atDeadline(deadline); return table; };
+    return { host, clockReads };
+}
+
+test("#456 review (COR-B1): code that converts starts warms the clock before its read, so a read that ends at the deadline converts", async () => {
+    const alive = coldClockLayout({ reads: true });
+    assert.equal(taskProcessAlive(201, T - 60_000, alive.host, 100), false, "the pid was reused");
+    assert.deepEqual([alive.host.warms, alive.clockReads.length], [[100], 2]);
+
+    const bound = coldClockLayout({ snapshots: true });
+    assert.deepEqual(bindShellProcess(201, T, { host: bound.host, deadline: 100 }).identity, { pid: 201, start: T - 4 });
+    assert.ok(shellProcessScope(201, T, { host: coldClockLayout({ snapshots: true }).host, deadline: 100 }), "the scope too");
+
+    // A shutdown's list: the check that each shell still runs warms the clock, so a table read that ends at the deadline binds.
+    const listed = coldClockLayout({ snapshots: true });
+    const session = fakeTaskSession(listed.host, [{ id: "a1", type: "shell", pid: 201, startedAt: T }]);
+    const [shell] = await ManagedSession.prototype.listBackgroundShells.call(session, [], { deadline: 100 });
+    assert.deepEqual(shell.identity, { pid: 201, start: T - 4 });
+    assert.ok(shell.scope);
+});
+
+test("#456 review (COR-B1): a kill compares raw starts and never reads the start clock", () => {
+    const { identity, scope } = bindShellProcess(201, T, { host: cliLayout() });
+    const kill = (run) => {
+        const { host, clockReads } = coldClockLayout();
+        const result = run(host);
+        assert.deepEqual([host.warms, clockReads], [[], []]);
+        assert.ok(host.kills.length > 0);
+        return result;
+    };
+    assert.equal(kill((host) => killProcessTree(201, { identity, host, deadline: 1_000 })), true);
+    assert.deepEqual(kill((host) => killShellProcessScopes([scope], { host, deadline: 1_000 })), [true]);
+    assert.deepEqual(kill((host) => killListedShellsEach([{ pid: 201, identity, scope }], { host, deadline: 1_000 })), [{ killed: true, confirmed: true }]);
 });
 
 test("one process-table read per pass serves every shell, however many a session has (review 377 SF-5)", async () => {
@@ -878,6 +933,35 @@ test("#385 (PR review): the Linux host starts no /proc read after the deadline; 
     assert.deepEqual([...whole.keys()], [4001, 4002, 4003]);
     assert.equal(whole.partial, undefined, "without a deadline the whole table is read");
     assert.equal(host.read(4001, clock + 1)?.start, 12345);
+});
+
+test("#456 review (EDG-6): the Linux host reads no clock file for a table or pid read, and reads the clock only in time", { skip: linuxOnly }, async (t) => {
+    // A module instance of its own, so its start clock is cold.
+    const fresh = await import("../../dist/process-tree.js?cold-start-clock");
+    const host = fresh.defaultProcessHost();
+    assert.equal(host.freshReads, true, "the /proc host");
+    const clockFiles = [];
+    const readFileSync = fs.readFileSync;
+    t.mock.method(fs, "readFileSync", (path, ...rest) => {
+        if (["/proc/stat", "/proc/self/auxv"].includes(String(path))) clockFiles.push(String(path));
+        return readFileSync.call(fs, path, ...rest);
+    });
+    const future = Date.now() + 60_000;
+    const self = host.read(process.pid, future);
+    assert.ok(self && Number.isFinite(self.start));
+    assert.ok(host.snapshot(future)?.has(process.pid));
+    assert.deepEqual(clockFiles, [], "a kill's reads compare raw starts");
+
+    const past = Date.now() - 1;
+    host.warmStartClock(past);
+    assert.equal(host.startEpochMs(self, past), undefined, "cold, past the deadline: unknown");
+    assert.deepEqual(clockFiles, [], "no clock read starts after the deadline");
+
+    const started = host.startEpochMs(self);
+    assert.ok(Math.abs(started - (Date.now() - process.uptime() * 1000)) < 5_000, `${started} is when this process started`);
+    assert.deepEqual(clockFiles, ["/proc/stat", "/proc/self/auxv"]);
+    assert.equal(host.startEpochMs(self, past), started, "warm, it converts past the deadline with no read");
+    assert.equal(clockFiles.length, 2);
 });
 
 test("a process's start time is read from the host, to within a couple of seconds", { skip: process.platform === "win32" && "process start times use Linux /proc" }, async (t) => {

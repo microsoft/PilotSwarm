@@ -114,14 +114,21 @@ export interface ProcessHost {
      * `deadline`: on Linux the boot time and tick rate are read once, so a conversion needing them then gives undefined.
      */
     startEpochMs(info: ProcessInfo, deadline?: number): number | undefined;
+    /**
+     * Reads what startEpochMs needs and has not read yet, unless `deadline` has passed. Code that converts starts
+     * (taskProcessAlive, the shell binders) calls it before its read, so a read that ends at the deadline still
+     * converts; a teardown or shutdown checks that each shell runs before it reads a table to bind them. A kill
+     * compares raw starts and never calls it (#456 review). Hosts that need no reads leave it out.
+     */
+    warmStartClock?(deadline?: number): void;
     kill(target: number, signal: NodeJS.Signals | 0): void;
     now(): number;
 }
 
 /** AT_CLKTCK in the ELF auxiliary vector: the clock tick rate, which sysconf(_SC_CLK_TCK) gives. */
 const AT_CLKTCK = 17;
-/** The auxiliary vector holds pairs of native words; these architectures' are 32-bit. */
-const AUXV_WORD_BYTES: 4 | 8 = ["arm", "ia32", "mips", "mipsel", "ppc", "s390"].includes(process.arch) ? 4 : 8;
+/** @internal The auxiliary vector holds pairs of native words; these architectures' are 32-bit. */
+export const AUXV_WORD_BYTES: 4 | 8 = ["arm", "ia32", "mips", "mipsel", "ppc", "s390"].includes(process.arch) ? 4 : 8;
 
 /** @internal The clock ticks per second in an auxiliary vector (/proc/self/auxv), or undefined when it has none. */
 export function auxvClockTicks(auxv: Uint8Array, wordBytes: 4 | 8 = AUXV_WORD_BYTES, littleEndian = os.endianness() === "LE"): number | undefined {
@@ -144,7 +151,7 @@ export function auxvClockTicks(auxv: Uint8Array, wordBytes: 4 | 8 = AUXV_WORD_BY
  * (#456 review): a conversion that needs one then gives undefined. A boot time that cannot be read is read again next
  * time; a tick rate that cannot be read is taken as 100.
  */
-export function linuxStartClock(readFile: (path: string) => Buffer = (path) => fs.readFileSync(path), now: () => number = Date.now) {
+export function linuxStartClock(readFile: (path: string) => Buffer = (path) => fs.readFileSync(path), now: () => number = () => Date.now()) {
     let bootSeconds: number | undefined;
     let ticksPerSecond: number | undefined;
     const ready = (deadline: number): boolean => {
@@ -238,8 +245,6 @@ const linuxHost: ProcessHost = {
     get selfPid() { return process.pid; },
     freshReads: true,
     snapshot(deadline = Number.POSITIVE_INFINITY) {
-        // #456 review: the start clock is read before a table read in time, so the starts the table lists convert.
-        linuxClock.warm(deadline);
         if (!(Date.now() < deadline)) return undefined;
         let entries: string[];
         try {
@@ -262,11 +267,11 @@ const linuxHost: ProcessHost = {
         return table;
     },
     read(pid, deadline = Number.POSITIVE_INFINITY) {
-        linuxClock.warm(deadline);
         return Date.now() < deadline ? readLinuxProcess(pid) : null;
     },
     exists: processAlive,
     startEpochMs: (info, deadline) => linuxClock.epochMs(info.start, deadline),
+    warmStartClock: (deadline) => linuxClock.warm(deadline),
     kill: signalOf,
     now: () => Date.now(),
 };
@@ -310,10 +315,12 @@ const windowsHost: ProcessHost = {
     now: () => Date.now(),
 };
 
-/** The real process table of this host: /proc on Linux, `ps` on other POSIX hosts, none on Windows. */
+let posixHost: ProcessHost | undefined;
+
+/** The real process table of this host: /proc on Linux, `ps` on other POSIX hosts, none on Windows. Chosen once. */
 export function defaultProcessHost(): ProcessHost {
     if (process.platform === "win32") return windowsHost;
-    return fs.existsSync("/proc/self/stat") ? linuxHost : psHost;
+    return posixHost ??= fs.existsSync("/proc/self/stat") ? linuxHost : psHost;
 }
 
 /** One process as the host lists it now, or undefined when it is gone or the host cannot tell (always on Windows). */
@@ -369,6 +376,7 @@ export function taskProcessAlive(pid: unknown, startedAt?: unknown, host: Proces
     if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 1 || pid === host.selfPid) return false;
     if (!host.exists(pid)) return false;
     const taskStart = taskStartMs(startedAt);
+    if (Number.isFinite(taskStart)) host.warmStartClock?.(deadline);
     // /proc reads are cheap; `ps` runs only when a start time is to be compared.
     const info = host.freshReads || Number.isFinite(taskStart) ? host.read(pid, deadline) : undefined;
     if (info?.zombie) return false;
@@ -535,6 +543,7 @@ export interface ShellProcessScope {
 export function shellProcessScope(pid: unknown, startedAt?: unknown, opts: { host?: ProcessHost; snapshot?: ProcessSnapshot; deadline?: number } = {}): ShellProcessScope | undefined {
     const host = opts.host ?? defaultProcessHost();
     if (!signallable(host, pid)) return undefined;
+    if (Number.isFinite(taskStartMs(startedAt))) host.warmStartClock?.(opts.deadline);
     const snapshot = opts.snapshot ?? host.snapshot(opts.deadline);
     const shell = snapshot?.get(pid);
     if (!snapshot || !shell || shell.zombie || !startedByTask(host, shell, startedAt, opts.deadline)) return undefined;
@@ -567,6 +576,7 @@ export function shellProcessScope(pid: unknown, startedAt?: unknown, opts: { hos
 export function bindShellProcess(pid: unknown, startedAt: unknown, opts: { host?: ProcessHost; snapshot?: ProcessSnapshot; deadline?: number } = {}): { identity?: ProcessIdentity; scope?: ShellProcessScope } {
     const host = opts.host ?? defaultProcessHost();
     if (!signallable(host, pid)) return {};
+    if (Number.isFinite(taskStartMs(startedAt))) host.warmStartClock?.(opts.deadline);
     const snapshot = opts.snapshot ?? host.snapshot(opts.deadline);
     const info = snapshot?.get(pid);
     if (!info || info.zombie || !Number.isFinite(info.start) || !startedByTask(host, info, startedAt, opts.deadline)) return {};

@@ -535,8 +535,9 @@ loses its old binding until one is read. A shutdown list whose table is not
 read in full by its deadline uses the shells listed earlier. On Linux, a
 start becomes a time with the boot time (`/proc/stat`) and the clock tick
 rate (`/proc/self/auxv`). Both are read once, before the first table or
-process read made in time, and never after a deadline; a start that cannot
-be converted in time leaves its shell unbound, and its task counts as
+process read in time whose starts are converted, and never after a deadline;
+a kill compares raw starts and never reads them. A start that cannot be
+converted in time leaves its shell unbound, and its task counts as
 running. A
 teardown's kill has the teardown's deadline, shared with its cancel, and a
 kill at the handle's close has its caller's deadline when there is one; the
