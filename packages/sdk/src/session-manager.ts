@@ -4328,7 +4328,8 @@ export class SessionManager {
         // Issue 385: no CLI is left to ask; its exit usually ended these already.
         if (managed.runtimeLost) return listedEarlier();
         try {
-            return await withWorkspaceDeadline(managed.listBackgroundShells(), "task list", deadlineMs);
+            // Issue 456: the timer cannot stop the list's synchronous table read; the list itself starts none after it.
+            return await withWorkspaceDeadline(managed.listBackgroundShells([], { deadline: Date.now() + deadlineMs }), "task list", deadlineMs);
         } catch (error: unknown) {
             // Issue 385 (review SF-1): fall back to the shells it last listed while it ran.
             const listed = listedEarlier();
