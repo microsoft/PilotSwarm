@@ -3408,6 +3408,7 @@ const LIVE_ACTIVITY_SKIP = new Set([
     "assistant.streaming_progress",
     "session.turn_completed",
     "tool.execution_partial_result",
+    "tool.shell_output",
     "tool.execution_progress",
 ]);
 

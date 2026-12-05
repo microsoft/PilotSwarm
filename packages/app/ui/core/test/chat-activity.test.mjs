@@ -87,3 +87,16 @@ test('identical acknowledgements from different agents remain separate calls', (
     assert.equal(h.chat.length,3);
     assert.equal(lines(h).filter(line=>line.kind==='chatCall').length,3);
 });
+
+test('SDK v2 tool.shell_output streams into partial output and deduplicates by sequence', () => {
+    let history = buildHistoryModel([
+        event(1, 'tool.execution_start', { toolCallId: 'sh1', toolName: 'bash', arguments: { command: 'echo hi' } }),
+    ]);
+    const chunk1 = event(2, 'tool.shell_output', { toolCallId: 'sh1', sequence: 1, text: 'line1\n' });
+    const chunk2 = event(3, 'tool.shell_output', { toolCallId: 'sh1', sequence: 2, text: 'line2\n' });
+    history = appendEventToHistory(appendEventToHistory(history, chunk1), chunk1);
+    history = appendEventToHistory(history, chunk2);
+    assert.equal(history.chat.length, 1);
+    assert.equal(history.chat[0].partial, 'line1\nline2\n');
+    assert.ok(CHAT_HISTORY_EVENT_TYPES.includes('tool.shell_output'));
+});

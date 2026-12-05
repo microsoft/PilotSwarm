@@ -2,7 +2,9 @@ import { COMPOSITION_TURN_ACTIVITY_NAMES, HANDOFF_ACTIVITY_NAMES, TURN_CONTROL_A
 import { agentSender, sessionIdOfInstance } from "./message-sender.js";
 import { spawnAgentAdmission, spawnAgentCreationBudget, WORKFLOW_CHILD_BUDGET_MAX } from "./child-budget.js";
 import { sessionSummaryTitlePrompt, sessionTitleChangedForRecord } from "./session-title.js";
-import { createCopilotClient, sendCopilotPrompt, stopCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import { buildCopilotV2SessionModelConfig, createCopilotClient, sendCopilotPrompt, stopCopilotClient, textOnlyCopilotSessionOptions } from "./copilot-client.js";
+import { resolveCopilotSdkVersion } from "./copilot-sdk-version.js";
+import type { ResponseSchema } from "@microsoft/copilot-sdk";
 import { isCopilotTransportLossMessage, transportLossMessage } from "./copilot-runtime-monitor.js";
 import { assertControlBridgeOpen } from "./control-bridge-fence.js";
 import {
@@ -114,6 +116,27 @@ const SYSTEM_AGENT_IDS = new Set(["pilotswarm", "sweeper", "resourcemgr", "facts
 
 /** How long summarizeSession's one-shot (runtime start, session create and title prompt together) may take before it uses the fallback title. */
 export const SUMMARIZE_SESSION_TIMEOUT_MS = 60_000;
+
+/** Strict JSON Schema + parser for structured SDK v2 session title generation. */
+export const SummaryTitleSchema: ResponseSchema<{ title: string }> = {
+    _output: undefined as unknown as { title: string },
+    toJSONSchema() {
+        return {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+                title: { type: "string" },
+            },
+            required: ["title"],
+        };
+    },
+    parse(value: unknown): { title: string } {
+        if (!value || typeof value !== "object" || typeof (value as any).title !== "string" || !(value as any).title.trim()) {
+            throw new Error("Structured title response missing non-empty title string");
+        }
+        return { title: (value as any).title.trim() };
+    },
+};
 
 const TURN_EVENT_BATCH_WINDOW_MS = 12;
 const TURN_EVENT_BATCH_MAX_SIZE = 32;
@@ -5643,6 +5666,7 @@ export function registerActivities(
                     ...(workflowAgentChild ? { workflowRequiredTools: requiredTools } : {}),
                     ...(stepReminder ? { stepReminder } : {}),
                     cycleOrigin: input.cycleOrigin,
+                    ...((input as any).sender !== undefined ? { messageSender: (input as any).sender } : {}),
                     turnIndex: input.turnIndex,
                     toolCallCounts,
                     controlToolBridge,
@@ -6840,7 +6864,15 @@ export function registerActivities(
             // Use a one-shot CopilotSession to generate the title.
             // Prefer the default provider from the registry (works without GitHub token).
             const defaultProvider = sessionManager.resolveDefaultProvider();
-            const sdk = createCopilotClient({ ...(githubToken ? { gitHubToken: githubToken } : {}) }, defaultProvider?.sdkProvider, defaultProvider?.toolCatalog);
+            const sdkVersion = typeof (sessionManager as any).resolveSdkVersionForActivity === "function"
+                ? await (sessionManager as any).resolveSdkVersionForActivity(input.sessionId)
+                : resolveCopilotSdkVersion();
+            const sdk = createCopilotClient(
+                { ...(githubToken ? { githubToken, gitHubToken: githubToken } : {}) },
+                defaultProvider?.sdkProvider,
+                defaultProvider?.toolCatalog,
+                sdkVersion,
+            );
             let title = "";
             let source: "llm" | "fallback" = "llm";
             // One budget for the whole one-shot: a runtime that stays alive but
@@ -6859,22 +6891,53 @@ export function registerActivities(
             };
             try {
                 await withinBudget(sdk.start(), "runtime start");
-                // Resolve the default model + provider from the registry
-                const sessionOpts: any = {
-                    ...textOnlyCopilotSessionOptions(),
-                    onPermissionRequest: approvePermissionForSession,
-                };
-                if (defaultProvider) {
-                    sessionOpts.model = defaultProvider.modelName;
-                    sessionOpts.provider = defaultProvider.sdkProvider;
-                } else if (githubToken) {
-                    sessionOpts.model = "gpt-4o-mini";
-                } else {
+                if (!defaultProvider && !githubToken) {
                     activityCtx.traceInfo("[summarizeSession] no provider and no GitHub token — skipping");
                     return "";
                 }
-                const tempSession = await withinBudget(sdk.createSession(sessionOpts), "session create");
-                title = await sendCopilotPrompt(tempSession, summaryPrompt, remainingMs());
+                let sessionOpts: any;
+                if (sdkVersion === "v2") {
+                    const utilityModel: string | undefined = !defaultProvider && typeof sessionManager.resolveCapiUtilityModel === "function"
+                        ? await withinBudget<string | undefined>(sessionManager.resolveCapiUtilityModel(sdk), "utility model lookup").catch(() => undefined)
+                        : undefined;
+                    const routing = buildCopilotV2SessionModelConfig({
+                        model: defaultProvider ? defaultProvider.modelName : (utilityModel || "gpt-4o-mini"),
+                        providerId: defaultProvider?.providerId,
+                        provider: defaultProvider?.sdkProvider,
+                    });
+                    sessionOpts = {
+                        ...textOnlyCopilotSessionOptions("v2"),
+                        ...(routing.model ? { model: routing.model } : {}),
+                        github: routing.github,
+                        ...(routing.inference ? { inference: routing.inference } : {}),
+                        permissions: { onRequest: approvePermissionForSession },
+                    };
+                } else {
+                    sessionOpts = {
+                        ...textOnlyCopilotSessionOptions("v1"),
+                        onPermissionRequest: approvePermissionForSession,
+                        ...(defaultProvider
+                            ? { model: defaultProvider.modelName, provider: defaultProvider.sdkProvider }
+                            : { model: "gpt-4o-mini" }),
+                    };
+                }
+                const tempSession: any = await withinBudget((sdk as any).createSession(sessionOpts), "session create");
+                if (sdkVersion === "v2" && typeof tempSession.sendAndWait === "function") {
+                    try {
+                        const structured = await tempSession.sendAndWait(
+                            { prompt: summaryPrompt },
+                            SummaryTitleSchema,
+                            remainingMs(),
+                        );
+                        title = structured.title;
+                    } catch (schemaErr: any) {
+                        activityCtx.traceInfo(`[summarizeSession] v2 structured responseSchema fallback: ${schemaErr?.message ?? schemaErr}`);
+                        if (remainingMs() <= 500) throw schemaErr;
+                        title = await sendCopilotPrompt(tempSession, summaryPrompt, remainingMs());
+                    }
+                } else {
+                    title = await sendCopilotPrompt(tempSession, summaryPrompt, remainingMs());
+                }
             } catch (err: any) {
                 activityCtx.traceInfo(`[summarizeSession] failed: ${err.message}`);
                 title = buildFallbackSummaryTitle();
@@ -7672,6 +7735,9 @@ export function registerActivities(
             catalog,
             artifactStore: artifactStore ?? null,
             resolveModelOptions: (ref?: string) => sessionManager.resolveModelSessionOptions(ref),
+            resolveSdkVersion: (sessionId: string) => typeof (sessionManager as any).resolveSdkVersionForActivity === "function"
+                ? (sessionManager as any).resolveSdkVersionForActivity(sessionId)
+                : resolveCopilotSdkVersion(),
             fallbackDistillerModel: process.env.PILOTSWARM_DISTILLER_FALLBACK_MODEL || undefined,
             trace: (message: string) => activityCtx.traceInfo(`[regen] ${message}`),
         };

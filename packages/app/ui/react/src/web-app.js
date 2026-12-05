@@ -12434,9 +12434,9 @@ function Toolbar({ controller, mobile, moa = null, viewNavigation = null, canvas
             const wanted = lw + (h.left + h.width / 2) - (n.left + n.width / 2);
             const l = Math.min(Math.max(TOOLBAR_LEFT_FLANK_MIN_PX, wanted), total / 2);
             const r = Math.max(1, total - l);
-            if (Math.abs(l - lw) < 1) return;
-            bar.style.setProperty("--ps-toolbar-left", `${Math.round(l)}fr`);
-            bar.style.setProperty("--ps-toolbar-right", `${Math.round(r)}fr`);
+            if (Math.abs(l - lw) < 0.05) return;
+            bar.style.setProperty("--ps-toolbar-left", `${l.toFixed(2)}fr`);
+            bar.style.setProperty("--ps-toolbar-right", `${r.toFixed(2)}fr`);
         };
         // The header, the toolbar and the middle group are placed in the same
         // frame. The flanks are only watched for a later frame: placing changes

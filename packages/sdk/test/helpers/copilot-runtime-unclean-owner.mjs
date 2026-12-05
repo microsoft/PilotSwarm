@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
-import { CopilotClient, RuntimeConnection } from "@github/copilot-sdk";
+import { createCopilotClient } from "../../dist/copilot-client.js";
+import { copilotSessionOptionsForTest } from "./copilot-sdk-test-options.mjs";
 
 const [home, sessionId, workingDirectory] = process.argv.slice(2);
 const server = createServer(async (request, response) => {
@@ -14,20 +15,19 @@ const server = createServer(async (request, response) => {
     }));
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-const client = new CopilotClient({
+const provider = { type: "openai", wireApi: "completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "synthetic-key" };
+const client = createCopilotClient({
     useLoggedInUser: false,
     env: { ...process.env, COPILOT_HOME: home },
     logLevel: "error",
-    connection: RuntimeConnection.forStdio(),
-});
+}, provider);
 await client.start();
-const session = await client.createSession({
+const session = await client.createSession(copilotSessionOptionsForTest({
     sessionId,
     model: "fixture-model",
     workingDirectory,
-    provider: { type: "openai", wireApi: "completions", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKey: "synthetic-key" },
-    onPermissionRequest: () => ({ kind: "approved" }),
-});
+    provider,
+}));
 await session.sendAndWait({ prompt: "Persist the handoff fixture." }, 20_000);
 console.log("READY");
 await new Promise(() => {});

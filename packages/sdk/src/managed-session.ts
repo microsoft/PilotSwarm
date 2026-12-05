@@ -8,7 +8,10 @@ import {
 } from "./process-tree.js";
 import { fenceControlBridge } from "./control-bridge-fence.js";
 import { COPILOT_RUNTIME_EXIT_MARKER, copilotRuntimeExitMessage, isCopilotTransportLossMessage, type CopilotRuntimeExit, type CopilotRuntimeWatch } from "./copilot-runtime-monitor.js";
-import { defineTool, type Tool, type CopilotSession } from "@github/copilot-sdk";
+import { defineTool, type Tool } from "@github/copilot-sdk";
+import type { AnyCopilotSession as CopilotSession } from "./copilot-client.js";
+import type { CopilotSdkVersion } from "./copilot-sdk-version.js";
+import { splitSystemContextBlock } from "./prompt-system-context.js";
 import type { ToolFactsAccessor } from "./tool-facts-accessor.js";
 import { normalizeCanvasResponseContract as normalizeCanvasContractShared } from "./canvas-app-manifest.js";
 import { CANVAS_SLOT_RANGE } from "../api/src/canvas-slots.js";
@@ -24,6 +27,7 @@ import { INTAKE_ENDED_BEFORE_SEND_MESSAGE } from "./types.js";
 import type { MessageAgentDelivery } from "./parent-turn-control.js";
 import type { ReasoningEffort, ContextTier } from "./model-providers.js";
 import { LiveTurnCoalescer } from "./live-turn.js";
+import { ShellOutputCoalescer } from "./shell-output-coalescer.js";
 import { STREAMING_EVENT_TYPES, TURN_RESULT_EXCLUDED_EVENT_TYPES } from "./turn-result-events.js";
 import { mergeWorkspaceChange, sameWorkspace, validateWorkspaceText } from "./workspace-check.js";
 import { attachedFoldersOf, parseSkillFile, readLoadFiles, resolveLoadPath } from "./workspace-loads.js";
@@ -1138,6 +1142,32 @@ export class ManagedSession {
     }
     /** Set only by requestStop(); classifies the turn unwind as "stopped". */
     private stopRequest: { reason: string; requestedAt: number } | null = null;
+    /** SDK v2 TranscriptRecovery detected during resume; emitted on the next runTurn. */
+    private pendingTranscriptRecovery: {
+        plannedBackupPath: string;
+        invalidLineNumbers: number[];
+        sessionStartMoved: boolean;
+    } | null = null;
+    /** Active turn callback for synthetic diagnostic events (e.g. tool.execution_failure_hook). */
+    private activeTurnEmitDiagnostic: ((eventType: string, data: Record<string, unknown>) => void) | null = null;
+    /** Active turn store-backed gate for SDK v2 onAgentStop workflow reminders. */
+    private activeTurnWorkflowStopGate: (() => Promise<string | null>) | null = null;
+
+    setPendingTranscriptRecovery(recovery: {
+        plannedBackupPath: string;
+        invalidLineNumbers: number[];
+        sessionStartMoved: boolean;
+    } | null): void {
+        this.pendingTranscriptRecovery = recovery;
+    }
+
+    emitDiagnosticEvent(eventType: string, data: Record<string, unknown>): void {
+        this.activeTurnEmitDiagnostic?.(eventType, data);
+    }
+
+    async shouldBlockWorkflowAgentStop(): Promise<string | null> {
+        return (await this.activeTurnWorkflowStopGate?.()) ?? null;
+    }
     /**
      * Workflow intake (runTurnV5): the running turn's interruption (RunInterrupt), read before its initial send. Null between runs.
      */
@@ -1214,7 +1244,7 @@ export class ManagedSession {
      * Manager agents and nobody else. Omitting it declares the tools every
      * session gets.
      */
-    static systemToolDefs(opts?: { agentIdentity?: string | null; workspaceTools?: boolean }): Tool<any>[] {
+    static systemToolDefs(opts?: { agentIdentity?: string | null; workspaceTools?: boolean; sdkVersion?: CopilotSdkVersion }): Tool<any>[] {
         const waitTool = defineTool("wait", {
             // Defensive override: the Copilot SDK ships built-in tools named
             // `wait` in some configurations (e.g. the desktop-automation MCP
@@ -1411,6 +1441,7 @@ export class ManagedSession {
         // these mirror their schemas so the declarations reach the CLI server via
         // sessionConfig.tools — without them the LLM never sees the tools.
         const regenerateContextTool = defineTool("regenerate_context", {
+            ...(opts?.sdkVersion === "v2" ? { isTerminal: true } : {}),
             description:
                 "Regenerate YOUR OWN context: your transcript is archived, distilled into a resume "
                 + "package, and your working memory is rebuilt fresh from it at the next turn boundary. "
@@ -1981,7 +2012,7 @@ export class ManagedSession {
         this.onLostRuntimeShells = onLostRuntimeShells;
         // Issue 385: the CLI sends this when a shell starts (sync or background) or ends, also between turns.
         if (watch.bound && !watch.exit() && !this.stopListingShells) {
-            this.stopListingShells = this.copilotSession.on("session.background_tasks_changed", () => this.listKnownShells());
+            this.stopListingShells = (this.copilotSession as any).on("session.background_tasks_changed", () => this.listKnownShells());
             // The exit kills the shells, or leaves them to this handle's next kill, before the manager hears of it, so no
             // retry runs beside it.
             this.stopWatchingShellsExit = watch.onExit((exit) => this.endShellsOfLostRuntime(exit));
@@ -2174,12 +2205,12 @@ export class ManagedSession {
         let idle = false;
         let abortedIdleOnly = false;
         const offs: Array<(() => void) | undefined> = [
-            this.copilotSession.on("session.idle", (event: any) => {
+            (this.copilotSession as any).on("session.idle", (event: any) => {
                 if (isNativeChildEvent(event)) return;
                 idle = true;
                 abortedIdleOnly = false;
             }) as (() => void) | undefined,
-            this.copilotSession.on("assistant.idle", (event: any) => {
+            (this.copilotSession as any).on("assistant.idle", (event: any) => {
                 if (isNativeChildEvent(event) || event.data?.aborted !== true || idle) return;
                 idle = true;
                 abortedIdleOnly = true;
@@ -3124,7 +3155,9 @@ export class ManagedSession {
             },
         });
 
+        const isV2Sdk = this.config.activeCopilotSdkVersion === "v2" || this.config.copilotSdkVersion === "v2";
         const regenerateContextTool = defineTool("regenerate_context", {
+            ...(isV2Sdk ? { isTerminal: true } : {}),
             description:
                 "Regenerate YOUR OWN context: your transcript is archived, distilled into a resume "
                 + "package, and your working memory is rebuilt fresh from it at the next turn boundary. "
@@ -3152,8 +3185,11 @@ export class ManagedSession {
                 required: ["handoff"],
             },
             handler: async (args: { handoff: string; instructions?: string }) => {
-                if (hasTerminalTurnBoundary(turnState)) return blockedAfterTurnBoundary("regenerate_context");
-                if (!controlBridge?.regenerateContext) return "Error: regenerate_context is unavailable in this session.";
+                const failResult = (message: string) => isV2Sdk
+                    ? { resultType: "failure" as const, textResultForLlm: message, error: message }
+                    : message;
+                if (hasTerminalTurnBoundary(turnState)) return failResult(blockedAfterTurnBoundary("regenerate_context"));
+                if (!controlBridge?.regenerateContext) return failResult("Error: regenerate_context is unavailable in this session.");
                 const result = await controlBridge.regenerateContext({
                     handoff: String(args.handoff ?? ""),
                     ...(args.instructions ? { instructions: String(args.instructions) } : {}),
@@ -3165,7 +3201,7 @@ export class ManagedSession {
                     });
                     return `${result}\n${acknowledgeTurnBoundary("regenerate_context")}`;
                 }
-                return result;
+                return failResult(String(result));
             },
         });
         const regenerateAgentTool = defineTool("regenerate_agent", {
@@ -4365,6 +4401,22 @@ export class ManagedSession {
         // Collect the final assistant content and all events via on()
         let finalContent: string | undefined;
         const collectedEvents: CapturedEvent[] = [];
+        this.activeTurnEmitDiagnostic = (eventType: string, data: Record<string, unknown>) => {
+            const captured: CapturedEvent = { eventType, data };
+            if (!TURN_RESULT_EXCLUDED_EVENT_TYPES.has(eventType)) collectedEvents.push(captured);
+            if (opts?.onEvent) {
+                try { opts.onEvent(captured); } catch {}
+            }
+        };
+        if (this.pendingTranscriptRecovery) {
+            const recovery = this.pendingTranscriptRecovery;
+            this.pendingTranscriptRecovery = null;
+            this.activeTurnEmitDiagnostic("session.transcript_recovered", {
+                plannedBackupPath: recovery.plannedBackupPath,
+                invalidLineNumbers: recovery.invalidLineNumbers,
+                sessionStartMoved: recovery.sessionStartMoved,
+            });
+        }
         const unsubscribers: (() => void)[] = [];
         const toolEventMetadataByKey = new Map<string, { toolName?: string; arguments?: unknown }>();
         // Late tool-call argument pieces: assistant.tool_call_delta events that
@@ -4413,6 +4465,7 @@ export class ManagedSession {
         // it is recorded as before.
         // (Typed by an assertion: it is set in the event handler, so its type must not narrow to null here.)
         let quietedEmptyAnswer = null as CapturedEvent | null;
+        let initialV2MessageSource: "user" | "system" | `agent-${string}` | `automation-${string}` | undefined;
         let turnRanToEnd = false;
         // Review Q1 of the owner batch: answer text seen in this run, streamed (a nonempty delta) or final. A run that streamed
         // text and then got the empty-answer error was cut short, not empty: it is never quieted.
@@ -4441,15 +4494,37 @@ export class ManagedSession {
             })
             : null;
         const nativeTasks = this.config.nativeSubagents === "sync"
-            ? new NativeTaskObserver(this.copilotSession, {
+            ? new NativeTaskObserver(this.copilotSession as any, {
                 turnIndex: opts?.turnIndex,
                 // Which agent a task runs: a repo agent, or a loaded one (the
                 // person's own, or loaded by path), so a viewer can name it.
                 ...nativeTaskAgentMarks(this.config.workspaceAdoption),
+                ...(this.config.activeCopilotSdkVersion === "v2"
+                    && this.config.canonicalSdkModel
+                    && this.config.sdkModelName
+                    && this.config.canonicalSdkModel !== this.config.sdkModelName
+                    ? {
+                        catalogModel: (model: string) => model === this.config.canonicalSdkModel ? this.config.sdkModelName! : model,
+                    }
+                    : {}),
                 emit: (event) => {
                     if (event.eventType !== "session.native_tasks_tick") collectedEvents.push(event);
                     try { opts?.onEvent?.(event); } catch {}
                 },
+            })
+            : null;
+        // SDK 2 has no tool.execution_partial_result: live shell output comes
+        // as transient tool.shell_output chunks, which are never recorded. They
+        // are coalesced per tool call into the partial-result events SDK 1
+        // records (shell-output-coalescer.ts), so the activity view shows shell
+        // output on both SDKs. Only live consumers and the CMS see them; they
+        // carry no copied tool name or arguments (issue #121).
+        const shellOutput = this.config.activeCopilotSdkVersion === "v2"
+            ? new ShellOutputCoalescer(({ toolCallId, agentId, partialOutput }) => {
+                const captured: CapturedEvent = agentId
+                    ? { eventType: "native.tool.execution_partial_result", data: { toolCallId, partialOutput, durableSessionId, nativeAgentId: agentId } }
+                    : { eventType: "tool.execution_partial_result", data: { toolCallId, partialOutput, durableSessionId } };
+                try { opts?.onEvent?.(captured); } catch {}
             })
             : null;
         // Note: we used to emit a synthetic `assistant.streaming_progress`
@@ -4562,13 +4637,38 @@ export class ManagedSession {
             // when the SDK never fires session.idle (see stop-turn plan, edge E3).
             this.settleTurnResolver = () => settleRun();
             this.settleTurnRejecter = (err) => failRun(err);
+            // Copilot SDK 2.x drops data.parentToolCallId from child tool/message/usage
+            // events and carries sub-agent attribution on envelope event.agentId. Map
+            // agentId -> toolCallId from subagent.started so UI/smoke projections keep
+            // exact parent toolCallId correlation.
+            const nativeSubagentToolCalls = new Map<string, string>();
             // Catch-all event handler — captures every event and fires onEvent immediately.
             unsubscribers.push(
-                this.copilotSession.on((event: any) => {
+                (this.copilotSession as any).on((event: any) => {
                     lastEventAt = Date.now();
                     const eventType = event.type ?? event.eventType ?? "unknown";
+                    // A call's waiting shell output is recorded before its completion.
+                    if (shellOutput && (eventType === "tool.shell_output" || eventType === "tool.execution_complete")) {
+                        const data = event.data;
+                        const toolCallId = data && typeof data === "object" && typeof data.toolCallId === "string" ? data.toolCallId : null;
+                        const nativeAgentId = isNativeChildEvent(event)
+                            ? String(event.agentId ?? data?.nativeAgentId ?? data?.parentToolCallId)
+                            : undefined;
+                        if (toolCallId && eventType === "tool.shell_output") {
+                            if (typeof data.text === "string") shellOutput.push(toolCallId, data.text, nativeAgentId);
+                        } else if (toolCallId) {
+                            shellOutput.flush(toolCallId, nativeAgentId);
+                        }
+                    }
                     if (isStaleIdle(eventType, event)) return;
                     const rawEventData = event.data ?? event;
+                    if (
+                        eventType === "subagent.started"
+                        && typeof event.agentId === "string" && event.agentId
+                        && typeof rawEventData?.toolCallId === "string" && rawEventData.toolCallId
+                    ) {
+                        nativeSubagentToolCalls.set(event.agentId, rawEventData.toolCallId);
+                    }
                     let eventData = rawEventData;
                     // Session turn control: a top-level idle closes the send gate
                     // before anything observes the event (no observer may send
@@ -4619,9 +4719,36 @@ export class ManagedSession {
                             eventType === "tool.execution_start"
                             || eventType === "tool.execution_complete"
                             || eventType === "tool.execution_partial_result"
+                            || eventType === "tool.shell_output"
                             || eventType.startsWith("external_tool.")
                         ) {
                             eventData.durableSessionId = durableSessionId;
+                        }
+                        if (
+                            (this.config as any).activeCopilotSdkVersion === "v2"
+                            && isNativeChildEvent(event)
+                            && eventData.parentToolCallId == null
+                            && typeof event.agentId === "string"
+                        ) {
+                            const mappedCallId = nativeSubagentToolCalls.get(event.agentId);
+                            if (mappedCallId) eventData.parentToolCallId = mappedCallId;
+                        }
+                        // SDK 2 reports a BYOK model by its runtime id. Every model
+                        // field that names this session's runtime id (usage,
+                        // sub-agent and native-task events alike) gets the catalog
+                        // name, so metrics and task rows read as on SDK 1. SDK 1
+                        // reports the catalog name itself; nothing changes there.
+                        if (
+                            this.config.activeCopilotSdkVersion === "v2"
+                            && this.config.canonicalSdkModel
+                            && this.config.sdkModelName
+                            && this.config.canonicalSdkModel !== this.config.sdkModelName
+                        ) {
+                            for (const field of Object.keys(eventData)) {
+                                if ((field === "model" || field.endsWith("Model")) && eventData[field] === this.config.canonicalSdkModel) {
+                                    eventData[field] = this.config.sdkModelName;
+                                }
+                            }
                         }
                     }
 
@@ -4799,7 +4926,7 @@ export class ManagedSession {
             );
 
             unsubscribers.push(
-                this.copilotSession.on("assistant.reasoning", (event: any) => {
+                (this.copilotSession as any).on("assistant.reasoning", (event: any) => {
                     if (isNativeChildEvent(event)) return;
                     currentReasoning = String(extractReasoningText(event?.data ?? event) || "").trim();
                     if (currentReasoning) {
@@ -4825,7 +4952,7 @@ export class ManagedSession {
             // Stream deltas to the caller if requested
             if (opts?.onDelta) {
                 unsubscribers.push(
-                    this.copilotSession.on("assistant.message_delta", (event: any) => {
+                    (this.copilotSession as any).on("assistant.message_delta", (event: any) => {
                         if (isNativeChildEvent(event)) return;
                         if (opts.requiredTool && !hasInvokedTool(collectedEvents, opts.requiredTool)) return;
                         if (event.data?.deltaContent) {
@@ -4838,7 +4965,7 @@ export class ManagedSession {
             // Notify caller of tool execution starts
             if (opts?.onToolStart) {
                 unsubscribers.push(
-                    this.copilotSession.on("tool.execution_start", (event: any) => {
+                    (this.copilotSession as any).on("tool.execution_start", (event: any) => {
                         if (isNativeChildEvent(event)) return;
                         opts.onToolStart!(event.data?.toolName ?? "unknown", event.data?.toolArgs);
                     }),
@@ -4851,7 +4978,7 @@ export class ManagedSession {
             // { aborted: true }. After our own Stop that ends the run.
             // Ordinary turns, steers and timeouts still settle on session.idle.
             unsubscribers.push(
-                this.copilotSession.on("assistant.idle", (event: any) => {
+                (this.copilotSession as any).on("assistant.idle", (event: any) => {
                     if (isNativeChildEvent(event)) return;
                     const steer = this.steer;
                     if (!steer || !this.stopRequest || event.data?.aborted !== true) return;
@@ -4867,7 +4994,7 @@ export class ManagedSession {
 
             // session.idle = turn finished (normal completion or post-abort)
             unsubscribers.push(
-                this.copilotSession.on("session.idle", (event: any) => {
+                (this.copilotSession as any).on("session.idle", (event: any) => {
                     if (isNativeChildEvent(event)) return;
                     if (swallowStaleIdle) return;
                     const steer = this.steer;
@@ -4960,6 +5087,48 @@ export class ManagedSession {
         // Q2 (review D2): whether a guard expired, for the step reminder's checks after the run settled.
         let guardExpired = false as boolean;
         for (const guard of guards) guard.catch(() => { guardExpired = true; });
+        let v2AgentStopChecked = false;
+        // Work that is pending in the turn now (a Stop, an interrupt, a steer in flight, unconfirmed or held): checked
+        // before the gate is asked and again when it answers (review E1), so a steer accepted meanwhile goes first.
+        const turnWorkPending = (): boolean => Boolean(this.stopRequest)
+            || this.runInterrupt?.reason != null
+            || (opts?.turnControl?.heldStop() ?? null) !== null
+            || opts?.turnControl?.hasHeldControls?.() === true
+            || (this.steer !== null && (this.steer.inFlight > 0 || this.steer.unconfirmed.size > 0));
+        this.activeTurnWorkflowStopGate = async (): Promise<string | null> => {
+            const stepReminder = opts?.stepReminder;
+            if (!stepReminder) return null;
+            if (this.config.workflowAgentChild !== true) return null;
+            if (this.workflowVisitIsDecided()) return null;
+            if (v2AgentStopChecked) return null;
+            if (turnState.pendingActions.length > 0) return null;
+            if (textEmittedToolCallRef.current) return null;
+            if (opts?.requiredTool && !hasInvokedTool(collectedEvents, opts.requiredTool)) return null;
+            const scheduleEffect = turnScheduleEffect(turnState.queuedActions);
+            if (scheduleEffect === "set") return null;
+            if (deferredSessionError !== null || quietedEmptyAnswer !== null || lastStepFailedEmpty) return null;
+            if (collectedEvents.some(event => event.eventType === "session.error")) return null;
+            if (hasInvokedTool(collectedEvents, COMPLETE_WORKFLOW_NODE_TOOL)) return null;
+            if (turnAskedForAnswer(collectedEvents)) return null;
+            if (answerAsksParent(finalContent)) return null;
+            if (guardExpired || turnWorkPending()) return null;
+            const reminder = await this.awaitStepReminderGate(
+                stepReminder,
+                { scheduleCancelled: scheduleEffect === "cancel" },
+                guards,
+                opts?.trace,
+            );
+            v2AgentStopChecked = true;
+            if (!reminder || guardExpired || turnWorkPending()) return null;
+            const diagnostic: CapturedEvent = {
+                eventType: "runtime.workflow_step_reminded",
+                data: { stateId: reminder.stateId, n: reminder.n, max: reminder.max, sessionId: this.sessionId },
+            };
+            collectedEvents.push(diagnostic);
+            finalContent = undefined;
+            if (opts?.onEvent) { try { opts.onEvent(diagnostic); } catch {} }
+            return workflowAgentReminderText(reminder.stateId, reminder.cycle, reminder.requiredTools, reminder.missingTools);
+        };
 
         // Review RT-D3 (C5): the error of a control admission that failed (kept by the turn's binding); thrown so the turn
         // fails as a failed send does, before any prompt is sent.
@@ -5108,10 +5277,34 @@ export class ManagedSession {
             // ready-to-send base64 blobs (fetched + vision-gated by the runTurn
             // activity host); the Copilot runtime packs them into the
             // provider-specific multimodal content.
+            const isV2Sdk = this.config.activeCopilotSdkVersion === "v2" || this.config.copilotSdkVersion === "v2";
+            let v2MessageSource: "user" | "system" | `agent-${string}` | `automation-${string}` | undefined;
+            let effectiveDisplayPrompt: string | null = initialDisplay;
+            if (isV2Sdk) {
+                if (opts?.messageSource) {
+                    v2MessageSource = opts.messageSource;
+                } else if (opts?.cycleOrigin === "cron" || opts?.cycleOrigin === "cron_at") {
+                    v2MessageSource = "automation-cron";
+                } else {
+                    const sender = opts?.messageSender as { kind?: string; sessionId?: string; agentId?: string } | undefined;
+                    if (sender?.kind === "agent") {
+                        const rawId = String(sender.sessionId || sender.agentId || "peer").trim();
+                        v2MessageSource = `agent-${rawId || "peer"}`;
+                    } else if (sender?.kind === "system") {
+                        v2MessageSource = "system";
+                    }
+                }
+                const splitDisplay = splitSystemContextBlock(initialDisplay ?? initialPrompt);
+                if (splitDisplay.note && splitDisplay.prompt.trim().length > 0) {
+                    effectiveDisplayPrompt = splitDisplay.prompt;
+                }
+                initialV2MessageSource = v2MessageSource;
+            }
             runLive = true;
-            await this.copilotSession.send({
+            await (this.copilotSession as any).send({
                 prompt: initialPrompt,
-                ...(initialDisplay !== null ? { displayPrompt: initialDisplay } : {}),
+                ...(v2MessageSource ? { source: v2MessageSource } : {}),
+                ...(effectiveDisplayPrompt !== null ? { displayPrompt: effectiveDisplayPrompt } : {}),
                 ...(opts?.requiredTool ? { requiredTool: opts.requiredTool } : {}),
                 ...(opts?.attachments && opts.attachments.length > 0
                     ? {
@@ -5263,15 +5456,9 @@ export class ManagedSession {
             // check as the first run's (review D4). The turn then ends as it ends, whatever the model does.
             const scheduleEffect = turnScheduleEffect(turnState.queuedActions);
             const stepReminder = opts?.stepReminder;
-            // Work that is pending in the turn now (a Stop, an interrupt, a steer in flight, unconfirmed or held): checked
-            // before the gate is asked and again when it answers (review E1), so a steer accepted meanwhile goes first.
-            const turnWorkPending = (): boolean => Boolean(this.stopRequest)
-                || this.runInterrupt?.reason != null
-                || (opts?.turnControl?.heldStop() ?? null) !== null
-                || opts?.turnControl?.hasHeldControls?.() === true
-                || (this.steer !== null && (this.steer.inFlight > 0 || this.steer.unconfirmed.size > 0));
             if (stepReminder
                 && this.config.workflowAgentChild === true
+                && !v2AgentStopChecked
                 && turnState.pendingActions.length === 0
                 && scheduleEffect !== "set"
                 && deferredSessionError === null
@@ -5399,8 +5586,13 @@ export class ManagedSession {
             liveTurn?.finishTurn();
             liveTurn?.dispose();
             nativeTasks?.finish(this.stopRequest ? "cancelled" : "interrupted");
+            this.activeTurnEmitDiagnostic = null;
+            this.activeTurnWorkflowStopGate = null;
             // Always clean up subscriptions
             for (const unsub of unsubscribers) unsub();
+            // The output tail of a call that never completed (an abort, an
+            // error, a timeout) is recorded too, and no flush timer survives.
+            shellOutput?.flushAll();
             reportLateToolCallPieces();
             // F-C3: a turn that did not run to its end (a failure, a timeout) records the held error as before.
             if (quietedEmptyAnswer !== null && !turnRanToEnd) {
@@ -5413,16 +5605,45 @@ export class ManagedSession {
 
         // F-C3: the held empty-answer error is dropped only for a turn that ended with nothing: no content, no tool call
         // and no tool action, no other error, no corrective prompt and no steer. Otherwise it is recorded as before.
+        const isPureEmptyTurn = (): boolean => (
+            !finalContent
+            && !sawAnswerText
+            && deferredSessionError === null
+            && turnState.pendingActions.length === 0
+            && !collectedEvents.some(e => e.eventType === "tool.execution_start" || e.eventType === "session.error"
+                || e.eventType === "runtime.tool_call_as_text" || e.eventType === "runtime.required_tool_not_invoked"
+                || e.eventType === "runtime.workflow_step_reminded" || e.eventType === "runtime.model_step_error")
+            && (this.steer?.sends ?? 0) === 0
+        );
+        // Copilot runtime 1.0.119 (SDK v2) natively suppresses the "No response was returned" query error whenever
+        // MessageOptions.source is non-user ("system", "agent-*", "automation-*"). Restore exact F-C3 parity on v2:
+        // quietEmptyAnswer turns still emit session.empty_answer, while non-quiet turns (e.g. workflow type=ended)
+        // still fail with "No response was returned" and retry.
+        if (
+            turnRanToEnd
+            && quietedEmptyAnswer === null
+            && initialV2MessageSource
+            && initialV2MessageSource !== "user"
+            && isPureEmptyTurn()
+            && collectedEvents.some(e => e.eventType === "assistant.turn_start" || e.eventType === "assistant.usage")
+        ) {
+            const syntheticEmptyError: CapturedEvent = {
+                eventType: "session.error",
+                data: {
+                    errorType: "query",
+                    errorCode: "empty_turn",
+                    message: "No response was returned. Send your message again to retry.",
+                },
+            };
+            if (opts?.quietEmptyAnswer === true) {
+                quietedEmptyAnswer = syntheticEmptyError;
+            } else {
+                collectedEvents.push(syntheticEmptyError);
+                if (opts?.onEvent) { try { opts.onEvent(syntheticEmptyError); } catch {} }
+            }
+        }
         if (quietedEmptyAnswer !== null) {
-            const nothingElse = !finalContent
-                && !sawAnswerText
-                && deferredSessionError === null
-                && turnState.pendingActions.length === 0
-                && !collectedEvents.some(e => e.eventType === "tool.execution_start" || e.eventType === "session.error"
-                    || e.eventType === "runtime.tool_call_as_text" || e.eventType === "runtime.required_tool_not_invoked"
-                    || e.eventType === "runtime.workflow_step_reminded" || e.eventType === "runtime.model_step_error")
-                && (this.steer?.sends ?? 0) === 0;
-            if (!nothingElse) {
+            if (!isPureEmptyTurn()) {
                 const held: CapturedEvent = quietedEmptyAnswer;
                 quietedEmptyAnswer = null;
                 collectedEvents.push(held);
@@ -5869,6 +6090,9 @@ export class ManagedSession {
         if (config.nativeFeatureAllowed !== undefined) this.config.nativeFeatureAllowed = config.nativeFeatureAllowed;
         if (config.featureToolFingerprint !== undefined) this.config.featureToolFingerprint = config.featureToolFingerprint;
         if (config.model !== undefined) this.config.model = config.model;
+        if (config.sdkModelName !== undefined) this.config.sdkModelName = config.sdkModelName;
+        if (config.canonicalSdkModel !== undefined) this.config.canonicalSdkModel = config.canonicalSdkModel;
+        if (config.activeCopilotSdkVersion !== undefined) this.config.activeCopilotSdkVersion = config.activeCopilotSdkVersion;
         // Session workspaces: the fingerprint keeps path and adopt the same
         // for a reused handle; the revision and turn a later release reports
         // move on.
