@@ -38,6 +38,144 @@ npm ci
 npm run build
 ```
 
+### Run the local portal with the Aspire dashboard
+
+For local sessions, worker traces, metrics and console logs, use the optional
+TypeScript AppHost (`tools/PilotSwarm.AppHost/apphost.mts`). PilotSwarm still
+builds with npm; there is no C# project or MSBuild step. Aspire runs PostgreSQL
+with a persistent data volume, the portal (UI and Web API only, `WORKERS=0`),
+and two standalone worker resources, `worker-1` and `worker-2`
+(`packages/sdk/examples/worker.js`). Each worker appears separately in the
+dashboard with its own logs and traces. They share the database and the local
+session-state folder, so a session can move between them, as in production.
+For this optional profile, install Aspire CLI 17.0.1 with its runtime
+prerequisites, Docker with Linux containers, and a supported Node version
+(`^24.22.1` or `>=26.12.1`). Run `npm ci` at the repository root first.
+
+From the repository root:
+
+```sh
+npm ci --prefix tools/PilotSwarm.AppHost
+aspire run --apphost tools/PilotSwarm.AppHost/apphost.mts
+```
+
+Everything else goes through Aspire. The AppHost's `build` resource runs
+`npm run build` when the build outputs are missing or a package source changed
+since its last build; otherwise it finishes at once. The workers and portal
+start after it. On the first run the dashboard shows **Unresolved parameters**:
+select **Enter values**, fill in the form, and tick **Save to user secret** so
+later runs ask nothing. Saved values live in this AppHost's user secrets,
+outside the repository. Change one with `aspire secret set <key> <value>` or
+the parameter's actions in the dashboard.
+
+The mode decides which resources exist, so the AppHost reads it before it
+builds them. Save it once with the Aspire CLI; the default is `local`:
+
+```sh
+aspire secret set PilotSwarm:Mode remote --apphost tools/PilotSwarm.AppHost/apphost.mts
+```
+
+| `PilotSwarm:Mode` | Database | Workers | Sign-in | Dashboard asks for |
+|---|---|---|---|---|
+| `local` (default) | PostgreSQL in an Aspire container, with pgweb | This machine | Container password, managed by Aspire | `copilot-token` |
+| `remote` | An existing development PostgreSQL database (including a HorizonDB PostgreSQL endpoint) | This machine | Entra by default; password also supported | `copilot-token`, `machine-name`, `remote-database-url` |
+
+`machine-name` is initially filled from the host name. Give each devbox a distinct
+name. The remote `settings` resource checks that the name and connection URLs
+are valid before the workers start. If it fails, fix the parameter and restart.
+To switch back, set `PilotSwarm:Mode` to `local` and restart the AppHost.
+
+**Fully local without Docker:** set `ConnectionStrings__pilotswarm` in the
+launching shell to a dedicated, UTF-8 local PostgreSQL database URI, shaped like
+`postgresql://user:password@127.0.0.1:5432/pilotswarm_dev` (URL-encode
+credentials). Aspire then uses it instead of a container. Only loopback
+addresses are accepted. The shell's `DATABASE_URL` never selects the database.
+
+#### Remote PostgreSQL with workers on several development machines
+
+Use a dedicated database reachable from the devbox; workers migrate it on
+startup. Aspire creates **no** remote server, firewall rule or role assignment.
+Even on HorizonDB the AppHost uses the PostgreSQL provider, not enhanced facts
+or graphs. In the AppHost directory, choose how the local processes sign in:
+
+* **Entra (default):** run `az login` on the devbox. The PostgreSQL role
+  must match your Azure CLI user and be allowed to create schemas. Enter
+  `postgresql://<host>:5432/<database>?sslmode=require` with no credentials.
+  If only duroxide needs password auth, set
+  `aspire secret set PilotSwarm:DuroxideAuth password` and provide the separate
+  `duroxide-database-url` secret when prompted.
+* **Password:** set `aspire secret set PilotSwarm:RemoteAuth password` and
+  enter a TLS PostgreSQL URL with URL-encoded user and password in the
+  `remote-database-url` secret field. No Azure CLI or Azure identity is needed.
+  Use a trusted development endpoint. The current SDK's CMS/facts pools
+  request encryption but do not verify the server certificate, even when a
+  stricter `sslmode` is present. Do not rely on this profile for verified TLS.
+* **Each machine keeps its own sessions.** Each machine uses its own schemas,
+  `ps_<machine>_cms`, `ps_<machine>_duroxide` and `ps_<machine>_facts`, from
+  `machine-name`. A session stays with the workers
+  that hold its local session files, and each machine's portal shows that
+  machine's sessions. Moving sessions between machines needs shared session
+  storage, such as a share mounted on every machine; that is not set up yet.
+
+#### Verify logs, metrics and traces
+
+The workers wait until you provide `copilot-token`: enter it in the dashboard
+when prompted, or configure the AppHost user secret `Parameters:copilot-token`
+before starting. Use a token GitHub Copilot accepts, such as a fine-grained
+personal access token with the **Copilot Requests** permission. A GitHub CLI
+token (`gh auth token`) signs in to GitHub but is rejected by Copilot. Do not
+put the token in launch settings or commit it. Open the dashboard URL printed
+by Aspire, then the **portal** resource's endpoint. Pick a dev persona and send
+a prompt. A healthy portal endpoint means the UI is serving, not that a model
+call has succeeded.
+
+* **Console logs** shows stdout/stderr per resource. Select a worker to see
+  startup, plugin loading and readiness. These are not structured OTLP logs.
+* **Traces** shows `portal.listen` even before the first prompt, and worker
+  Copilot spans after a turn. **Metrics** includes
+  `pilotswarm.turns`, `pilotswarm.tokens` and `pilotswarm.turn.duration` after
+  activity. The SDK exports OTLP/HTTP to Aspire; prompt-content capture is off.
+* Stop the AppHost to stop the stack. The database survives restarts. After
+  source changes, rebuild the affected npm workspace and restart the portal.
+* **pgweb** is a browser SQL client. In `local` mode it opens the container
+  database: pick the `pilotswarm` bookmark. The schemas are `copilot_sessions`
+  (session catalog), `ps_duroxide` (orchestration) and `pilotswarm_facts`. `remote`
+  mode does not expose a browser SQL client for the remote server. pgweb
+  can change data, so treat it as a debugging tool.
+* **Session workspaces** are optional. Set `aspire secret set PilotSwarm:Workspaces on`
+  in the AppHost directory and restart to enable them, as in `scripts/local-pilotswarm.sh`.
+  Install full Git (2.46 or later) with `git http-backend` on `PATH`; minimal
+  Git distributions without that subcommand cannot serve the sandbox remotes.
+  The `repo-service` resource mirrors repos into the gitignored
+  `.tmp/aspire/ws/` folder (`a` for mirrors and session clones, plus `shared`
+  and `home`), and the workers start once every repo is mirrored. An agent
+  calls `create_session_clone` and `set_session_workspace` (or you start the
+  `repo-coder` agent). A session working in a clone then adopts the repo's
+  `.github/skills`, `.github/agents` and instructions (`AGENTS.md`,
+  `.github/copilot-instructions.md`). Each person also gets a home folder, and
+  every session gets the `shared` folder. The portal's Workspace tab serves the
+  same folders, and canvas apps may run their declared git commands as you.
+  The default repos are `microsoft/duroxide` and `tfutils/tfenv`. To load
+  skills from your own repos, save their list (a git URL or a local path for
+  each; `sandbox` is required, so clones push only to a local sandbox remote,
+  never upstream):
+
+  ```sh
+  aspire secret set PilotSwarm:WorkspaceRepos '{"myrepo": {"upstream": "https://github.com/<org>/<repo>.git", "sandbox": true, "adopt": {"agents": true, "skills": true, "instructions": true}}}' --apphost tools/PilotSwarm.AppHost/apphost.mts
+  ```
+
+  `aspire secret set PilotSwarm:Workspaces off` turns workspaces off. The
+  repo service runs git as you; on Windows it works without the release
+  environment's NFS mounts and `setpriv`. System sessions never get
+  workspaces, and clones stay on this machine.
+* Session state and artifacts go to the gitignored `.tmp/aspire/` folder
+  (`.tmp/aspire/remote-<machine>/` in remote mode), not your own `~/.copilot`.
+  The AppHost clears inherited settings that would send the workers to another
+  database, Entra sign-in or Azure Blob storage, so a sourced deployment or
+  HorizonDB env file cannot redirect them.
+
+Keep the passwordless dev portal on loopback.
+
 ### Installing the CLI on its own
 
 Install all three matching npm-format tarballs from a public GitHub Release;

@@ -105,6 +105,9 @@ describe("the session's folders", () => {
             maxBytes: 5 * 1024 * 1024,
         });
         assert.throws(() => workspaceFilesConfigFromEnv({ PORTAL_WORKSPACE_ROOTS: "a=relative/path" }), /name=\/absolute\/path/);
+        // This platform's absolute paths count too, such as a Windows drive path.
+        const local = path.resolve("ws-a");
+        assert.deepEqual(workspaceFilesConfigFromEnv({ PORTAL_WORKSPACE_ROOTS: `a=${local}` }).roots, [{ name: "a", path: local }]);
     });
 });
 

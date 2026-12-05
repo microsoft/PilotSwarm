@@ -7,6 +7,7 @@
     "packages/*"
   ],
   "scripts": {
+    "test:aspire-apphost": "node --test tools/PilotSwarm.AppHost/database-mode.test.mjs",
     "check:privacy": "node scripts/check-repository-privacy.mjs",
     "test:worker-otel": "npm run build --workspace=packages/sdk && npm run lint --workspace=packages/sdk && node --test scripts/test/worker-otel.test.mjs packages/sdk/test/unit/runtime-metrics.test.mjs deploy/scripts/test/worker-otel-contracts.test.mjs && npm exec --workspace=packages/sdk -- vitest run test/local/runtime-metrics-wiring.test.js test/local/turn-lifecycle.test.js test/local/session-manager-dehydrate.test.js test/local/session-proxy-events.test.js",
     "test:sdk-telemetry-package": "node --test scripts/test/sdk-telemetry-package.test.mjs",

@@ -15,6 +15,7 @@
  */
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
+import { isAbsolute } from "node:path";
 import type { SessionWorkspaceView } from "./types.js";
 
 export const DEFAULT_WORKSPACE_FILE_MAX_BYTES = 20 * 1024 * 1024;
@@ -746,7 +747,7 @@ export function workspaceFilesConfigFromEnv(env: Record<string, string | undefin
         const at = text.indexOf("=");
         const name = at > 0 ? text.slice(0, at).trim() : "";
         const rootPath = at > 0 ? text.slice(at + 1).trim() : "";
-        if (!name || !rootPath.startsWith("/")) throw new Error(`PORTAL_WORKSPACE_ROOTS: "${text}" must be name=/absolute/path`);
+        if (!name || !isAbsolute(rootPath)) throw new Error(`PORTAL_WORKSPACE_ROOTS: "${text}" must be name=/absolute/path`);
         roots.push({ name, path: rootPath });
     }
     const limitMb = Number(env.PORTAL_WORKSPACE_MAX_FILE_MB ?? "");

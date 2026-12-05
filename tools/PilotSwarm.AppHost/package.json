@@ -1,0 +1,11 @@
+{
+  "name": "pilotswarm-local-apphost",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "vscode-jsonrpc": "8.2.1"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.0"
+  }
+}
