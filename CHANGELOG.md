@@ -51,7 +51,9 @@ they could run past it. A shutdown list whose process table is not read in
 full by its deadline uses the shells listed earlier, as when its timer fires.
 A shell not bound in time is not signalled by the pid it listed, though a
 shutdown can still use an identity it verified earlier; a teardown still asks
-the runtime to cancel it.
+the runtime to cancel it. On Linux, the boot time and clock tick rate that
+turn a process's start into a time are now read from files, once, and not
+after the deadline; the tick rate no longer runs `getconf`.
 
 ## 0.8.22 — 2026-12-01
 

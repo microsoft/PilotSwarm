@@ -35,6 +35,7 @@
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 
 /**
  * Kill every process of a process group (Workflow Simplified stage 2.4, PR 235 6e2a1fec: a script leads its own group, so
@@ -108,34 +109,71 @@ export interface ProcessHost {
     /** The process now: its row, undefined when it is gone, null when it cannot be read (it may still run), as once `deadline` has passed. */
     read(pid: number, deadline?: number): ProcessInfo | undefined | null;
     exists(pid: number): boolean;
-    /** A start (ProcessInfo.start) in epoch milliseconds, or undefined when the host cannot tell. */
-    startEpochMs(info: ProcessInfo): number | undefined;
+    /**
+     * A start (ProcessInfo.start) in epoch milliseconds, or undefined when the host cannot tell. No read starts after
+     * `deadline`: on Linux the boot time and tick rate are read once, so a conversion needing them then gives undefined.
+     */
+    startEpochMs(info: ProcessInfo, deadline?: number): number | undefined;
     kill(target: number, signal: NodeJS.Signals | 0): void;
     now(): number;
 }
 
-let clockTicksPerSecond: number | undefined;
-function linuxClockTicks(): number {
-    if (clockTicksPerSecond === undefined) {
-        try {
-            clockTicksPerSecond = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8", timeout: 2_000 }).trim()) || 100;
-        } catch {
-            clockTicksPerSecond = 100;
+/** AT_CLKTCK in the ELF auxiliary vector: the clock tick rate, which sysconf(_SC_CLK_TCK) gives. */
+const AT_CLKTCK = 17;
+/** The auxiliary vector holds pairs of native words; these architectures' are 32-bit. */
+const AUXV_WORD_BYTES: 4 | 8 = ["arm", "ia32", "mips", "mipsel", "ppc", "s390"].includes(process.arch) ? 4 : 8;
+
+/** @internal The clock ticks per second in an auxiliary vector (/proc/self/auxv), or undefined when it has none. */
+export function auxvClockTicks(auxv: Uint8Array, wordBytes: 4 | 8 = AUXV_WORD_BYTES, littleEndian = os.endianness() === "LE"): number | undefined {
+    const view = new DataView(auxv.buffer, auxv.byteOffset, auxv.byteLength);
+    const word = (at: number) => (wordBytes === 8 ? Number(view.getBigUint64(at, littleEndian)) : view.getUint32(at, littleEndian));
+    for (let at = 0; at + 2 * wordBytes <= auxv.byteLength; at += 2 * wordBytes) {
+        const type = word(at);
+        if (type === 0) break;
+        if (type === AT_CLKTCK) {
+            const ticks = word(at + wordBytes);
+            return Number.isSafeInteger(ticks) && ticks > 0 ? ticks : undefined;
         }
     }
-    return clockTicksPerSecond;
+    return undefined;
 }
 
-let linuxBootSeconds: number | undefined;
-function linuxBootTime(): number | undefined {
-    if (linuxBootSeconds === undefined) {
-        try {
-            const seconds = Number(/^btime (\d+)$/m.exec(fs.readFileSync("/proc/stat", "utf8"))?.[1]);
-            if (Number.isFinite(seconds) && seconds > 0) linuxBootSeconds = seconds;
-        } catch { /* unknown */ }
-    }
-    return linuxBootSeconds;
+/**
+ * @internal Converts a Linux process start (clock ticks after boot) to epoch milliseconds. The boot time (/proc/stat)
+ * and the tick rate (/proc/self/auxv) are file reads, made once, and none starts once `deadline` (now() ms) has passed
+ * (#456 review): a conversion that needs one then gives undefined. A boot time that cannot be read is read again next
+ * time; a tick rate that cannot be read is taken as 100.
+ */
+export function linuxStartClock(readFile: (path: string) => Buffer = (path) => fs.readFileSync(path), now: () => number = Date.now) {
+    let bootSeconds: number | undefined;
+    let ticksPerSecond: number | undefined;
+    const ready = (deadline: number): boolean => {
+        if (bootSeconds === undefined && now() < deadline) {
+            try {
+                const seconds = Number(/^btime (\d+)$/m.exec(readFile("/proc/stat").toString("utf8"))?.[1]);
+                if (Number.isFinite(seconds) && seconds > 0) bootSeconds = seconds;
+            } catch { /* unknown */ }
+        }
+        if (bootSeconds !== undefined && ticksPerSecond === undefined && now() < deadline) {
+            try {
+                ticksPerSecond = auxvClockTicks(readFile("/proc/self/auxv")) ?? 100;
+            } catch {
+                ticksPerSecond = 100;
+            }
+        }
+        return bootSeconds !== undefined && ticksPerSecond !== undefined;
+    };
+    return {
+        /** Read what is not read yet, unless `deadline` has passed. */
+        warm(deadline = Number.POSITIVE_INFINITY): void { ready(deadline); },
+        epochMs(start: number, deadline = Number.POSITIVE_INFINITY): number | undefined {
+            if (!Number.isFinite(start) || !ready(deadline)) return undefined;
+            return bootSeconds! * 1000 + Math.round((start / ticksPerSecond!) * 1000);
+        },
+    };
 }
+
+const linuxClock = linuxStartClock();
 
 /** /proc/<pid>/stat: "pid (comm) state ppid pgrp session ... starttime"; comm may hold spaces and parens. */
 function parseLinuxStat(pid: number, stat: string): ProcessInfo | undefined {
@@ -200,6 +238,8 @@ const linuxHost: ProcessHost = {
     get selfPid() { return process.pid; },
     freshReads: true,
     snapshot(deadline = Number.POSITIVE_INFINITY) {
+        // #456 review: the start clock is read before a table read in time, so the starts the table lists convert.
+        linuxClock.warm(deadline);
         if (!(Date.now() < deadline)) return undefined;
         let entries: string[];
         try {
@@ -221,13 +261,12 @@ const linuxHost: ProcessHost = {
         }
         return table;
     },
-    read: (pid, deadline = Number.POSITIVE_INFINITY) => (Date.now() < deadline ? readLinuxProcess(pid) : null),
-    exists: processAlive,
-    startEpochMs(info) {
-        const boot = linuxBootTime();
-        if (boot === undefined || !Number.isFinite(info.start)) return undefined;
-        return boot * 1000 + Math.round((info.start / linuxClockTicks()) * 1000);
+    read(pid, deadline = Number.POSITIVE_INFINITY) {
+        linuxClock.warm(deadline);
+        return Date.now() < deadline ? readLinuxProcess(pid) : null;
     },
+    exists: processAlive,
+    startEpochMs: (info, deadline) => linuxClock.epochMs(info.start, deadline),
     kill: signalOf,
     now: () => Date.now(),
 };
@@ -324,7 +363,7 @@ const signallable = (host: ProcessHost, pid: unknown): pid is number => host.pla
  * pid counts: this answers whether a task still runs (the busy check), and
  * never decides a signal; the kills bind the process by its exact start.
  * A zombie (ended, not yet reaped) does not run. With a `deadline`
- * (host.now() ms), no read starts after it, and a pid not read counts (#456).
+ * (host.now() ms), no read starts after it, and a pid or start not read counts (#456).
  */
 export function taskProcessAlive(pid: unknown, startedAt?: unknown, host: ProcessHost = defaultProcessHost(), deadline?: number): boolean {
     if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 1 || pid === host.selfPid) return false;
@@ -334,16 +373,16 @@ export function taskProcessAlive(pid: unknown, startedAt?: unknown, host: Proces
     const info = host.freshReads || Number.isFinite(taskStart) ? host.read(pid, deadline) : undefined;
     if (info?.zombie) return false;
     if (!Number.isFinite(taskStart) || !info) return true;
-    const processStart = host.startEpochMs(info);
+    const processStart = host.startEpochMs(info, deadline);
     if (processStart === undefined) return true;
     return processStart <= taskStart + START_TIME_SLACK_MS;
 }
 
 /** True when `info` is the process its task started: it started no later than the task. False when either start is unknown. */
-function startedByTask(host: ProcessHost, info: ProcessInfo, startedAt: unknown): boolean {
+function startedByTask(host: ProcessHost, info: ProcessInfo, startedAt: unknown, deadline?: number): boolean {
     const taskStart = taskStartMs(startedAt);
     if (!Number.isFinite(taskStart)) return false;
-    const processStart = host.startEpochMs(info);
+    const processStart = host.startEpochMs(info, deadline);
     return processStart !== undefined && processStart <= taskStart + START_TIME_SLACK_MS;
 }
 
@@ -491,14 +530,14 @@ export interface ShellProcessScope {
  * own: its leader is the shell or one of its ancestors, with at least one process (the CLI) between the leader and
  * this process. That keeps out this process's own session and group, the CLI's, anything above them, and a shell
  * whose CLI this process did not start. This process may be PID 1 (a container's only process). Undefined otherwise,
- * when either start time is unknown, and on Windows.
+ * when either start time is unknown, as when it cannot be read by `deadline`, and on Windows.
  */
-export function shellProcessScope(pid: unknown, startedAt?: unknown, opts: { host?: ProcessHost; snapshot?: ProcessSnapshot } = {}): ShellProcessScope | undefined {
+export function shellProcessScope(pid: unknown, startedAt?: unknown, opts: { host?: ProcessHost; snapshot?: ProcessSnapshot; deadline?: number } = {}): ShellProcessScope | undefined {
     const host = opts.host ?? defaultProcessHost();
     if (!signallable(host, pid)) return undefined;
-    const snapshot = opts.snapshot ?? host.snapshot();
+    const snapshot = opts.snapshot ?? host.snapshot(opts.deadline);
     const shell = snapshot?.get(pid);
-    if (!snapshot || !shell || shell.zombie || !startedByTask(host, shell, startedAt)) return undefined;
+    if (!snapshot || !shell || shell.zombie || !startedByTask(host, shell, startedAt, opts.deadline)) return undefined;
     const kind = shell.sid !== undefined ? "session" : "group";
     const id = shell.sid ?? shell.pgid;
     const own = snapshot.get(host.selfPid);
@@ -522,16 +561,16 @@ export function shellProcessScope(pid: unknown, startedAt?: unknown, opts: { hos
 
 /**
  * Bind a running background shell: its identity (pid and exact start), for a later kill of its tree, and its own
- * scope (shellProcessScope). Empty when the pid does not run a process its task started, when that cannot be told,
- * and on Windows.
+ * scope (shellProcessScope). Empty when the pid does not run a process its task started, when that cannot be told (as
+ * when a start cannot be read by `deadline`), and on Windows.
  */
-export function bindShellProcess(pid: unknown, startedAt: unknown, opts: { host?: ProcessHost; snapshot?: ProcessSnapshot } = {}): { identity?: ProcessIdentity; scope?: ShellProcessScope } {
+export function bindShellProcess(pid: unknown, startedAt: unknown, opts: { host?: ProcessHost; snapshot?: ProcessSnapshot; deadline?: number } = {}): { identity?: ProcessIdentity; scope?: ShellProcessScope } {
     const host = opts.host ?? defaultProcessHost();
     if (!signallable(host, pid)) return {};
-    const snapshot = opts.snapshot ?? host.snapshot();
+    const snapshot = opts.snapshot ?? host.snapshot(opts.deadline);
     const info = snapshot?.get(pid);
-    if (!info || info.zombie || !Number.isFinite(info.start) || !startedByTask(host, info, startedAt)) return {};
-    return { identity: { pid, start: info.start }, scope: shellProcessScope(pid, startedAt, { host, snapshot }) };
+    if (!info || info.zombie || !Number.isFinite(info.start) || !startedByTask(host, info, startedAt, opts.deadline)) return {};
+    return { identity: { pid, start: info.start }, scope: shellProcessScope(pid, startedAt, { host, snapshot, deadline: opts.deadline }) };
 }
 
 /**

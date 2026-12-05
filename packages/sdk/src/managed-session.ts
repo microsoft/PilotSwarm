@@ -5765,7 +5765,7 @@ export class ManagedSession {
             const snapshot = unbound.length > 0 && left() > 0 ? host.snapshot(deadline) : undefined;
             if (snapshot || !Number.isFinite(deadline)) for (const task of unbound) {
                 const pid = (task as { pid?: unknown }).pid as number;
-                bindings.set(String(task.id), { pid, ...bindShellProcess(pid, task.startedAt, { host, snapshot }) });
+                bindings.set(String(task.id), { pid, ...bindShellProcess(pid, task.startedAt, { host, snapshot, deadline }) });
             }
             // A binding left from the pid the task reported before is not this shell's; a later round binds it.
             else for (const task of unbound) bindings.delete(String(task.id));
@@ -5834,7 +5834,7 @@ export class ManagedSession {
             if (!shell) {
                 // #456: given no table, bindShellProcess reads the whole table again, for each shell; not with a deadline.
                 if (!snapshot && Number.isFinite(deadline)) return { pid, startedAt: task.startedAt };
-                const bound = bindShellProcess(pid, task.startedAt, { host, snapshot });
+                const bound = bindShellProcess(pid, task.startedAt, { host, snapshot, deadline });
                 return { pid, startedAt: task.startedAt, identity: bound.identity, scope: bound.scope };
             }
             if (!rescope(shell)) return shell;
@@ -5843,7 +5843,7 @@ export class ManagedSession {
             // Only while the pid still runs the process bound first.
             const info = snapshot.get(pid);
             const scope = info && !info.zombie && info.start === shell.identity!.start
-                ? shellProcessScope(pid, task.startedAt, { host, snapshot }) : undefined;
+                ? shellProcessScope(pid, task.startedAt, { host, snapshot, deadline }) : undefined;
             return { ...shell, scope, scopeTries: (shell.scopeTries ?? 0) + 1 };
         });
     }
