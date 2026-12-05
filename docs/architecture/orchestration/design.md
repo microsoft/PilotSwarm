@@ -525,10 +525,11 @@ re-parented. Each process is walked once per shell, and once the deadline has
 passed a kept process is kept without a walk. A process the worker cannot
 read (a `/proc` that hides it) is not found. Each signal reads its target
 again first (`/proc`, or `ps -p` elsewhere), so a pid that changed hands since
-the table was read is spared. A shell's session or group whose leader is gone
-is swept only when the kill saw that leader, with its recorded start, before it
-signalled anything (in its first table, or by a read of that pid); otherwise
-the id may lead another session or group by now, and the shell stays
+the table was read is spared. The kill of listed shells sweeps a shell's
+session or group whose leader is gone only when it saw that leader, with its
+recorded start, before it signalled anything (in its first table, or by a read
+of that pid). Otherwise the id may lead another session or group by now: it
+signals nothing there, and when processes remain there the shell stays
 unconfirmed (#453). A kill with a deadline starts no read after it:
 a `ps` read gives up at it, and a `/proc` table read finishes the file it is
 reading and reads no more; rows left unread leave the kill unconfirmed. A
@@ -546,14 +547,15 @@ processes their handle kept since; a shell that list could not bind again
 keeps its earlier process identity, not its earlier scope. The shutdown's kill
 logs only what it ended.
 Not covered: a shell started just before the exit, a daemon whose shell had
-already ended, a daemon in a session or group whose leader an earlier kill
-ended, a session or group id that passes to a new leader during one kill and
-whose new leader exits before the sweep, a child that a kept process starts
-after the first kill, once that process dies, a child left out of a partial
-process table at the session's last kill, and, during a worker shutdown, a
-daemon in the scope of a shell the shutdown's list bound differently when the
-exit cannot read that scope. Ending the whole process tree on an exit belongs
-in the SDK. POSIX only.
+already ended, a daemon in a session or group whose leader ended before the
+kill (an earlier kill ended it, or the shell led it and ended after it was
+last listed), a session or group id that passes to a new leader during one
+kill and whose new leader exits before the sweep, a child that a kept process
+starts after the first kill, once that process dies, a child left out of a
+partial process table at the session's last kill, and, during a worker
+shutdown, a daemon in the scope of a shell the shutdown's list bound
+differently when the exit cannot read that scope. Ending the whole process
+tree on an exit belongs in the SDK. POSIX only.
 
 With a versioned session store, the retry starts a fresh runtime and its
 preamble resumes from the last committed snapshot on whichever worker takes
@@ -952,8 +954,11 @@ have no deadline.
 - a process that starts its own session;
 - a daemon left by a shell that had ended before the teardown (the runtime
   reports the shell completed, so the worker never saw it run);
-- a daemon in a shell's session or group whose leader had ended before the
-  kill began, since that id may lead another session or group by then (#453).
+- a daemon in a listed shell's session or group whose leader had ended
+  before the kill began, since that id may lead another session or group by
+  then (#453);
+- a session or group id that passes to a new leader between a teardown's
+  record and its sweep, when that leader exits before the sweep.
 
 ### Lossy handoff
 

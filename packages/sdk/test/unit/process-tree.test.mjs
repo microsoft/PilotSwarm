@@ -427,8 +427,13 @@ test("#453: a listed-shell kill does not sweep a scope whose leader it did not s
 });
 
 test("#453: a leader the first table left out is read by itself before the kill", () => {
-    // B's wrapper exits once its shell is killed. Every table leaves the wrapper out, but a read by pid finds it.
+    // B's wrapper exits once its shell is killed. Every table leaves the wrapper out, but a read by pid finds it. A
+    // shell deferred to the next kill, whose leader runs, comes first, so the kill runs on a shorter list.
     const { host, shells } = reusedScopeLayout({ onKill: (target, h) => { if (target === 301) h.remove(300); } });
+    host.add({ pid: 400, ppid: 100, pgid: 400, sid: 400, start: T - 1 });
+    host.add({ pid: 401, ppid: 400, pgid: 400, sid: 400, start: T - 1 });
+    const deferred = { pid: 401, ...bindShellProcess(401, T, { host }) };
+    assert.equal(deferred.scope?.id, 400);
     const snapshot = host.snapshot;
     host.snapshot = (deadline) => {
         const rows = snapshot(deadline);
@@ -436,9 +441,21 @@ test("#453: a leader the first table left out is read by itself before the kill"
         rows.partial = true;
         return rows;
     };
-    assert.deepEqual(killListedShellsEach(shells, { host }), [{ killed: false, confirmed: false }, { killed: true, confirmed: false }]);
-    assert.deepEqual(host.kills, [301, 302], "B's daemon is swept; A's reused session is not");
-    assert.ok(host.table.has(206) && host.table.has(207));
+    assert.deepEqual(killListedShellsEach([deferred, ...shells], { host, retryLater: (shell) => shell === deferred }), [
+        { killed: false, confirmed: false, deferred: true },
+        { killed: false, confirmed: false },
+        { killed: true, confirmed: false },
+    ]);
+    assert.deepEqual(host.kills, [301, 302], "B's daemon is swept; A's reused session and the deferred shell are not");
+    assert.ok(host.table.has(206) && host.table.has(207) && host.table.has(401));
+});
+
+test("#453: a leader that is a zombie when the kill starts counts as seen", () => {
+    // B's wrapper has exited but is not reaped yet; a reaping init reaps it once B's shell is killed.
+    const { host, shells } = reusedScopeLayout({ onKill: (target, h) => { if (target === 301) h.remove(300); } });
+    host.table.get(300).zombie = true;
+    assert.deepEqual(killListedShellsEach(shells, { host }), [{ killed: false, confirmed: false }, { killed: true, confirmed: true }]);
+    assert.deepEqual(host.kills, [301, 302], "B's daemon is swept");
 });
 
 test("#385 (review F-1 deadline): once a read takes the rest of the budget, no process or table read starts", () => {

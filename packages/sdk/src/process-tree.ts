@@ -708,8 +708,8 @@ export function killListedShells(shells: ReadonlyArray<ListedShell>, opts: KillO
  * per shell. Once the deadline has passed, a kept process is kept again without being walked. With `retryLater`, a
  * table that cannot be read in full defers each shell it covers that has a process or scope to kill to the next kill.
  * A scope whose leader is gone is swept only when this call saw that leader, with its recorded start, before it
- * signalled anything; otherwise its id may have passed to another session or group, and the shell stays unconfirmed
- * (#453).
+ * signalled anything. Otherwise its id may have passed to another session or group: nothing in it is signalled, and
+ * when it still has members the shell stays unconfirmed (#453).
  */
 export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: ListedShellsKillOptions = {}): ListedShellKill[] {
     const host = opts.host ?? defaultProcessHost();

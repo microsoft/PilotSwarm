@@ -2,17 +2,20 @@
 
 ## Unreleased
 
-### A shell kill no longer sweeps a session another program now leads
+### A shell kill after a runtime loss no longer signals another session
 
-A shell's tool processes are killed with the daemons left in its own process
-session or group (#385). When that session's leader had exited, its id could
-pass to a new session or group, and the kill then signalled that session's
-processes. Now a session or group whose leader is gone is swept only when the
-kill saw that leader, with its recorded start, before it signalled anything
-(#453). Otherwise its daemons are left, and the shell counts as not confirmed.
-This affects a daemon whose session leader an earlier kill ended. An id that
-passes to a new leader during one kill, whose new leader then exits before the
-sweep, is not covered.
+When a Copilot runtime is lost, or the worker shuts down, the worker kills the
+tool shells it listed and the daemons left in a shell's own process session or
+group (#385). When that session's leader had exited, its id could pass to a
+new session or group, and the kill then signalled that session's processes.
+Now such a kill sweeps a session or group whose leader is gone only when it
+saw that leader, with its recorded start, before it signalled anything (#453).
+Otherwise it signals nothing there, and when processes remain there the shell
+counts as not confirmed. So a daemon is left when its session's leader ended
+before the kill: an earlier kill ended it, or the shell led that session and
+ended after it was last listed. An id that passes to a new leader during one
+kill, whose new leader then exits before the sweep, is not covered. Cancelling
+a session's shells while its runtime runs is unchanged.
 
 ### A killed Copilot runtime takes its tool shells with it
 
