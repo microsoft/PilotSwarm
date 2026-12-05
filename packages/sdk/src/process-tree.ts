@@ -315,12 +315,14 @@ const windowsHost: ProcessHost = {
     now: () => Date.now(),
 };
 
-let posixHost: ProcessHost | undefined;
+// Chosen at load, so no call under a deadline probes /proc.
+const hostProcessHost: ProcessHost = process.platform === "win32"
+    ? windowsHost
+    : fs.existsSync("/proc/self/stat") ? linuxHost : psHost;
 
-/** The real process table of this host: /proc on Linux, `ps` on other POSIX hosts, none on Windows. Chosen once. */
+/** The real process table of this host: /proc on Linux, `ps` on other POSIX hosts, none on Windows. */
 export function defaultProcessHost(): ProcessHost {
-    if (process.platform === "win32") return windowsHost;
-    return posixHost ??= fs.existsSync("/proc/self/stat") ? linuxHost : psHost;
+    return hostProcessHost;
 }
 
 /** One process as the host lists it now, or undefined when it is gone or the host cannot tell (always on Windows). */
