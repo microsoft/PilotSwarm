@@ -25,6 +25,46 @@ controller version changes.
 - `COPILOT_CLI_PATH_V1` and `COPILOT_CLI_PATH_V2` override each SDK's runtime
   binary. See `docs/proposals/copilot-sdk-v2-feature-switch.md`.
 
+### A killed Copilot runtime takes its tool shells with it
+
+When a Copilot runtime exits, for example after an out-of-memory kill, the
+worker now kills its sessions' tool shells, sync or background, and the
+daemons left in a shell's own process session or group, when that session or
+group could be bound (#385). Before, they kept running beside the retry,
+because no runtime was left to cancel them. The worker lists each session's
+shells while the runtime runs, and kills the ones still running at the last
+listing. A kill counts as done only when every process it had to check was
+signalled or proven gone; otherwise the session's next teardown tries again
+within its own deadline, also on the processes below the shell that the first
+kill could not signal. When the session is still open and the exit cannot
+read the process table in full before it signals anything, it signals nothing
+for the shells a later kill will try in full, and leaves them to that kill: the
+session's teardown or its close. During a worker shutdown, those are only the
+shells the shutdown's own list found with the handle's scope, if it has one,
+and bound either to the handle's process or to no process; the exit kills the
+others as far as the table shows. Except at a worker shutdown, what the last
+kill cannot confirm is logged as a warning.
+Not covered: a shell started just before the exit, a daemon whose shell had
+already ended, a child that a kept process starts after the first kill, and a
+child left out of a partial process table at the last kill. POSIX only.
+
+### The OOM killer can prefer the Copilot runtime
+
+New opt-in worker option `copilotRuntimeOomScoreAdj` (env
+`PILOTSWARM_COPILOT_RUNTIME_OOM_SCORE_ADJ`), a whole number from -999 to 1000
+(#441). On Linux, the worker writes it to each Copilot runtime's
+`oom_score_adj` as the runtime starts; tools the runtime starts inherit it.
+With `1000`, an out-of-memory kill usually takes a runtime, which the worker
+replaces (#329), rather than the worker, which drops every session. It does
+not help where the kernel kills the container's processes together, and then
+a node-wide shortage can take the whole worker container. A value below the
+worker's own score is not written; when the worker cannot read its own score,
+only 0 or more is written. Unset changes nothing. The worker tries to kill the
+tool shells it last listed for a killed runtime (#385, above), with the limits
+that entry lists, and a runtime killed again and again can repeat a turn
+(#384). See [configuration](docs/developer/reference/configuration.md) for the
+limits.
+
 ## 0.8.22 — 2026-12-01
 
 **Upgrade: rolling deploy from 0.8.21 works.** No migration and no

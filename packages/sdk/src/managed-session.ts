@@ -3,8 +3,8 @@ import { DURABLE_COMPOSITION_SPAWN_DESCRIPTION, DURABLE_SPAWN_DESCRIPTION } from
 import { isCapabilityToolGrant, isToolCeiling, TOOL_CEILING_PARAMETER, TOOL_GRANT_PARAMETER, type CapabilityToolGrant, type ToolCeiling } from "./tool-grant.js";
 import { isNativeChildEvent, settleNativeSubagents, guardNativeExternalTools } from "./native-subagents.js";
 import {
-    bindShellProcess, defaultProcessHost, killProcessTree, killShellProcessScopes, taskProcessAlive,
-    type ListedShell, type ProcessHost, type ProcessIdentity, type ShellProcessScope,
+    bindShellProcess, defaultProcessHost, killListedShellsEach, killProcessTree, killShellProcessScopes, listedShellTask, shellProcessScope,
+    taskProcessAlive, type ListedShell, type ListedShellsKillOptions, type ProcessHost, type ProcessIdentity, type ShellProcessScope,
 } from "./process-tree.js";
 import { fenceControlBridge } from "./control-bridge-fence.js";
 import { COPILOT_RUNTIME_EXIT_MARKER, copilotRuntimeExitMessage, isCopilotTransportLossMessage, type CopilotRuntimeExit, type CopilotRuntimeWatch } from "./copilot-runtime-monitor.js";
@@ -801,6 +801,55 @@ export const DEFAULT_TURN_INACTIVITY_TIMEOUT_MS = 5 * 60_000;
 export const CONTROL_FAILURE_QUIESCE_MS = 5_000;
 /** How long one round of cancelBackgroundTasks waits for its cancels to answer before it kills what is left. */
 export const TASK_CANCEL_WAIT_MS = 2_000;
+/** Issue 385 (review C-1): how many later listings may bind the scope of a shell first bound without one. */
+const SCOPE_REBIND_TRIES = 2;
+
+/**
+ * Issue 385 (review C11-1): whether a worker shutdown's kill tries every process and scope that the exit's kill would
+ * try for the handle's binding (`kept`) of a shell. That kill uses the binding the shutdown's own list made (`listed`),
+ * with the handle's process identity when that list bound none and the processes the handle kept since, but never the
+ * handle's scope (withKeptPending in session-manager.ts). So it covers the shell only when its list bound the same
+ * process (or none) and the same scope, or the handle had no scope for it.
+ */
+function shutdownKillCovers(listed: ListedShell | undefined, kept: ListedShell): boolean {
+    if (!listed) return false;
+    const same = (a: ProcessIdentity | undefined, b: ProcessIdentity | undefined) => a?.pid === b?.pid && a?.start === b?.start;
+    const identity = !kept.identity || !listed.identity || same(listed.identity, kept.identity);
+    const scope = !kept.scope || (listed.scope !== undefined && listed.scope.kind === kept.scope.kind
+        && listed.scope.id === kept.scope.id && same(listed.scope.leader, kept.scope.leader));
+    return identity && scope;
+}
+
+/**
+ * Issue 385: what happened to a session's listed shells when its runtime exited. `tracked` were listed; `ended` had a
+ * process left to kill; `unbound` had neither identity nor scope, so nothing could be signalled; `unconfirmed` could
+ * not be confirmed ended (a process it had to check could not be read or signalled) and stay listed for the next
+ * teardown; `deferred` of them were not signalled at all, because the process table could not be read in full and a
+ * later kill follows; `stale` means the last listing failed or had not finished, so a shell started since may be missing;
+ * `listed` means a listing finished while the runtime ran, so a session with no `tracked` shell had none running at
+ * its last listing. `error` is set when the kill itself threw: what it ended is unknown and every shell stays listed.
+ */
+export interface LostRuntimeShells {
+    tracked: number;
+    ended: number;
+    unbound: number;
+    unconfirmed: number;
+    deferred?: number;
+    stale: boolean;
+    listed: boolean;
+    error?: unknown;
+}
+
+/**
+ * Issue 385: when a lost runtime's shells were killed. `atExit`: at the exit itself, else when the handle closed
+ * (ManagedSession.destroy) because no teardown killed them after the exit. `retryLater`: the handle was still open, so
+ * its teardown (or a worker shutdown, for the shells its own list found) kills what this kill left.
+ */
+export interface LostRuntimeShellsKill {
+    atExit: boolean;
+    retryLater: boolean;
+}
+
 // The inactivity settle is phrased to match isCopilotConnectionClosedError()
 // (orchestration/utils.ts) so the existing connection-closed recovery runs:
 // release affinity, delayed retry on a fresh subprocess, bounded by
@@ -1150,6 +1199,29 @@ export class ManagedSession {
      * exits, and a session whose runtime exited is never reused.
      */
     private runtimeWatch: CopilotRuntimeWatch | null = null;
+    /**
+     * Issue 385: this session's running shells, as last listed while its runtime ran. A tool shell runs in its own
+     * session and outlives its runtime, and its scope can be bound only while the runtime still sits between it and
+     * this process (shellProcessScope). So the list is kept current while the runtime runs, for a kill after it died.
+     */
+    private knownShells: ListedShell[] = [];
+    private shellListing = false;
+    private shellListAgain = false;
+    /** The last listing failed, so knownShells may miss a shell started since. */
+    private shellListFailed = false;
+    /** A listing finished while the runtime ran, so an empty knownShells means no shell was running then. */
+    private shellsListed = false;
+    private stopListingShells: (() => void) | null = null;
+    private stopWatchingShellsExit: (() => void) | null = null;
+    private onLostRuntimeShells: ((shells: LostRuntimeShells, exit: CopilotRuntimeExit, kill: LostRuntimeShellsKill) => void) | undefined;
+    /** The exit's kill left shells for this handle's teardown, and no kill has run since: destroy() runs it. */
+    private lostShellsLeft = false;
+    /**
+     * Review C10-1, C11-1: the shells a worker shutdown's own list found, by task (listedShellTask), as that list bound
+     * them. Its kill after the stop tries only those bindings, so an exit heard before that kill leaves it only the
+     * shells it covers (shutdownKillCovers).
+     */
+    private shutdownShells: ReadonlyMap<string, ListedShell> | null = null;
 
     constructor(
         sessionId: string,
@@ -1928,9 +2000,153 @@ export class ManagedSession {
         return this.runGeneration;
     }
 
-    /** Issue 329: watch the runtime process this session runs on (SessionManager binds it when it opens the session). */
-    bindRuntimeWatch(watch: CopilotRuntimeWatch): void {
+    /**
+     * Issue 329: watch the runtime process this session runs on (SessionManager binds it when it opens the session).
+     * Issue 385: `onLostRuntimeShells` hears what the exit did to this session's listed shells.
+     */
+    bindRuntimeWatch(
+        watch: CopilotRuntimeWatch,
+        onLostRuntimeShells?: (shells: LostRuntimeShells, exit: CopilotRuntimeExit, kill: LostRuntimeShellsKill) => void,
+    ): void {
         this.runtimeWatch = watch;
+        this.onLostRuntimeShells = onLostRuntimeShells;
+        // Issue 385: the CLI sends this when a shell starts (sync or background) or ends, also between turns.
+        if (watch.bound && !watch.exit() && !this.stopListingShells) {
+            this.stopListingShells = (this.copilotSession as any).on("session.background_tasks_changed", () => this.listKnownShells());
+            // The exit kills the shells, or leaves them to this handle's next kill, before the manager hears of it, so no
+            // retry runs beside it.
+            this.stopWatchingShellsExit = watch.onExit((exit) => this.endShellsOfLostRuntime(exit));
+        }
+    }
+
+    /** Issue 385: shells are listed while the runtime runs and this handle is open, except on Windows. */
+    private listingShells(): boolean {
+        return !this.runtimeLost && this.stopListingShells !== null
+            && (this.processHost ?? defaultProcessHost()).platform !== "win32";
+    }
+
+    /** Issue 385: list this session's running shells again (knownShells). One listing runs at a time. */
+    private listKnownShells(): void {
+        if (this.shellListing) {
+            this.shellListAgain = true;
+            return;
+        }
+        this.shellListing = true;
+        void (async () => {
+            try {
+                do {
+                    this.shellListAgain = false;
+                    if (!this.listingShells()) return;
+                    let shells: ListedShell[];
+                    try {
+                        shells = await this.listBackgroundShells(this.knownShells);
+                    } catch {
+                        this.shellListFailed = true; // keep the last list
+                        continue;
+                    }
+                    // Review T3a: a list answered after the runtime exited binds nothing; the exit ended the last one.
+                    if (!this.listingShells()) return;
+                    this.knownShells = shells;
+                    this.shellListFailed = false;
+                    this.shellsListed = true;
+                } while (this.shellListAgain);
+            } catch {
+                // never rejects
+            } finally {
+                this.shellListing = false;
+            }
+        })();
+    }
+
+    /**
+     * Issue 385: once this session's runtime has exited, SIGKILL the shells it last listed while the runtime ran, and
+     * what is left of their scopes (killListedShellsEach). The CLI that would cancel them is gone. A shell whose kill
+     * could not be confirmed stays listed for the next teardown, with the processes below it that could not be read or
+     * signalled (ListedShell.pending). Nothing is read or signalled after `deadline` (host.now() ms). With `retryLater`
+     * (another kill follows, for every shell or for those it returns true for), a process table that cannot be read in
+     * full signals nothing for those shells. Null while the runtime runs.
+     */
+    killShellsOfLostRuntime({ deadline, retryLater }: Pick<ListedShellsKillOptions, "deadline" | "retryLater"> = {}): LostRuntimeShells | null {
+        if (!this.runtimeLost) return null;
+        this.lostShellsLeft = false;
+        const shells = this.knownShells;
+        const stale = this.shellListFailed || this.shellListing;
+        const results = killListedShellsEach(shells, { host: this.processHost, deadline, retryLater });
+        this.knownShells = shells.flatMap((shell, i) => {
+            if (results[i].confirmed) return [];
+            const { pending: _, ...kept } = shell;
+            return [results[i].pending ? { ...kept, pending: results[i].pending } : kept];
+        });
+        const deferred = results.filter((result) => result.deferred).length;
+        return {
+            tracked: shells.length,
+            ended: results.filter((result) => result.killed).length,
+            unbound: shells.filter((shell) => !shell.identity && !shell.scope).length,
+            unconfirmed: this.knownShells.length,
+            ...(deferred > 0 ? { deferred } : {}),
+            stale,
+            listed: this.shellsListed,
+        };
+    }
+
+    /**
+     * Issue 385: the runtime exited (requested or not): end its shells and report once, also when the kill threw. While
+     * this handle is open, its teardown or a worker shutdown kills again, so this kill waits for a process table it can
+     * read in full (retryLater); destroy() runs that kill if no teardown did. Once a worker shutdown has listed the
+     * shells it kills after its stop, only the shells whose every process and scope that kill tries wait for it; any
+     * other shell is killed as far as the table can be read (review C10-1, C11-1). `atExit` false: destroy() runs it,
+     * until its `deadline`.
+     */
+    private endShellsOfLostRuntime(exit: CopilotRuntimeExit, { atExit = true, deadline }: { atExit?: boolean; deadline?: number } = {}): void {
+        if (atExit) this.stopWatchingShellsExit = null;
+        const open = this.stopListingShells !== null;
+        const ownedByShutdown = this.shutdownShells;
+        const retryLater = open && ownedByShutdown
+            ? (shell: ListedShell) => shutdownKillCovers(ownedByShutdown.get(listedShellTask(shell)), shell)
+            : open;
+        let shells: LostRuntimeShells | null;
+        try {
+            shells = this.killShellsOfLostRuntime({ deadline, retryLater });
+        } catch (error) {
+            const kept = this.knownShells;
+            shells = {
+                tracked: kept.length,
+                ended: 0,
+                unbound: kept.filter((shell) => !shell.identity && !shell.scope).length,
+                unconfirmed: kept.length,
+                stale: this.shellListFailed || this.shellListing,
+                listed: this.shellsListed,
+                error,
+            };
+        }
+        if (!shells) return;
+        this.lostShellsLeft = open && this.knownShells.length > 0;
+        try { this.onLostRuntimeShells?.(shells, exit, { atExit, retryLater: open }); } catch {}
+    }
+
+    /**
+     * Issue 385 (review C10-1, C11-1): a worker shutdown listed and bound these shells before its stop, and its own kill
+     * tries them after it. An exit heard before that kill leaves it only the shells these bindings cover.
+     */
+    shutdownListedShells(shells: ReadonlyArray<ListedShell>): void {
+        this.shutdownShells = new Map(shells.map((shell) => [listedShellTask(shell), shell] as const));
+    }
+
+    /** Issue 385: a teardown's cancel ended this session's shells while its runtime ran. */
+    shellsCancelled(): void {
+        this.knownShells = [];
+        this.lostShellsLeft = false;
+        if (!this.stopListingShells) this.stopShellsExitWatch();
+    }
+
+    /** Issue 385: the shells last listed while the runtime ran (a shutdown's fallback when its own list fails). */
+    listedShells(): ListedShell[] {
+        return [...this.knownShells];
+    }
+
+    private stopShellsExitWatch(): void {
+        this.stopWatchingShellsExit?.();
+        this.stopWatchingShellsExit = null;
     }
 
     /** Issue 329: this session's runtime process exited, so the session can never run again. */
@@ -5544,11 +5760,29 @@ export class ManagedSession {
     }
 
     /**
-     * Destroy the session — release resources, flush to disk.
+     * Destroy the session — release resources, flush to disk. Issue 385: a kill of shells the runtime's exit left reads
+     * and signals nothing after `deadline` (Date.now() ms), when the caller has one.
      */
-    async destroy(): Promise<void> {
+    async destroy({ deadline }: { deadline?: number } = {}): Promise<void> {
         this.closeWorkflowTools();
+        this.closeShellListing({ deadline });
         await this.copilotSession.disconnect();
+    }
+
+    /**
+     * Issue 385: no later kill follows for this handle's shells (its destroy, or after a worker shutdown's kill): stop
+     * listing them. With `killLeft`, kill now, until `deadline`, what the runtime's exit left for a teardown that ran
+     * no kill after it. Shells still listed (their cancel failed) are killed if the runtime exits later, as far as the
+     * table can be read.
+     */
+    closeShellListing({ killLeft = true, deadline }: { killLeft?: boolean; deadline?: number } = {}): void {
+        this.stopListingShells?.();
+        this.stopListingShells = null;
+        this.shutdownShells = null;
+        const exit = this.lostShellsLeft && killLeft ? this.runtimeWatch?.exit() : null;
+        this.lostShellsLeft = false;
+        if (exit) this.endShellsOfLostRuntime(exit, { atExit: false, deadline });
+        if (this.knownShells.length === 0) this.stopShellsExitWatch();
     }
 
     /** Session workspaces: the running turn's state, read by the native deny hook. */
@@ -5718,7 +5952,11 @@ export class ManagedSession {
                 while (!settled && left() > 0) await wait(listing, left());
                 if (!settled) throw new Error("background task cancel passed its deadline");
             }
-            return ((await listing).tasks ?? []).filter(active);
+            const answer = await listing;
+            // Issue 385 (review V-1): a list answered after the runtime exited may name a pid the host gave to another
+            // process; nothing is bound or killed from it. The caller ends the shells listed while the runtime ran.
+            if (this.runtimeLost) throw new Error("the Copilot runtime exited while its tasks were listed");
+            return (answer.tasks ?? []).filter(active);
         };
         // Bound once per task, while its shell runs; a later round reuses the binding.
         const bindings = new Map<string, { pid: number; identity?: ProcessIdentity; scope?: ShellProcessScope }>();
@@ -5755,7 +5993,7 @@ export class ManagedSession {
             await wait(Promise.all(answers), Math.min(cancelWaitMs, left()));
             const answered = [...confirmed];
             const bound = tasks.map((task) => (task.type === "shell" ? bindings.get(String(task.id)) : undefined));
-            const trees = bound.some((binding, i) => !answered[i] && binding?.identity) ? host.snapshot() : undefined;
+            const trees = left() > 0 && bound.some((binding, i) => !answered[i] && binding?.identity) ? host.snapshot(deadline) : undefined;
             const scopes = new Map<number, ShellProcessScope>();
             for (let i = 0; i < tasks.length; i++) {
                 const binding = bound[i];
@@ -5783,17 +6021,38 @@ export class ManagedSession {
     /**
      * This session's running background shells, read without stopping them. A worker shutdown lists them before
      * CopilotClient.stop, which must stay the first thing to end a running model turn, and kills them after the stop
-     * with killListedShells: a tool shell runs in its own session and outlives its runtime (#331).
+     * with killListedShells: a tool shell runs in its own session and outlives its runtime (#331). A shell in `known`
+     * (same pid and start) keeps its binding, so the process table is read only for new shells (#385), and for a known
+     * shell bound without its scope, which is tried again a few times while the runtime runs (review C-1). A list
+     * answered after the runtime exited throws: nothing is bound then (review T3a).
      */
-    async listBackgroundShells(): Promise<ListedShell[]> {
+    async listBackgroundShells(known: ReadonlyArray<ListedShell> = []): Promise<ListedShell[]> {
         const host = this.processHost ?? defaultProcessHost();
-        const tasks = ((await this.copilotSession.rpc.tasks.list()).tasks ?? []).filter((task) =>
+        const listed = await this.copilotSession.rpc.tasks.list();
+        if (this.runtimeLost) throw new Error("the Copilot runtime exited while its shells were listed");
+        const tasks = (listed.tasks ?? []).filter((task) =>
             task.type === "shell" && typeof (task as { pid?: unknown }).pid === "number" && backgroundTaskRuns(task, host));
         if (tasks.length === 0) return [];
-        const snapshot = host.snapshot();
+        const pidOf = (task: object) => (task as { pid?: unknown }).pid as number;
+        const earlier = (task: { startedAt?: unknown }) =>
+            known.find((shell) => shell.identity && shell.pid === pidOf(task) && shell.startedAt === task.startedAt);
+        const rescope = (shell: ListedShell) => !shell.scope && (shell.scopeTries ?? 0) < SCOPE_REBIND_TRIES;
+        const snapshot = tasks.some((task) => { const shell = earlier(task); return !shell || rescope(shell); }) ? host.snapshot() : undefined;
         return tasks.map((task) => {
-            const pid = (task as { pid?: unknown }).pid as number;
-            return { pid, startedAt: task.startedAt, ...bindShellProcess(pid, task.startedAt, { host, snapshot }) };
+            const pid = pidOf(task);
+            const shell = earlier(task);
+            if (!shell) {
+                const bound = bindShellProcess(pid, task.startedAt, { host, snapshot });
+                return { pid, startedAt: task.startedAt, identity: bound.identity, scope: bound.scope };
+            }
+            if (!rescope(shell)) return shell;
+            // Review V-4: a try counts also when the table could not be read, so the tries stay bounded.
+            if (!snapshot) return { ...shell, scopeTries: (shell.scopeTries ?? 0) + 1 };
+            // Only while the pid still runs the process bound first.
+            const info = snapshot.get(pid);
+            const scope = info && !info.zombie && info.start === shell.identity!.start
+                ? shellProcessScope(pid, task.startedAt, { host, snapshot }) : undefined;
+            return { ...shell, scope, scopeTries: (shell.scopeTries ?? 0) + 1 };
         });
     }
 

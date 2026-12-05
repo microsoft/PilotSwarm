@@ -469,7 +469,8 @@ or SDK change broke the binding), the worker warns once and counts it as
 `pilotswarm.copilot_runtime.exits{outcome="unclaimed"}`: that client runs
 unwatched, as before #329. `runtime-loss.test.js` kills a runtime found by its
 process tree, not through the monitor, so it catches such a break. An exit
-after startup is logged with its pid, exit code, signal and the warm sessions
+after startup is logged with its pid, exit code, signal, the `oom_score_adj`
+the worker gave it (if `copilotRuntimeOomScoreAdj` is set) and the warm sessions
 on that runtime, and counted on `pilotswarm.copilot_runtime.exits`. An exit
 heard while the SDK is starting the same client is decided when the start
 settles: the SDK's own restart stops the previous runtime first.
@@ -495,6 +496,58 @@ a turn or by a spawn or workflow capture. The idle eviction sweep, the one
 live legacy publish path, never publishes a local dir whose turn sentinel is
 dirty or whose turn was cut: it deletes the dir with a warning trace, and the
 last committed snapshot stays authoritative.
+
+At the exit, the worker kills the tool shells (sync or background) of every
+session on that runtime that were still running at the session's last
+listing (#385). It also kills the daemons left in a shell's own process
+session or group, when that session or group could be bound at a listing.
+Shells run in their own session, so they outlive the runtime, and no runtime
+is left to cancel them. The worker lists each session's shells while the
+runtime runs (on `session.background_tasks_changed`), because only then can a
+shell's session be told apart from the runtime's. A list answered after the
+exit, including a teardown's or a shutdown's, binds and cancels nothing. A
+kill counts as done only when every process it had to check was signalled or
+proven gone; otherwise the shell stays listed and is killed again at the
+session's next teardown. When the handle is still open and the exit cannot
+read the process table in full before it signals anything, it signals nothing
+and leaves every bound shell to the next kill: the teardown, or the handle's
+close when the teardown ran no kill after the exit. During a worker shutdown's
+stop, it leaves the shutdown's kill only the shells that kill tries in full:
+those the shutdown's list found with the handle's scope, when the handle has
+one, and bound either to the handle's process or to no process (the
+shutdown's kill then uses the handle's). It kills the others as far as the
+table can be read. A child left out of the table would otherwise be lost once
+its shell died and it was re-parented.
+The shell also keeps the processes below it that the
+kill could not read or signal; the next kill tries each by its own pid and
+start time, so it is still reached after the shell died and it was
+re-parented. Each process is walked once per shell, and once the deadline has
+passed a kept process is kept without a walk. A process the worker cannot
+read (a `/proc` that hides it) is not found. Each signal reads its target
+again first (`/proc`, or `ps -p` elsewhere), so a pid that changed hands since
+the table was read is spared. A kill with a deadline starts no read after it:
+a `ps` read gives up at it, and a `/proc` table read finishes the file it is
+reading and reads no more; rows left unread leave the kill unconfirmed. A
+teardown's kill has the teardown's deadline, shared with its cancel, and a
+kill at the handle's close has its caller's deadline when there is one; the
+kill at the exit has none. A teardown is the session's last kill: it signals
+what a partial table shows, and what it cannot confirm in time is logged as a
+warning and not retried. A listed shell that
+could not be bound is not signalled; the exit logs it as a warning. Shells on
+a handle already closed (destroyed before the exit kill ran) are killed as far
+as the table can be read, and what is left is logged as a warning and not
+retried. At a worker shutdown, the
+shutdown's own kill tries the shells its list before the stop found, with the
+processes their handle kept since; a shell that list could not bind again
+keeps its earlier process identity, not its earlier scope. The shutdown's kill
+logs only what it ended.
+Not covered: a shell started just before the exit, a daemon whose shell had
+already ended, a child that a kept process starts after the first kill, once
+that process dies, a child left out of a partial process table at the
+session's last kill, and, during a worker shutdown, a daemon in the scope of a
+shell the shutdown's list bound differently when the exit cannot read that
+scope. Ending the whole process tree on an exit belongs in the SDK. POSIX
+only.
 
 With a versioned session store, the retry starts a fresh runtime and its
 preamble resumes from the last committed snapshot on whichever worker takes
