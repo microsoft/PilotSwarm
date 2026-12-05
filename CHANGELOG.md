@@ -10,9 +10,10 @@ group (#385). When that session's leader had exited, its id could pass to a
 new session or group, and the kill then signalled that session's processes.
 Now such a kill sweeps a session or group whose leader is gone only when it
 saw that leader, with its recorded start, before it signalled anything (#453).
-Otherwise it signals nothing there, and when processes remain there the shell
-counts as not confirmed. So a daemon is left when its session's leader ended
-before the kill: an earlier kill ended it, or the shell led that session and
+Otherwise it skips that sweep, though it still kills the shell's own tree, and
+when live processes remain there the shell counts as not confirmed. So a
+daemon is left when its session's leader ended and was reaped before the kill,
+for example when an earlier kill ended it, or the shell led that session and
 ended after it was last listed. An id that passes to a new leader during one
 kill, whose new leader then exits before the sweep, is not covered. Cancelling
 a session's shells while its runtime runs is unchanged.

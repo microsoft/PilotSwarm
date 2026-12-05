@@ -528,8 +528,9 @@ again first (`/proc`, or `ps -p` elsewhere), so a pid that changed hands since
 the table was read is spared. The kill of listed shells sweeps a shell's
 session or group whose leader is gone only when it saw that leader, with its
 recorded start, before it signalled anything (in its first table, or by a read
-of that pid). Otherwise the id may lead another session or group by now: it
-signals nothing there, and when processes remain there the shell stays
+of that pid; a zombie leader counts). Otherwise the id may lead another
+session or group by now: it skips that sweep, though it still kills the
+shell's own tree, and when live processes remain there the shell stays
 unconfirmed (#453). A kill with a deadline starts no read after it:
 a `ps` read gives up at it, and a `/proc` table read finishes the file it is
 reading and reads no more; rows left unread leave the kill unconfirmed. A
@@ -547,15 +548,15 @@ processes their handle kept since; a shell that list could not bind again
 keeps its earlier process identity, not its earlier scope. The shutdown's kill
 logs only what it ended.
 Not covered: a shell started just before the exit, a daemon whose shell had
-already ended, a daemon in a session or group whose leader ended before the
-kill (an earlier kill ended it, or the shell led it and ended after it was
-last listed), a session or group id that passes to a new leader during one
-kill and whose new leader exits before the sweep, a child that a kept process
-starts after the first kill, once that process dies, a child left out of a
-partial process table at the session's last kill, and, during a worker
-shutdown, a daemon in the scope of a shell the shutdown's list bound
-differently when the exit cannot read that scope. Ending the whole process
-tree on an exit belongs in the SDK. POSIX only.
+already ended, a daemon in a session or group whose leader ended and was
+reaped before the kill (for example, an earlier kill ended it, or the shell led
+it and ended after it was last listed), a session or group id that passes to a
+new leader during one kill and whose new leader exits before the sweep, a
+child that a kept process starts after the first kill, once that process dies,
+a child left out of a partial process table at the session's last kill, and,
+during a worker shutdown, a daemon in the scope of a shell the shutdown's list
+bound differently when the exit cannot read that scope. Ending the whole
+process tree on an exit belongs in the SDK. POSIX only.
 
 With a versioned session store, the retry starts a fresh runtime and its
 preamble resumes from the last committed snapshot on whichever worker takes
