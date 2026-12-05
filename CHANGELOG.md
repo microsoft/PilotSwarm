@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.8.23 — 2026-12-05
+
+**Upgrade: rolling deploy from 0.8.22 works.** No migration and no
+orchestration or Workflow controller version.
 
 ### A shell kill after a runtime loss no longer signals another session
 
