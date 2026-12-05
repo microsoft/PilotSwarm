@@ -5,8 +5,9 @@ export declare const WORKSPACE_SETTINGS: readonly string[];
 export declare function resolveWorkspaces(settings: { workspaces?: string | null; workspaceRepos?: string | null }):
     { enabled: false } | { enabled: true; repos: Record<string, WorkspaceRepo> };
 export declare const PARAMETERS: Readonly<{
-    copilotToken: string; machineName: string; remoteDatabaseUrl: string; duroxideDatabaseUrl: string;
+    machineName: string; remoteDatabaseUrl: string; duroxideDatabaseUrl: string;
 }>;
+export declare const COPILOT_TOKEN_SETTINGS: readonly string[];
 export declare const INHERITED_STORAGE_SETTINGS: readonly string[];
 export declare const NON_USER_AZURE_CREDENTIAL_SETTINGS: readonly string[];
 

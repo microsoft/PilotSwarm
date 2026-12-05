@@ -52,6 +52,13 @@ For this optional profile, install Aspire CLI 17.0.1 with its runtime
 prerequisites, Docker with Linux containers, and a supported Node version
 (`^24.22.1` or `>=26.12.1`). Run `npm ci` at the repository root first.
 
+The workers call GitHub Copilot as you: there is no token to create or paste.
+Sign in once with the GitHub CLI, using an account that has Copilot:
+
+```sh
+gh auth login
+```
+
 From the repository root:
 
 ```sh
@@ -61,12 +68,30 @@ aspire run --apphost tools/PilotSwarm.AppHost/apphost.mts
 
 Everything else goes through Aspire. The AppHost's `build` resource runs
 `npm run build` when the build outputs are missing or a package source changed
-since its last build; otherwise it finishes at once. The workers and portal
-start after it. On the first run the dashboard shows **Unresolved parameters**:
-select **Enter values**, fill in the form, and tick **Save to user secret** so
-later runs ask nothing. Saved values live in this AppHost's user secrets,
-outside the repository. Change one with `aspire secret set <key> <value>` or
-the parameter's actions in the dashboard.
+since its last build; otherwise it finishes at once and logs
+`The build is current.` A finished `build` is normal. The `sign-in` resource
+checks that the Copilot runtime finds your sign-in and logs who you are
+signed in as; the workers start after both. If you are not signed in, `sign-in`
+says so and keeps checking: run `gh auth login` and the workers start, with no
+restart. Remote mode asks for its settings on the first run: the dashboard
+shows **Unresolved parameters**; select **Enter values**, fill in the form, and
+tick **Save to user secret** so later runs ask nothing. Saved values live in
+this AppHost's user secrets, outside the repository. Change one with
+`aspire secret set <key> <value>` or the parameter's actions in the dashboard.
+
+The AppHost blanks `GITHUB_TOKEN`, `GH_TOKEN` and `COPILOT_GITHUB_TOKEN` for
+the workers and portal, so a token left in your shell never replaces your
+sign-in. The setting behind this, `PILOTSWARM_COPILOT_SIGNED_IN_USER=true`,
+lets only the deployment's own GitHub Copilot provider run without a token,
+and only on that machine: every session it runs spends the signed-in user's
+Copilot requests. A per-user key saved in the portal still wins. Do not set it
+on a shared or hosted worker. The workers keep a separate Copilot runtime home
+(`.tmp/aspire/`), so a plain `copilot login` does not reach them; to use the
+Copilot CLI's sign-in instead of the GitHub CLI's, run
+`COPILOT_HOME=<repository>/.tmp/aspire copilot login`. A database that first
+started with neither a token nor this setting has no shared GitHub Copilot
+provider (providers are seeded once per database, and only the seeded one may
+run as the signed-in user); start with a new database.
 
 The mode decides which resources exist, so the AppHost reads it before it
 builds them. Save it once with the Aspire CLI; the default is `local`:
@@ -77,8 +102,8 @@ aspire secret set PilotSwarm:Mode remote --apphost tools/PilotSwarm.AppHost/apph
 
 | `PilotSwarm:Mode` | Database | Workers | Sign-in | Dashboard asks for |
 |---|---|---|---|---|
-| `local` (default) | PostgreSQL in an Aspire container, with pgweb | This machine | Container password, managed by Aspire | `copilot-token` |
-| `remote` | An existing development PostgreSQL database (including a HorizonDB PostgreSQL endpoint) | This machine | Entra by default; password also supported | `copilot-token`, `machine-name`, `remote-database-url` |
+| `local` (default) | PostgreSQL in an Aspire container, with pgweb | This machine | Container password, managed by Aspire | Nothing |
+| `remote` | An existing development PostgreSQL database (including a HorizonDB PostgreSQL endpoint) | This machine | Entra by default; password also supported | `machine-name`, `remote-database-url` |
 
 `machine-name` is initially filled from the host name. Give each devbox a distinct
 name. The remote `settings` resource checks that the name and connection URLs
@@ -119,26 +144,43 @@ or graphs. In the AppHost directory, choose how the local processes sign in:
 
 #### Verify logs, metrics and traces
 
-The workers wait until you provide `copilot-token`: enter it in the dashboard
-when prompted, or configure the AppHost user secret `Parameters:copilot-token`
-before starting. Use a token GitHub Copilot accepts, such as a fine-grained
-personal access token with the **Copilot Requests** permission. A GitHub CLI
-token (`gh auth token`) signs in to GitHub but is rejected by Copilot. Do not
-put the token in launch settings or commit it. Open the dashboard URL printed
-by Aspire, then the **portal** resource's endpoint. Pick a dev persona and send
-a prompt. A healthy portal endpoint means the UI is serving, not that a model
-call has succeeded.
+Open the dashboard URL printed by Aspire, then the **portal** resource's
+endpoint. Pick a dev persona, create a session and send a prompt. A healthy
+portal endpoint means the UI is serving, not that a model call has succeeded.
+Then follow that one prompt in Aspire:
 
-* **Console logs** shows stdout/stderr per resource. Select a worker to see
-  startup, plugin loading and readiness. These are not structured OTLP logs.
-* **Traces** shows `portal.listen` even before the first prompt, and worker
-  Copilot spans after a turn. **Metrics** includes
-  `pilotswarm.turns`, `pilotswarm.tokens` and `pilotswarm.turn.duration` after
-  activity. The SDK exports OTLP/HTTP to Aspire; prompt-content capture is off.
+1. **Which worker ran it:** open **Traces**, type the session's short ID (shown
+   in the portal's session list) in the filter. Each trace is named after the
+   resource that sent it, for example `worker-1: session.turn`.
+2. **The turn:** the `session.turn` trace spans the whole turn. Its attributes
+   carry `pilotswarm.worker_node_id`, `pilotswarm.model` and the token counts
+   (`pilotswarm.tokens_input`, `pilotswarm.tokens_output`, cache read and write).
+3. **The model call:** the `invoke_agent` trace from the same worker holds the
+   `chat <model>` span, with `gen_ai.usage.*` token counts, time to first chunk
+   and the server duration. It is a separate trace from `session.turn`; the
+   session ID is on both (`gen_ai.conversation.id` on the model spans).
+4. **Its console logs:** open **Console logs** and select that worker; filter
+   for the session ID to see the `runTurn` lines.
+5. **Metrics:** select the worker in **Metrics**. The `pilotswarm-runtime`
+   meter has `pilotswarm.turns` (by `result`), `pilotswarm.tokens` (by
+   `direction`) and `pilotswarm.turn.duration`; the `github.copilot` meter has
+   the runtime's own `gen_ai.client.*` model-call metrics.
+
+* **Console logs** shows stdout/stderr per resource. These are not structured
+  OTLP logs. Metrics and traces are exported over OTLP/HTTP to Aspire.
+* **Traces** shows `portal.listen` even before the first prompt. Prompt and
+  response text are not captured: `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`
+  is `false`.
+* The system agents (in the portal's System group) also run turns at startup,
+  so the charts and traces show their activity next to yours.
+* A model offered by the catalog may not be enabled for your Copilot account;
+  the turn then fails with `Model "<name>" is not available.` Pick another
+  model.
 * Stop the AppHost to stop the stack. The database survives restarts. After
-  source changes, rebuild the affected npm workspace and restart the portal.
-* **pgweb** is a browser SQL client. In `local` mode it opens the container
-  database: pick the `pilotswarm` bookmark. The schemas are `copilot_sessions`
+  source changes, restart the AppHost: the `build` resource rebuilds them.
+* **pgweb** is a browser SQL client. In container-backed `local` mode, Aspire
+  hides the `pgweb` resource from the default list and shows its HTTP link on
+  the `postgres` row; open that link and pick the `pilotswarm` bookmark. The schemas are `copilot_sessions`
   (session catalog), `ps_duroxide` (orchestration) and `pilotswarm_facts`. `remote`
   mode does not expose a browser SQL client for the remote server. pgweb
   can change data, so treat it as a debugging tool.

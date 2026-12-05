@@ -63,7 +63,6 @@ export function resolveWorkspaces(settings) {
 
 /** Aspire parameters: entered in the dashboard on the first run and saved as user secrets. */
 export const PARAMETERS = Object.freeze({
-    copilotToken: "copilot-token",
     machineName: "machine-name",
     remoteDatabaseUrl: "remote-database-url",
     duroxideDatabaseUrl: "duroxide-database-url",
@@ -85,6 +84,13 @@ export const INHERITED_STORAGE_SETTINGS = [
     "PILOTSWARM_DB_AAD_USER", "PILOTSWARM_AAD_DB_USER", "AAD_DB_USER",
     "AZURE_STORAGE_ACCOUNT_URL", "AZURE_STORAGE_CONNECTION_STRING", "AZURE_STORAGE_CONTAINER",
 ];
+
+/**
+ * Tokens the Copilot runtime reads before the signed-in user. The AppHost
+ * blanks them, so a token left in the launching shell (often one Copilot
+ * refuses, such as a classic PAT) never replaces the developer's sign-in.
+ */
+export const COPILOT_TOKEN_SETTINGS = ["GITHUB_TOKEN", "GH_TOKEN", "COPILOT_GITHUB_TOKEN"];
 
 /** Session-workspace settings: the AppHost sets each one or blanks it, like the storage settings. */
 export const WORKSPACE_SETTINGS = [

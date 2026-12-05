@@ -1,7 +1,7 @@
 import { join, resolve, sep } from "node:path";
 import { createBuilder, InputType, OtlpProtocol, refExpr } from "./.aspire/modules/aspire.mjs";
 import {
-    INHERITED_STORAGE_SETTINGS, NON_USER_AZURE_CREDENTIAL_SETTINGS, PARAMETERS, SETTING_KEYS, WORKSPACE_SETTINGS,
+    COPILOT_TOKEN_SETTINGS, INHERITED_STORAGE_SETTINGS, NON_USER_AZURE_CREDENTIAL_SETTINGS, PARAMETERS, SETTING_KEYS, WORKSPACE_SETTINGS,
     defaultMachineName, resolveEntraUser, resolveMode, resolveWorkspaces,
 } from "./database-mode.mjs";
 
@@ -45,9 +45,6 @@ async function parameter(name: string, label: string, description: string, optio
 
 // Builds the repository when a package source changed since its last build.
 const build = await builder.addExecutable("build", "node", root, ["tools/PilotSwarm.AppHost/build.mjs"]);
-const token = await parameter(PARAMETERS.copilotToken, "Copilot token",
-    "A GitHub token that can use Copilot: a fine-grained personal access token with the **Copilot Requests** permission. "
-    + "The GitHub CLI's own token is refused.", { secret: true });
 
 const containerDb = mode.kind === "local" && mode.database === "container"
     // pgweb: a browser SQL client that Aspire connects to this database.
@@ -93,6 +90,13 @@ const state = (folder: string): Value => machine
     ? around(join(root, ".tmp/aspire", "remote-"), machine, `${sep}${folder}`)
     : join(root, ".tmp/aspire", folder);
 
+// The workers call GitHub Copilot as the user signed in on this machine
+// (`gh auth login`); they wait for this check to find it. It uses the same
+// Copilot runtime home as the workers, so it sees what they will see.
+const signIn = await builder.addExecutable("sign-in", "node", root, ["tools/PilotSwarm.AppHost/check-sign-in.mjs"]);
+for (const name of COPILOT_TOKEN_SETTINGS) await signIn.withEnvironment(name, "");
+await signIn.withEnvironment("SESSION_STATE_DIR", state("session-state"));
+
 // The workspace folders, laid out like scripts/local-pilotswarm.sh lays them
 // out: repo root `a` (mirrors and session clones), `shared` and `home`.
 const ws = join(root, ".tmp/aspire/ws");
@@ -119,14 +123,17 @@ if (repoService && workspaces.enabled) {
 async function shared(resource: Process): Promise<void> {
     // Blank inherited storage and credential settings first; the explicit
     // values below then win.
-    for (const name of [...INHERITED_STORAGE_SETTINGS, ...NON_USER_AZURE_CREDENTIAL_SETTINGS, ...WORKSPACE_SETTINGS]) {
+    for (const name of [
+        ...INHERITED_STORAGE_SETTINGS, ...NON_USER_AZURE_CREDENTIAL_SETTINGS, ...WORKSPACE_SETTINGS, ...COPILOT_TOKEN_SETTINGS,
+    ]) {
         await resource.withEnvironment(name, "");
     }
     await resource
         .withOtlpExporter({ protocol: OtlpProtocol.HttpJson })
         .withEnvironment("DATABASE_URL", databaseUrl)
-        // Workers call the model; the portal checks the same credential to offer models.
-        .withEnvironment("GITHUB_TOKEN", token)
+        // GitHub Copilot as the signed-in user, not a token: workers call the
+        // model with it, and the portal offers its models.
+        .withEnvironment("PILOTSWARM_COPILOT_SIGNED_IN_USER", "true")
         .withEnvironment("PS_MODEL_PROVIDERS_PATH", join(root, "deploy/config/model_providers.local-docker.json"))
         // The workspaces' repo-coder agent too: the portal lists only agents it loads itself.
         .withEnvironment("PLUGIN_DIRS", [join(root, "packages/app/host/plugins"), ...(repoService ? [workspacePlugin] : [])].join(","))
@@ -181,6 +188,7 @@ for (let index = 1; index <= workerCount; index++) {
         "--import", "pilotswarm-sdk/telemetry", "packages/sdk/examples/worker.js",
     ]);
     await shared(worker);
+    await worker.waitForCompletion(signIn);
     // On a shared server, worker IDs name the machine.
     await worker.withEnvironment("POD_NAME", machine ? around("", machine, `-worker-${index}`) : `worker-${index}`);
     if (repoService) {

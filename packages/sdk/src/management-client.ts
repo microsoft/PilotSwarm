@@ -7055,7 +7055,7 @@ export class PilotSwarmManagementClient {
             credentialAvailable: resolved.usesWorkloadIdentity
                 ? true
                 : resolved.type === "github"
-                    ? Boolean(resolved.githubToken)
+                    ? Boolean(resolved.githubToken || resolved.signedInUser)
                     : Boolean(resolved.sdkProvider?.apiKey),
         };
     }
