@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### A shell kill after a runtime loss no longer signals another session
+
+When a Copilot runtime is lost, or the worker shuts down, the worker kills the
+tool shells it listed and the daemons left in a shell's own process session or
+group (#385). When that session's leader had exited, its id could pass to a
+new session or group, and the kill then signalled that session's processes.
+Now such a kill sweeps a session or group whose leader is gone only when it
+saw that leader, with its recorded start, before it signalled anything (#453).
+Otherwise it skips that sweep, though it still kills the shell's own tree, and
+when live processes remain there the shell counts as not confirmed. So a
+daemon is left when its session's leader ended and was reaped before the kill,
+for example when an earlier kill ended it, or the shell led that session and
+ended after it was last listed. An id that passes to a new leader during one
+kill, whose new leader then exits before the sweep, is not covered. Cancelling
+a session's shells while its runtime runs is unchanged.
+
 ### A killed Copilot runtime takes its tool shells with it
 
 When a Copilot runtime exits, for example after an out-of-memory kill, the

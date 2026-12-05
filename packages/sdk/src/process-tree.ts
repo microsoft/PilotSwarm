@@ -605,7 +605,7 @@ export function killShellProcessScopes(scopes: ReadonlyArray<ShellProcessScope |
  * signalled by itself from a new table read; `signalled` holds the processes this kill already signalled one by one.
  */
 function killScopes(
-    scopes: ReadonlyArray<ShellProcessScope | undefined>, opts: KillOptions & { signalled?: Set<string> },
+    scopes: ReadonlyArray<ShellProcessScope | undefined>, opts: KillOptions & { signalled?: Set<string>; leaderSeen?: ReadonlyArray<boolean> },
 ): { signalled: boolean[]; complete: boolean[] } {
     const host = opts.host ?? defaultProcessHost();
     const deadline = opts.deadline ?? Number.POSITIVE_INFINITY;
@@ -621,13 +621,20 @@ function killScopes(
     // The leader now, read again (not from the table): the recorded one (same start) or gone, so the scope holds. A pid
     // under another start is another process: skip. When that cannot be told (an unreadable row or start, a pid that
     // exists but cannot be found, or a deadline that passed before the read), skip too and leave the scope incomplete.
+    // Issue 453: with `leaderSeen`, a gone leader counts only if the caller saw it before its kill. One it did not see
+    // may have been a new leader of a reused id, whose members are not the shell's: skip, and leave the scope incomplete.
     const holds = (scope: ShellProcessScope & { leader: ProcessIdentity }, i: number) => {
         const leader = host.now() < deadline ? host.read(scope.id, deadline) : null;
         if (leader === null || (leader && !Number.isFinite(leader.start)) || (!leader && host.exists(scope.id))) {
             complete[i] = false;
             return false;
         }
-        return !leader || leader.start === scope.leader.start;
+        if (leader) return leader.start === scope.leader.start;
+        if (opts.leaderSeen?.[i] === false) {
+            complete[i] = false;
+            return false;
+        }
+        return true;
     };
     // A group is signalled only while it has a live member, so a scope whose processes all ended (or wait as zombies)
     // counts as not signalled. No table read starts once the deadline has passed.
@@ -752,6 +759,9 @@ export function killListedShells(shells: ReadonlyArray<ListedShell>, opts: KillO
  * could not be signalled while the shell ran is still tried once the shell is gone (#385). Each process is walked once
  * per shell. Once the deadline has passed, a kept process is kept again without being walked. With `retryLater`, a
  * table that cannot be read in full defers each shell it covers that has a process or scope to kill to the next kill.
+ * A scope whose leader is gone is swept only when this call saw that leader (a zombie counts), with its recorded start,
+ * before it signalled anything. Otherwise its id may have passed to another session or group: the sweep is skipped,
+ * though the shell's own tree is still killed, and when live members remain the shell stays unconfirmed (#453).
  */
 export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: ListedShellsKillOptions = {}): ListedShellKill[] {
     const host = opts.host ?? defaultProcessHost();
@@ -786,6 +796,17 @@ export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: L
             if (!index) indexes.set(snapshot, index = childIndex(snapshot));
             return index;
         };
+        // Issue 453: whether each scope's leader still ran, with its recorded start, before this kill signals anything:
+        // from the first table, or read by itself (before the deadline) when that table is missing or left its row out.
+        // A zombie counts. The shell's own kill often ends the leader; killScopes sweeps a gone leader's scope only if
+        // it was seen here.
+        const leaderSeen = shells.map((shell) => {
+            const leader = shell.scope?.leader;
+            if (!leader) return false;
+            const row = shared?.get(leader.pid)
+                ?? (shared && !shared.partial ? undefined : host.now() < deadline ? host.read(leader.pid, deadline) : null);
+            return row?.start === leader.start;
+        });
         const trees = shells.map((shell): KillResult => {
             const targets = roots(shell);
             if (targets.length === 0) return { killed: false, complete: true, unresolved: [] };
@@ -806,7 +827,7 @@ export function killListedShellsEach(shells: ReadonlyArray<ListedShell>, opts: L
             };
         });
         const scopes = shells.some((shell) => shell.scope)
-            ? killScopes(shells.map((shell) => shell.scope), { deadline, host, signalled })
+            ? killScopes(shells.map((shell) => shell.scope), { deadline, host, signalled, leaderSeen })
             : { signalled: shells.map(() => false), complete: shells.map(() => true) };
         const inTime = host.now() < deadline;
         return shells.map((shell, i) => {

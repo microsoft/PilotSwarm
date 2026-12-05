@@ -404,6 +404,73 @@ test("#385 (review F-1): on a host without /proc, each signal and leader check r
     assert.deepEqual(reused.kills, [], "neither the new group nor its members are signalled");
 });
 
+/**
+ * Issue 453: two shells bound on cliLayout, A (201, session 200) and B (301, session 300, with daemon 302). Then A's
+ * session ends and its id passes to a new session whose leader exited, leaving members 206 (group 200) and 207.
+ */
+function reusedScopeLayout(modes) {
+    const host = cliLayout(modes);
+    host.add({ pid: 300, ppid: 100, pgid: 300, sid: 300, start: T - 3 });
+    host.add({ pid: 301, ppid: 300, pgid: 300, sid: 300, start: T - 2 });
+    host.add({ pid: 302, ppid: 1, pgid: 302, sid: 300, start: T + 60 });
+    const shells = [201, 301].map((pid) => ({ pid, ...bindShellProcess(pid, T, { host }) }));
+    assert.deepEqual(shells.map((shell) => shell.scope?.id), [200, 300]);
+    for (const pid of [200, 201, 210, 202]) host.remove(pid);
+    host.add({ pid: 206, ppid: 1, pgid: 200, sid: 200, start: T + 900 });
+    host.add({ pid: 207, ppid: 1, pgid: 207, sid: 200, start: T + 901 });
+    return { host, shells };
+}
+
+test("#453: a listed-shell kill does not sweep a scope whose leader it did not see, and still sweeps the others", () => {
+    // When the kill starts, A's id is led by a new leader (another start), which exits during the kill.
+    const { host, shells } = reusedScopeLayout({ onKill: (target, h) => { if (target === 301) h.remove(200); } });
+    host.add({ pid: 200, ppid: 1, pgid: 200, sid: 200, start: T + 800 });
+    assert.deepEqual(killListedShellsEach(shells, { host }), [{ killed: false, confirmed: false }, { killed: true, confirmed: true }]);
+    assert.deepEqual(host.kills, [301, -300, 302], "B's shell, group and daemon only");
+    assert.ok(host.table.has(206) && host.table.has(207), "the new session's members are not signalled");
+});
+
+test("#453: a leader the first table left out is read by itself before the kill", () => {
+    // B's wrapper exits once its shell is killed. Every table leaves the wrapper out, but a read by pid finds it. A
+    // shell deferred to the next kill, whose leader runs, comes first, so the kill runs on a shorter list.
+    const { host, shells } = reusedScopeLayout({ onKill: (target, h) => { if (target === 301) h.remove(300); } });
+    host.add({ pid: 400, ppid: 100, pgid: 400, sid: 400, start: T - 1 });
+    host.add({ pid: 401, ppid: 400, pgid: 400, sid: 400, start: T - 1 });
+    const deferred = { pid: 401, ...bindShellProcess(401, T, { host }) };
+    assert.equal(deferred.scope?.id, 400);
+    const snapshot = host.snapshot;
+    host.snapshot = (deadline) => {
+        const rows = snapshot(deadline);
+        rows.delete(300);
+        rows.partial = true;
+        return rows;
+    };
+    assert.deepEqual(killListedShellsEach([deferred, ...shells], { host, retryLater: (shell) => shell === deferred }), [
+        { killed: false, confirmed: false, deferred: true },
+        { killed: false, confirmed: false },
+        { killed: true, confirmed: false },
+    ]);
+    assert.deepEqual(host.kills, [301, 302], "B's daemon is swept; A's reused session and the deferred shell are not");
+    assert.ok(host.table.has(206) && host.table.has(207) && host.table.has(401));
+});
+
+test("#453: a leader that is a zombie when the kill starts counts as seen", () => {
+    // B's wrapper has exited but is not reaped yet; a reaping init reaps it once B's shell is killed.
+    const { host, shells } = reusedScopeLayout({ onKill: (target, h) => { if (target === 301) h.remove(300); } });
+    host.table.get(300).zombie = true;
+    assert.deepEqual(killListedShellsEach(shells, { host }), [{ killed: false, confirmed: false }, { killed: true, confirmed: true }]);
+    assert.deepEqual(host.kills, [301, 302], "B's daemon is swept");
+});
+
+test("#453: a shell with only a scope reads its leader by itself, and an emptied scope stays confirmed", () => {
+    const host = cliLayout();
+    const bound = bindShellProcess(201, T, { host });
+    // No table is read before the scope kill, whose group signal ends the leader; the daemon is still swept.
+    assert.deepEqual(killListedShellsEach([{ pid: 201, scope: bound.scope }], { host }), [{ killed: true, confirmed: true }]);
+    assert.deepEqual(host.kills, [-200, 202]);
+    assert.deepEqual(killListedShellsEach([{ pid: 201, ...bound }], { host }), [{ killed: false, confirmed: true }]);
+});
+
 test("#385 (review F-1 deadline): once a read takes the rest of the budget, no process or table read starts", () => {
     // A shell's tree kill whose first read runs past the deadline.
     const tree = cliLayout({ platform: "darwin", freshReads: false });
@@ -436,6 +503,18 @@ test("#385 (review F-1 deadline): once a read takes the rest of the budget, no p
     assert.deepEqual(killShellProcessScopes(scopes, { host: group, deadline: 1_000 }), [true, true]);
     assert.deepEqual(groupReads, [200, 300, 200, 205]);
     assert.deepEqual(group.kills, [-200, -300], "no member is signalled past the deadline");
+
+    // A table the deadline cut short (#453): the scope's leader it left out is not read by itself.
+    const cut = cliLayout({ platform: "darwin", freshReads: false });
+    const cutBound = bindShellProcess(201, T, { host: cut });
+    const cutSnapshot = cut.snapshot;
+    cut.snapshot = () => { const rows = cutSnapshot(); rows.delete(200); rows.partial = true; cut.setClock(2_000); return rows; };
+    const cutReads = [];
+    const cutRead = cut.read;
+    cut.read = (pid) => { cutReads.push(pid); return cutRead(pid); };
+    killListedShellsEach([{ pid: 201, ...cutBound }], { host: cut, deadline: 1_000 });
+    assert.deepEqual(cutReads, []);
+    assert.deepEqual(cut.kills, []);
 });
 
 test("#385 (review V-2): a scope kill is not confirmed when members keep appearing or a later table read fails", () => {
