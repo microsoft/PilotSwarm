@@ -90,6 +90,8 @@ const FORBIDDEN = ["bash", "view", "edit", "create", "glob", "grep", "web_fetch"
 // The fact, graph and skill-search tools may be offered to an identity session, but only as refusals.
 const offeredAsRefusal = (name) => identitySessions.isIdentityFactsDisabledTool(name)
     && !identitySessions.IDENTITY_SESSION_CREDENTIAL_TOOLS.includes(name);
+// The display-only tree canvas tools are offered when the catalog reports identities; their handlers keep the tree rule.
+const treeCanvas = (name) => (identitySessions.IDENTITY_CANVAS_TREE_TOOLS ?? []).includes(name);
 
 test("(04a): an identity session is offered only its own session-tree tools", async (t) => {
     withFlag(t, "1");
@@ -104,7 +106,7 @@ test("(04a): an identity session is offered only its own session-tree tools", as
     assert.ok(config.availableTools.includes("store_fact") && config.availableTools.includes("spawn_agent"));
     for (const name of declared(config)) assert.ok(config.availableTools.includes(name), `${name} is declared only if allowed`);
     for (const name of config.availableTools) {
-        assert.ok(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name) || offeredAsRefusal(name), `${name} is allowlisted or refuses`);
+        assert.ok(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name) || offeredAsRefusal(name) || treeCanvas(name), `${name} is allowlisted, refuses or is a tree canvas tool`);
     }
 });
 
@@ -255,7 +257,7 @@ test("(hard rule): the full tool set of an identity root and child has no stamp-
         const names = new Set([...declared(config), ...(config.availableTools ?? [])]);
         assert.ok(Array.isArray(config.availableTools), `${id} has a closed available tool list`);
         for (const name of names) {
-            assert.ok(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name) || offeredAsRefusal(name), `${id}: ${name} is allowlisted or refuses`);
+            assert.ok(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name) || offeredAsRefusal(name) || treeCanvas(name), `${id}: ${name} is allowlisted, refuses or is a tree canvas tool`);
             assert.equal(credential.includes(name), false, `${id}: ${name} is not a stamp-credential tool`);
         }
         assert.deepEqual(Object.keys(config.mcpServers ?? {}), [], `${id} has no MCP server`);

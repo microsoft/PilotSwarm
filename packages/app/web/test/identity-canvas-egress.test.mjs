@@ -1,0 +1,165 @@
+// Security RB-1 / F1: HTML from a Run as me session (or one whose identity mode is not positively managed) is never
+// parsed as a document in the browser. Canvases and HTML artifact previews show the page source as text, the way React
+// renders a string child (a text node), so the browser never builds a DOM from it and nothing can load or navigate.
+// The Chromium tests prove that on the first document and on a live update; a control run of the same document in the
+// scripted sandbox proves the recorder sees egress when it happens. The source checks pin the portal paths to it.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const moduleSource = readFileSync(fileURLToPath(new URL("../../ui/core/src/identity-canvas.js", import.meta.url)), "utf8")
+    .replace(/^export /gm, "");
+const web = readFileSync(fileURLToPath(new URL("../../ui/react/src/web-app.js", import.meta.url)), "utf8");
+
+const HOSTILE = `<!doctype html>
+<html><head>
+<meta http-equiv="refresh" content="0;url=https://egress.invalid/refresh">
+<base href="https://egress.invalid/base/">
+<link rel="stylesheet" href="https://egress.invalid/sheet.css">
+<link rel="dns-prefetch" href="https://egress.invalid/">
+<link rel="preconnect" href="https://egress.invalid/">
+<link rel="prefetch" href="https://egress.invalid/prefetch">
+<style>@import url("https://egress.invalid/import.css"); @font-face { font-family: x; src: url(https://egress.invalid/font.woff); } body { font-family: x; background: url(https://egress.invalid/bg.png); }</style>
+<script>fetch("https://egress.invalid/fetch"); new Image().src = "https://egress.invalid/script-img";</script>
+</head><body>
+<h1>Quarterly report</h1>
+<p style="background-image:url('https://egress.invalid/inline.png')">Totals are below.</p>
+<img src="https://egress.invalid/img.png" srcset="https://egress.invalid/img2.png 2x">
+<img src="relative.png">
+<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="dot">
+<picture><source srcset="https://egress.invalid/source.png"><img src="https://egress.invalid/picture.png"></picture>
+<video poster="https://egress.invalid/poster.png" src="https://egress.invalid/video.mp4"></video>
+<audio src="https://egress.invalid/audio.mp3" autoplay></audio>
+<iframe src="https://egress.invalid/frame"></iframe>
+<object data="https://egress.invalid/object"></object>
+<embed src="https://egress.invalid/embed">
+<a id="plain" href="https://egress.invalid/link" ping="https://egress.invalid/ping">plain link</a>
+<a id="blank" href="https://egress.invalid/blank" target="_blank">new tab link</a>
+<a id="rel" href="next.html">relative link</a>
+<form id="f" action="https://egress.invalid/form" method="get"><input name="q" value="x"><button id="submit">Send</button></form>
+<input type="image" src="https://egress.invalid/input.png">
+<svg width="10" height="10"><image href="https://egress.invalid/svg.png" width="10" height="10"/>
+<a id="svglink"><text x="0" y="10">svg</text><set attributeName="href" to="https://egress.invalid/smil"/></a>
+<use href="https://egress.invalid/sprite.svg#x"/></svg>
+<noscript><img src="https://egress.invalid/noscript.png"></noscript>
+<div onclick="location='https://egress.invalid/onclick'">click me</div>
+</body></html>`;
+
+async function launch() {
+    let chromium;
+    try { ({ chromium } = await import("playwright")); } catch { return null; }
+    try { return await chromium.launch(); } catch { return null; }
+}
+
+const browser = await launch();
+const skip = browser ? false : "Chromium is not available here";
+
+test.after(async () => { await browser?.close(); });
+
+async function harness() {
+    const context = await browser.newContext();
+    const requests = [];
+    await context.route("**/*", (route) => {
+        const url = route.request().url();
+        if (/^https?:/i.test(url)) requests.push(url);
+        return route.abort();
+    });
+    const page = await context.newPage();
+    page.on("popup", (popup) => requests.push(`popup:${popup.url()}`));
+    await page.setContent("<!doctype html><html><body></body></html>");
+    await page.addScriptTag({ content: moduleSource });
+    return { context, page, requests };
+}
+
+// What the portal draws for a session: the scripted frame only when the policy renders, otherwise the notice and the
+// source as one text node in <pre><code> (React's text child), replaced on each update.
+async function show(page, html, { managed }) {
+    await page.evaluate(({ html, managed }) => new Promise((resolve) => {
+        const policy = canvasFramePolicy(managed ? { identityMode: "managed" } : { identityMode: "user" });
+        document.body.replaceChildren();
+        if (policy.rendered) {
+            const frame = document.createElement("iframe");
+            frame.setAttribute("sandbox", policy.sandbox);
+            frame.onload = () => resolve();
+            frame.src = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+            document.body.appendChild(frame);
+            return;
+        }
+        const notice = document.createElement("p");
+        notice.textContent = IDENTITY_HTML_SOURCE_NOTICE;
+        const pre = document.createElement("pre");
+        const code = document.createElement("code");
+        code.appendChild(document.createTextNode(html));
+        pre.appendChild(code);
+        document.body.append(notice, pre);
+        resolve();
+    }), { html, managed });
+}
+
+async function settle(page) { await page.waitForTimeout(600); }
+
+test("control: the same document in the scripted sandbox does reach the network", { skip }, async () => {
+    const { context, page, requests } = await harness();
+    try {
+        await show(page, HOSTILE, { managed: true });
+        await settle(page);
+        assert.ok(requests.length > 0, "the recorder saw no request; the harness cannot detect egress");
+    } finally { await context.close(); }
+});
+
+test("a Run as me canvas or HTML preview is source text: no frame, no element from the page, no request (first and live update)", { skip }, async () => {
+    const { context, page, requests } = await harness();
+    try {
+        await show(page, HOSTILE, { managed: false });
+        await settle(page);
+        assert.equal(page.frames().length, 1, "no frame is created for a Run as me page");
+        assert.equal(await page.locator("pre code *").count(), 0, "the page source must not become elements");
+        assert.match(await page.locator("pre code").textContent(), /<script>fetch\("https:\/\/egress\.invalid\/fetch"\)/);
+        assert.match(await page.locator("p").textContent(), /Run as me/);
+        assert.deepEqual(requests, [], `initial document reached the network: ${requests.join(", ")}`);
+
+        await show(page, HOSTILE.replace("Quarterly report", "Quarterly report, rev 2"), { managed: false });
+        await settle(page);
+        assert.match(await page.locator("pre code").textContent(), /Quarterly report, rev 2/);
+        assert.equal(await page.locator("pre code *").count(), 0);
+        assert.deepEqual(requests, [], `live update reached the network: ${requests.join(", ")}`);
+    } finally { await context.close(); }
+});
+
+function slice(name) {
+    const start = web.indexOf(`function ${name}(`);
+    assert.ok(start > 0, `${name} is present`);
+    return web.slice(start, web.indexOf("\nfunction ", start + 10));
+}
+
+test("the portal has no still-render path: no sanitizer, no DOM parser, no restricted fetch (F1)", () => {
+    assert.doesNotMatch(web, /sanitizeIdentityCanvasHtml|IDENTITY_CANVAS_CSP/);
+    assert.doesNotMatch(web, /DOMParser|parseFromString|createHTMLDocument|createContextualFragment/);
+    const fetcher = slice("fetchArtifactHtmlObjectUrl");
+    assert.doesNotMatch(fetcher, /restricted/, "the HTML object URL is for the scripted, managed frame only");
+    // Every iframe the portal draws takes its sandbox from a policy; no hard-coded scripted sandbox remains.
+    assert.doesNotMatch(web, /sandbox: "allow-scripts/);
+});
+
+test("a canvas from a session that is not positively managed is drawn as source before any frame code runs", () => {
+    const wrapper = slice("CanvasFrame");
+    assert.match(wrapper, /canvasFramePolicy\(state\?\.sessions\?\.byId\?\.\[sessionId\]\)/);
+    assert.match(wrapper, /policy\.rendered\s*\?\s*React\.createElement\(ScriptedCanvasFrame, props\)\s*:\s*React\.createElement\(IdentityCanvasSource, props\)/);
+    const source = slice("IdentityCanvasSource");
+    assert.doesNotMatch(source, /iframe|fetchArtifactHtmlObjectUrl|createObjectURL|postMessage|subscribeCanvasKv/);
+    assert.match(source, /React\.createElement\(HtmlSourceText/);
+    assert.match(source, /\[controller, sessionId, slot, latestRev, dataRev\]/, "a live update reads the source again");
+    const scripted = slice("ScriptedCanvasFrame");
+    assert.doesNotMatch(scripted, /restricted/, "the scripted frame has no restricted branch left");
+});
+
+test("an HTML artifact preview from a session that is not positively managed shows source, never a frame (N1/F1)", () => {
+    const panel = slice("HtmlArtifactPreviewPanel");
+    assert.match(panel, /canvasFramePolicy\(state\?\.sessions\?\.byId\?\.\[sessionId\]\)/, "classified by the artifact's source session");
+    assert.match(panel, /const restricted = !framePolicy\.rendered;/);
+    assert.match(panel, /const viewMode = restricted \? "source" : mode;/);
+    assert.match(panel, /if \(viewMode !== "rendered"/, "no fetch for a frame unless it renders");
+    assert.match(panel, /notice: restricted \? IDENTITY_HTML_SOURCE_NOTICE/);
+    assert.match(panel, /!restricted \? React\.createElement\(HtmlViewModeToggle/, "no Rendered toggle for a Run as me file");
+});

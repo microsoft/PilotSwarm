@@ -88,7 +88,8 @@ test("SPAWN-02 a child in an identity tree runs with only the identity allowlist
         const offered = configs.at(-1).availableTools;
         assert.ok(offered.includes("ado_rest"));
         for (const name of offered) {
-            assert.ok(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name) || identitySessions.isIdentityFactsDisabledTool(name), `${name} is allowlisted`);
+            assert.ok(IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name) || identitySessions.isIdentityFactsDisabledTool(name)
+                || identitySessions.IDENTITY_CANVAS_TREE_TOOLS.includes(name), `${name} is allowlisted`);
         }
         await manager.dropWarmSession("ida-child");
     }

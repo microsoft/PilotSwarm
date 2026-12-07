@@ -1,5 +1,6 @@
 import { normalizeSessionSortMode, normalizeSessionUsage } from "../../core/src/session-sort.js";
 import { CONNECTED_SESSIONS_TEXT, connectedSessionsView, sessionAllowsSharing } from "../../core/src/identity-ui.js";
+import { canvasFramePolicy, IDENTITY_HTML_SOURCE_NOTICE } from "../../core/src/identity-canvas.js";
 import { normalizeWorkflowLayouts } from "../../core/src/workflow-layouts.js";
 import { workflowSessionDetails, workflowStepLogHistory, workflowStepLogScope, workflowStepParent } from "../../core/src/workflow-view.js";
 import { ChatCallLine } from "./chat-call-line.js";
@@ -4072,11 +4073,16 @@ function HtmlArtifactPreviewPanel({
     // a pane resize changes only the SCALE — the document does not need to be
     // reloaded, and reloading would cost the reader their scroll position on
     // something as ordinary as rotating the phone.
-    const frames = useHtmlPreviewReload(frameHostRef, mode === "rendered" && !fitActive, `${sessionId}/${filename}`, zoom);
+    // HTML from a Run as me session (or one not positively managed) is never rendered: it is shown as source text,
+    // the same as its canvas, and no frame or object URL is made for it (Security RB-1 / N1 / F1).
+    const framePolicy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId]));
+    const restricted = !framePolicy.rendered;
+    const viewMode = restricted ? "source" : mode;
+    const frames = useHtmlPreviewReload(frameHostRef, viewMode === "rendered" && !fitActive, `${sessionId}/${filename}`, zoom);
     // On a phone the page reports two fingers, so Back and Forward work over
     // it too. Desktop previews keep their exact bytes.
     const phone = useMediaQuery(MOBILE_MEDIA_QUERY);
-    useArtifactTouchSwipe(phone && mode === "rendered", frameHostRef);
+    useArtifactTouchSwipe(phone && viewMode === "rendered", frameHostRef);
 
     // The object URL is owned by this component — created on mount, revoked on
     // unmount or artifact change. It deliberately does not share the thumbnail
@@ -4085,7 +4091,7 @@ function HtmlArtifactPreviewPanel({
     React.useEffect(() => {
         setFrameUrl(null);
         setError(null);
-        if (mode !== "rendered" || !controller || !sessionId || !filename) return undefined;
+        if (viewMode !== "rendered" || !controller || !sessionId || !filename) return undefined;
         let cancelled = false;
         let created = null;
         fetchArtifactHtmlObjectUrl(controller, sessionId, filename, false, false, phone)
@@ -4102,15 +4108,15 @@ function HtmlArtifactPreviewPanel({
             cancelled = true;
             if (created) URL.revokeObjectURL(created);
         };
-    }, [controller, sessionId, filename, mode, phone]);
+    }, [controller, sessionId, filename, viewMode, phone]);
 
     const deepLink = buildArtifactLinkUrl(sessionId, filename);
     const actions = chromeless ? null : React.createElement(React.Fragment, null,
-        React.createElement(HtmlViewModeToggle, { mode, setMode }),
-        mode === "rendered"
+        !restricted ? React.createElement(HtmlViewModeToggle, { mode, setMode }) : null,
+        viewMode === "rendered"
             ? React.createElement(HtmlFitWidthToggle, { fitWidth, setFitWidth })
             : null,
-        mode === "rendered"
+        viewMode === "rendered"
             ? React.createElement(HtmlZoomControl, { zoom, setZoom })
             : null,
         deepLink
@@ -4121,8 +4127,10 @@ function HtmlArtifactPreviewPanel({
             })
             : null);
 
-    const body = mode === "source"
-        ? React.createElement(HtmlArtifactSourcePanel, { controller, sessionId, filename, theme })
+    const body = viewMode === "source"
+        ? React.createElement(HtmlArtifactSourcePanel, {
+            controller, sessionId, filename, theme, notice: restricted ? IDENTITY_HTML_SOURCE_NOTICE : null,
+        })
         : error
             ? React.createElement("div", { className: "ps-html-preview-status" },
                 React.createElement("p", null, `Could not load ${filename}: ${error}`),
@@ -4168,11 +4176,12 @@ function HtmlArtifactPreviewPanel({
                         src: frameUrl,
                         title: filename || "HTML artifact",
                         // No allow-same-origin — see the block comment above.
-                        sandbox: "allow-scripts allow-popups allow-popups-to-escape-sandbox",
+                        // Only a managed session reaches here; its policy carries the scripted sandbox.
+                        sandbox: framePolicy.sandbox,
                         // Opaque origin ≠ "self", so the autoplay policy would
                         // silently mute an interactive artifact (same fix the
                         // canvas frame carries).
-                        allow: "autoplay *",
+                        ...(framePolicy.allow ? { allow: framePolicy.allow } : {}),
                         referrerPolicy: "no-referrer",
                         onLoad: () => frames.promote(nonce),
                     }))
@@ -4185,7 +4194,7 @@ function HtmlArtifactPreviewPanel({
 
     // The measured host wraps the rendered branch only — in Source mode there
     // is no document whose layout could go stale, so nothing observes width.
-    const hosted = mode === "rendered"
+    const hosted = viewMode === "rendered"
         ? React.createElement("div", {
             ref: frameHostRef,
             // The frame's layout box stays HTML_PREVIEW_FIT_LAYOUT_WIDTH_PX wide
@@ -4203,7 +4212,7 @@ function HtmlArtifactPreviewPanel({
  * than reusing the 200k-truncated preview text, so toggling Rendered→Source
  * does not silently lose two thirds of a large document.
  */
-function HtmlArtifactSourcePanel({ controller, sessionId, filename, theme }) {
+function HtmlArtifactSourcePanel({ controller, sessionId, filename, theme, notice = null }) {
     const [text, setText] = React.useState(null);
     const [error, setError] = React.useState(null);
     React.useEffect(() => {
@@ -4233,7 +4242,16 @@ function HtmlArtifactSourcePanel({ controller, sessionId, filename, theme }) {
         return React.createElement("div", { className: "ps-html-preview-status" },
             React.createElement("p", null, "Loading source…"));
     }
+    return React.createElement(HtmlSourceText, { text, theme, notice });
+}
+
+/**
+ * HTML shown as source text. React renders the string (and the highlighter's tokens) as text nodes, so the browser
+ * never parses it as markup. Run as me canvases and HTML previews use this instead of a frame.
+ */
+function HtmlSourceText({ text, theme, notice = null }) {
     return React.createElement("div", { className: "ps-scroll-panel is-preview ps-diff-preview" },
+        notice ? React.createElement("p", { className: "ps-html-preview-meta ps-identity-source-notice" }, notice) : null,
         React.createElement("pre", { className: "ps-md-code-pre" },
             React.createElement("code", null, renderHighlightedCode(text, "html", theme))));
 }
@@ -8858,7 +8876,11 @@ function ArtifactTakeoverPane({ controller, onClose, maximized = false, onToggle
     }, shallowEqualObject);
 
     const descriptor = describeArtifact(view.filename);
-    const htmlViewMode = useControllerSelector(controller, (state) => state.files.htmlViewMode || "rendered");
+    // A Run as me page has no Rendered view, so it gets none of the rendering controls (Security F1).
+    const pageRenders = useControllerSelector(controller,
+        (state) => canvasFramePolicy(state?.sessions?.byId?.[view.sessionId]).rendered);
+    const storedHtmlViewMode = useControllerSelector(controller, (state) => state.files.htmlViewMode || "rendered");
+    const htmlViewMode = pageRenders ? storedHtmlViewMode : "source";
     const htmlFitWidth = useControllerSelector(controller, (state) => Boolean(state.files.htmlFitWidth));
     const setHtmlFitWidth = React.useCallback((next) => {
         controller.dispatch({ type: "files/htmlFitWidth", enabled: next });
@@ -8897,7 +8919,7 @@ function ArtifactTakeoverPane({ controller, onClose, maximized = false, onToggle
     React.createElement("header", { className: "ps-artifact-pane-bar" },
         // Rendered/Source lives HERE for HTML rather than in a second header
         // row below — one bar owns the artifact, the way the reference does.
-        descriptor.kind === "page"
+        descriptor.kind === "page" && pageRenders
             ? React.createElement(HtmlViewModeToggle, { mode: htmlViewMode, setMode: setHtmlViewMode })
             : null,
         // The panel is chromeless in here, so this bar owns the fit control —
@@ -9636,8 +9658,67 @@ const CANVAS_WS_READS = new Set(["info", "list", "stat", "read"]);
 const CANVAS_WS_CHANGES = new Set(["write", "mkdir", "move", "delete", "run"]);
 const CANVAS_WS_FIELDS = ["path", "toPath", "contentBase64", "ifMatch", "recursive", "createParents", "command", "params"];
 
-function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible = true, focusOnPromote = false, dataRev = 0, dataPayload = null, dataPatch = null, onPanelKey = null }) {
+// Security RB-1 / F1: only a session the catalog positively reports as managed gets the scripted canvas frame. A Run as
+// me session's canvas, or one whose session is not loaded or has no known identity mode, is shown as source text.
+function CanvasFrame(props) {
+    const { controller, sessionId } = props;
+    const policy = useControllerSelector(controller, (state) => canvasFramePolicy(state?.sessions?.byId?.[sessionId]));
+    return policy.rendered ? React.createElement(ScriptedCanvasFrame, props) : React.createElement(IdentityCanvasSource, props);
+}
+
+/**
+ * A Run as me canvas as page source text. No frame, object URL, bridge or KV subscription: each revision and each
+ * data tick reads the stored document again and shows it as text (React text nodes), so it is never parsed as HTML.
+ */
+function IdentityCanvasSource({ controller, sessionId, slot = 1, latestRev, visible = true, dataRev = 0 }) {
+    const [text, setText] = React.useState(null);
+    const [error, setError] = React.useState(null);
+    const themeId = useControllerSelector(controller, (state) => state.ui.themeId);
+    const theme = getTheme(themeId);
+    React.useEffect(() => {
+        setError(null);
+        const downloadResponse = controller?.transport?.api?.downloadArtifactResponse;
+        if (!controller || !sessionId || !latestRev) return undefined;
+        if (typeof downloadResponse !== "function") { setError("artifact download unavailable"); return undefined; }
+        let cancelled = false;
+        downloadResponse.call(controller.transport.api, sessionId, slot <= 1 ? "canvas.html" : `canvas${slot}.html`)
+            .then(async (response) => {
+                if (!response?.ok) throw new Error(`download failed (${response?.status})`);
+                return response.text();
+            })
+            .then((value) => {
+                if (cancelled) return;
+                setText(value);
+                if (visible) {
+                    controller.dispatch({ type: "canvas/viewed", sessionId, slot, rev: latestRev, ...(dataRev ? { dataRev } : {}) });
+                }
+            })
+            .catch((err) => { if (!cancelled) setError(err?.message || String(err)); });
+        return () => { cancelled = true; };
+        // visible is read at load time only; the effect below files the receipt when the pane is shown later.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [controller, sessionId, slot, latestRev, dataRev]);
+    React.useEffect(() => {
+        if (visible && text != null && controller && sessionId) {
+            controller.dispatch({ type: "canvas/viewed", sessionId, slot, rev: latestRev, ...(dataRev ? { dataRev } : {}) });
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [visible]);
+    if (error) {
+        return React.createElement("div", { className: "ps-canvas-load-error", role: "status" },
+            React.createElement("span", null, `Could not load the canvas source: ${error}`));
+    }
+    if (text == null) {
+        return React.createElement("div", { className: "ps-html-preview-status" }, React.createElement("p", null, "Loading canvas source…"));
+    }
+    return React.createElement(HtmlSourceText, { text, theme, notice: IDENTITY_HTML_SOURCE_NOTICE });
+}
+
+const SCRIPTED_FRAME_POLICY = canvasFramePolicy({ identityMode: "managed" });
+
+function ScriptedCanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible = true, focusOnPromote = false, dataRev = 0, dataPayload = null, dataPatch = null, onPanelKey = null }) {
     const panelKeyRef = React.useRef(onPanelKey); panelKeyRef.current = onPanelKey;
+    const framePolicy = SCRIPTED_FRAME_POLICY;
     const panelKeys = Boolean(onPanelKey);
     const [live, setLive] = React.useState(null);       // { url, rev }
     const [staging, setStaging] = React.useState(null); // { url, rev }
@@ -10035,7 +10116,7 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
         if (!controller || !sessionId || !latestRev) return undefined;
         let cancelled = false;
         let retryTimer = null;
-        fetchArtifactHtmlObjectUrl(controller, sessionId, slot <= 1 ? "canvas.html" : `canvas${slot}.html`, panelKeys, true)
+        fetchArtifactHtmlObjectUrl(controller, sessionId, slot <= 1 ? "canvas.html" : `canvas${slot}.html`, panelKeys, true, false)
             .then((url) => {
                 if (cancelled) { URL.revokeObjectURL(url); return; }
                 // A staging revision that never loaded is superseded here —
@@ -10227,12 +10308,12 @@ function CanvasFrame({ controller, sessionId, slot = 1, latestRev, zoom, visible
             src: frame.url,
             title: "Session canvas",
             // Same sandbox contract as artifact previews — no allow-same-origin.
-            sandbox: "allow-scripts allow-popups allow-popups-to-escape-sandbox",
+            sandbox: framePolicy.sandbox,
             // The autoplay Permissions Policy defaults to `self`, and a
             // sandboxed frame has an OPAQUE origin — so a canvas page could
             // build an AudioContext, get no error, and emit nothing. Granting
             // autoplay is what lets a game's sound effects actually play.
-            allow: "autoplay *",
+            ...(framePolicy.allow ? { allow: framePolicy.allow } : {}),
             referrerPolicy: "no-referrer",
             onLoad: frame === staging
                 ? () => promote(frame)

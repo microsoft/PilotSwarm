@@ -1,5 +1,5 @@
 import { NodeSdkTransport } from "pilotswarm/host";
-import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, identitySessionsEnabled } from "pilotswarm-sdk";
+import { systemSessionSharingError, workflowApprovalAnswers, workflowReaderView, IdentitySessionError, IDENTITY_TRANSPORT_INCOMPATIBLE, IDENTITY_FACTS_DISABLED, IDENTITY_TOOL_NOT_SUPPORTED, identitySessionsEnabled } from "pilotswarm-sdk";
 import { resolveAuthProviderId } from "./auth/config.js";
 import { sealIdentityToken, keyProviderFromEnv, identityTokenConfigFromEnv, isAuthenticIdentityTokenKeyProvider, identityTokenHandoffBinding, resolveIdentityTokenResources, getIdentityTokenResource, IDENTITY_TOKEN_NOT_IDENTITY_TREE, IDENTITY_TOKEN_REQUEST_NOT_FOUND, IDENTITY_TOKEN_HANDOFF_MAX_TTL_MS, sanitizeIdentityTokenRequestedScope } from "pilotswarm-sdk";
 import { validateIdentityToken } from "./identity-token-validate.js";
@@ -33,6 +33,8 @@ function packageSelectorParams(params, opts = {}) {
     };
     return Object.keys(selector).length > 0 ? selector : null;
 }
+
+const IDENTITY_CANVAS_PORTAL_UNSUPPORTED = new Set(["readCanvasKv", "writeCanvasKv", "canvasWorkspace"]);
 
 function assertManagedOnlyCreate(identityMode) {
     if (identityMode == null || identityMode === "managed") return;
@@ -1396,6 +1398,17 @@ export class PortalRuntime {
         if (gate.snapshot?.identityMode === "user" && getMethodAccess(method)?.access === "session:share") {
             // Identity sessions are never shared — the owner included.
             throw forbiddenError("Identity sessions cannot be shared.");
+        }
+        if (IDENTITY_CANVAS_PORTAL_UNSUPPORTED.has(method)
+            || (method === "sendMessage" && typeof safeParams.prompt === "string" && safeParams.prompt.startsWith("[canvas-action] "))) {
+            // Run-as-me canvases are display-only: no shared KV, no session files, no page actions.
+            // Another principal (admins included) gets NOT_FOUND first; the owner gets a clear refusal. No transport call.
+            const snapshot = await this._assertIdentityReachable(safeParams.sessionId, owner);
+            if (snapshot?.identityMode === "user") {
+                throw new IdentitySessionError(
+                    `${IDENTITY_TOOL_NOT_SUPPORTED}: Run-as-me canvases are display-only; canvas KV, canvas files and page actions are off. Nothing was changed.`,
+                    IDENTITY_TOOL_NOT_SUPPORTED, 403);
+            }
         }
         const listViewer = this._listViewer(owner, isAdmin);
         switch (method) {

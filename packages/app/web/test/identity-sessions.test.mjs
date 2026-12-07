@@ -589,3 +589,37 @@ test("P26: the HTTP agent and Workflow create routes carry identityMode to the s
         assert.equal(getOperation(name)?.params?.identityMode?.in, "body", name);
     }
 });
+
+// ── Run-as-me canvases are display-only in the portal too ──
+test("P-C1: canvas KV, canvas files and page actions on an identity session refuse IDENTITY_TOOL_NOT_SUPPORTED for the owner, NOT_FOUND for others; no transport call", async () => {
+    const { runtime, calls } = fixture();
+    for (const name of ["readCanvasKv", "writeCanvasKv", "canvasWorkspace", "canvasKvSubscribe"]) {
+        runtime.transport[name] = async (...a) => { calls.push([name, ...a]); return { ok: true }; };
+    }
+    const unsupported = (err) => {
+        assert.equal(err.code, "IDENTITY_TOOL_NOT_SUPPORTED", `expected IDENTITY_TOOL_NOT_SUPPORTED, got ${err.code}: ${err.message}`);
+        assert.equal(err.status, 403);
+        return true;
+    };
+    const ops = (sid) => [
+        ["readCanvasKv", { sessionId: sid, slot: 1 }],
+        ["writeCanvasKv", { sessionId: sid, slot: 1, ops: [{ op: "put", key: "app/x", value: 1 }] }],
+        ["canvasWorkspace", { sessionId: sid, slot: 1, call: { op: "list" } }],
+        ["sendMessage", { sessionId: sid, prompt: "[canvas-action] {\"action\":\"go\"}" }],
+    ];
+    for (const sid of ["ida", "ida-child"]) {
+        for (const [method, params] of ops(sid)) {
+            await assert.rejects(runtime.call(method, params, alice), unsupported, `alice ${method} ${sid}`);
+            await assert.rejects(runtime.call(method, params, bob), notFound, `bob ${method} ${sid}`);
+            await assert.rejects(runtime.call(method, params, admin), notFound, `admin ${method} ${sid}`);
+        }
+    }
+    const touched = calls.filter(([n]) => ["readCanvasKv", "writeCanvasKv", "canvasWorkspace", "sendMessage"].includes(n));
+    assert.deepEqual(touched, [], "nothing reached the transport");
+    // The owner's plain chat is unchanged, and managed sessions keep canvas actions.
+    await runtime.call("sendMessage", { sessionId: "ida", prompt: "hello" }, alice);
+    await runtime.call("sendMessage", { sessionId: "m1", prompt: "[canvas-action] {\"action\":\"go\"}" }, bob);
+    await runtime.call("readCanvasKv", { sessionId: "m1", slot: 1 }, bob);
+    assert.equal(calls.filter(([n]) => n === "sendMessage").length, 2);
+    assert.equal(calls.filter(([n]) => n === "readCanvasKv").length, 1);
+});
