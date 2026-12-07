@@ -11,7 +11,7 @@ import {
     assertJsonValue, canonicalJson, isJsonObject, isStorableText, jsonbSafeText, jsonbSafeValue, jsonSha256, kindValueSha256, parseStoredJson, sha256Hex,
     utf8ByteLength, WORKFLOW_PAYLOAD_MAX_BYTES, WorkflowJsonError, type JsonValue, type JsonObject,
 } from "./json.js";
-import { decideRequestAuthority, decideTypedInputAuthority, TYPED_INPUT_REFUSALS, type AuthoritySession, type TypedInputAuthority } from "./authority.js";
+import { decideRequestAuthority, decideTypedInputAuthority, identityTreePermits, TYPED_INPUT_REFUSALS, type AuthoritySession, type TypedInputAuthority } from "./authority.js";
 import {
     redactErrorThenClip, redactThenClip, redactWorkflowErrorText, redactWorkflowErrorValue, redactWorkflowEventData, redactWorkflowSecrets,
     type WorkflowErrorRedaction,
@@ -560,6 +560,18 @@ function authoritySessionFrom(row: Row): AuthoritySession {
     return {
         deleted: row.deleted_at !== null, isSystem: row.is_system === true, sessionKind: strOrNull(row, "session_kind"),
         parentSessionId: strOrNull(row, "parent_session_id"), owner: provider && subject ? { provider, subject } : null,
+        ...identityOfAuthorityRow(row),
+    };
+}
+/** SEC-WF-001: the identity columns as stored; a missing, NULL or unknown mode stays unknown (null), so the rule refuses it. */
+function identityOfAuthorityRow(row: Row): Pick<AuthoritySession, "identityMode" | "identity" | "rootSessionId"> {
+    const mode = row.identity_mode === "user" ? "user" as const : row.identity_mode === "managed" ? "managed" as const : null;
+    const provider = strOrNull(row, "identity_provider");
+    const subject = strOrNull(row, "identity_subject");
+    return {
+        identityMode: mode,
+        identity: mode === "user" && provider && subject ? { provider, subject } : null,
+        rootSessionId: strOrNull(row, "root_session_id"),
     };
 }
 function int(row: Row, column: string): number {
@@ -2123,6 +2135,7 @@ export class WorkflowStore {
         }
         const { rows } = await client.query(
             `SELECT s.session_id, s.deleted_at, s.is_system, s.session_kind, s.parent_session_id,
+                    s.identity_mode, s.identity_provider, s.identity_subject, COALESCE(s.root_session_id, s.session_id) AS root_session_id,
                     u.provider AS owner_provider, u.subject AS owner_subject
                FROM ${this.t.sessions} s
                LEFT JOIN ${this.t.sessionOwners} so ON so.session_id = s.session_id
@@ -7064,6 +7077,10 @@ export class WorkflowStore {
         return this.transaction<WorkflowIntakeClaimResult>(async client => {
             const locked = await this.lockIntakeExchange(client, envelope.exchangeId, recipientSessionId);
             if (!locked) return { result: "unverified", reason: "the exchange has no message to this session" };
+            // SEC-WF-001: a message never crosses a Run-as-me tree, whenever it was written; nothing is claimed or written.
+            if (!locked.sender || !locked.recipient || !identityTreePermits(locked.sender, locked.recipient)) {
+                return { result: "unverified", reason: "the exchange's sender and this session are not in the same identity tree" };
+            }
             const { outbox } = locked;
             const { rows: existing } = await client.query(
                 `SELECT ${INTAKE_COLUMNS} FROM ${this.t.intake} WHERE exchange_id = $1 FOR UPDATE`, [outbox.exchangeId]);

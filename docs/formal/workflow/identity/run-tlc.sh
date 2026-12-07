@@ -30,4 +30,25 @@ while IFS='|' read -r n fo wr inv want; do
   [ "$got" = "$want" ] || fails=$((fails+1))
   echo "$n $got expected=$want $st"
 done <<<"$CASES"
+# SEC-WF-001: WorkflowMessaging.tla | CheckOnDelivery | IgnoreRoot | invariants | expected
+MCASES="
+msg_main|TRUE|FALSE|TypeOK NoCrossTreeDelivery|PASS
+msg_entryonly|FALSE|FALSE|NoCrossTreeDelivery|VIOLATED
+msg_ignoreroot|TRUE|TRUE|NoCrossTreeDelivery|VIOLATED
+msg_witness_NoSameTreeDelivery|TRUE|FALSE|NoSameTreeDelivery|VIOLATED
+msg_witness_NoManagedDelivery|TRUE|FALSE|NoManagedDelivery|VIOLATED
+msg_witness_NoCrossTreeRefusal|TRUE|FALSE|NoCrossTreeRefusal|VIOLATED
+"
+while IFS='|' read -r n cd ir inv want; do
+  [ -n "$n" ] || continue
+  cfg="WorkflowMessaging_$n.cfg"
+  printf 'SPECIFICATION Spec\nCONSTANTS CheckOnDelivery = %s\n          IgnoreRoot = %s\n          MaxMsgs = 2\nINVARIANTS %s\n' "$cd" "$ir" "$inv" > "$cfg"
+  out=$(java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -deadlock -workers auto -metadir "/tmp/tlc-$n" -config "$cfg" WorkflowMessaging.tla 2>&1)
+  if grep -q "No error has been found" <<<"$out"; then got=PASS
+  elif grep -q "is violated" <<<"$out"; then got=VIOLATED
+  else got=ERROR; fi
+  st=$(grep -o '[0-9,]* distinct states found' <<<"$out" | head -1)
+  [ "$got" = "$want" ] || fails=$((fails+1))
+  echo "$n $got expected=$want $st"
+done <<<"$MCASES"
 echo "unexpected=$fails"; exit $fails

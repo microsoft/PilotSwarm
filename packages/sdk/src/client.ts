@@ -44,7 +44,7 @@ import { WebPilotSwarmClient } from "./web/web-client.js";
 import { loadModelProviderTypes, type ModelProviderRegistry } from "./model-providers.js";
 import { resolveClusterDecisionCapability, resolveRuntimeDecisionProviderBinding, resolveRuntimeModelSelection,
     type ClusterDecisionCapability, type RuntimeDecisionProviderBinding, type RuntimeModelSelection } from "./provider-catalog.js";
-import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, assertIdentityContactAllowed, createFactSessionClassifier, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode } from "./identity-sessions.js";
+import { IDENTITY_SESSION_DENIED, IDENTITY_SESSIONS_DISABLED, IdentitySessionError, WORKFLOW_STEP_PARENT, assertIdentityContactAllowed, assertWorkflowStepRow, authorizeWorkflowStepParent, type WorkflowStepParent, createFactSessionClassifier, identitySessionsDisabledReason, type IdentityAccess, type SessionIdentityMode } from "./identity-sessions.js";
 
 // duroxide is CommonJS — use createRequire for ESM compatibility
 import { createRequire } from "node:module";
@@ -236,10 +236,18 @@ export class PilotSwarmClient {
          * session of its own tree. Without it, creating under an identity session is refused.
          */
         identityAccess?: IdentityAccess;
+        /** ENG-WF-001: set only by the worker's Workflow agent host for an agent step (identity-sessions.ts). */
+        [WORKFLOW_STEP_PARENT]?: true;
     }): Promise<PilotSwarmSession> {
         // ── Policy enforcement (client-side) ─────────────────
+        let stepParent: WorkflowStepParent | null = null;
         if (config?.parentSessionId) {
-            await assertIdentityContactAllowed(this._catalog as any, config.parentSessionId, config.identityAccess, { action: "Spawn under" });
+            if (config[WORKFLOW_STEP_PARENT] === true) {
+                stepParent = await authorizeWorkflowStepParent(this._catalog as any, config.parentSessionId, config.owner);
+            }
+            if (!stepParent) {
+                await assertIdentityContactAllowed(this._catalog as any, config.parentSessionId, config.identityAccess, { action: "Spawn under" });
+            }
         }
         const isSubAgent = !!config?.parentSessionId;
 
@@ -373,6 +381,9 @@ export class PilotSwarmClient {
         if (createdRow?.sessionKind === "workflow" || createdConfig?.workflow) {
             throw Object.assign(new Error(`Session ${sessionId} already exists as a workflow session; no session was created.`),
                 { code: "SESSION_EXISTS", status: 409 });
+        }
+        if (stepParent && config?.parentSessionId) {
+            await assertWorkflowStepRow(this._catalog as any, sessionId, config.parentSessionId, stepParent);
         }
         if (fullConfig) this.sessionConfigs.set(sessionId, fullConfig);
         if (resolved) {
