@@ -554,6 +554,35 @@ export const IDENTITY_SESSION_TOOL_ALLOWLIST: readonly string[] = Object.freeze(
  */
 export const IDENTITY_OWNER_TOKEN_TOOLS: readonly string[] = Object.freeze(["ado_rest"]);
 
+/**
+ * Tool names the worker added at registration because a statically registered tool carries the
+ * IDENTITY_USER_FETCH_DELEGATION binding. Each acts as the owner exactly like ado_rest: only through the trusted
+ * delegate, refused otherwise.
+ */
+const registeredOwnerTokenTools = new Set<string>();
+const OWNER_TOKEN_TOOL_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/** Internal: called only by attachIdentityToolDelegates for a statically registered, marked tool. */
+export function registerIdentityOwnerTokenTool(name: string): boolean {
+    if (typeof name !== "string" || !OWNER_TOKEN_TOOL_NAME.test(name)) return false;
+    if (IDENTITY_OWNER_TOKEN_TOOLS.includes(name) || registeredOwnerTokenTools.has(name)) return true;
+    // A tool the identity guard already handles another way never becomes an owner-token tool.
+    if (IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name) || IDENTITY_SESSION_CREDENTIAL_TOOLS.includes(name)
+        || IDENTITY_FACTS_DISABLED_TOOLS.includes(name) || IDENTITY_CANVAS_TREE_TOOLS.includes(name)
+        || IDENTITY_CANVAS_UNSUPPORTED_TOOLS.includes(name) || isIdentityWorkflowTool(name)) return false;
+    registeredOwnerTokenTools.add(name);
+    return true;
+}
+
+/** Every tool that acts as the owner in a Run-as-me session: ado_rest plus the marked tools this worker registered. */
+export function identityOwnerTokenToolNames(): string[] {
+    return [...IDENTITY_OWNER_TOKEN_TOOLS, ...registeredOwnerTokenTools];
+}
+
+export function isIdentityOwnerTokenTool(name: unknown): boolean {
+    return typeof name === "string" && (IDENTITY_OWNER_TOKEN_TOOLS.includes(name) || registeredOwnerTokenTools.has(name));
+}
+
 /** Delegates created by the worker's identity token path. A tool cannot supply its own. */
 const trustedIdentityToolDelegates = new WeakSet<Function>();
 
@@ -606,13 +635,19 @@ export interface IdentitySessionPrincipal {
 /** Binding value of a tool that calls its provider with the session user's own delegated token. */
 export const IDENTITY_ADO_FETCH_DELEGATION = "ado-fetch-v1";
 
+/**
+ * Binding value of any other statically registered tool that, in a Run-as-me session, sends its provider calls only
+ * through the identity tool context (adoFetch, kustoFetch) with the session user's delegated token.
+ */
+export const IDENTITY_USER_FETCH_DELEGATION = "user-fetch-v1";
+
 /** Binding values that mark a tool as acting as the session user. A tool's description cannot claim this; only its binding. */
-const IDENTITY_USER_DELEGATIONS: ReadonlySet<string> = new Set([IDENTITY_ADO_FETCH_DELEGATION]);
+const IDENTITY_USER_DELEGATIONS: ReadonlySet<string> = new Set([IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_USER_FETCH_DELEGATION]);
 
 /** True when the tool's binding says it authenticates as the session user in a Run-as-me session. */
 export function identityToolActsAsSessionUser(tool: { name?: string; identityDelegation?: unknown } | null | undefined): boolean {
-    return typeof tool?.name === "string" && IDENTITY_OWNER_TOKEN_TOOLS.includes(tool.name)
-        && typeof tool.identityDelegation === "string" && IDENTITY_USER_DELEGATIONS.has(tool.identityDelegation);
+    return isIdentityOwnerTokenTool(tool?.name)
+        && typeof tool?.identityDelegation === "string" && IDENTITY_USER_DELEGATIONS.has(tool.identityDelegation);
 }
 
 const CLUSTER_IDENTITY_WORDING = /\b(?:workload|managed|cluster)[\s-]+identit(?:y|ies)(?:'s)?/i;
@@ -689,7 +724,7 @@ export function identitySessionBasePrompt(text: string, principal?: IdentitySess
 }
 
 export function isIdentitySessionToolAllowed(toolName: string | null | undefined): boolean {
-    return typeof toolName === "string" && IDENTITY_SESSION_TOOL_ALLOWLIST.includes(toolName);
+    return typeof toolName === "string" && (IDENTITY_SESSION_TOOL_ALLOWLIST.includes(toolName) || registeredOwnerTokenTools.has(toolName));
 }
 
 /**
@@ -838,7 +873,7 @@ export function guardIdentitySessionToolHandlers<T extends { name: string; handl
                 + "Next: use a regular session for Workflows (it runs as the cluster identity, not as you).");
             return { ...tool, handler: async () => ({ ...refusal }) };
         }
-        if (IDENTITY_OWNER_TOKEN_TOOLS.includes(tool?.name)) {
+        if (isIdentityOwnerTokenTool(tool?.name)) {
             // Acts as the owner only through the worker's trusted delegate; never with the tool's own (stamp) credential.
             const delegate = (tool as any)?.identityDelegate;
             if (typeof delegate === "function" && trustedIdentityToolDelegates.has(delegate) && typeof tool.handler === "function") {

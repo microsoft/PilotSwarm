@@ -204,7 +204,11 @@ export {
     ADO_REST_TOOL, IDENTITY_ADO_FETCH_DELEGATION, IDENTITY_TOOL_NOT_SUPPORTED, IDENTITY_TOOL_CONTEXT_SYMBOL,
     createIdentityAdoFetch,
     IDENTITY_ADO_ORGANIZATION_ENV, IDENTITY_ADO_ORGANIZATION_INVALID,
+    IDENTITY_USER_FETCH_DELEGATION, createIdentityKustoFetch, IdentityKustoError, identityKustoHostSuffixes,
+    IDENTITY_KUSTO_RESOURCE_KEY, IDENTITY_KUSTO_HOST_SUFFIXES_ENV, IDENTITY_KUSTO_HOST_INVALID, IDENTITY_KUSTO_REQUEST_FAILED,
+    IDENTITY_KUSTO_RESPONSE_TOO_LARGE,
 } from "./identity-ado-tools.js";
+export type { IdentityToolContext, IdentityKustoFetchInit } from "./identity-ado-tools.js";
 export {
     REDACTED,
     IdentitySecret,

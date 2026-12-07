@@ -32,7 +32,7 @@ import { SESSION_STATE_MISSING_PREFIX, type AbortTurnResult, type ManagedSession
 import type { ModelDescriptor, ModelProviderRegistry, ToolCatalogCapability } from "./model-providers.js";
 import { applyReasoningEffortToProviderConfig, catalogModelNames, providerTypeUsesWorkloadIdentity } from "./model-providers.js";
 import { clipDescription } from "./skills.js";
-import { IDENTITY_OWNER_TOKEN_TOOLS } from "./identity-sessions.js";
+import { identityOwnerTokenToolNames } from "./identity-sessions.js";
 import { createFactTools } from "./facts-tools.js";
 import { createToolFactsAccessor } from "./tool-facts-accessor.js";
 import { createScriptSessionTools } from "./workflow/session-tools.js";
@@ -2946,7 +2946,7 @@ export class SessionManager {
             ...(this.workerDefaults.appDefaultToolNames ?? []),
             ...(serializableConfig.toolNames ?? []),
             // An identity session gets the owner-token tools this worker registered (deployment tools only).
-            ...(identityRestricted ? IDENTITY_OWNER_TOKEN_TOOLS.filter(name => this.staticToolNames
+            ...(identityRestricted ? identityOwnerTokenToolNames().filter(name => this.staticToolNames
                 ? this.staticToolNames.has(name) : this.toolRegistry.has(name) && !this.packageToolNames.has(name)) : []),
         ]));
         let effectiveSerializableConfig: SerializableSessionConfig = inheritedToolNames.length > 0
@@ -3827,6 +3827,7 @@ export class SessionManager {
                 // The declared facts-off tools are offered so a call gets IDENTITY_FACTS_DISABLED
                 // (a stamp-credential tool, such as bulk_store_facts, is never offered).
                 : [...IDENTITY_SESSION_TOOL_ALLOWLIST,
+                    ...identityOwnerTokenToolNames().filter(name => !IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name)),
                     ...(config.identityTreeCanvas === true ? IDENTITY_CANVAS_TREE_TOOLS : []),
                     ...allTools.map((tool: any) => tool?.name).filter((name: any) => offeredAsFactsRefusal(name))])
             : workflowToolAllowlist;

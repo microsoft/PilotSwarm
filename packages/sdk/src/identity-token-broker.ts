@@ -167,6 +167,8 @@ const TARGET_TEXT = /^[A-Za-z0-9_.-]{1,80}$/;
 export const IDENTITY_TOKEN_PROVIDERS: Readonly<Record<string, {
     displayName: string;
     target: (call: IdentityTokenCall, env: Record<string, string | undefined>) => string | undefined;
+    /** The masked route for the prompt, when the provider's paths are not Azure DevOps routes. */
+    route?: (call: IdentityTokenCall) => string;
 }>> = Object.freeze({
     ado: {
         displayName: "Azure DevOps",
@@ -182,6 +184,11 @@ export const IDENTITY_TOKEN_PROVIDERS: Readonly<Record<string, {
         displayName: "Kusto",
         // No cluster or database allowlist exists yet, so no validated target.
         target: () => undefined,
+        // Only the two fixed query routes are shown; any other path shows no route.
+        route: (call) => {
+            const path = typeof call.httpPath === "string" ? call.httpPath.split(/[?#]/)[0] : "";
+            return path === "/v1/rest/query" || path === "/v2/rest/query" ? path : "";
+        },
     },
 });
 
@@ -256,7 +263,7 @@ export function identityTokenCallContext(resourceKey: string, call: IdentityToke
     const target = provider?.target(call, env);
     if (target) out.target = target;
     const method = typeof call.httpMethod === "string" ? call.httpMethod.trim().toUpperCase() : "";
-    const route = identityTokenRouteTemplate(call.httpPath).route.slice(0, 400);
+    const route = (provider?.route ? provider.route(call) : identityTokenRouteTemplate(call.httpPath).route).slice(0, 400);
     const masked = [/^[A-Z]{1,10}$/.test(method) ? method : "", route].filter(Boolean).join(" ");
     if (masked) out.maskedCall = masked;
     return out;
