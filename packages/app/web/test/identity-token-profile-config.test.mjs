@@ -44,7 +44,7 @@ async function mint() {
     }).setProtectedHeader({ alg: "RS256", kid: "k1" }).sign(privateKey);
 }
 
-const REQUEST = { sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "pending",
+const REQUEST = { sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "pending", requestedScope: RESOURCES.ado.scope,
     action: "read repos", expiresAt: Date.now() + 600_000, generation: 0 };
 
 function fixture(env) {

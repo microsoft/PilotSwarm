@@ -78,6 +78,14 @@ function memoryStore() {
             return true;
         },
         async revokeCache(root, resource, owner) { return cache.delete(`${root}|${resource}|${owner.subject}`); },
+        async evictCache({ rootSessionId, resource, owner, generation, envelope }) {
+            const row = cache.get(`${rootSessionId}|${resource}|${owner.subject}`);
+            if (!row || generation !== gen(rootSessionId) || (row.generation ?? 0) !== generation || JSON.stringify(row.envelope) !== JSON.stringify(envelope)) return false;
+            gens.set(rootSessionId, gen(rootSessionId) + 1);
+            for (const [id, r] of requests) if (r.rootSessionId === rootSessionId) { requests.delete(id); handoffs.delete(id); }
+            for (const key of cache.keys()) if (key.startsWith(`${rootSessionId}|`)) cache.delete(key);
+            return true;
+        },
         async createRequest(row) { requests.set(row.requestId, { ...row, status: "pending", generation: gen(row.rootSessionId) }); return { generation: gen(row.rootSessionId), ownerGeneration: 0 }; },
         async getRequest(id) { return requests.get(id) ?? null; },
         async takeHandoff(id) {
@@ -106,7 +114,9 @@ function transport() {
         getIdentityTokenRequest: async (requestId) => {
             if (state.transportFault) throw state.transportFault();
             const row = state.store.requests.get(requestId);
-            return row ? { ...row, requestId } : null;
+            // As the management client: the bound scope is read from the stored request context.
+            const requestedScope = row?.requestedScope ?? row?.context?.requestedScope;
+            return row ? { ...row, ...(requestedScope ? { requestedScope } : {}), requestId } : null;
         },
         writeIdentityTokenHandoff: async (row) => {
             const request = state.store.requests.get(row.requestId);
@@ -261,7 +271,7 @@ async function runTool(answer, { approvalTimeoutMs = 10_000 } = {}) {
 test("W21-P01 portal submission is refused while identity sessions are off; nothing is written", async () => {
     state.store = memoryStore();
     await state.store.createRequest({ requestId: "r-off", sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: { ...ALICE },
-        action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
+        requestedScope: RESOURCES.ado.scope, action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
     const token = await mint();
     delete process.env.PILOTSWARM_IDENTITY_SESSIONS;
     try {
@@ -285,7 +295,7 @@ test("W21-P01 portal submission is refused while identity sessions are off; noth
 test("W21-P02 token routes answer only fixed allowlisted bodies on /api/v1 and /api/rpc; anything else is INTERNAL_ERROR", async () => {
     state.store = memoryStore();
     await state.store.createRequest({ requestId: "r-1", sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: { ...ALICE },
-        action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
+        requestedScope: RESOURCES.ado.scope, action: "act", agent: "a", kind: "approval", expiresAt: Date.now() + 60_000 });
     const good = await mint();
     const wrongAud = await mint({ aud: "https://management.azure.com" });
     const extraScope = await mint({ scp: "vso.code vso.work vso.code_write" });

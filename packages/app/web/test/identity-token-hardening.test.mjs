@@ -95,6 +95,9 @@ test("PH-01 the validator pins the client, refuses app-only tokens and requires 
         ["client", await mint({ appid: CLIENT.slice(0, 8) }), vopts()],
         ["app-only", await mint({ idtyp: "app", scp: undefined, roles: ["vso.code"] }), vopts()],
         ["app-only", await mint({ scp: undefined }), vopts()],
+        // A roles claim is refused whatever its value, null included.
+        ["app-only", await mint({ roles: null }), vopts()],
+        ["app-only", await mint({ roles: [] }), vopts()],
         // A valid token for another oid than the session user (ALICE signed in, ALICE owns the session).
         ["owner", await mint({ oid: CAROL.subject }), vopts()],
         ["owner", await mint({ oid: CAROL.subject }), vopts({ principal: signedIn(CAROL) })],
@@ -135,7 +138,7 @@ test("PH-01b without the tenant or client setting the validator refuses before r
 
 // ── fixture for runtime calls ───────────────────────────────────────────
 
-const REQ = { "r-1": { sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "pending", action: "read repos", expiresAt: NOW + 3_600_000 * 24 * 365, generation: 0 } };
+const REQ = { "r-1": { sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: ALICE, status: "pending", action: "read repos", requestedScope: RESOURCES.ado.scope, expiresAt: NOW + 3_600_000 * 24 * 365, generation: 0 } };
 
 function fixture({ settings = {}, writeFails = null } = {}) {
     const handoffs = [];

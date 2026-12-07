@@ -23,7 +23,7 @@ import { createFixtureKeyProvider, fixtureKeyProviderEnv, fixtureVault, resetFix
 
 const ORG_ENV = Object.freeze({ ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: FIXTURE_ADO_ORGANIZATION });
 
-const CANARY = "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.eyJjYW5hcnkiOiJoYXJkZW5pbmcifQ.c2lnLWNhbmFyeS1oYXJkZW5pbmc";
+const CANARY = "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.eyJjYW5hcnkiOiJoYXJkZW5pbmciLCJzY3AiOiJ2c28uY29kZSB2c28ud29yayJ9.c2lnLWNhbmFyeS1oYXJkZW5pbmc";
 const BEARER = `Bearer ${CANARY}`;
 const DEK = Buffer.from("0f1e2d3c4b5a69788796a5b4c3d2e1f00112233445566778899aabbccddeeff", "hex");
 const DEK_FORMS = () => [DEK.toString("base64"), DEK.toString("base64url"), DEK.toString("hex")];
@@ -280,6 +280,11 @@ function memStore(respond = async () => null) {
         getCache: async (r, res, o) => rows.cache.get(key(r, res, o)) ?? null,
         putCache: async (row) => { rows.cache.set(key(row.rootSessionId, row.resource, row.owner), { envelope: row.envelope, expiresAt: row.expiresAt }); return true; },
         revokeCache: async (r, res, o) => rows.cache.delete(key(r, res, o)),
+        evictCache: async ({ rootSessionId, resource, owner, generation, envelope }) => {
+            const row = rows.cache.get(key(rootSessionId, resource, owner));
+            if (!row || generation !== (row.generation ?? 0) || JSON.stringify(row.envelope) !== JSON.stringify(envelope)) return false;
+            return rows.cache.delete(key(rootSessionId, resource, owner));
+        },
         createRequest: async (row) => { rows.requests.push({ ...row, generation: 0 }); return { generation: 0 }; },
         takeHandoff: async (requestId) => {
             if (answered.has(requestId)) return null;

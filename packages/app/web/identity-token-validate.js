@@ -15,7 +15,7 @@
  * message and a reason; they never echo the token or its claims.
  */
 import * as jose from "jose";
-import { identityTokenProfile } from "pilotswarm-sdk";
+import { identityTokenProfile, checkDelegatedTokenClaims } from "pilotswarm-sdk";
 
 export const IDENTITY_TOKEN_INVALID = "IDENTITY_TOKEN_INVALID";
 
@@ -115,9 +115,13 @@ export async function validateIdentityToken(token, options = {}) {
         throw identityTokenInvalid("client");
     }
 
-    if (claims.idtyp === "app" || claims.roles != null || typeof claims.scp !== "string" || !claims.scp.trim()) {
+    // The same delegated-claim check the broker applies on every handoff and cache hit: any roles claim refuses.
+    try {
+        checkDelegatedTokenClaims(claims);
+    } catch {
         throw identityTokenInvalid("app-only");
     }
+    if (typeof claims.scp !== "string" || !claims.scp.trim()) throw identityTokenInvalid("app-only");
 
     if (typeof claims.oid !== "string" || claims.oid !== owner.subject || claims.oid !== principal.oid || claims.tid !== principal.tid) {
         throw identityTokenInvalid("owner");

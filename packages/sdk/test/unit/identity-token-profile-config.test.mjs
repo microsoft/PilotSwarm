@@ -58,7 +58,7 @@ function createIdentityTokenTools({ catalog, env, log }) {
     return guardIdentitySessionToolHandlers([tool]);
 }
 
-const CANARY = "CANARY-eyJ0eXAiOiJKV1Qi.profile-config-canary.sig";
+const CANARY = "eyJ0eXAiOiJKV1QifQ.eyJzY3AiOiJ2c28uY29kZSB2c28ud29yayJ9.CANARY-profile-config-canary-sig";
 const OWNER = Object.freeze({ provider: "entra", subject: "oid-alice" });
 const TREE = "root-1";
 const V2 = "fedcba9876543210fedcba9876543210";
@@ -122,6 +122,11 @@ function memoryStore() {
         async isCurrent({ generation, ownerGeneration }) { return generation === 0 && ownerGeneration === 0; },
         async putCache(row) { cache.set(k(row.rootSessionId, row.resource, row.owner), { envelope: row.envelope, expiresAt: row.expiresAt }); return true; },
         async revokeCache(root, resource, owner) { return cache.delete(k(root, resource, owner)); },
+        async evictCache({ rootSessionId, resource, owner, generation, envelope }) {
+            const row = cache.get(k(rootSessionId, resource, owner));
+            if (!row || generation !== 0 || JSON.stringify(row.envelope) !== JSON.stringify(envelope)) return false;
+            return cache.delete(k(rootSessionId, resource, owner));
+        },
         async createRequest() { return { generation: 0, ownerGeneration: 0 }; },
         async takeHandoff() { return null; },
         async getRequest() { return null; },

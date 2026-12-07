@@ -17,7 +17,7 @@ import { parseAgentSourceLink } from "./repo-links.js";
 import { importPackageFilesFromLink, readImportedPackageName } from "./repo-import.js";
 import { randomUuid } from "./random-id.js";
 import {
-    IDENTITY_TOKEN_APPROVAL_EVENT, IDENTITY_TOKEN_APPROVAL_TITLE, IDENTITY_TOKEN_APPROVAL_WINDOW_MS, IDENTITY_TOKEN_CONTEXT_FIELDS,
+    IDENTITY_TOKEN_APPROVAL_EVENT, IDENTITY_TOKEN_APPROVAL_TITLE, IDENTITY_TOKEN_APPROVAL_WINDOW_MS,
     identityTokenApprovalFresh, identityTokenApprovalMessage, identityTokenQueueRequest, identityTokenServiceLabel, identityTokenSignInFailure, identityTokenRefusalText, sanitizeIdentityTokenApprovalEvent,
 } from "./identity-token-prompt.js";
 import { MOTD_REFRESH_MS, canReadMotd, motdPrincipal, duplicateMotdDraft, motdDraftWindow, createMotdDraft, motdLocalParts, isMotdMessage, motdRequestId } from "./motd.js";
@@ -8639,10 +8639,9 @@ export class PilotSwarmUiController {
     }
 
     /**
-     * Identity sessions: a token approval request in one of this person's identity
-     * sessions. A first request opens a confirm prompt; a renewal is answered
-     * silently and falls back to the prompt when silent sign-in fails. Stale,
-     * duplicate and managed-session requests are ignored. No token is kept.
+     * Identity sessions: a token approval request in one of this person's identity sessions. The event is only a
+     * hint: it never prompts or signs in by itself. It makes the tab read the owner's pending list from the server,
+     * and only a request listed there live and bound prompts (or renews silently). No token is kept.
      */
     _handleIdentityTokenApproval(sessionId, event) {
         const data = event.data || {};
@@ -8650,25 +8649,9 @@ export class PilotSwarmUiController {
         if (!requestId || !data.scope) return;
         const session = this.getState().sessions.byId?.[sessionId];
         if (session?.identityMode !== "user") return;
-        if (this._identityTokenSeenHas(requestId)) return;
+        if (this._identityTokenSeenHas(requestId) || this._identityTokenExpiredHas(requestId)) return;
         if (!identityTokenApprovalFresh(event)) return;
-        this._markIdentityTokenSeen(requestId, Number(data.expiresAt));
-        // The broker posts one request into the asking session and its root: answer for the asking session.
-        const askingSessionId = typeof data.askingSessionId === "string" && data.askingSessionId ? data.askingSessionId : "";
-        const request = { sessionId: askingSessionId || sessionId, requestId, scope: String(data.scope), resource: data.resource, action: data.action, agent: data.agent };
-        if (askingSessionId) request.askingSessionId = askingSessionId;
-        if (data.rootSessionId) request.rootSessionId = String(data.rootSessionId);
-        const expiresAt = Number(data.expiresAt);
-        if (Number.isFinite(expiresAt) && expiresAt > 0) request.expiresAt = expiresAt;
-        for (const field of IDENTITY_TOKEN_CONTEXT_FIELDS) {
-            if (data[field] != null && data[field] !== "") request[field] = String(data[field]);
-        }
-        if (data.kind === "renewal") {
-            void this._renewIdentityTokenSilently(request);
-            return;
-        }
-        this._enqueueIdentityTokenRequest(request);
-        this._showNextIdentityTokenRequest();
+        void this.refreshIdentityTokenRequests();
     }
 
     /**
@@ -8679,25 +8662,79 @@ export class PilotSwarmUiController {
      */
     async refreshIdentityTokenRequests() {
         if (typeof this.transport.listIdentityTokenRequests !== "function") return;
-        if (!this._runAsMeAvailability().enabled || this._identityQueueInFlight) return;
-        this._identityQueueInFlight = true;
-        const startedSeq = this._identityQueueSeq || 0;
-        let items;
-        try {
-            const response = await this.transport.listIdentityTokenRequests();
-            items = Array.isArray(response?.requests) ? response.requests : [];
-            if (Array.isArray(response?.waiting)) this._setIdentityWaiting(response.waiting);
-        } catch {
+        if (!this._runAsMeAvailability().enabled) return;
+        // A hint that arrives during a read is not lost: the list is read once more after it.
+        if (this._identityQueueInFlight) {
+            this._identityQueueRerun = true;
             return;
+        }
+        this._identityQueueInFlight = true;
+        this._identityQueueRerun = false;
+        const startedSeq = this._identityQueueSeq || 0;
+        const listSeq = this._nextIdentityListSeq();
+        let response = null;
+        try {
+            response = await this.transport.listIdentityTokenRequests();
+        } catch {
+            response = null;
         } finally {
             this._identityQueueInFlight = false;
         }
+        if (response) {
+            const items = Array.isArray(response.requests) ? response.requests : [];
+            // A read older than one already applied (by a queue read or a confirmation) is stale and changes nothing.
+            const observed = this._observeIdentityTokenList(items, listSeq);
+            if (observed) {
+                if (Array.isArray(response.waiting)) this._setIdentityWaiting(response.waiting);
+                this._applyIdentityTokenRequests(startedSeq, observed);
+            }
+        }
+        if (this._identityQueueRerun) {
+            this._identityQueueRerun = false;
+            await this.refreshIdentityTokenRequests();
+        }
+    }
+
+    /**
+     * The one path that applies a server list read, for a queue read and a confirmation alike. A read older than
+     * the newest applied one changes nothing and returns null. Otherwise it remembers expiries (a request the server
+     * will not accept, with no valid bound scope, is listed as expired), notes what is listed, closes for good every
+     * known request it omits (answered, revoked or expired on the server, so an older positive answer, a retry or a
+     * renewal in flight can never act on it), and only ever shortens a queued or shown request's deadline.
+     * Returns the listed ids and the live bound requests by id.
+     */
+    _observeIdentityTokenList(items, listSeq) {
+        if (!this._applyIdentityListSeq(listSeq)) return null;
         this._pruneIdentityTokenSeen();
         const listed = new Set();
+        const live = new Map();
         for (const item of items) {
+            const requestId = typeof item?.requestId === "string" ? item.requestId.trim() : "";
+            if (!requestId) continue;
+            listed.add(requestId);
+            if (item.expired === true) {
+                this._markIdentityTokenExpired(requestId, Number(item.expiresAt));
+                continue;
+            }
             const request = identityTokenQueueRequest(item);
             if (!request) continue;
-            listed.add(request.requestId);
+            live.set(request.requestId, request);
+            this._shortenIdentityTokenDeadline(request.requestId, Number(request.expiresAt));
+        }
+        for (const requestId of listed) this._noteIdentityTokenListed(requestId, listSeq);
+        this._closeIdentityTokenRequestsAbsent(listed, listSeq);
+        return { listed, live };
+    }
+
+    _applyIdentityTokenRequests(startedSeq, { listed, live }) {
+        // Close a copy already queued from the live event with the expired notice.
+        for (const requestId of listed) {
+            if (this._identityTokenExpiredHas(requestId) && this._identityApprovalQueue().some((r) => r.requestId === requestId)) {
+                this._dequeueIdentityTokenRequest(requestId, { expired: true });
+            }
+        }
+        for (const request of live.values()) {
+            if (this._identityTokenExpiredHas(request.requestId)) continue;
             if (this._identityTokenSeenHas(request.requestId)) continue;
             if (!identityTokenRequestLive(request)) continue;
             this._markIdentityTokenSeen(request.requestId, Number(request.expiresAt));
@@ -8773,10 +8810,137 @@ export class PilotSwarmUiController {
     }
 
     _pruneIdentityTokenSeen(now = Date.now()) {
-        if (!(this._identityTokenSeen instanceof Map)) return;
-        for (const [requestId, until] of this._identityTokenSeen) {
-            if (until + IDENTITY_TOKEN_APPROVAL_WINDOW_MS < now) this._identityTokenSeen.delete(requestId);
+        if (this._identityTokenListedSeq instanceof Map) {
+            for (const requestId of [...this._identityTokenListedSeq.keys()]) {
+                if (!this._identityTokenSeenHas(requestId) && !this._identityTokenExpiredHas(requestId)) this._identityTokenListedSeq.delete(requestId);
+            }
         }
+        for (const set of [this._identityTokenSeen, this._identityTokenExpired, this._identityTokenDeadlines]) {
+            if (!(set instanceof Map)) continue;
+            for (const [requestId, until] of set) {
+                if (until + IDENTITY_TOKEN_APPROVAL_WINDOW_MS < now) set.delete(requestId);
+            }
+        }
+    }
+
+    /** Requests the server reported expired (or unbound). Never prompted, acquired for or sent again from this tab. */
+    _identityTokenExpiredHas(requestId) {
+        return this._identityTokenExpired instanceof Map && this._identityTokenExpired.has(requestId);
+    }
+
+    _markIdentityTokenExpired(requestId, expiresAt, now = Date.now()) {
+        if (!(this._identityTokenExpired instanceof Map)) this._identityTokenExpired = new Map();
+        const until = Number.isFinite(expiresAt) && expiresAt > 0 ? Math.max(expiresAt, now) : now;
+        this._identityTokenExpired.set(requestId, until);
+    }
+
+    /** Every server list read is numbered; only reads newer than the newest applied one are applied. */
+    _nextIdentityListSeq() {
+        this._identityListSeq = (this._identityListSeq || 0) + 1;
+        return this._identityListSeq;
+    }
+
+    _applyIdentityListSeq(listSeq) {
+        if (listSeq < (this._identityListApplied || 0)) return false;
+        this._identityListApplied = listSeq;
+        return true;
+    }
+
+    _noteIdentityTokenListed(requestId, listSeq) {
+        if (!(this._identityTokenListedSeq instanceof Map)) this._identityTokenListedSeq = new Map();
+        if ((this._identityTokenListedSeq.get(requestId) || 0) < listSeq) this._identityTokenListedSeq.set(requestId, listSeq);
+    }
+
+    /** Close every known request that an older read listed and the read numbered listSeq omits. */
+    _closeIdentityTokenRequestsAbsent(listed, listSeq) {
+        if (!(this._identityTokenListedSeq instanceof Map)) return;
+        for (const [requestId, seenSeq] of this._identityTokenListedSeq) {
+            if (listed.has(requestId) || seenSeq >= listSeq) continue;
+            this._markIdentityTokenExpired(requestId, this._identityTokenSeen?.get?.(requestId));
+        }
+    }
+
+    /**
+     * Still offered right now: live by the deadline first shown and by the latest listed one, and not closed
+     * (expired, or omitted by a newer server list). Checked again just before each side effect.
+     */
+    _identityTokenStillOffered(request, deadline) {
+        if (!request || this._identityTokenExpiredHas(request.requestId) || !identityTokenRequestLive(request)) return false;
+        const earliest = this._identityTokenEarliestDeadline(request.requestId, deadline);
+        return !(earliest > 0 && earliest <= Date.now());
+    }
+
+    /**
+     * The earliest deadline seen for a request, from any read, for its whole life in this tab: queued, shown, or with
+     * a sign-in, retry or submission in flight. A later read never lengthens it.
+     */
+    _noteIdentityTokenDeadline(requestId, deadline) {
+        if (!requestId || !Number.isFinite(deadline) || deadline <= 0) return;
+        if (!(this._identityTokenDeadlines instanceof Map)) this._identityTokenDeadlines = new Map();
+        const current = this._identityTokenDeadlines.get(requestId);
+        if (!(current > 0) || deadline < current) this._identityTokenDeadlines.set(requestId, deadline);
+    }
+
+    _identityTokenEarliestDeadline(requestId, deadline) {
+        const known = this._identityTokenDeadlines instanceof Map ? this._identityTokenDeadlines.get(requestId) : undefined;
+        const all = [deadline, known].filter((d) => Number.isFinite(d) && d > 0);
+        return all.length ? Math.min(...all) : 0;
+    }
+
+    /** Shorten a queued or shown request's deadline to one the server lists; never lengthen it. */
+    _shortenIdentityTokenDeadline(requestId, deadline) {
+        if (!Number.isFinite(deadline) || deadline <= 0) return;
+        this._noteIdentityTokenDeadline(requestId, deadline);
+        deadline = this._identityTokenEarliestDeadline(requestId, deadline);
+        const shorter = (r) => {
+            const current = Number(r.expiresAt);
+            return Number.isFinite(current) && current > 0 && current <= deadline ? r
+                : { ...r, expiresAt: deadline, expiresAtUtc: new Date(deadline).toISOString() };
+        };
+        const queue = this._identityApprovalQueue();
+        if (queue.some((r) => r.requestId === requestId)) {
+            this.dispatch({ type: "identityApprovals/queue", queue: queue.map((r) => (r.requestId === requestId ? shorter(r) : r)) });
+        }
+        const modal = this.getState().ui.modal;
+        if (modal?.action === "identityTokenApproval" && modal.requestId === requestId && modal.identityTokenRequest) {
+            const request = shorter(modal.identityTokenRequest);
+            if (request !== modal.identityTokenRequest) {
+                this.dispatch({ type: "ui/modal", modal: { ...modal, identityTokenRequest: request } });
+                this._armIdentityTokenPromptExpiry(request);
+            }
+        }
+    }
+
+    /**
+     * Ask the server whether the request is still pending, live and bound to the same session and scope, through the
+     * same observation path as a queue read. Checked before a token is sent and before a request is offered again.
+     * Any doubt (read failed or stale, not listed, expired, changed, a newer read omitted it, a deadline passed) is
+     * null. Otherwise returns the request with the earlier of its first and listed deadlines, which callers carry on.
+     */
+    async _confirmIdentityTokenRequest(request) {
+        const first = Number(request?.expiresAt);
+        if (!this._identityTokenStillOffered(request, first)) return null;
+        if (typeof this.transport.listIdentityTokenRequests !== "function") return null;
+        const listSeq = this._nextIdentityListSeq();
+        let items;
+        try {
+            const response = await this.transport.listIdentityTokenRequests();
+            items = Array.isArray(response?.requests) ? response.requests : [];
+        } catch {
+            return null;
+        }
+        const observed = this._observeIdentityTokenList(items, listSeq);
+        if (!observed) return null;
+        // A queue read still in flight is now older than this one and will be dropped: read again after it.
+        if (this._identityQueueInFlight) this._identityQueueRerun = true;
+        const listed = observed.live.get(request.requestId);
+        if (!listed || listed.scope !== request.scope || listed.sessionId !== request.sessionId) return null;
+        this._noteIdentityTokenDeadline(request.requestId, first);
+        const deadline = this._identityTokenEarliestDeadline(request.requestId, Number(listed.expiresAt));
+        const live = deadline
+            ? { ...request, expiresAt: deadline, expiresAtUtc: new Date(deadline).toISOString() }
+            : { ...request };
+        return this._identityTokenStillOffered(live, deadline) && this._identityTokenStillOffered(listed, deadline) ? live : null;
     }
 
     _identityApprovalQueue() {
@@ -8784,6 +8948,7 @@ export class PilotSwarmUiController {
     }
 
     _enqueueIdentityTokenRequest(request) {
+        if (!identityTokenRequestLive(request) || this._identityTokenExpiredHas(request.requestId)) return;
         const queue = this._identityApprovalQueue();
         if (queue.some((r) => r.requestId === request.requestId)) return;
         this._identityQueueSeq = (this._identityQueueSeq || 0) + 1;
@@ -8805,7 +8970,7 @@ export class PilotSwarmUiController {
 
     /** Show the oldest live queued request, unless another dialog is open; keep a shown prompt's count current. */
     _showNextIdentityTokenRequest() {
-        const expired = this._identityApprovalQueue().filter((r) => !identityTokenRequestLive(r));
+        const expired = this._identityApprovalQueue().filter((r) => !identityTokenRequestLive(r) || this._identityTokenExpiredHas(r.requestId));
         for (const request of expired) this._dequeueIdentityTokenRequest(request.requestId, { expired: true });
         const queue = this._identityApprovalQueue();
         const modal = this.getState().ui.modal;
@@ -8873,18 +9038,25 @@ export class PilotSwarmUiController {
         this.dispatch({ type: "ui/modal", modal: { type: "confirm", action: "alert", alert: true, title, message, confirmLabel: "OK", previousFocus: state.ui.focusRegion } });
     }
 
-    /** Offer a live request again, first in the queue, with the reason the last Allow failed. */
-    _reofferIdentityTokenRequest(request, errorText, { forceRefresh = true } = {}) {
-        if (!identityTokenRequestLive(request)) {
-            this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_EXPIRED_STATUS });
-            return;
+    /**
+     * The one path that offers a request again after a failure (pop-up blocked, silent renewal failed, handoff
+     * refused): only once the server confirms it live and bound, and only if it is still live and not expired here
+     * after that read. Otherwise it is dropped. Returns whether it was offered.
+     */
+    async _reofferIdentityTokenRequest(request, errorText, { forceRefresh = true, quiet = false } = {}) {
+        const live = await this._confirmIdentityTokenRequest(request);
+        if (!live || !this._identityTokenStillOffered(live, Number(live.expiresAt))) {
+            this._dequeueIdentityTokenRequest(request.requestId);
+            if (!quiet) this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_EXPIRED_STATUS });
+            return false;
         }
-        const retry = { ...request, retryError: errorText, forceRefresh };
-        const queue = this._identityApprovalQueue().filter((r) => r.requestId !== request.requestId);
+        const retry = errorText ? { ...live, retryError: errorText, forceRefresh } : { ...live };
+        const queue = this._identityApprovalQueue().filter((r) => r.requestId !== live.requestId);
         this._identityQueueSeq = (this._identityQueueSeq || 0) + 1;
         this.dispatch({ type: "identityApprovals/queue", queue: [{ ...retry, queuedSeq: this._identityQueueSeq }, ...queue] });
         const modal = this.getState().ui.modal;
         if (!modal) this._openIdentityTokenPrompt(this._identityApprovalQueue()[0], { position: 1, total: this._identityApprovalQueue().length });
+        return true;
     }
 
     /** The asking session is not in the list: read its title from the server and show it if the prompt is still open. */
@@ -8902,23 +9074,24 @@ export class PilotSwarmUiController {
     }
 
     async _renewIdentityTokenSilently(request) {
-        // A stale renewal starts no sign-in: the tool already failed closed.
-        if (!identityTokenRequestLive(request)) return;
+        // A stale or closed renewal starts no sign-in: the tool already failed closed.
+        if (!this._identityTokenStillOffered(request, Number(request.expiresAt))) return;
         let token;
         try {
             token = await this.transport.acquireIdentityToken({ scope: request.scope, interactive: false });
         } catch {
-            this._enqueueIdentityTokenRequest(request);
-            this._showNextIdentityTokenRequest();
+            // Silent sign-in failed: ask the owner, but only for a request the server still lists live.
+            await this._reofferIdentityTokenRequest(request, "", { quiet: true });
             return;
         }
-        if (!identityTokenRequestLive(request)) return;
-        await this._submitIdentityToken(request, token);
+        const live = await this._confirmIdentityTokenRequest(request);
+        if (!live || !this._identityTokenStillOffered(live, Number(live.expiresAt))) return;
+        await this._submitIdentityToken(live, token);
     }
 
     async _allowIdentityToken(request) {
         // Freshness is checked before Entra sign-in starts and again before the token is sent.
-        if (!identityTokenRequestLive(request)) {
+        if (!this._identityTokenStillOffered(request, Number(request.expiresAt))) {
             this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_EXPIRED_STATUS });
             return;
         }
@@ -8933,27 +9106,35 @@ export class PilotSwarmUiController {
             const code = typeof error?.errorCode === "string" ? error.errorCode : (typeof error?.code === "string" ? error.code : "");
             if (IDENTITY_TOKEN_POPUP_CODES.has(code)) {
                 this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_POPUP_BLOCKED_TEXT });
-                this._reofferIdentityTokenRequest(clean, IDENTITY_TOKEN_POPUP_BLOCKED_TEXT);
+                await this._reofferIdentityTokenRequest(clean, IDENTITY_TOKEN_POPUP_BLOCKED_TEXT);
                 return;
             }
             this.dispatch({ type: "ui/status", text: identityTokenSignInFailure(error) });
             await this._denyIdentityToken(clean, { quiet: true });
             return;
         }
-        if (!identityTokenRequestLive(clean)) {
+        const live = await this._confirmIdentityTokenRequest(clean);
+        if (!live || !this._identityTokenStillOffered(live, Number(live.expiresAt))) {
+            token = null;
+            this._dequeueIdentityTokenRequest(clean.requestId);
             this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_EXPIRED_STATUS });
             return;
         }
-        const result = await this._submitIdentityToken(clean, token);
+        const result = await this._submitIdentityToken(live, token);
         token = null;
         if (result.ok) return;
         // The portal refused a token (usually a cached, silent one): sign in once more in a pop-up.
         if (result.code === "IDENTITY_TOKEN_INVALID" && !forceRefresh) {
-            await this._allowIdentityToken({ ...clean, forceRefresh: true });
+            const again = await this._confirmIdentityTokenRequest(live);
+            if (!again || !this._identityTokenStillOffered(again, Number(again.expiresAt))) {
+                this.dispatch({ type: "ui/status", text: IDENTITY_TOKEN_EXPIRED_STATUS });
+                return;
+            }
+            await this._allowIdentityToken({ ...again, forceRefresh: true });
             return;
         }
         if (IDENTITY_TOKEN_RETRYABLE_CODES.has(result.code)) {
-            this._reofferIdentityTokenRequest(clean, `${result.text}. Click Allow to sign in again in a pop-up, or Deny.`);
+            await this._reofferIdentityTokenRequest(live, `${result.text}. Click Allow to sign in again in a pop-up, or Deny.`);
             return;
         }
         this._showIdentityTokenNotice("Sign-in not completed", `${result.text}. The call did not run. The agent will ask again if it still needs access.`);

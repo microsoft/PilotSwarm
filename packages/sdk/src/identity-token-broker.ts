@@ -34,9 +34,11 @@ import {
     type IdentityTokenEnvelope,
     type IdentityTokenKeyProvider,
 } from "./identity-token-crypto.js";
-import { getIdentityTokenResource, type IdentityTokenResources } from "./identity-token-resources.js";
+import { getIdentityTokenResource, type IdentityTokenResource, type IdentityTokenResources } from "./identity-token-resources.js";
 import { identityAdoOrganization } from "./identity-token-profile.js";
 import { identitySecret, type IdentitySecret } from "./identity-secret-redaction.js";
+import { sanitizeIdentityTokenRequestedScope, type IdentityTokenRequestContext } from "./identity-token-store.js";
+import { checkDelegatedTokenClaims, identityTokenClaimsOf } from "./identity-token-claims.js";
 
 export const IDENTITY_TOKEN_APPROVAL_EVENT = "identity.token_approval_requested";
 export const IDENTITY_TOKEN_APPROVAL_TIMEOUT = "IDENTITY_TOKEN_APPROVAL_TIMEOUT";
@@ -45,6 +47,7 @@ export const IDENTITY_SIGNIN_EXPIRED = "IDENTITY_SIGNIN_EXPIRED";
 export const IDENTITY_TOKEN_NOT_IDENTITY_TREE = "IDENTITY_TOKEN_NOT_IDENTITY_TREE";
 export const IDENTITY_TOKEN_STORE_UNAVAILABLE = "IDENTITY_TOKEN_STORE_UNAVAILABLE";
 export const IDENTITY_TOKEN_REVOKED = "IDENTITY_TOKEN_REVOKED";
+export const IDENTITY_TOKEN_WRITER_OUTDATED = "IDENTITY_TOKEN_WRITER_OUTDATED";
 
 /** The longest the broker waits for the owner to answer; also the handoff TTL ceiling. */
 export const IDENTITY_TOKEN_APPROVAL_TIMEOUT_MS = 120_000;
@@ -76,11 +79,21 @@ export interface IdentityTokenStore {
     /** Stamp "last served"; called only after a live cached token was served. */
     markCacheServed?(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<void>;
     revokeCache?(rootSessionId: string, resource: string, owner: IdentityTokenOwner): Promise<boolean>;
+    /**
+     * Evict one refused cache row version: only while the row still holds `envelope` under `generation`. In the same
+     * transaction the tree generation moves on, so every renewal, handoff or cache write taken under the old
+     * generation is refused, even one that commits later. False when the row was already replaced or revoked.
+     * Eviction and every token-row insert serialize on the tree generation row (migration 0114): a replacement that
+     * commits first survives and the eviction answers false; a write that waits behind the eviction is refused.
+     * The bump is tree-wide and happens only after a true match on the refused version. It fails closed: the tree's
+     * other resources, pending approvals and outstanding leases end too and must be asked for again.
+     */
+    evictCache?(input: { rootSessionId: string; resource: string; owner: IdentityTokenOwner; generation: number; envelope: IdentityTokenEnvelope }): Promise<boolean>;
     createRequest(row: {
         requestId: string; sessionId: string; rootSessionId: string; resource: string; owner: IdentityTokenOwner;
         action: string; agent: string; kind: "approval" | "renewal"; expiresAt: number;
-        /** What the request is for, for the owner's approval queue: plain strings, never a token, body or header. */
-        context?: Record<string, string>;
+        /** What the request is for, for the owner's approval queue: plain strings and the bound scope, never a token, body or header. */
+        context?: IdentityTokenRequestContext;
     }): Promise<{ generation: number; ownerGeneration?: number } | void>;
     /** Single use: the handoff of this request only, deleted by the read. */
     takeHandoff(requestId: string, nowMs: number): Promise<IdentityTokenHandoff | null>;
@@ -233,8 +246,8 @@ function clip(text: unknown, max: number): string {
  * registry, the provider's validated target, and the masked call (method word and route template). No query,
  * body, header, session title, prompt text or other tool argument.
  */
-export function identityTokenCallContext(resourceKey: string, call: IdentityTokenCall | undefined, env: Record<string, string | undefined>): Record<string, string> {
-    const out: Record<string, string> = {};
+export function identityTokenCallContext(resourceKey: string, call: IdentityTokenCall | undefined, env: Record<string, string | undefined>): IdentityTokenRequestContext {
+    const out: IdentityTokenRequestContext = {};
     const provider = Object.prototype.hasOwnProperty.call(IDENTITY_TOKEN_PROVIDERS, resourceKey) ? IDENTITY_TOKEN_PROVIDERS[resourceKey] : undefined;
     if (provider) out.provider = provider.displayName;
     if (!call || typeof call !== "object") return out;
@@ -247,6 +260,22 @@ export function identityTokenCallContext(resourceKey: string, call: IdentityToke
     const masked = [/^[A-Z]{1,10}$/.test(method) ? method : "", route].filter(Boolean).join(" ");
     if (masked) out.maskedCall = masked;
     return out;
+}
+
+export const IDENTITY_TOKEN_SCOPE_UNBOUND = "IDENTITY_TOKEN_SCOPE_UNBOUND";
+
+/**
+ * The one scope a request is bound to, owned by the server: the resource's configured scope, exactly as the store
+ * keeps it. The stored request, the owner's queue, renewal and the browser acquisition all read this one value. A
+ * scope the store would drop or rewrite is refused before anything is asked.
+ */
+export function identityTokenRequestScope(resource: { scope: string }): string {
+    const scope = String(resource?.scope ?? "");
+    if (!scope || sanitizeIdentityTokenRequestedScope(scope) !== scope) {
+        throw new IdentitySessionError("This resource's sign-in scope cannot be bound to a request. Nothing was asked or sent.",
+            IDENTITY_TOKEN_SCOPE_UNBOUND, 500);
+    }
+    return scope;
 }
 
 /** Run a store or event-sink call; anything but our own identity error becomes a fixed, cause-free error. */
@@ -272,6 +301,9 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         getCache: (r, res, o) => guarded(() => rawStore.getCache(r, res, o)),
         putCache: (row) => guarded(() => rawStore.putCache(row)),
         revokeCache: (r, res, o) => guarded(async () => (typeof rawStore.revokeCache === "function" ? rawStore.revokeCache(r, res, o) : false)),
+        ...(typeof rawStore.evictCache === "function"
+            ? { evictCache: (input: Parameters<NonNullable<IdentityTokenStore["evictCache"]>>[0]) => guarded(() => rawStore.evictCache!(input)) }
+            : {}),
         createRequest: (row) => guarded(() => rawStore.createRequest(row)),
         takeHandoff: (id, n) => guarded(() => rawStore.takeHandoff(id, n)),
         ...(typeof rawStore.getRequest === "function"
@@ -323,7 +355,8 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         try { void Promise.resolve(options.onApprovalWaiting?.(req.sessionId)).catch(() => {}); } catch { /* the turn end is best effort */ }
     }
 
-    async function acceptHandoff(pending: PendingRequest, handoff: IdentityTokenHandoff, late: () => IdentitySessionError) {
+    async function acceptHandoff(pending: PendingRequest, handoff: IdentityTokenHandoff, late: () => IdentitySessionError,
+        checkGrant: (token: string) => void) {
         if (handoff.status === "denied") {
             throw new IdentitySessionError("The owner denied access to this resource.", IDENTITY_TOKEN_APPROVAL_DENIED, 403);
         }
@@ -342,6 +375,8 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         }
         const tokenExpiresAt = handoff.tokenExpiresAt as number;
         const token = await openIdentityToken(keyProvider!, identityTokenHandoffBinding(pending, tokenExpiresAt), handoff.envelope);
+        // An application token is never cached or returned.
+        checkGrant(token);
         // The deadline and the token lifetime are checked again after decryption.
         if (now() >= pending.expiresAt) throw late();
         const cacheUntil = tokenExpiresAt - IDENTITY_TOKEN_EXPIRY_SKEW_MS;
@@ -357,12 +392,15 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         return { token: identitySecret(token), expiresAt: tokenExpiresAt, lease: leaseOf(pending.rootSessionId, pending.owner, pending.generation, ownerGeneration) };
     }
 
-    async function requestToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, scope: string, kind: "approval" | "renewal"): Promise<PendingRequest> {
+    async function requestToken(req: IdentityTokenRequest & { owner: IdentityTokenOwner }, resource: IdentityTokenResource, kind: "approval" | "renewal"): Promise<PendingRequest> {
         const requestId = crypto.randomUUID();
         const action = clip(req.action, 200) || "use this resource";
         const agent = clip(req.agent, 100) || "agent";
         const expiresAt = Math.trunc(now()) + approvalTimeoutMs;
-        const context = identityTokenCallContext(req.resourceKey, req.call, env);
+        // One bound scope: what the prompt shows is what the sign-in acquires and what the portal checks.
+        const scope = identityTokenRequestScope(resource);
+        const callContext = identityTokenCallContext(req.resourceKey, req.call, env);
+        const context: IdentityTokenRequestContext = { ...callContext, requestedScope: scope };
         const created = await store.createRequest({
             requestId, sessionId: req.sessionId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
             action, agent, kind, expiresAt, context,
@@ -373,7 +411,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             eventType: IDENTITY_TOKEN_APPROVAL_EVENT,
             data: {
                 requestId, resource: req.resourceKey, scope, action, agent, kind, expiresAt, askingSessionId: req.sessionId,
-                rootSessionId: req.rootSessionId, ...context,
+                rootSessionId: req.rootSessionId, ...callContext,
             },
         };
         await recordEvent(req.sessionId, event);
@@ -382,7 +420,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
         return { requestId, rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner, action, expiresAt, generation, ownerGeneration, kind };
     }
 
-    async function waitForHandoff(pending: PendingRequest, late: () => IdentitySessionError) {
+    async function waitForHandoff(pending: PendingRequest, late: () => IdentitySessionError, checkGrant: (token: string) => void) {
         for (;;) {
             const remaining = pending.expiresAt - now();
             if (remaining <= 0) throw late();
@@ -394,7 +432,7 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                     && !(await store.getRequest(pending.requestId))) throw revoked();
                 continue;
             }
-            return acceptHandoff(pending, handoff, late);
+            return acceptHandoff(pending, handoff, late, checkGrant);
         }
     }
 
@@ -410,9 +448,15 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             if (!keyProvider) {
                 throw new IdentitySessionError("No identity token key provider is configured.", IDENTITY_TOKEN_KEY_PROVIDER_MISSING, 503);
             }
+            // A resource whose scope cannot be bound is refused before any handoff, cache or vault use.
+            identityTokenRequestScope(resource);
             const req = { ...request, owner: { provider: owner.provider, subject: owner.subject } };
             const renewalKey = JSON.stringify([req.rootSessionId, req.resourceKey, owner.provider, owner.subject]);
             const expired = () => signInExpired(req.sessionId, resource.displayName);
+            // Every token returned, from a handoff or the cache, must pass the portal's delegated-claim check.
+            const checkGrant = (token: string) => {
+                checkDelegatedTokenClaims(identityTokenClaimsOf(token));
+            };
 
             // A silent renewal this broker asked for may have been answered: take that request's handoff only.
             const renewal = pendingRenewals.get(renewalKey);
@@ -424,7 +468,13 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                     if (answered) {
                         pendingRenewals.delete(renewalKey);
                         if (answered.status === "approved") {
-                            try { return await acceptHandoff(renewal, answered, expired); } catch { /* fall back to the cache */ }
+                            try {
+                                return await acceptHandoff(renewal, answered, expired, checkGrant);
+                            } catch (err) {
+                                // A store that refuses this release's writes refuses its tokens too: no cache fallback.
+                                if ((err as { code?: unknown })?.code === IDENTITY_TOKEN_WRITER_OUTDATED) throw err;
+                                /* otherwise fall back to the cache */
+                            }
                         }
                     }
                 }
@@ -433,10 +483,25 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
             const cached = await store.getCache(req.rootSessionId, req.resourceKey, req.owner);
             if (cached && cached.expiresAt > now()) {
                 const token = await openIdentityToken(keyProvider, cacheBinding(req.rootSessionId, req.resourceKey, req.owner), cached.envelope);
+                try {
+                    checkGrant(token);
+                } catch (err) {
+                    // A cached grant the current policy refuses is evicted, but only the version read here: a newer
+                    // row survives, and outstanding renewals and handoffs of the tree are invalidated with it. A store
+                    // that cannot evict conditionally deletes nothing; the refusal still stands.
+                    pendingRenewals.delete(renewalKey);
+                    if (typeof store.evictCache === "function" && Number.isSafeInteger(cached.generation)) {
+                        await store.evictCache({
+                            rootSessionId: req.rootSessionId, resource: req.resourceKey, owner: req.owner,
+                            generation: cached.generation as number, envelope: cached.envelope,
+                        }).catch(() => false);
+                    }
+                    throw err;
+                }
                 // "Last served" is bookkeeping: a failed stamp never blocks a live token.
                 await store.markCacheServed?.(req.rootSessionId, req.resourceKey, req.owner).catch(() => {});
                 if (cached.expiresAt - now() <= IDENTITY_TOKEN_RENEW_WINDOW_MS && !pendingRenewals.has(renewalKey)) {
-                    pendingRenewals.set(renewalKey, await requestToken(req, resource.scope, "renewal"));
+                    pendingRenewals.set(renewalKey, await requestToken(req, resource, "renewal"));
                 }
                 return {
                     token: identitySecret(token),
@@ -449,17 +514,17 @@ export function createIdentityTokenBroker(options: IdentityTokenBrokerOptions): 
                 // Expired: drop it, try one silent renewal, then pause with sign-in expired.
                 await store.revokeCache!(req.rootSessionId, req.resourceKey, req.owner);
                 pendingRenewals.delete(renewalKey);
-                const pending = await requestToken(req, resource.scope, "renewal");
-                return waitForHandoff(pending, expired);
+                const pending = await requestToken(req, resource, "renewal");
+                return waitForHandoff(pending, expired, checkGrant);
             }
 
-            const pending = await requestToken(req, resource.scope, "approval");
+            const pending = await requestToken(req, resource, "approval");
             try {
                 return await waitForHandoff(pending, () => new IdentitySessionError(
                     `No answer to the ${resource.displayName} access request within ${Math.round(approvalTimeoutMs / 1000)} seconds. `
                     + "The call did not run. The session is waiting on your approval: open it and click \"Retry and ask me\", "
                     + "or send it any message, to ask again.",
-                    IDENTITY_TOKEN_APPROVAL_TIMEOUT, 408));
+                    IDENTITY_TOKEN_APPROVAL_TIMEOUT, 408), checkGrant);
             } catch (err) {
                 if ((err as any)?.code === IDENTITY_TOKEN_APPROVAL_TIMEOUT) await approvalWaiting(req, pending);
                 throw err;

@@ -168,7 +168,7 @@ function transport() {
 }
 
 function pending(requestId) {
-    state.requests.set(requestId, { sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: { ...ALICE }, action: "act",
+    state.requests.set(requestId, { sessionId: "ida", rootSessionId: "ida", resource: "ado", owner: { ...ALICE }, action: "act", requestedScope: RESOURCES.ado.scope,
         agent: "a", kind: "approval", status: "pending", generation: 0, expiresAt: Date.now() + 60_000 });
 }
 

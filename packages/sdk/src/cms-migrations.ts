@@ -43,6 +43,10 @@ import { identityTokenLastUseMigration } from "./migrations/identity-token-last-
 import { identityTokenRequestContextMigration } from "./migrations/identity-token-request-context-0111.js";
 import { identityTokenRevokeMigration } from "./migrations/identity-token-revoke-0112.js";
 import { identityTokenWaitingMigration } from "./migrations/identity-token-waiting-0113.js";
+import { identityTokenGenerationFenceMigration } from "./migrations/identity-token-generation-fence-0114.js";
+import { identityTokenWriterEpochMigration } from "./migrations/identity-token-writer-epoch-0115.js";
+import { identityTokenReleaseFenceMigration } from "./migrations/identity-token-release-fence-0117.js";
+import { identityTokenSweepFenceMigration } from "./migrations/identity-token-sweep-fence-0118.js";
 
 /**
  * Return the ordered list of CMS migrations for a given schema.
@@ -466,6 +470,10 @@ export function CMS_MIGRATIONS(schema: string): MigrationEntry[] {
         { version: "0111", name: "identity_token_request_context", sql: identityTokenRequestContextMigration(schema) },
         { version: "0112", name: "identity_token_revoke_marker", sql: identityTokenRevokeMigration(schema) },
         { version: "0113", name: "identity_token_waiting", sql: identityTokenWaitingMigration(schema) },
+        { version: "0114", name: "identity_token_generation_fence", sql: identityTokenGenerationFenceMigration(schema) },
+        { version: "0115", name: "identity_token_writer_epoch", sql: identityTokenWriterEpochMigration(schema) },
+        { version: "0117", name: "identity_token_release_fence", sql: identityTokenReleaseFenceMigration(schema) },
+        { version: "0118", name: "identity_token_sweep_fence", sql: identityTokenSweepFenceMigration(schema) },
     ];
 }
 
