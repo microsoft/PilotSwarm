@@ -33,6 +33,7 @@ import {
     trustIdentityToolDelegate,
 } from "./identity-sessions.js";
 import type { IdentitySecret } from "./identity-secret-redaction.js";
+import type { IdentitySendGate } from "./identity-sessions.js";
 
 
 /** The application tool that acts as the session owner in a Run-as-me session (same name and parameters everywhere). */
@@ -49,6 +50,8 @@ export const IDENTITY_TOKEN_UNAVAILABLE = "IDENTITY_TOKEN_UNAVAILABLE";
 export const IDENTITY_ADO_REQUEST_FAILED = "IDENTITY_ADO_REQUEST_FAILED";
 export const IDENTITY_ADO_RESPONSE_TOO_LARGE = "IDENTITY_ADO_RESPONSE_TOO_LARGE";
 export const IDENTITY_TOOL_NOT_SUPPORTED = "IDENTITY_TOOL_NOT_SUPPORTED";
+/** A stopped Workflow script run's call: nothing was sent. */
+export const IDENTITY_SCRIPT_STOPPED = "IDENTITY_SCRIPT_STOPPED";
 
 /** The only broker codes passed on; anything else is IDENTITY_TOKEN_UNAVAILABLE. */
 const BROKER_CODES: ReadonlySet<string> = new Set([
@@ -295,6 +298,32 @@ function invocationSessionId(invocation: any): string {
     return typeof id === "string" ? id : "";
 }
 
+/** The bound send gate, or null. A non-interactive call must carry one: without it nothing is sent. */
+function sendGateOf(invocation: any): IdentitySendGate | null | "missing" {
+    const gate = invocation?.sendGate;
+    if (gate && typeof gate === "object") return gate as IdentitySendGate;
+    return invocation?.interactive === false ? "missing" : null;
+}
+
+/**
+ * The host's last checks before a non-interactive request leaves (SEC-WFST-003/005): the caller is not stopped and its
+ * consent check passes. A stop during the check aborts the request controller. Answers the refusal code, or null.
+ */
+async function passSendGate(gate: IdentitySendGate | null, controller: AbortController): Promise<string | null> {
+    if (!gate) return null;
+    if (gate.signal?.aborted) return IDENTITY_SCRIPT_STOPPED;
+    const onStop = () => controller.abort();
+    gate.signal?.addEventListener("abort", onStop, { once: true });
+    try {
+        if (typeof gate.check === "function") await gate.check();
+    } catch (err: any) {
+        return typeof err?.code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(err.code) ? err.code : IDENTITY_GRANT_REQUIRED;
+    } finally {
+        gate.signal?.removeEventListener("abort", onStop);
+    }
+    return gate.signal?.aborted ? IDENTITY_SCRIPT_STOPPED : null;
+}
+
 /**
  * Build the per-invocation `adoFetch`. Order of checks, each failing closed before anything is sent:
  * URL (origin, pinned organization), method (GET, or POST to wit/wiql with a validated query), caller abort,
@@ -317,6 +346,10 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
     };
     return (invocation: any) => async (rawUrl: string, init: IdentityAdoFetchInit = {}) => {
         const sessionId = invocationSessionId(invocation);
+        const gate = sendGateOf(invocation);
+        if (gate === "missing") {
+            throw new IdentityAdoError(IDENTITY_GRANT_REQUIRED, "A call that cannot ask you needs the host's consent check; nothing was sent.");
+        }
         let org: string;
         try { org = pinnedOrganization(options.organization, env); } catch {
             throw new IdentityAdoError(IDENTITY_ADO_ORGANIZATION_INVALID, "The Azure DevOps organization is not configured for user tokens; nothing was sent.");
@@ -419,12 +452,19 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
             throw new IdentityAdoError(code,
                 `Your Azure DevOps token is not available, and a Run-as-me session never uses the cluster identity; nothing was sent. ${identityTokenNextStep(code)}`);
         }
-        // An abort or timeout during the check: nothing is sent.
+        // A non-interactive caller's own checks: stopped, or consent withdrawn, sends nothing.
+        const refused = await passSendGate(gate, controller);
+        if (refused) {
+            release();
+            throw new IdentityAdoError(refused, "The call was stopped or its approval is no longer current; nothing was sent.");
+        }
+        // An abort or timeout during the checks: nothing is sent.
         if (controller.signal.aborted) {
             release();
             throw new IdentityAdoError(IDENTITY_ADO_REQUEST_FAILED, "The Azure DevOps request was cancelled; nothing was sent.");
         }
         let res: Response;
+        if (gate) gate.state = "dispatched";
         try {
             res = await fetchImpl(url.toString(), body !== undefined
                 ? { method: "POST", headers, body, signal: controller.signal, redirect: "error" }
@@ -433,6 +473,7 @@ export function createIdentityAdoFetch(options: IdentityAdoFetchOptions): (invoc
             release();
             throw new IdentityAdoError(IDENTITY_ADO_REQUEST_FAILED, "The Azure DevOps request did not complete.");
         }
+        if (gate) gate.state = "answered";
         // A WIQL body is read here under the cap, with the timeout and the caller's abort still in force.
         try {
             if (body !== undefined) res = await cappedWiqlResponse(res, () => controller.abort());
@@ -650,6 +691,10 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
         `Your Kusto token is not available, and a Run-as-me session never uses the cluster identity; nothing was sent. ${identityTokenNextStep(code)}`);
     return (invocation: any) => async (rawUrl: string, init: IdentityKustoFetchInit = {}) => {
         const sessionId = invocationSessionId(invocation);
+        const gate = sendGateOf(invocation);
+        if (gate === "missing") {
+            throw new IdentityKustoError(IDENTITY_GRANT_REQUIRED, "A call that cannot ask you needs the host's consent check; nothing was sent.");
+        }
         let configured = false;
         try { configured = Object.prototype.hasOwnProperty.call(resolveIdentityTokenResources(env), IDENTITY_KUSTO_RESOURCE_KEY); } catch { configured = false; }
         if (!configured) {
@@ -737,6 +782,11 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
             release();
             throw unavailable(typeof err?.code === "string" && BROKER_CODES.has(err.code) ? err.code : IDENTITY_TOKEN_UNAVAILABLE);
         }
+        const refused = await passSendGate(gate, controller);
+        if (refused) {
+            release();
+            throw new IdentityKustoError(refused, "The call was stopped or its approval is no longer current; nothing was sent.");
+        }
         if (controller.signal.aborted) {
             release();
             throw new IdentityKustoError(IDENTITY_KUSTO_REQUEST_FAILED, "The Kusto request was cancelled; nothing was sent.");
@@ -747,12 +797,14 @@ export function createIdentityKustoFetch(options: IdentityKustoFetchOptions): (i
             throw new IdentityKustoError(IDENTITY_SIGNIN_EXPIRED, `Your Kusto token has expired; nothing was sent. ${identityTokenNextStep(IDENTITY_SIGNIN_EXPIRED)}`);
         }
         let res: Response;
+        if (gate) gate.state = "dispatched";
         try {
             res = await fetchImpl(url.toString(), { method: "POST", headers, body, signal: controller.signal, redirect: "error" });
         } catch {
             release();
             throw new IdentityKustoError(IDENTITY_KUSTO_REQUEST_FAILED, "The Kusto request did not complete.");
         }
+        if (gate) gate.state = "answered";
         try {
             res = await cappedKustoResponse(res, () => controller.abort());
         } finally {
@@ -775,7 +827,7 @@ export type IdentityToolDelegate = (
     handler: (args: any, invocation: any) => any,
     durableSessionId?: string,
     /** interactive false (Workflow script steps): never ask the owner; only an already approved token is used. */
-    opts?: { interactive?: boolean },
+    opts?: { interactive?: boolean; sendGate?: IdentitySendGate },
 ) => (args: any, invocation: any) => Promise<any>;
 
 export interface IdentityAdoDelegation {
@@ -845,8 +897,10 @@ export function createIdentityAdoDelegation(options: {
     });
     const storage = identityToolContextStorage();
     // The guard wraps the session's outer handler, so the durable session id comes from the session itself.
-    const bindInvocation = (invocation: any, durableSessionId: string | undefined, opts: { interactive?: boolean } | undefined): any => {
-        const bound = { ...(invocation ?? {}), interactive: opts?.interactive !== false };
+    const bindInvocation = (invocation: any, durableSessionId: string | undefined,
+        opts: { interactive?: boolean; sendGate?: IdentitySendGate } | undefined): any => {
+        // The gate comes only from the host's entry point, never from the invocation.
+        const bound = { ...(invocation ?? {}), interactive: opts?.interactive !== false, sendGate: opts?.sendGate };
         return durableSessionId ? { ...bound, durableSessionId } : bound;
     };
     const delegate: IdentityToolDelegate = (handler, durableSessionId, opts) => async (args, invocation) => {

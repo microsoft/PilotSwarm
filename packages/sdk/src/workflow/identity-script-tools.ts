@@ -13,18 +13,24 @@
  *      IDENTITY_GRANT_REQUIRED;
  *   4. audit: an attempt row is written before dispatch; if it cannot be written nothing is sent. A refusal after the
  *      allowlist check is recorded too (best effort: a refusal sends nothing either way);
- *   5. dispatch through the entry point, then the audit row is settled. The script sees the result, or fixed coded text.
+ *   5. dispatch through the entry point with a send gate: after the token's checks and immediately before sending, the
+ *      trusted fetch reads the exact approval again (a withdrawal or revoke sends nothing, IDENTITY_GRANT_REQUIRED) and
+ *      checks the run's stop signal (IDENTITY_SCRIPT_STOPPED). The audit row is then settled; a request that left but was
+ *      never answered is IDENTITY_OUTCOME_UNKNOWN, never a definite failure. The script sees the result, or fixed coded text.
  * Run, step and session come from the host, never from the script's arguments.
  */
 import { identityTreePermits } from "./authority.js";
 import { IDENTITY_TOOL_DENIED, scriptToolError } from "./script-sandbox.js";
-import { IdentitySessionError, openIdentityOwnerTokenTool, type SessionIdentity } from "../identity-sessions.js";
+import { IdentitySessionError, openIdentityOwnerTokenTool, type IdentitySendGate, type SessionIdentity } from "../identity-sessions.js";
+import { IDENTITY_SCRIPT_STOPPED } from "../identity-ado-tools.js";
 import { IDENTITY_GRANT_REQUIRED } from "../identity-token-broker.js";
 import { identityScriptOutcome, type IdentityScriptGrantKey, type IdentityScriptToolStore } from "./identity-script-store.js";
 
 export const IDENTITY_TREE_MISMATCH = "IDENTITY_TREE_MISMATCH";
 export const IDENTITY_TOOL_NOT_DECLARED = "IDENTITY_TOOL_NOT_DECLARED";
 export const IDENTITY_AUDIT_UNAVAILABLE = "IDENTITY_AUDIT_UNAVAILABLE";
+/** The request left the host but no answer came back: the service may have acted on it. */
+export const IDENTITY_OUTCOME_UNKNOWN = "IDENTITY_OUTCOME_UNKNOWN";
 
 /** Owner-token tools a script may reach through the broker. Anything else keeps the existing script refusal. */
 export const IDENTITY_SCRIPT_BROKERED_TOOLS: readonly string[] = ["ado_rest"];
@@ -68,6 +74,8 @@ export interface IdentityScriptCallContext {
     step: number;
     /** The root definition's declared script tools. */
     declaredTools: readonly string[];
+    /** The run's trusted stop signal (timeout or cancel): once aborted, no call is started or sent. */
+    signal?: AbortSignal;
 }
 
 type Bound = { provider: string; subject: string; rootSessionId: string; incarnation: string | null };
@@ -115,7 +123,11 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         let callId: string;
         let origin: string;
         let tool: NonNullable<ReturnType<IdentityScriptToolsDeps["ownerTool"]>>;
+        let consentKey: IdentityScriptConsentKey;
         try {
+            if (ctx.signal?.aborted) {
+                throw new Refusal(IDENTITY_SCRIPT_STOPPED, `${IDENTITY_SCRIPT_STOPPED}: tool ${name} was not called because the script run was stopped. Nothing was sent.`);
+            }
             // Identity, again on every call.
             wf = await identityOf(ctx.catalog, ctx.workflowSessionId);
             const parentId = await ctx.parentSessionIdOf().catch(() => null);
@@ -136,11 +148,9 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
             if (!owned || typeof owned.handler !== "function") throw mismatch("this worker has no owner-token path for the tool");
             tool = owned;
             // Consent: pre-approved only; never asked here.
-            const approval = deps.consent
-                ? await deps.consent.approval({ owner: { provider: now.provider, subject: now.subject }, rootSessionId: now.rootSessionId,
-                    workflowSessionId: ctx.workflowSessionId, revision: ctx.revision, irSha256: ctx.irSha256, tool: name, resource: identityScriptToolResource(name) })
-                    .catch(() => null)
-                : null;
+            consentKey = { owner: { provider: now.provider, subject: now.subject }, rootSessionId: now.rootSessionId,
+                workflowSessionId: ctx.workflowSessionId, revision: ctx.revision, irSha256: ctx.irSha256, tool: name, resource: identityScriptToolResource(name) };
+            const approval = deps.consent ? await deps.consent.approval(consentKey).catch(() => null) : null;
             if (!approval || typeof approval.origin !== "string" || !approval.origin) {
                 throw new Refusal(IDENTITY_GRANT_REQUIRED, `${IDENTITY_GRANT_REQUIRED}: you have not approved ${name} for revision ${ctx.revision} `
                     + "of this Workflow, so its script cannot act as you. Nothing was sent and you were not asked. "
@@ -160,8 +170,20 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
         }
         calls += 1;
         let outcome = "unknown";
+        // The send boundary (SEC-WFST-003/005): the trusted fetch reads the exact approval again (revoke generations
+        // included) and checks the stop signal after the token's own checks, immediately before it sends.
+        const approvedOrigin = origin;
+        const gate: IdentitySendGate = {
+            signal: ctx.signal,
+            check: async () => {
+                const again = deps.consent ? await deps.consent.approval(consentKey).catch(() => null) : null;
+                if (!again || again.origin !== approvedOrigin) {
+                    throw Object.assign(new Error("approval withdrawn"), { code: IDENTITY_GRANT_REQUIRED });
+                }
+            },
+        };
         try {
-            const opened = openIdentityOwnerTokenTool(tool, ctx.workflowSessionId, { interactive: false });
+            const opened = openIdentityOwnerTokenTool(tool, ctx.workflowSessionId, { interactive: false, sendGate: gate });
             const result = await opened.handler!(args ?? {}, {
                 sessionId: ctx.workflowSessionId, toolCallId: `${ctx.nodeExecutionId}/identity/${calls}`, toolName: name });
             if (result && typeof result === "object" && (result as any).resultType === "failure") {
@@ -178,6 +200,8 @@ export function createIdentityScriptToolCaller(deps: IdentityScriptToolsDeps, ct
             const code = identityScriptOutcome((error as any)?.code);
             outcome = code === "unknown" || code === "ok" ? "IDENTITY_TOOL_FAILED" : code;
         } finally {
+            // SEC-WFST-004: sent but never answered is not a definite failure.
+            if (gate.state === "dispatched" && outcome !== "ok") outcome = IDENTITY_OUTCOME_UNKNOWN;
             await deps.store.settle(callId, outcome).catch(() => undefined);
         }
         // Fixed coded text only: no tool or broker text reaches the script.
