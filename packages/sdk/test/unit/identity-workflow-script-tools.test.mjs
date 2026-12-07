@@ -504,6 +504,56 @@ test("SEC-WFST-005 a stopped script run cannot start an owner request, before or
     assert.deepEqual(during.store.calls.map(c => c.outcome), ["IDENTITY_SCRIPT_STOPPED"]);
 });
 
+test("SEC-WFST-005 the stop signal holds from the gate to the end of the request: a stop before send sends nothing, a stop during send aborts it", async () => {
+    const identities = { [WF]: USER(), [ROOT]: USER() };
+    const broker = { async getToken() { return { token: CANARY, expiresAt: Date.now() + 3_600_000, lease: { id: "l" } }; }, async assertCurrent() {} };
+    const opts = { broker, resolveIdentity: async (id) => identities[id] ?? null, organization: ORG,
+        env: { ...fixtureKeyProviderEnv(), PILOTSWARM_IDENTITY_ADO_ORGANIZATION: ORG }, log: () => {} };
+    // A stop scheduled k microtask turns after the consent check, for every k up to well past dispatch.
+    for (let k = 0; k <= 12; k++) {
+        const stop = new AbortController();
+        const sent = [];
+        const fetchImpl = (url, init) => {
+            sent.push({ stoppedAtSend: stop.signal.aborted, signal: init.signal });
+            return new Promise((resolve, reject) => {
+                init.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+                setTimeout(() => resolve(new Response("{}", { status: 200 })), 30);
+            });
+        };
+        const gate = { signal: stop.signal, check: async () => {
+            let p = Promise.resolve();
+            for (let i = 0; i < k; i++) p = p.then(() => {});
+            p.then(() => stop.abort());
+        } };
+        const adoFetch = adoTools.createIdentityAdoFetch({ ...opts, fetch: fetchImpl })({ durableSessionId: WF, interactive: false, sendGate: gate });
+        const result = await codeOf(adoFetch(`https://dev.azure.com/${ORG}/_apis/connectionData`, { method: "GET" }));
+        assert.ok(stop.signal.aborted, `k=${k}: the stop fired`);
+        for (const s of sent) assert.equal(s.stoppedAtSend, false, `k=${k}: a stopped run never reaches fetch`);
+        if (sent.length === 0) assert.equal(result?.code, "IDENTITY_SCRIPT_STOPPED", `k=${k}`);
+        else {
+            assert.equal(sent[0].signal.aborted, true, `k=${k}: a stop during the request aborts its signal`);
+            assert.ok(result, `k=${k}: the aborted request does not answer`);
+        }
+    }
+});
+
+test("SEC-WFST-005 a stop during an owner request aborts it and is audited as unknown", async () => {
+    const stop = new AbortController();
+    let fetchSignal;
+    const inFlight = callerFixture({ signal: stop.signal, ownerHooks: { fetch: (url, init) => {
+        fetchSignal = init.signal;
+        setTimeout(() => stop.abort(), 5);
+        return new Promise((resolve, reject) => {
+            init.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+            setTimeout(() => resolve(new Response("{}", { status: 200, headers: { "content-type": "application/json" } })), 200);
+        });
+    } } });
+    assert.equal((await codeOf(inFlight.call("ado_rest", { path: "x" })))?.code, "IDENTITY_OUTCOME_UNKNOWN");
+    assert.equal(inFlight.calls.fetch.length, 1);
+    assert.equal(fetchSignal.aborted, true, "the stop aborts the in-flight request");
+    assert.deepEqual(inFlight.store.calls.map(c => c.outcome), ["IDENTITY_OUTCOME_UNKNOWN"]);
+});
+
 test("SEC-WFST-005 static: the runtime hands the run's stop signal to the script caller", () => {
     const src = fs.readFileSync(path.join(HERE, "../../src/workflow/runtime.ts"), "utf8");
     assert.ok(/createIdentityScriptToolCaller\([\s\S]{0,800}signal: tools\.stop\.signal/.test(src), "runtime.ts passes tools.stop.signal");
