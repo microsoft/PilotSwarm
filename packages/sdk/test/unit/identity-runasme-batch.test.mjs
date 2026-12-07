@@ -103,11 +103,21 @@ function treeTools(extra = {}) {
 
 // ── Workflows ────────────────────────────────────────────────
 
-test("RB-W1 every Workflow tool refuses with IDENTITY_TOOL_NOT_SUPPORTED, gives a next step, and runs nothing", async () => {
+test("RB-W1 in a tree with Workflows on, every Workflow tool runs its own (tree-checked) handler", async () => {
     const names = identitySessions.IDENTITY_WORKFLOW_TOOLS;
     for (const name of ["enable_workflows", "spawn_workflow", "send_workflow_input", "read_workflow", "update_workflow"]) {
         assert.ok(names.includes(name), `${name} is a Workflow tool`);
     }
+    const ran = [];
+    const guarded = identitySessions.guardIdentitySessionToolHandlers(
+        names.map((name) => ({ name, handler: async () => { ran.push(name); return "ran"; } })),
+        { treeFactsEnabled: true, treeWorkflowsEnabled: true });
+    for (const tool of guarded) assert.equal(await tool.handler({ name: "x" }, { sessionId: "ida-root" }), "ran", tool.name);
+    assert.deepEqual(ran, [...names], "each Workflow handler ran once");
+});
+
+test("RB-W1b without the tree Workflow flag (no Workflow store), every Workflow tool still refuses and runs nothing", async () => {
+    const names = identitySessions.IDENTITY_WORKFLOW_TOOLS;
     const ran = [];
     const guarded = identitySessions.guardIdentitySessionToolHandlers(
         names.map((name) => ({ name, handler: async () => { ran.push(name); return "ran"; } })), { treeFactsEnabled: true });
@@ -116,7 +126,6 @@ test("RB-W1 every Workflow tool refuses with IDENTITY_TOOL_NOT_SUPPORTED, gives 
         assert.equal(result?.resultType, "failure", `${tool.name}: ${text(result)}`);
         assert.equal(result.code, NOT_SUPPORTED, `${tool.name} carries ${NOT_SUPPORTED}`);
         assert.match(String(result.textResultForLlm), /Nothing was started/, tool.name);
-        assert.match(String(result.textResultForLlm), /Next: use a regular session/, tool.name);
     }
     assert.deepEqual(ran, [], "no Workflow handler ran");
 });

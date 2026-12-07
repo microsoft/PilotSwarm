@@ -17,7 +17,7 @@ import { findCanvasApp } from "./canvas-app-catalog.js";
 import { createCanvasOperations } from "./canvas-operations.js";
 import type { SessionStateStore } from "./session-store.js";
 import { resolveEffectiveSpawnOwner, type SessionCatalog } from "./cms.js";
-import { assertIdentityTreeAccessStrict, filterIdentityVisibleSessions, IdentitySessionError } from "./identity-sessions.js";
+import { assertIdentityTreeAccessStrict, assertIdentityWorkflowTreeAccess, filterIdentityVisibleSessions, IdentitySessionError } from "./identity-sessions.js";
 import { recordSessionEndRequested } from "./session-end-mark.js";
 import { admissionToWait, PROVIDER_BUDGET_WAKE_PROMPT } from "./provider-budgets.js";
 import { applySessionWorkspaceSelection, applyWorkspaceDefaults, capturedWorkspaceDefaultsRecord, checkWorkspaceForSpawn, defaultsRecordOf, orchestrationSupportsWorkspaces, prepareWorkspace, prepareWorkspaceExtras, readDefaultsRecord, resolveWorkspaceDefaults, sameDefaultsRecord, workflowWorkspaceDefaults, workflowWorkspaceDefaultsSnapshot, WORKSPACE_PARTIAL_CHANGES_NOTE, workspaceOpenedKey } from "./workspace.js";
@@ -3242,6 +3242,15 @@ export function registerActivities(
         // version's turn included (a session of the previous release, until its continue-as-new): the workflow tools take
         // request, agent and parallel states and the stop and test operations, and a publication pins its named agents: package agents at the registry's
         // exact revision, this worker's deployment and system agents by name (agent-resolver.ts).
+        // Run-as-me: the Workflow bridge reaches only Workflows of this session's own tree (fail closed). A regular session is
+        // not checked here; its Workflow access rules are unchanged.
+        const identityWorkflowTreeCheck = async (workflowId: unknown): Promise<void> => {
+            if (session?.identityRestricted !== true) return;
+            await assertIdentityWorkflowTreeAccess(catalog as any, input.sessionId, typeof workflowId === "string" && workflowId ? workflowId : null);
+        };
+        const identityWorkflowRefusalPayload = (error: unknown): string => error instanceof IdentitySessionError
+            ? JSON.stringify({ ok: false, error: { code: error.code, message: error.message } })
+            : workflowToolErrorPayload(error);
         const workflowHost = async (): Promise<WorkflowToolHost> => {
             if (!catalog?.workflowStore) throw new Error("Workflow storage is unavailable on this worker.");
             const sdkClient = await getInlineClient();
@@ -3672,6 +3681,7 @@ export function registerActivities(
             updateWorkflow: async (args: Record<string, unknown>) => {
                 // A1: refused inside a Workflow, before anything else is read.
                 try { if (await definitionToolsRefused()) return workflowDefinitionToolsRefusal(); } catch (error) { return workflowToolErrorPayload(error); }
+                try { await identityWorkflowTreeCheck(args.workflow_id); } catch (error) { return identityWorkflowRefusalPayload(error); }
                 let host: WorkflowToolHost;
                 try { host = await workflowHost(); } catch (error) { return workflowToolErrorPayload(error); }
                 return updateWorkflowFromTool(args, { callerSessionId: input.sessionId, host });
@@ -3703,12 +3713,14 @@ export function registerActivities(
                 });
             },
             readWorkflow: async (args: Record<string, unknown>) => {
+                try { await identityWorkflowTreeCheck(args.workflow_id); } catch (error) { return identityWorkflowRefusalPayload(error); }
                 let host: WorkflowToolHost;
                 try { host = await workflowHost(); } catch (error) { return workflowToolErrorPayload(error); }
                 return readWorkflowFromTool(args, { callerSessionId: input.sessionId, host });
             },
             /** send_workflow_input: the calling session is the host-stamped sender. */
             sendWorkflowInput: async (args: Record<string, unknown>) => {
+                try { await identityWorkflowTreeCheck(args.workflow_id); } catch (error) { return identityWorkflowRefusalPayload(error); }
                 let host: WorkflowToolHost;
                 try { host = await workflowHost(); } catch (error) { return workflowToolErrorPayload(error); }
                 return sendWorkflowInputFromTool(args, { callerSessionId: input.sessionId, host });
@@ -3719,6 +3731,14 @@ export function registerActivities(
                     // Re-check S-SF-F3: a host that cannot be made is the tool's coded answer, never the error's own text.
                     let host: Awaited<ReturnType<typeof workflowBridgeHost>>;
                     try { host = await workflowBridgeHost(); } catch (error) { return workflowRespondFailure(error); }
+                    if (session?.identityRestricted === true) {
+                        // Run-as-me: only a request of a Workflow in this session's own tree (an unreadable request is refused).
+                        try {
+                            const requestId = typeof args.request_id === "string" ? args.request_id : "";
+                            const request = requestId ? await (host.store as any).readRequest?.(requestId) : null;
+                            await identityWorkflowTreeCheck(request?.workflowSessionId);
+                        } catch (error) { return identityWorkflowRefusalPayload(error); }
+                    }
                     return respondSessionRequestFromTool(args, {
                         callerSessionId: input.sessionId, store: host.store,
                         dispatcher: new WorkflowResponseWakeDispatcher(host.store, host.duroxideClient),

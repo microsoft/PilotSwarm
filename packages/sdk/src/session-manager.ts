@@ -83,7 +83,7 @@ import { approvePermissionForSession } from "./permissions.js";
 import { workflowTestPermission } from "./workflow/test-agent-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readSnapshotMarker, readTurnSentinel, supportsVersionedSnapshots, writeSnapshotMarker } from "./snapshot-protocol.js";
-import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, isIdentityFactsDisabledTool, isIdentitySessionToolAllowed, IDENTITY_SESSION_CREDENTIAL_TOOLS, IDENTITY_CANVAS_TREE_TOOLS } from "./identity-sessions.js";
+import { IDENTITY_SESSION_TOOL_ALLOWLIST, IDENTITY_SESSIONS_DISABLED, identitySessionBasePrompt, identitySessionToolDeclarations, IDENTITY_TRANSPORT_INCOMPATIBLE, IdentitySessionError, identitySessionsDisabledReason, isIdentityFactsDisabledTool, isIdentitySessionToolAllowed, IDENTITY_SESSION_CREDENTIAL_TOOLS, IDENTITY_CANVAS_TREE_TOOLS, IDENTITY_WORKFLOW_TREE_TOOLS, IDENTITY_LOOKUP_UNAVAILABLE } from "./identity-sessions.js";
 
 /** A facts-off tool an identity session is offered only so that a call refuses with IDENTITY_FACTS_DISABLED. */
 function offeredAsFactsRefusal(name: unknown): boolean {
@@ -2861,6 +2861,33 @@ export class SessionManager {
         return true;
     }
 
+    /**
+     * Identity sessions: whether a Workflow agent step runs as Run-as-me. Fail closed: the step's own identity and its
+     * Workflow session's identity must both be known ("managed" or "user"); a lookup that fails, returns nothing or an
+     * unknown mode refuses the step (IDENTITY_LOOKUP_UNAVAILABLE), and either one being "user" makes it Run-as-me. A step
+     * whose Workflow runs as the user but which is itself recorded as managed is refused: it never runs as the cluster identity.
+     */
+    private async _workflowStepIdentityRestricted(sessionId: string, workflowSessionId: string): Promise<boolean> {
+        const refuse = (why: string) => new IdentitySessionError(
+            `Workflow step ${sessionId}: ${why}, so it does not run (it never runs as the cluster identity). Nothing was run.`,
+            IDENTITY_LOOKUP_UNAVAILABLE, 503);
+        const modeOf = async (id: string) => {
+            let mode: unknown;
+            try { mode = await this._identityModeOf(id); }
+            catch (error) {
+                if (error instanceof IdentitySessionError) throw error;
+                throw refuse("its identity could not be looked up");
+            }
+            if (mode !== "managed" && mode !== "user") throw refuse(`the identity of session ${id} is unknown`);
+            return mode;
+        };
+        const [stepMode, workflowMode] = await Promise.all([modeOf(sessionId), modeOf(workflowSessionId)]);
+        if (stepMode === "managed" && workflowMode === "user") throw refuse("its Workflow runs as you but the step is not marked Run-as-me");
+        if (stepMode !== "user" && workflowMode !== "user") return false;
+        await this._identityRestrictedSession(stepMode === "user" ? sessionId : workflowSessionId);
+        return true;
+    }
+
     private async _getOrCreateUnlocked(
         sessionId: string,
         serializableConfig: SerializableSessionConfig,
@@ -2872,14 +2899,24 @@ export class SessionManager {
         // No catalog and no cached mode: no identity row can exist, and skipping
         // the await keeps resume ordering as it was before identity sessions.
         const identityRestricted = this.sessionCatalog || this.sessionIdentityModes.has(sessionId)
-            ? await this._identityRestrictedSession(sessionId)
+            ? options?.workflowAgentTools && this.sessionCatalog
+                ? await this._workflowStepIdentityRestricted(sessionId, options.workflowAgentTools.workflowSessionId)
+                : await this._identityRestrictedSession(sessionId)
             : false;
+        // A Run-as-me tree runs its own Workflows when the catalog reports identities (each Workflow tool checks the tree)
+        // and keeps a Workflow store. Its agent steps inherit Run-as-me; its script steps run sandboxed with no credentials.
+        const identityTreeWorkflows = identityRestricted && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function"
+            && typeof (this.sessionCatalog as any)?.workflowStore === "function";
         const storedBinding = readWorkflowToolBinding(serializableConfig.toolGrant);
         // An ordinary spawn in an identity tree carries no Workflow binding (captureSpawnTools). A child created before
         // that carries the spawn binding; it is dropped, and the child's tools follow the identity allowlist.
         const droppedSpawnBinding = identityRestricted && storedBinding?.agentStepStateId === "spawn"
             && !options?.workflowTools && !options?.workflowAgentTools;
-        if (identityRestricted && !droppedSpawnBinding && (options?.workflowTools || options?.workflowAgentTools || storedBinding)) {
+        // A Run-as-me tree's own agent step runs (identityTreeWorkflows); a script tool session or any other binding does not.
+        const identityAgentStep = identityTreeWorkflows && Boolean(options?.workflowAgentTools) && !options?.workflowTools
+            && storedBinding?.agentStepStateId !== "spawn";
+        if (identityRestricted && !droppedSpawnBinding && !identityAgentStep
+            && (options?.workflowTools || options?.workflowAgentTools || storedBinding)) {
             throw new IdentitySessionError(
                 `Session ${sessionId} is a Run-as-me session; a Workflow cannot run in a Run-as-me session. Nothing was run.`);
         }
@@ -3296,8 +3333,8 @@ export class SessionManager {
             : { revision: 0, selections: [] });
         const desiredCapabilities = agentBinding ? { ...ownCapabilities, selections: agentBinding.capabilities.selections } : ownCapabilities;
         const workflowFlags = {
-            // A Run-as-me session gets no Workflow tools, guidance, skills or scheduling hint.
-            restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller" || identityRestricted,
+            // A Run-as-me session gets no Workflow tools, guidance, skills or scheduling hint, unless its tree runs its own Workflows.
+            restricted: isTunerSession || effectiveSerializableConfig.agentIdentity === "regen-distiller" || (identityRestricted && !identityTreeWorkflows),
             manager: holdsManagerBundle(effectiveSerializableConfig.agentIdentity),
             workflowTools: Boolean(options?.workflowTools),
             ownsCheck: workflowContextOwnsCheck,
@@ -3369,6 +3406,7 @@ export class SessionManager {
         config.identityTreeFacts = identityTreeFacts;
         // Display-only canvases inside the tree need the catalog's identity lookup, which the canvas handlers enforce with.
         config.identityTreeCanvas = identityRestricted && typeof (this.sessionCatalog as any)?.getSessionIdentity === "function";
+        config.identityTreeWorkflows = identityTreeWorkflows;
         const factTools = this._createSessionFactTools({
             agentIdentity: effectiveSerializableConfig.agentIdentity,
             isCrawler: effectiveSerializableConfig.isCrawler === true || effectiveSerializableConfig.isHarvester === true,
@@ -3823,12 +3861,14 @@ export class SessionManager {
         const workflowToolAllowlist = workflowAgentToolAllowlist(config);
         const agentToolAllowlist = identityRestricted
             ? (workflowToolAllowlist
-                ? workflowToolAllowlist.filter(name => isIdentitySessionToolAllowed(name))
+                ? workflowToolAllowlist.filter(name => isIdentitySessionToolAllowed(name)
+                    || (config.identityTreeWorkflows === true && IDENTITY_WORKFLOW_TREE_TOOLS.includes(name)))
                 // The declared facts-off tools are offered so a call gets IDENTITY_FACTS_DISABLED
                 // (a stamp-credential tool, such as bulk_store_facts, is never offered).
                 : [...IDENTITY_SESSION_TOOL_ALLOWLIST,
                     ...identityOwnerTokenToolNames().filter(name => !IDENTITY_SESSION_TOOL_ALLOWLIST.includes(name)),
                     ...(config.identityTreeCanvas === true ? IDENTITY_CANVAS_TREE_TOOLS : []),
+                    ...(config.identityTreeWorkflows === true ? IDENTITY_WORKFLOW_TREE_TOOLS : []),
                     ...allTools.map((tool: any) => tool?.name).filter((name: any) => offeredAsFactsRefusal(name))])
             : workflowToolAllowlist;
         const nativeLimit = nativeWorkflowToolLimit(config.workflowToolLimit);
@@ -4051,7 +4091,8 @@ export class SessionManager {
             sessionConfig.onPermissionRequest = async (request: any, invocation: any) => {
                 if (request?.kind === "custom-tool"
                     && (isIdentitySessionToolAllowed(request.toolName) || offeredAsFactsRefusal(request.toolName)
-                        || (config.identityTreeCanvas === true && IDENTITY_CANVAS_TREE_TOOLS.includes(request.toolName)))) {
+                        || (config.identityTreeCanvas === true && IDENTITY_CANVAS_TREE_TOOLS.includes(request.toolName))
+                        || (config.identityTreeWorkflows === true && IDENTITY_WORKFLOW_TREE_TOOLS.includes(request.toolName)))) {
                     return identityInner(request, invocation);
                 }
                 return { kind: "reject", feedback: "Identity sessions can only use their own session-tree tools." };
@@ -6932,7 +6973,7 @@ export class SessionManager {
         // A Run-as-me session has no Workflow tools, and facts and display-only canvases only inside its tree: its base drops those sections and says so plainly.
         const frameworkBase = config.identityRestricted === true
             ? identitySessionBasePrompt([base, workflowText].filter(Boolean).join("\n\n"), config.identityPrincipal,
-                { facts: config.identityTreeFacts === true, canvas: config.identityTreeCanvas === true })
+                { facts: config.identityTreeFacts === true, canvas: config.identityTreeCanvas === true, workflows: config.identityTreeWorkflows === true })
             : [base, workflowText].filter(Boolean).join("\n\n");
         const boundAgentName = config.boundAgentName;
         const layerKind = config.promptLayering?.kind ?? (boundAgentName ? "app-agent" : undefined);
